@@ -2,14 +2,14 @@
 
 For a shared service, use a GitHub App installation rather than a person's `gh` login. Create an App in
 GitHub, choose only the permissions needed for the features below, install it on the repositories it needs,
-and generate a private key. Use the App ID (or client ID) and the installation ID, not the ID of a person.
+and generate a private key. Use the App ID (or client ID), not the ID of a person.
 
 Configure Metronome through its environment (not the instance configuration or command arguments):
 
 | Variable | Purpose |
 | --- | --- |
 | `METRONOME_GITHUB_APP_ID` | App ID or client ID. |
-| `METRONOME_GITHUB_APP_INSTALLATION_ID` | Positive installation ID. |
+| `METRONOME_GITHUB_APP_INSTALLATION_ID` | Optional positive installation ID, limiting all calls to that installation. |
 | `METRONOME_GITHUB_APP_PRIVATE_KEY_FILE` | Path to a protected RSA private key. |
 | `METRONOME_GITHUB_APP_PRIVATE_KEY` | Alternatively, the key contents supplied by a secret store. |
 | `METRONOME_GITHUB_API_URL` | Optional API base URL, default `https://api.github.com`. |
@@ -20,14 +20,13 @@ For a protected key file:
 
 ```sh
 export METRONOME_GITHUB_APP_ID=123
-export METRONOME_GITHUB_APP_INSTALLATION_ID=456
 export METRONOME_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/github-app-key
 metronome serve --config instance.json
 ```
 
 Alternatively, have your secret store set `METRONOME_GITHUB_APP_PRIVATE_KEY` in the service environment
 instead of setting the file variable. Do not print the key or put its contents in a command or values file.
-For Helm, use `extraEnv` for the IDs and `secretEnv` for the key contents, or mount an existing Secret
+For Helm, use `extraEnv` for the App ID and `secretEnv` for the key contents, or mount an existing Secret
 through `extraVolumes` and `extraVolumeMounts` and set the file variable.
 
 Metronome validates configuration before serving and mints an installation token on demand. Installation
@@ -40,6 +39,28 @@ as before. Token endpoint failures only report safe categories and HTTP statuses
 recognizable credentials are redacted from diagnostic output. Intake output and publisher state containing
 known issued tokens are refused instead of persisted. Each successful mint forgets expired token values;
 recognizable token formats are still redacted from diagnostics. Commands must never print or persist credentials.
+
+## Installation discovery and limits
+
+By default Metronome discovers installations with the App JWT, looking up the repository installation or,
+for a Project owner, the organisation installation followed by the user installation on HTTP 404. Successful
+lookups are cached by case-insensitive owner; tokens and refreshes are cached separately by installation ID.
+A missing installation lookup is remembered for five minutes for that repository or owner. A successful
+owner lookup supersedes earlier missing entries. If minting returns 404, Metronome forgets the installation
+and tries discovery again once. A repository without an installation is reported by name once per poll
+round; other repositories continue. A round with errors is still reported as incomplete.
+
+Set `METRONOME_GITHUB_APP_INSTALLATION_ID` to opt into limit mode. All calls then use only the configured
+installation, without discovery, even when commands name different owners.
+
+In discovery mode each in-process GitHub call selects its repository or Project owner's installation.
+An intake or publish child receives only one owner's token. Metronome infers that owner from the child's
+`--repo OWNER/NAME` and `--project OWNER/N` arguments (including `--flag=value`). For custom commands,
+or to override inference, set `github_owner` in instance configuration or `--github-owner OWNER` on
+`metronome intake` or `metronome publish`. Without an explicit owner, missing or conflicting owners fail
+the round before syncing or advancing the publisher cursor. Split commands that need multiple owners;
+a child cannot use multiple installations, including for a Project with issues outside its installation.
+Limit mode and authentication without an App do not require an owner.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;
@@ -70,8 +91,6 @@ contains the private key, not an installation token:
 extraEnv:
   - name: METRONOME_GITHUB_APP_ID
     value: "123"
-  - name: METRONOME_GITHUB_APP_INSTALLATION_ID
-    value: "456"
 secretEnv:
   - name: METRONOME_GITHUB_APP_PRIVATE_KEY
     secretName: metronome-github
@@ -79,3 +98,4 @@ secretEnv:
 ```
 
 Metronome refreshes installation tokens for the loops. Give an App publisher `--assignee pat`.
+Optionally add `METRONOME_GITHUB_APP_INSTALLATION_ID` to `extraEnv` to limit the instance to one installation.

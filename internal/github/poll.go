@@ -9,6 +9,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 type Poller struct {
@@ -22,10 +23,26 @@ type PollResult struct {
 	Recorded []Action
 	Notes    []string
 	Errors   []string
+	missing  map[string]bool
+}
+
+func (res *PollResult) repoError(repo, context string, err error) {
+	if errors.Is(err, githubapp.ErrNotInstalled) {
+		key := strings.ToLower(repo)
+		if !res.missing[key] {
+			res.missing[key] = true
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %s; skipped this round", repo, err))
+		}
+		return
+	}
+	if context != "" {
+		context += ": "
+	}
+	res.Errors = append(res.Errors, context+err.Error())
 }
 
 func (p Poller) Once(ctx context.Context) (PollResult, error) {
-	var res PollResult
+	res := PollResult{missing: map[string]bool{}}
 	var b api.Board
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
@@ -55,7 +72,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 
 func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) {
 	var b api.Board
-	var res PollResult
+	res := PollResult{missing: map[string]bool{}}
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
 	}
@@ -81,7 +98,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		snap, err = p.Source.PRForBranch(ctx, sl.Repo, sl.Branch)
 	}
 	if err != nil {
-		res.Errors = append(res.Errors, sl.ID+": "+err.Error())
+		repo := sl.Repo
+		if sl.Adopted != nil && p.Adopt != nil {
+			repo = sl.Adopted.Repo
+		}
+		res.repoError(repo, sl.ID, err)
 		return
 	}
 	actions, notes := Reconcile(sl, snap)
@@ -159,7 +180,7 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			}
 			pr, err := p.Adopt.PR(ctx, repo, num)
 			if err != nil {
-				res.Errors = append(res.Errors, it.ID+": "+err.Error())
+				res.repoError(repo, it.ID, err)
 				failed = true
 				break
 			}
@@ -187,7 +208,7 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			}
 			prs, err := p.Adopt.LabelledPRs(ctx, repo, ws.AdoptLabel)
 			if err != nil {
-				res.Errors = append(res.Errors, err.Error())
+				res.repoError(repo, "", err)
 				continue
 			}
 			for _, entry := range prs {
@@ -217,7 +238,7 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 				}
 				pr, err := p.Adopt.PR(ctx, repo, entry.Number)
 				if err != nil {
-					res.Errors = append(res.Errors, err.Error())
+					res.repoError(repo, "", err)
 					continue
 				}
 				req, err := AdoptionFor(pr)

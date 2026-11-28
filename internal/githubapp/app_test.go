@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -70,11 +71,126 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestDiscoveryTwoOwners(t *testing.T) {
+	_, vars := fixture(t)
+	delete(vars, prefix+"INSTALLATION_ID")
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	counts := map[string]int{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		path := r.URL.Path
+		counts[path]++
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer eyJ") {
+			t.Error("expected JWT authorization")
+		}
+		switch path {
+		case "/repos/acme/app/installation":
+			fmt.Fprint(w, `{"id":11}`)
+		case "/orgs/example/installation":
+			fmt.Fprint(w, `{"id":22}`)
+		case "/orgs/pat/installation":
+			w.WriteHeader(404)
+		case "/users/pat/installation":
+			fmt.Fprint(w, `{"id":22}`)
+		case "/repos/nobody/app/installation":
+			if counts[path] == 1 {
+				w.WriteHeader(404)
+				fmt.Fprint(w, "private-fixture")
+				return
+			}
+			fmt.Fprint(w, `{"id":22}`)
+		case "/app/installations/11/access_tokens":
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("fixture-acme-%d", counts[path]), "expires_at": now.Add(20 * time.Minute)})
+		case "/app/installations/22/access_tokens":
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(map[string]any{"token": "fixture-example", "expires_at": now.Add(time.Hour)})
+		default:
+			t.Errorf("unexpected path %s", path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer server.Close()
+	vars["METRONOME_GITHUB_API_URL"] = server.URL
+	source := loadFixture(t, vars)
+	source.Now = func() time.Time { return now }
+	if !source.Discovering() || !strings.Contains(source.String(), "per owner") {
+		t.Fatal("expected discovery mode")
+	}
+	check := func(target, want string) {
+		t.Helper()
+		if got, err := source.Token(t.Context(), target); err != nil || got != want {
+			t.Fatalf("wrong token for %s: %v", target, err)
+		}
+	}
+	var group sync.WaitGroup
+	for range 10 {
+		group.Go(func() { check("acme/app", "fixture-acme-1") })
+		group.Go(func() { check("example", "fixture-example") })
+	}
+	group.Wait()
+	check("ACME/other", "fixture-acme-1")
+	check("pat", "fixture-example")
+	for range 2 {
+		_, err := source.Token(t.Context(), "nobody/app")
+		if !errors.Is(err, ErrNotInstalled) || strings.Contains(err.Error(), "private-fixture") || !strings.Contains(err.Error(), "nobody") {
+			t.Fatal("bad missing installation error", err)
+		}
+	}
+	mu.Lock()
+	if counts["/repos/acme/app/installation"] != 1 || counts["/orgs/example/installation"] != 1 || counts["/repos/nobody/app/installation"] != 1 || counts["/app/installations/11/access_tokens"] != 1 || counts["/app/installations/22/access_tokens"] != 1 {
+		t.Error("requests were not cached", counts)
+	}
+	now = now.Add(11 * time.Minute)
+	mu.Unlock()
+	check("acme/app", "fixture-acme-2")
+	check("example", "fixture-example")
+	check("nobody/app", "fixture-example")
+	for _, token := range []string{"fixture-acme-1", "fixture-acme-2", "fixture-example"} {
+		if !source.Holds([]byte(token)) || source.Redact(token) != "[redacted]" {
+			t.Error("issued token not protected")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if counts["/app/installations/11/access_tokens"] != 2 || counts["/app/installations/22/access_tokens"] != 1 || counts["/repos/nobody/app/installation"] != 2 {
+		t.Fatal("incorrect refresh or negative-cache expiry", counts)
+	}
+}
+
+func TestDiscoveryReplacesRemovedInstallation(t *testing.T) {
+	_, vars := fixture(t)
+	delete(vars, prefix+"INSTALLATION_ID")
+	lookups := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/app/installation":
+			lookups++
+			fmt.Fprintf(w, `{"id":%d}`, lookups)
+		case "/app/installations/1/access_tokens":
+			w.WriteHeader(404)
+		case "/app/installations/2/access_tokens":
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(map[string]any{"token": "replacement-fixture", "expires_at": time.Now().Add(time.Hour)})
+		default:
+			t.Error("unexpected path")
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	vars["METRONOME_GITHUB_API_URL"] = server.URL
+	source := loadFixture(t, vars)
+	if got, err := source.Token(t.Context(), "acme/app"); err != nil || got != "replacement-fixture" {
+		t.Fatal("replacement installation not discovered", err)
+	}
+}
+
 func TestLoadValidationAndEnvironment(t *testing.T) {
 	_, vars := fixture(t)
 	for _, test := range []struct{ name, value, rejected string }{
 		{prefix + "ID", "", prefix + "ID"},
-		{prefix + "INSTALLATION_ID", "", prefix + "INSTALLATION_ID"},
 		{prefix + "PRIVATE_KEY", "", prefix + "PRIVATE_KEY"},
 		{prefix + "INSTALLATION_ID", "0", prefix + "INSTALLATION_ID"},
 		{prefix + "INSTALLATION_ID", "-2", prefix + "INSTALLATION_ID"},
@@ -111,8 +227,8 @@ func TestLoadValidationAndEnvironment(t *testing.T) {
 	for _, base := range []string{"", "https://API.GITHUB.COM", "http://LOCALHOST:1234"} {
 		vars["METRONOME_GITHUB_API_URL"] = base
 		s := loadFixture(t, vars)
-		s.token, s.refreshAt = "fixture-token", time.Now().Add(time.Hour)
-		env, err := s.Environ(context.Background(), []string{"GH_ENTERPRISE_TOKEN=stale"})
+		s.installations[s.installationID] = &installationState{lock: make(chan struct{}, 1), token: "fixture-token", refreshAt: time.Now().Add(time.Hour)}
+		env, err := s.Environ(context.Background(), "", []string{"GH_ENTERPRISE_TOKEN=stale"})
 		want := []string{"GH_TOKEN=fixture-token"}
 		if strings.HasPrefix(base, "http:") {
 			want = append(want, "GH_ENTERPRISE_TOKEN=fixture-token")
@@ -177,7 +293,7 @@ func TestTokenRefresh(t *testing.T) {
 	ctx := context.Background()
 	check := func(want string) {
 		t.Helper()
-		got, err := s.Token(ctx)
+		got, err := s.Token(ctx, "")
 		if err != nil || got != want {
 			t.Fatal("unexpected token result", err)
 		}
@@ -194,7 +310,7 @@ func TestTokenRefresh(t *testing.T) {
 	if calls != 4 || !reflect.DeepEqual(waits, []time.Duration{time.Second, 2 * time.Second}) {
 		t.Fatal("wrong retry schedule", calls, waits)
 	}
-	env, err := s.Environ(ctx, []string{"GH_TOKEN=old", "GITHUB_TOKEN=old", "GH_ENTERPRISE_TOKEN=old", prefix + "PRIVATE_KEY=private", "OTHER=example"})
+	env, err := s.Environ(ctx, "", []string{"GH_TOKEN=old", "GITHUB_TOKEN=old", "GH_ENTERPRISE_TOKEN=old", prefix + "PRIVATE_KEY=private", "OTHER=example"})
 	if err != nil || !reflect.DeepEqual(env, []string{"OTHER=example", "GH_TOKEN=fixture-two", "GH_ENTERPRISE_TOKEN=fixture-two"}) {
 		t.Fatal("incorrect environment")
 	}
@@ -212,7 +328,7 @@ func TestTokenRefresh(t *testing.T) {
 	status = 500
 	failures = 4
 	waits = nil
-	if _, err := s.Token(ctx); err == nil || strings.Contains(err.Error(), "fixture-") || strings.Contains(err.Error(), "eyJ") {
+	if _, err := s.Token(ctx, ""); err == nil || strings.Contains(err.Error(), "fixture-") || strings.Contains(err.Error(), "eyJ") {
 		t.Fatal("expired token was accepted or error leaked")
 	}
 	if calls != 9 || !reflect.DeepEqual(waits, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
@@ -241,7 +357,7 @@ func TestRefreshPrunesExpiredTokens(t *testing.T) {
 	source.Now = func() time.Time { return now }
 	for index, want := range tokens {
 		now = start.Add(time.Duration(index) * 50 * time.Minute)
-		if got, err := source.Token(t.Context()); err != nil || got != want {
+		if got, err := source.Token(t.Context(), ""); err != nil || got != want {
 			t.Fatal("expected a fresh token", err)
 		}
 	}
@@ -288,7 +404,7 @@ func TestTokenSingleFlight(t *testing.T) {
 	var group sync.WaitGroup
 	for range 20 {
 		group.Go(func() {
-			if value, err := s.Token(context.Background()); err != nil || value != "fixture-token" {
+			if value, err := s.Token(context.Background(), ""); err != nil || value != "fixture-token" {
 				t.Error("token request failed")
 			}
 		})
@@ -319,19 +435,19 @@ func TestRefreshCancellationAndShortLifetime(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.Wait = func(ctx context.Context, d time.Duration) error { cancel(); return ctx.Err() }
-	if _, err := s.Token(ctx); err != nil {
+	if _, err := s.Token(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
-	if _, err := s.Token(ctx); err != nil || calls != 1 {
+	if _, err := s.Token(ctx, ""); err != nil || calls != 1 {
 		t.Fatal("early refresh")
 	}
 	now = now.Add(time.Minute)
-	if _, err := s.Token(ctx); err != nil || calls != 2 {
+	if _, err := s.Token(ctx, ""); err != nil || calls != 2 {
 		t.Fatal("missing half-life refresh")
 	}
 	now = now.Add(2 * time.Minute)
-	if _, err := s.Token(ctx); err != context.Canceled {
+	if _, err := s.Token(ctx, ""); err != context.Canceled {
 		t.Fatal("cancellation was not returned", err)
 	}
 }

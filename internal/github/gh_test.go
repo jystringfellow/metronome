@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,14 +20,30 @@ func TestGHInstallationEnvironment(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nprintf '%s:%s' \"$GH_TOKEN\" \"${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}\" > \"$GH_FIXTURE_OUTPUT\"\nif [ \"$GH_FIXTURE_FAIL\" = yes ]; then printf '%s' \"$GH_TOKEN\" >&2; exit 1; fi\nprintf '[]'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	g := GH{Environ: func(_ context.Context, base []string) ([]string, error) {
-		return githubapp.Environ(base, "app-fixture", false), nil
+	g := GH{Redact: githubapp.Redact, Environ: func(_ context.Context, target string, base []string) ([]string, error) {
+		switch target {
+		case "acme/app":
+			return githubapp.Environ(base, "app-fixture", false), nil
+		case "example/app":
+			return githubapp.Environ(base, "example-fixture", false), nil
+		default:
+			return nil, &githubapp.NotInstalledError{Owner: "nobody"}
+		}
 	}}
 	if _, err := g.PRForBranch(context.Background(), "acme/app", "example"); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(os.Getenv("GH_FIXTURE_OUTPUT")); err != nil || string(data) != "app-fixture:unset" {
 		t.Fatal("wrong App environment", err)
+	}
+	if _, err := g.PRForBranch(t.Context(), "example/app", "example"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(os.Getenv("GH_FIXTURE_OUTPUT")); err != nil || string(data) != "example-fixture:unset" {
+		t.Fatal("wrong second owner environment", err)
+	}
+	if _, err := g.PRForBranch(t.Context(), "nobody/app", "example"); !errors.Is(err, githubapp.ErrNotInstalled) {
+		t.Fatal("missing installation lost its type", err)
 	}
 	t.Setenv("GH_FIXTURE_FAIL", "yes")
 	if _, err := g.PRForBranch(context.Background(), "acme/app", "example"); err == nil || strings.Contains(err.Error(), "app-fixture") || !strings.Contains(err.Error(), "[redacted]") {
@@ -49,7 +66,7 @@ func TestGHAcceptsUnrelatedTokenShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := &githubapp.Source{}
-	gh := GH{Holds: source.Holds, Environ: func(_ context.Context, base []string) ([]string, error) {
+	gh := GH{Holds: source.Holds, Environ: func(_ context.Context, _ string, base []string) ([]string, error) {
 		return githubapp.Environ(base, "app-fixture", false), nil
 	}}
 	issues, err := gh.OpenIssues(t.Context(), "acme/app", "example")

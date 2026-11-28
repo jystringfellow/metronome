@@ -50,8 +50,8 @@ Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)
                          skips items with "claimed_by" set
                          items may carry "labels", "prs", "slices" (as plan propose) and an optional "predicted_tier" (default 1); see docs/backlog.md
-  intake --workstream NAME [--every D] -- CMD [ARGS...]  mirror Ready from a source command; see docs/intake.md
-  publish --workstream NAME --name PUBLISHER [--every D] [--batch N] -- CMD [ARGS...]
+  intake --workstream NAME [--github-owner OWNER] [--every D] -- CMD [ARGS...]  mirror Ready from a source command; see docs/intake.md
+  publish --workstream NAME [--github-owner OWNER] --name PUBLISHER [--every D] [--batch N] -- CMD [ARGS...]
                          mirror transitions to a publisher command; see docs/intake.md
   plan start [--workstream NAME] [ITEM]  pull the top ready item with capacity
                          an item with backlog slices is proposed and its owner asked to approve
@@ -73,7 +73,7 @@ People:
   release-done ITEM               finish the release of a tier 2 or 3 item
 
 GitHub:
-  GitHub App: METRONOME_GITHUB_APP_ID, METRONOME_GITHUB_APP_INSTALLATION_ID,
+  GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
   github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME]
@@ -1021,7 +1021,7 @@ func (a *app) printPoll(res github.PollResult) error {
 		fmt.Fprintln(a.errOut, "error "+a.redact(e))
 	}
 	if len(res.Errors) > 0 {
-		return fmt.Errorf("%d slice(s) could not be polled", len(res.Errors))
+		return fmt.Errorf("%d problem(s) in this poll round", len(res.Errors))
 	}
 	return nil
 }

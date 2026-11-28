@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,7 +66,7 @@ type Source interface {
 
 type GH struct {
 	Run     func(ctx context.Context, args ...string) ([]byte, error)
-	Environ func(context.Context, []string) ([]string, error)
+	Environ func(context.Context, string, []string) ([]string, error)
 	Redact  func(string) string
 	Holds   func([]byte) bool
 }
@@ -73,20 +74,23 @@ type GH struct {
 const prFields = "number,headRefOid,isDraft,state,updatedAt,mergedBy,reviews,statusCheckRollup,commits"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
-	out, err := g.call(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
+	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
 	if err != nil {
 		return nil, err
 	}
 	return ParsePRList(repo, out)
 }
 
-func runGH(ctx context.Context, environ func(context.Context, []string) ([]string, error), args ...string) ([]byte, error) {
+func runGH(ctx context.Context, environ func(context.Context, string, []string) ([]string, error), target string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	var token string
 	if environ != nil {
 		var err error
-		cmd.Env, err = environ(ctx, os.Environ())
+		cmd.Env, err = environ(ctx, target, os.Environ())
 		if err != nil {
+			if errors.Is(err, githubapp.ErrNotInstalled) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("github app token: %s", githubapp.Redact(err.Error()))
 		}
 		for _, entry := range cmd.Env {

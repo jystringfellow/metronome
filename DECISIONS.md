@@ -21,10 +21,26 @@ open.
 ## Open (2026-11-28): App authentication follow-up
 
 - Whether to add a config-file block, narrow installations by request-body permissions or repository list,
-  honour `Retry-After`, handle multiple installations, or give runner commands an App token.
+  honour `Retry-After`, or give runner commands an App token.
 - Whether to add a short cooldown after refresh failure while using a still-valid cached token.
 - Unverified: GHES and `GH_HOST` end-to-end, and the exact permission requirements per feature against
   a live GitHub installation.
+- Whether children should receive tokens for multiple owners, including cross-owner Project issues.
+- Whether limit mode should check that an owner matches the configured installation, and whether five
+  minutes is the right negative-cache TTL for operators.
+- Unverified: user-installation fallback for organisations and GHES discovery paths on live installations.
+
+## Agent decision (2026-11-28): per-owner GitHub App installations
+
+- Installation ID is optional, as decided by the maintainer on 2026-11-28; when set it limits all calls
+  to that installation without lookups. Otherwise the in-process `gh` client supplies the repository or
+  Project owner for each call, using the existing JWT, retry, refresh and redaction rules.
+- Cache positive lookups by case-folded owner; look up repositories directly, or organisations then users
+  for bare owners. Cache 404s by lookup target for five minutes; a successful owner lookup supersedes them.
+  Coalesce lookups by owner and token mints by installation; a mint 404 triggers one rediscovery.
+- Give each child one owner's token, inferred from `--repo` and `--project` or explicitly selected with
+  `github_owner` / `--github-owner`. No key or token map is passed to children. Report missing installations
+  once per repository per poll round and continue other repositories; no event or replay changes.
 
 ## Decided by the maintainer (2026-11-28): hosted shadow mode
 

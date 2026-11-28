@@ -81,6 +81,66 @@ func TestGitHubAppIntakeAndPublish(t *testing.T) {
 	e.ok("pat", "publish", "--workstream", "example", "--name", "other", "--", "sh", "-c", `test "$GH_TOKEN" = operator-fixture && cat >/dev/null`)
 }
 
+func TestGitHubAppDiscoveryChildren(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "create", "example")
+	appFixture(t)
+	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/orgs/acme/installation":
+			json.NewEncoder(w).Encode(map[string]int{"id": 11})
+		case "/orgs/example/installation":
+			json.NewEncoder(w).Encode(map[string]int{"id": 22})
+		case "/orgs/nobody/installation", "/users/nobody/installation":
+			w.WriteHeader(404)
+		case "/app/installations/11/access_tokens", "/app/installations/22/access_tokens":
+			token := "fixture-acme"
+			if strings.Contains(r.URL.Path, "/22/") {
+				token = "fixture-example"
+			}
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour)})
+		default:
+			t.Error("unexpected discovery path", r.URL.Path)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
+	script := `test "$GH_TOKEN" = "$1" && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s\n' "$GH_TOKEN" >&2; printf '%s' '{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}'`
+	for _, args := range [][]string{
+		{"intake", "--workstream", "example", "--", "sh", "-c", script, "sh", "fixture-acme", "--repo=ACME/app"},
+		{"intake", "--workstream", "example", "--github-owner", "example", "--", "sh", "-c", script, "sh", "fixture-example"},
+	} {
+		output := e.ok("pat", args...)
+		if !strings.Contains(output, "[redacted]") || strings.Contains(output, "fixture-acme") || strings.Contains(output, "fixture-example") {
+			t.Fatal("child output leaked")
+		}
+	}
+	before := e.ok("pat", "events")
+	for _, test := range []struct {
+		args    []string
+		message string
+	}{
+		{nil, "cannot tell which GitHub owner"},
+		{[]string{"--repo", "acme/app", "--project=example/3"}, "names GitHub owners"},
+		{[]string{"--repo", "nobody/app"}, "not installed for nobody"},
+	} {
+		args := append([]string{"intake", "--workstream", "example", "--", "sh", "-c", "exit 9", "sh"}, test.args...)
+		output, code := e.run("pat", args...)
+		if code != 1 || !strings.Contains(output, test.message) || !strings.Contains(output, "nothing synced") || e.ok("pat", "events") != before {
+			t.Fatal("bad intake failure", output, code)
+		}
+	}
+	e.ok("pat", "plan", "start", "--workstream", "example")
+	output, code := e.run("pat", "publish", "--workstream", "example", "--name", "board", "--", "sh", "-c", "exit 9", "sh", "--project", "nobody/3")
+	if code != 1 || !strings.Contains(output, "cursor stays at 0") {
+		t.Fatal("bad publish failure", output, code)
+	}
+	e.ok("pat", "publish", "--workstream", "example", "--name", "board", "--", "sh", "-c", `test "$GH_TOKEN" = fixture-example && cat >/dev/null`, "sh", "--project", "example/3")
+}
+
 func TestGitHubAppPoll(t *testing.T) {
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "example", Owner: "pat", PredictedTier: intp(1)}}})
@@ -141,7 +201,7 @@ func TestGitHubAppInvalidSettings(t *testing.T) {
 	t.Setenv("METRONOME_GITHUB_APP_ID", "1")
 	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
 	output, code := e.run("pat", "serve", "--config", filepath.Join(e.dir, "instance.json"), "--db", filepath.Join(e.dir, "db"))
-	if code != 2 || !strings.Contains(output, "METRONOME_GITHUB_APP_INSTALLATION_ID") {
+	if code != 2 || !strings.Contains(output, "METRONOME_GITHUB_APP_PRIVATE_KEY") {
 		t.Fatal("partial configuration did not fail at startup")
 	}
 	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "2")

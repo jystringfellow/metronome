@@ -42,8 +42,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
   ignoring case and surrounding whitespace, at most 50 characters, with no comma.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
-  required nonempty argument array, and `actor` is optional.
-- `publish`: optional list of publishers, each with `every`, `command` and optional `actor` as for intake,
+  required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
+  the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+- `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty).

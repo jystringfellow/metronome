@@ -17,6 +17,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 type intakeItem struct {
@@ -37,9 +38,13 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	}
 	fs := newFlags("intake")
 	ws := fs.String("workstream", "", "")
+	owner := fs.String("github-owner", "", "")
 	every := fs.Duration("every", 0, "")
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
+	}
+	if *owner != "" && !githubapp.ValidOwner(*owner) {
+		return usagef("invalid --github-owner")
 	}
 	if *ws == "" {
 		return usagef("--workstream NAME is required")
@@ -52,7 +57,7 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	}
 	command := args[separator+1:]
 	round := func(ctx context.Context) error {
-		if err := a.intakeOnce(ctx, *ws, command); err != nil {
+		if err := a.intakeOnce(ctx, *ws, *owner, command); err != nil {
 			return fmt.Errorf("%w; nothing synced", err)
 		}
 		return nil
@@ -77,7 +82,7 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) intakeOnce(ctx context.Context, ws string, args []string) error {
+func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string) error {
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board?workstream="+url.QueryEscape(ws), &board); err != nil {
 		return err
@@ -101,7 +106,7 @@ func (a *app) intakeOnce(ctx context.Context, ws string, args []string) error {
 	}
 	var stdout bytes.Buffer
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env, err = a.childEnv(ctx, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name())
+	cmd.Env, err = a.childEnv(ctx, owner, args, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name())
 	if err != nil {
 		return err
 	}

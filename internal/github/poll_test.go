@@ -14,6 +14,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -40,10 +41,45 @@ func (ct *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 type fakeGitHub map[string]*github.Snapshot
 
 func (f fakeGitHub) PRForBranch(_ context.Context, repo, branch string) (*github.Snapshot, error) {
+	if strings.EqualFold(repo, "nobody/app") {
+		return nil, &githubapp.NotInstalledError{Owner: "nobody"}
+	}
 	if branch == "metronome/broken" {
 		return nil, errors.New("gh is not signed in")
 	}
 	return f[repo+" "+branch], nil
+}
+
+func TestPollReportsMissingInstallationOnce(t *testing.T) {
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	r, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "A", Title: "example", Owner: "pat"}})
+	must(t, r, err)
+	r, err = eng.StartPlan(ctx, "pat", "", "", "")
+	must(t, r, err)
+	r, err = eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{{Title: "a", Repo: "nobody/app"}, {Title: "b", Repo: "nobody/app"}, {Title: "c", Repo: "acme/app"}}, "")
+	must(t, r, err)
+	r, err = eng.ApprovePlan(ctx, "pat", "", "I1", nil)
+	must(t, r, err)
+	for index, branch := range []string{"one", "two", "three"} {
+		r, err = eng.Claim(ctx, "pat", "", "example", "", "")
+		must(t, r, err)
+		r, err = eng.Submit(ctx, "pat", "", fmt.Sprintf("R%d", index+1), branch)
+		must(t, r, err)
+	}
+	poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app three": {Repo: "acme/app", Number: 8, HeadSHA: "bbb", State: github.PROpen, HeadChecks: github.ChecksPending}}}
+	for round := 0; round < 2; round++ {
+		result, err := poller.Once(ctx)
+		if err != nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "nobody/app") {
+			t.Fatal("wrong missing installation report", result, err)
+		}
+		if round == 0 && (len(result.Recorded) != 1 || result.Recorded[0].Request.SliceID != "I1.3") {
+			t.Fatal("healthy repository did not reconcile", result)
+		}
+	}
 }
 
 type adoptionSource struct {
