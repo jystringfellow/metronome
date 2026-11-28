@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -21,6 +22,7 @@ type Config struct {
 }
 
 type Workstream struct {
+	RunAs      *string            `json:"run_as"`
 	Name       string             `json:"name"`
 	Limits     flow.PartialLimits `json:"limits"`
 	AdoptLabel *string            `json:"adopt_label"`
@@ -101,6 +103,9 @@ func (cfg Config) validate() error {
 			if value != nil && *value < 0 {
 				return fmt.Errorf("workstream %s: limits.%s must be nonnegative", ws.Name, name)
 			}
+		}
+		if ws.RunAs != nil && strings.ContainsFunc(*ws.RunAs, unicode.IsControl) {
+			return fmt.Errorf("workstream %s: invalid run_as", ws.Name)
 		}
 		if ws.AdoptLabel != nil {
 			label := strings.TrimSpace(*ws.AdoptLabel)

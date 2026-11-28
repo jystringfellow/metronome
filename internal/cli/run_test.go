@@ -45,6 +45,13 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "remote-submit":
+			if _, err := runHelper([]string{"env", filepath.Join(args[1], "env.json")}); err != nil {
+				return 0, err
+			}
+			return 0, json.NewEncoder(os.Stdout).Encode(map[string]any{"task": "T1", "status": []string{os.Args[0], "remote-status", args[1]}, "extra": 1})
+		case "remote-status":
+			return fakeRemoteStatus(args[1])
 		case "env":
 			vars := make(map[string]string)
 			for _, entry := range os.Environ() {
@@ -295,7 +302,15 @@ func TestRunClosesOnCommandExit(t *testing.T) {
 }
 
 func TestRunEnvironment(t *testing.T) {
+	for _, identity := range []string{"", "svc-example"} {
+		t.Run("identity="+identity, func(t *testing.T) { checkRunEnvironment(t, identity) })
+	}
+}
+
+func checkRunEnvironment(t *testing.T, identity string) {
 	e := newBriefEnv(t)
+	t.Setenv("METRONOME_RUN_AS", "stale")
+	e.ok("pat", "workstream", "set", "default", "--run-as", identity)
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", "private-fixture")
 	t.Setenv("METRONOME_RUN_ID", "stale")
 	t.Setenv("METRONOME_URL", "http://example.com")
@@ -314,10 +329,11 @@ func TestRunEnvironment(t *testing.T) {
 		t.Fatal("runner received the App private key")
 	}
 	for key, want := range map[string]string{
+		"METRONOME_RUN_AS": identity,
 		"METRONOME_RUN_ID": "R1", "METRONOME_SLICE_ID": "I1.1", "METRONOME_RUNNER": "laptop",
 		"METRONOME_URL": "http://metronome.test", "METRONOME_ACTOR": "laptop",
 	} {
-		if seen.Vars[key] != want {
+		if value, ok := seen.Vars[key]; !ok || value != want {
 			t.Errorf("%s = %q, want %q", key, seen.Vars[key], want)
 		}
 	}
@@ -329,6 +345,9 @@ func TestRunEnvironment(t *testing.T) {
 	}
 	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
 	want := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop", "--json")
+	if decodeBrief(t, seen.Brief)["claim"]["run_as"] != identity {
+		t.Fatal(seen.Brief)
+	}
 	if !reflect.DeepEqual(decodeBrief(t, seen.Brief), decodeBrief(t, want)) || seen.Brief != want {
 		t.Fatalf("brief = %s, want %s", seen.Brief, want)
 	}

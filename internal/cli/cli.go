@@ -44,6 +44,7 @@ Workstreams:
   workstream create NAME [--ready N --plan N --execute N --review N --release N]
   workstream set NAME --LIMIT N    change one or more stage limits
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
+  workstream set NAME --run-as ID            set or clear the run identity
   workstream list [--json]        limits and usage per workstream
 
 Backlog and plan:
@@ -63,6 +64,7 @@ Backlog and plan:
 Runners (the connector operations):
   next --runner ID [--workstream NAME] [--slice S] [--json]  claim the next slice whose dependencies have merged and print its brief (next_work)
   run --runner ID [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
+  run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH      the work will arrive on BRANCH
@@ -667,7 +669,7 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string) (brie
 	}
 	b, err := a.readBrief(ctx, c)
 	if err != nil {
-		return brief{Claim: briefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC()}}, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
+		return brief{Claim: newBriefClaim(c)}, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
 	}
 	return b, nil
 }
@@ -680,10 +682,15 @@ type brief struct {
 }
 
 type briefClaim struct {
+	RunAs      string    `json:"run_as"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
 	LeaseUntil time.Time `json:"lease_until"`
+}
+
+func newBriefClaim(c flow.Claim) briefClaim {
+	return briefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs}
 }
 
 type briefSlice struct {
@@ -762,7 +769,7 @@ func (a *app) readBrief(ctx context.Context, c flow.Claim) (brief, error) {
 					return brief{}, err
 				}
 				return brief{
-					Claim: briefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC()},
+					Claim: newBriefClaim(c),
 					Slice: briefSlice{ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted,
 						Criteria: append([]string{}, sl.Criteria...), Approvers: append([]string{}, sl.Approvers...)},
 					Item:    briefItem{ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Labels: append([]string{}, it.Labels...)},
@@ -779,6 +786,9 @@ func (b brief) writeText(w io.Writer) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "run %s claimed slice %s; lease until %s\n", b.Claim.RunID, b.Claim.SliceID, b.Claim.LeaseUntil.Local().Format(time.Kitchen))
 	fmt.Fprintf(&text, "workstream: %s\n", b.Claim.Workstream)
+	if b.Claim.RunAs != "" {
+		fmt.Fprintf(&text, "run as:    %s\n", b.Claim.RunAs)
+	}
 	fmt.Fprintf(&text, "slice:     %s %s\nrepo:      %s\n", b.Slice.ID, b.Slice.Title, b.Slice.Repo)
 	if pr := b.Slice.Adopted; pr != nil {
 		fmt.Fprintf(&text, "adopted:   PR %s#%d by %s on branch %s; others may push to it: bring it up to date with the branch's latest commits first, and ask if that is not clean\n", pr.Repo, pr.Number, pr.Author, pr.Branch)
@@ -1065,10 +1075,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			return writeJSON(a.out, views)
 		}
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL")
+		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel))
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs))
 		}
 		return tw.Flush()
 	}
@@ -1076,9 +1086,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return usagef("usage: workstream create|set|list")
 	}
 	var p flow.PartialLimits
-	var adoptLabel *string
+	var adoptLabel, runAs *string
 	if sub == "set" {
 		adoptLabel = fs.String("adopt-label", "", "")
+		runAs = fs.String("run-as", "", "")
 	}
 	values := map[string]**int{"ready": &p.Ready, "plan": &p.Plan, "execute": &p.Execute, "review": &p.Review, "release": &p.Release}
 	flags := map[string]*int{}
@@ -1088,17 +1099,22 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	if err := parse(fs, args[1:], 1); err != nil {
 		return err
 	}
-	labelSet := false
+	labelSet, identitySet := false, false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "adopt-label" {
 			labelSet = true
+		} else if f.Name == "run-as" {
+			identitySet = true
 		} else {
 			*values[f.Name] = flags[f.Name]
 		}
 	})
-	if labelSet {
-		if p != (flow.PartialLimits{}) {
-			return usagef("give limits or --adopt-label, not both")
+	if labelSet || identitySet {
+		if (labelSet && identitySet) || p != (flow.PartialLimits{}) {
+			return usagef("give one of limits, --adopt-label, or --run-as")
+		}
+		if identitySet {
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/run-as", api.RunAsRequest{RunAs: *runAs})
 		}
 		return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/adopt-label", map[string]string{"label": *adoptLabel})
 	}

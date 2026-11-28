@@ -3,6 +3,32 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-28): run identity per workstream
+
+The maintainer chose team-owned, shareable identities and external platform adapters. Store the opaque
+identity verbatim (valid UTF-8, up to 256 bytes, no controls or surrounding whitespace) and snapshot
+it in `slice_claimed`, so replay and duplicate claims preserve it. A missing legacy field means `""`.
+Always export `METRONOME_RUN_AS`, even when empty. Change one kind of workstream setting per CLI call.
+
+## Agent decision (2026-11-28): remote mode for `metronome run`
+
+`--remote` captures one JSON object naming the task and a status argv. Ignore unknown fields. Poll
+every `--poll` (default 30s), passing the reference in `METRONOME_TASK`. Bound stdout to 64 KiB and
+each poll to one minute with a five-second termination grace. A single line reports `running`,
+`succeeded`, `failed REASON` or `cancelled REASON`; success uses the existing branch file and close
+path. Report failure via a heartbeat note before release rather than changing `run_closed`. Stop after
+five consecutive status errors. Failure, give-up and lease loss exit 1; success and other external
+closes exit 0; interrupted polls exit 128 + signal. Preserve a failed submit command's exit code.
+Never cancel a platform task implicitly. See [runners](docs/runners.md#run-on-a-remote-execution-platform).
+
+## Open (2026-11-28): remote execution follow-up
+
+- Should `run_closed` carry a separate close reason, and should adapters expose cancellation? If so,
+  when should the wrapper cancel a task it stops waiting for?
+- Should instances configure polling defaults, status timeouts or the consecutive-error limit?
+- Should the identity bind cloud-runner tokens? Who can change it once workstreams have owners?
+- Should `workstream create` accept `--run-as`, or slices override the workstream's identity?
+
 ## Agent decision (2026-11-28): GitHub App authentication
 
 - Keep App configuration in the environment, validate at service startup, and mint lazily through a shared

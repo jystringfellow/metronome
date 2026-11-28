@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,6 +161,9 @@ func TestWorkstreamLegacyReplay(t *testing.T) {
 	h.appendLegacyLowTierItem(1, flow.EvReleaseSlotTaken)
 	h.eng = h.reload()
 	h.eng.View(func(s *flow.State) {
+		if s.Runs["R1"].RunAs != "" {
+			t.Fatal("legacy claim acquired a run identity")
+		}
 		if len(s.Workstreams) != 1 || s.Workstreams["default"].Limits != h.cfg.Limits.Stages() || s.Items["I1"].Workstream != "default" || s.Slices["I1.1"].Workstream != "default" {
 			t.Fatal("legacy workstream replay failed")
 		}
@@ -193,4 +197,47 @@ func TestWorkstreamCommandValidation(t *testing.T) {
 	if len(result.Events) != 0 {
 		t.Fatal("no-op limit set produced events")
 	}
+}
+
+func TestWorkstreamRunAs(t *testing.T) {
+	h := newHarness(t, nil)
+	h.workstream("example", flow.PartialLimits{})
+	set := func(ws, value string) flow.Result {
+		return h.ok(h.eng.SetRunAs(ctx(), "pat", "", ws, value))
+	}
+	_, err := h.eng.SetRunAs(ctx(), "pat", "", "missing", "")
+	wantCode(t, err, flow.CodeNotFound)
+	for _, invalid := range []string{"a\x00b", "a\nb", " space", "space\u00a0", "\xff", strings.Repeat("é", 129)} {
+		_, err := h.eng.SetRunAs(ctx(), "pat", "", "example", invalid)
+		wantCode(t, err, flow.CodeInvalid)
+	}
+	const identity = "Acme:team one"
+	set("example", identity)
+	set("default", identity)
+	if len(set("example", identity).Events) != 0 {
+		t.Fatal("unchanged identity produced an event")
+	}
+	h.backlogIn("example", "A")
+	h.approvedItem("I1", 2)
+	claim := func(request string) flow.Claim {
+		result := h.ok(h.eng.Claim(ctx(), "pat", request, "laptop", "example", ""))
+		claim, ok := flow.ClaimFrom(result)
+		if !ok {
+			t.Fatal("missing claim")
+		}
+		return claim
+	}
+	first := claim("first")
+	set("example", "team")
+	second := claim("second")
+	set("example", "")
+	h.eng = h.reload()
+	if first.RunAs != identity || second.RunAs != "team" || claim("first") != first {
+		t.Fatalf("claims changed: %+v, %+v", first, second)
+	}
+	h.eng.View(func(s *flow.State) {
+		if s.Workstreams["example"].RunAs != "" || s.Workstreams["default"].RunAs != identity || s.Runs[first.RunID].RunAs != identity || s.Runs[second.RunID].RunAs != "team" {
+			t.Fatal("run identities changed on replay")
+		}
+	})
 }
