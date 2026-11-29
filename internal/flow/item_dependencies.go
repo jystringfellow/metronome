@@ -354,7 +354,7 @@ func (d *decider) refillItems(ws string, items []BacklogItem, ready, limit int, 
 				continue
 			}
 			if it := d.s.itemByRef(bi.Ref); it != nil {
-				d.emit(EvItemRestored, itemUpdated{ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
+				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
 				d.noteBacklogDifferences(it, bi)
 			} else {
 				d.addBacklogItem(ws, bi, index+1)

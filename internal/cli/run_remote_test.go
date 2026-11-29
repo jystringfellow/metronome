@@ -49,6 +49,11 @@ func fakeRemoteStatus(dir string) (int, error) {
 		return 0, err
 	}
 	if string(state) == "succeeded" {
+		if plan, err := os.ReadFile(path("plan")); err == nil {
+			if err := os.WriteFile(os.Getenv("METRONOME_PLAN_FILE"), plan, 0600); err != nil {
+				return 0, err
+			}
+		}
 		if branch, err := os.ReadFile(path("branch")); err == nil {
 			if err := os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), branch, 0600); err != nil {
 				return 0, err

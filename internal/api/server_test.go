@@ -60,6 +60,57 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestPlanningAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	post := func(path string, body any, result any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Plan export", Owner: "pat"}, {Ref: "ACME-2", Title: "Execute export", Owner: "pat"}}}, nil)
+	post("/v1/workstreams/default/repos", api.ReposRequest{Repos: []string{"Acme/App"}}, nil)
+	post("/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}, nil)
+	post("/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+	post("/v1/items/I2/plan/approve", api.ApproveRequest{}, nil)
+	post("/v1/claims", api.ClaimRequest{RunnerID: "runner"}, nil)
+	client.Actor = "planner"
+	var result flow.Result
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", Workstream: "default", ItemID: "I1"}, &result)
+	claim, ok := flow.PlanClaimFrom(result)
+	if !ok || claim.RunID != "R2" || claim.ItemID != "I1" || claim.Stage != "plan" {
+		t.Fatal(claim)
+	}
+	var board api.Board
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+		t.Fatal(err)
+	}
+	if len(board.Runs) != 1 || board.Runs[0].ID != "R1" || len(board.PlanRuns) != 1 || board.PlanRuns[0].ID != "R2" || board.PlanRuns[0].Stage != "plan" || board.PlanRuns[0].ItemID != "I1" || !reflect.DeepEqual(board.Workstreams[0].Repos, []string{"acme/app"}) {
+		t.Fatal(board)
+	}
+	for _, path := range []string{"/v1/runs/R2/history", "/v1/runs/R1/plan-history"} {
+		resp, body := request(t, server, http.MethodGet, path)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatal(path, resp.StatusCode, string(body))
+		}
+	}
+	var history flow.PlanHistory
+	if err := client.Get(t.Context(), "/v1/runs/R2/plan-history", &history); err != nil || history.Reason != "" || history.PreviousRun != "" || history.Asks == nil {
+		t.Fatal(history, err)
+	}
+	err := client.Post(t.Context(), "/v1/runs/R2/propose", "", map[string]any{"item_id": "I1", "slices": []flow.SliceSpec{{Title: "Plan export", Repo: "acme/app"}}, "approver": "planner"}, nil)
+	var status *api.StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusBadRequest || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatal(err)
+	}
+	post("/v1/runs/R2/propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Plan export", Repo: "acme/app"}}}, nil)
+	board = api.Board{}
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.PlanRuns) != 0 || len(board.Runs) != 1 || board.Items[0].ProposalRun != "R2" || board.Items[0].Approver != "pat" {
+		t.Fatal(board, err)
+	}
+}
+
 func TestReviewFooterUTF8(t *testing.T) {
 	storage := store.NewMemory()
 	server := testServer(t, storage)

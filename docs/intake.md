@@ -74,7 +74,7 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, labels, PR references and `after`; shelve items missing from the list or claimed elsewhere. |
+| Ready | Update rank, title, intent, criteria, labels, PR references and `after`; shelve items missing from the list or claimed elsewhere. |
 | Shelved | Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
 | Planning, executing, awaiting release, releasing | Keep unchanged; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
@@ -297,6 +297,7 @@ same event; ask changes follow them.
 | `awaiting_release`, `releasing` | Waiting for or holding a Release slot. |
 | `done`, `dropped` | Item finished or abandoned. |
 | `claimed`, `submitted` | Slice claimed or submitted. |
+| `plan_claimed`, `plan_proposed`, `plan_stalled`, `plan_superseded`, `plan_flagged` | Planning run activity at item level; ignored by the built-in publishers. |
 | `adopted` | An existing PR is adopted into a slice with its branch and head. |
 | `pr_open`, `in_review`, `approved`, `merged` | PR stages, including return to PR open on approval withdrawal and return to review after a fix outside a run. |
 | `rework` | Failed checks, requested changes, a trusted command, new review comments after the quiet period, conflicts, a behind branch requiring rework, a failed branch update or failed checks after approval. |

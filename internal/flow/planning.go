@@ -1,0 +1,262 @@
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+type PlanHistory struct {
+	Reason      string       `json:"reason"`
+	PreviousRun string       `json:"previous_run"`
+	Asks        []HistoryAsk `json:"asks"`
+}
+
+func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
+	if run := s.Runs[runID]; run != nil && run.Stage == "plan" {
+		return run.PlanHistory, true
+	}
+	return PlanHistory{}, false
+}
+
+func (s *State) planHistory(it *Item) PlanHistory {
+	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}}
+	flags := sortedFlags(s)
+	sort.Slice(flags, func(i, j int) bool {
+		left, right := flags[i], flags[j]
+		if !left.RaisedAt.Equal(right.RaisedAt) {
+			return left.RaisedAt.Before(right.RaisedAt)
+		}
+		if len(left.ID) != len(right.ID) {
+			return len(left.ID) < len(right.ID)
+		}
+		return left.ID < right.ID
+	})
+	for _, f := range flags {
+		if f.Subject == (Subject{Kind: SubjectItem, ID: it.ID}) && f.Outcome == "resolved" && f.Ask != AskApprove {
+			h.Asks = append(h.Asks, HistoryAsk{ID: f.ID, Type: f.Ask, Question: f.Question, Answer: f.Answer, AnsweredBy: f.AnsweredBy, AnsweredAt: f.AnsweredAt.UTC()})
+		}
+	}
+	return h
+}
+
+type planClaimed struct {
+	RunAs      string    `json:"run_as,omitempty"`
+	Workstream string    `json:"workstream"`
+	RunID      string    `json:"run_id"`
+	ItemID     string    `json:"item_id"`
+	RunnerID   string    `json:"runner_id"`
+	LeaseUntil time.Time `json:"lease_until"`
+}
+
+type PlanClaim struct {
+	Stage      string    `json:"stage"`
+	RunAs      string    `json:"run_as"`
+	Workstream string    `json:"workstream"`
+	RunID      string    `json:"run_id"`
+	ItemID     string    `json:"item_id"`
+	LeaseUntil time.Time `json:"lease_until"`
+}
+
+func PlanClaimFrom(r Result) (PlanClaim, bool) {
+	for _, ev := range r.Events {
+		if ev.Type == EvPlanClaimed {
+			var p planClaimed
+			if json.Unmarshal(ev.Data, &p) == nil {
+				if p.Workstream == "" {
+					p.Workstream = DefaultWorkstream
+				}
+				return PlanClaim{Stage: "plan", RunAs: p.RunAs, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
+			}
+		}
+	}
+	return PlanClaim{}, false
+}
+
+func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if runnerID == "" {
+			return fail(CodeInvalid, "runner ID is required")
+		}
+		if workstream != "" && d.s.Workstreams[workstream] == nil {
+			return errUnknown("workstream", workstream)
+		}
+		eligible := func(it *Item) error {
+			if workstream != "" && it.Workstream != workstream {
+				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
+			}
+			if it.Status != ItemReady && it.Status != ItemPlanning {
+				return fail(CodeConflict, "item %s is %s", it.ID, it.Status)
+			}
+			if len(it.Proposal) > 0 || len(it.PlannedSlices) > 0 || len(it.PRs) > 0 {
+				return fail(CodeConflict, "item %s already has a plan or PR", it.ID)
+			}
+			if it.PlanRunID != "" {
+				return fail(CodeConflict, "item %s has run %s", it.ID, it.PlanRunID)
+			}
+			if asks := d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}); len(asks) > 0 {
+				return fail(CodeConflict, "item %s waits on ask %s", it.ID, asks[0].ID)
+			}
+			if it.Status == ItemReady && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan {
+				return fail(CodeNoCapacity, "Plan in workstream %s is at its limit", it.Workstream)
+			}
+			return nil
+		}
+		var it *Item
+		if itemID != "" {
+			it = d.s.Items[itemID]
+			if it == nil {
+				return errUnknown("item", itemID)
+			}
+			if err := eligible(it); err != nil {
+				return err
+			}
+		} else {
+			var candidates []*Item
+			var waiting []string
+			for _, candidate := range d.s.Items {
+				if candidate.Status == ItemPlanning && (workstream == "" || candidate.Workstream == workstream) {
+					if err := eligible(candidate); err == nil {
+						candidates = append(candidates, candidate)
+					} else {
+						waiting = append(waiting, err.Error())
+					}
+				}
+			}
+			resumed := func(it *Item) bool { return it.LastPlanRunID != "" }
+			sort.Slice(candidates, func(i, j int) bool {
+				left, right := candidates[i], candidates[j]
+				if left.Workstream != right.Workstream {
+					return left.Workstream < right.Workstream
+				}
+				if resumed(left) != resumed(right) {
+					return resumed(left)
+				}
+				if left.Rank != right.Rank {
+					return left.Rank < right.Rank
+				}
+				return left.ID < right.ID
+			})
+			positions, indices := map[string]int{}, map[string]int{}
+			for _, candidate := range candidates {
+				indices[candidate.ID] = positions[candidate.Workstream]
+				positions[candidate.Workstream]++
+			}
+			sort.Slice(candidates, func(i, j int) bool {
+				left, right := candidates[i], candidates[j]
+				if resumed(left) != resumed(right) {
+					return resumed(left)
+				}
+				return crossLess(indices[left.ID], indices[right.ID], left, right, left.ID, right.ID)
+			})
+			if len(candidates) > 0 {
+				it = candidates[0]
+			} else {
+				var capacity error
+				for _, candidate := range d.s.readyItemsByPriority() {
+					if err := eligible(candidate); err == nil {
+						it = candidate
+						break
+					} else if CodeOf(err) == CodeNoCapacity {
+						capacity = err
+					}
+				}
+				if it == nil {
+					if capacity != nil {
+						return capacity
+					}
+					if len(waiting) > 0 {
+						sort.Strings(waiting)
+						return fail(CodeNoWork, "no claimable planning items: %s", strings.Join(waiting, "; "))
+					}
+					return fail(CodeNoWork, "no claimable planning items")
+				}
+			}
+		}
+		if it.Status == ItemReady {
+			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+		}
+		d.emit(EvPlanClaimed, planClaimed{RunAs: d.s.Workstreams[it.Workstream].RunAs, Workstream: it.Workstream, RunID: d.nextRunID(), ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		return nil
+	})
+}
+
+var planRepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+type workstreamRepos struct {
+	Workstream string   `json:"workstream"`
+	Repos      []string `json:"repos"`
+}
+
+func NormaliseRepos(repos []string) ([]string, error) {
+	var normal []string
+	for _, repo := range repos {
+		if !planRepoPattern.MatchString(repo) {
+			return nil, fail(CodeInvalid, "invalid repo %q", repo)
+		}
+		repo = strings.ToLower(repo)
+		if !slices.Contains(normal, repo) {
+			normal = append(normal, repo)
+		}
+	}
+	if len(normal) > 50 {
+		return nil, fail(CodeInvalid, "at most 50 repositories")
+	}
+	sort.Strings(normal)
+	return normal, nil
+}
+
+func (e *Engine) SetWorkstreamRepos(ctx context.Context, actor, requestID, workstream string, repos []string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		ws := d.s.Workstreams[workstream]
+		if ws == nil {
+			return errUnknown("workstream", workstream)
+		}
+		normal, err := NormaliseRepos(repos)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(ws.Repos, normal) {
+			d.emit(EvWorkstreamReposSet, workstreamRepos{Workstream: workstream, Repos: normal})
+		}
+		return nil
+	})
+}
+
+func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		r, err := d.openRun(runID)
+		if err != nil {
+			return err
+		}
+		if r.Stage != "plan" {
+			return fail(CodeConflict, "run %s is not a planning run", runID)
+		}
+		if itemID != "" && itemID != r.ItemID {
+			return fail(CodeConflict, "run %s is for item %s, not %s", runID, r.ItemID, itemID)
+		}
+		it, err := d.planningItem(r.ItemID)
+		if err != nil {
+			return err
+		}
+		if it.PlanRunID != r.ID {
+			return fail(CodeConflict, "planning run %s no longer holds item %s", r.ID, it.ID)
+		}
+		if err := d.validateProposal(it, specs); err != nil {
+			return err
+		}
+		allowed := d.s.Workstreams[it.Workstream].Repos
+		for _, spec := range specs {
+			if !planRepoPattern.MatchString(spec.Repo) || (len(allowed) > 0 && !slices.Contains(allowed, strings.ToLower(spec.Repo))) {
+				return fail(CodeInvalid, "repo %q is invalid or not in allowed repos %v", spec.Repo, allowed)
+			}
+		}
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseProposed})
+		d.proposePlan(it, specs, it.Owner, false, r.ID)
+		return nil
+	})
+}

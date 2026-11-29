@@ -187,9 +187,17 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 	lease := monitor.stop()
 	var branch string
 	if outcome.succeeded {
-		branch = a.readBranch(branchPath)
+		if b.Plan != nil {
+			branch = branchPath
+			outcome.reason = "no plan in $METRONOME_PLAN_FILE"
+		} else {
+			branch = a.readBranch(branchPath)
+		}
 	}
 	if lease.closed || lease.expired {
+		if b.Plan != nil {
+			branch = branchPath
+		}
 		if code == 0 && task.Task == "" {
 			fmt.Fprintln(a.errOut, "metronome run: "+outcome.reason)
 		}
@@ -241,6 +249,10 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 		return err
 	}
 	if run.ClosedReason == flow.CloseLeaseExpired {
+		if b.Plan != nil {
+			a.reportExpired(b, runner, branch, run.LeaseUntil)
+			return exitStatus(1)
+		}
 		if branch != "" {
 			a.reportExpired(b, runner, branch, run.LeaseUntil)
 		} else {

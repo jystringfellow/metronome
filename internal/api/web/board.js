@@ -63,13 +63,15 @@ function lookupBoard(board) {
   const items = indexByID(board.items);
   const slices = indexByID(board.slices);
   const runs = new Map(board.runs.map(run => [run.id, run.slice_id]));
+  const planRuns = new Map((board.plan_runs || []).map(run => [run.id, run.item_id]));
   const flags = new Map(board.flags.map(flag => [flag.id, flag.subject]));
   for (const event of recent) {
     const data = event.data || {};
     if (event.type === 'slice_claimed') runs.set(data.run_id, data.slice_id);
+    if (event.type === 'plan_claimed') planRuns.set(data.run_id, data.item_id);
     if (event.type === 'flag_raised') flags.set(data.flag_id, data.subject);
   }
-  return {items, slices, runs, flags};
+  return {items, slices, runs, planRuns, flags};
 }
 
 function subjectItem(subject, lookup) {
@@ -83,6 +85,7 @@ function scopedBoard(board, workstream, label, lookup) {
   const slices = board.slices.filter(slice => itemIDs.has(slice.item_id));
   const sliceIDs = new Set(slices.map(slice => slice.id));
   return {items, slices, runs: board.runs.filter(run => sliceIDs.has(run.slice_id)),
+    planRuns: (board.plan_runs || []).filter(run => itemIDs.has(run.item_id)),
     flags: board.flags.filter(flag => itemIDs.has(subjectItem(flag.subject, lookup)?.id))};
 }
 
@@ -261,7 +264,21 @@ function lane(ws, view, selection, lookup) {
   if (view.flags.length) node.append(element('h3', 'Waiting on people'), ...view.flags.map(flagCard));
   const runs = new Map(view.runs.map(run => [run.slice_id, run]));
   const cards = slices => slices.map(slice => sliceCard(slice, lookup, runs));
-  const plan = view.items.filter(item => item.status === 'planning').map(item => itemCard(item));
+  const plan = view.items.filter(item => item.status === 'planning').map(item => {
+    const card = itemCard(item);
+    const run = view.planRuns.find(run => run.item_id === item.id);
+    if (run) {
+      mark(card, `run:${run.id}`);
+      card.append(element('p', `Planner ${run.runner_id} · ${run.id}`, 'muted'));
+      const lease = element('p', '', 'lease');
+      const entry = {node: lease, parent: card, run};
+      updateLease(entry);
+      countdowns.push(entry);
+      card.append(lease);
+      if (run.last_note) card.append(element('p', run.last_note));
+    } else if (item.plan_resume && !item.proposal) card.append(element('p', item.plan_resume.replaceAll('_', ' '), 'muted'));
+    return card;
+  });
   const execute = cards(view.slices.filter(slice => ['running', 'flagged', 'stalled'].includes(slice.status) || slice.status === 'queued' && slice.holds_execute));
   const next = cards(view.slices.filter(slice => slice.status === 'queued' && !slice.holds_execute));
   const review = cards(view.slices.filter(slice => ['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)));
@@ -337,7 +354,7 @@ function eventPlacement(event, lookup) {
   const data = event.data || {};
   const subject = data.subject || lookup.flags.get(data.flag_id);
   const sliceID = data.slice_id || lookup.runs.get(data.run_id) || (subject?.kind === 'slice' ? subject.id : undefined);
-  const item = lookup.items.get(data.item_id) || lookup.items.get(lookup.slices.get(sliceID)?.item_id) || subjectItem(subject, lookup);
+  const item = lookup.items.get(data.item_id) || lookup.items.get(lookup.planRuns.get(data.run_id)) || lookup.items.get(lookup.slices.get(sliceID)?.item_id) || subjectItem(subject, lookup);
   return {workstream: data.workstream || item?.workstream || lookup.slices.get(sliceID)?.workstream, item};
 }
 
@@ -358,7 +375,8 @@ function eventSentence(event, lookup) {
       case 'item_shelved': text = `${name} was shelved${data.reason ? `: ${data.claimed_by ? `claimed by ${data.claimed_by} in the source` : data.reason === 'missing' ? 'no longer in the source' : data.reason.replaceAll('_', ' ')}` : ''}`; break;
       case 'item_restored': text = `${name} returned to Ready`; break;
       case 'plan_started': text = `${actor} started planning ${name}`; break;
-      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = `${actor} proposed ${data.slices.length} slices for ${name} for ${data.approver} to approve`; break;
+      case 'plan_claimed': text = `${data.runner_id} claimed ${name} for planning as run ${run}`; break;
+      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = `${actor} proposed ${data.slices.length} slices for ${name}${run ? ` under run ${run}` : ''} for ${data.approver} to approve`; break;
       case 'plan_approved': if (Array.isArray(data.slice_ids) && Number.isInteger(data.confirmed_tier)) text = `${actor} approved the plan for ${name} at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}`; break;
       case 'plan_dropped': text = `${actor} dropped the plan for ${name}`; break;
       case 'item_parked': text = `${name} went back to the front of Ready`; break;
@@ -394,7 +412,7 @@ function eventSentence(event, lookup) {
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;
     case 'run_closed': if (run) {
-      const reason = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired'}[data.reason];
+      const reason = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired', proposed: 'proposed a plan', superseded: 'was superseded'}[data.reason];
       if (reason) text = `${run} ${reason}`;
     } break;
     case 'publisher_advanced': if (ws && data.publisher) text = `${actor} advanced publisher ${data.publisher} in ${ws}`; break;
@@ -429,7 +447,7 @@ function eventsView(selection, lookup) {
 
 function signatures(board) {
   const result = new Map();
-  for (const [kind, values] of [['item', board.items], ['slice', board.slices], ['run', board.runs], ['flag', board.flags], ['ws', board.workstreams]]) {
+  for (const [kind, values] of [['item', board.items], ['slice', board.slices], ['run', [...board.runs, ...(board.plan_runs || [])]], ['flag', board.flags], ['ws', board.workstreams]]) {
     for (const value of values) result.set(`${kind}:${value.id || value.name}`, JSON.stringify(value));
   }
   return result;

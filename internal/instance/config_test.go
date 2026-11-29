@@ -2,6 +2,7 @@ package instance
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,28 @@ func TestConfig(t *testing.T) {
 	}
 	if err := minimal.ResolveActors("pat"); err != nil || minimal.Actor != "pat" {
 		t.Fatal(minimal, err)
+	}
+}
+
+func TestPlanningReposConfig(t *testing.T) {
+	for _, test := range []struct {
+		json  string
+		want  *[]string
+		valid bool
+	}{
+		{``, nil, true},
+		{`,"repos":[]`, &[]string{}, true},
+		{`,"repos":["Acme/App","acme/web"]`, &[]string{"Acme/App", "acme/web"}, true},
+		{`,"repos":["invalid"]`, nil, false},
+		{`,"repos":"acme/app"`, nil, false},
+	} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example"` + test.json + `}]} `))
+		if (err == nil) != test.valid {
+			t.Fatal(test.json, err)
+		}
+		if test.valid && !reflect.DeepEqual(cfg.Workstreams[0].Repos, test.want) {
+			t.Fatal(test.json, cfg.Workstreams[0].Repos)
+		}
 	}
 }
 

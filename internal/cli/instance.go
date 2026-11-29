@@ -68,6 +68,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			labelChanged = len(result.Events) > 0
 		}
 		identityChanged := false
+		reposChanged := false
 		reviewChanged := false
 		mergeChanged := false
 		if ws.Merge != nil {
@@ -91,6 +92,13 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			}
 			identityChanged = len(result.Events) > 0
 		}
+		if ws.Repos != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/repos", "", api.ReposRequest{Repos: *ws.Repos}, &result); err != nil {
+				return err
+			}
+			reposChanged = len(result.Events) > 0
+		}
 		switch {
 		case created:
 			fmt.Fprintf(a.out, "config: created workstream %s\n", ws.Name)
@@ -98,11 +106,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reviewChanged && !mergeChanged:
+		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
 			fmt.Fprintf(a.out, "config: workstream %s run identity set\n", ws.Name)
+		}
+		if reposChanged {
+			fmt.Fprintf(a.out, "config: workstream %s planning repos set\n", ws.Name)
 		}
 		if reviewChanged {
 			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)

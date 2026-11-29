@@ -50,6 +50,13 @@ func (a AskType) Valid() bool {
 }
 
 type Item struct {
+	Criteria      []string         `json:"criteria,omitempty"`
+	PlanRunID     string           `json:"plan_run_id,omitempty"`
+	LastPlanRunID string           `json:"last_plan_run_id,omitempty"`
+	PlanResume    string           `json:"plan_resume,omitempty"`
+	PlanStalledAt time.Time        `json:"plan_stalled_at,omitzero"`
+	ProposalRun   string           `json:"proposal_run,omitempty"`
+	ProposedBy    string           `json:"proposed_by,omitempty"`
 	After         []string         `json:"after,omitempty"`
 	Dependencies  []ItemDependency `json:"dependencies,omitempty"`
 	PRs           []string         `json:"prs,omitempty"`
@@ -83,6 +90,7 @@ func (it *Item) needsRelease() bool {
 }
 
 type SliceSpec struct {
+	Notes      string   `json:"notes,omitempty"`
 	AfterItems []string `json:"after_items,omitempty"`
 	Title      string   `json:"title"`
 	Repo       string   `json:"repo"`
@@ -103,6 +111,7 @@ type PR struct {
 }
 
 type Slice struct {
+	Notes              string           `json:"notes,omitempty"`
 	AfterItems         []string         `json:"after_items,omitempty"`
 	WaitsOnItems       []string         `json:"waits_on_items,omitempty"`
 	ItemDependencies   []ItemDependency `json:"item_dependencies,omitempty"`
@@ -176,6 +185,9 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	Stage        string       `json:"stage,omitempty"`
+	ItemID       string       `json:"item_id,omitempty"`
+	PlanHistory  PlanHistory  `json:"-"`
 	RunAs        string       `json:"run_as,omitempty"`
 	History      SliceHistory `json:"-"`
 	ID           string       `json:"id"`
@@ -503,6 +515,7 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
+	Repos      []string        `json:"repos,omitempty"`
 	Merge      *MergeSettings  `json:"merge,omitempty"`
 	Review     *ReviewSettings `json:"review,omitempty"`
 	RunAs      string          `json:"run_as,omitempty"`
@@ -520,6 +533,7 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
+	Repos      []string       `json:"repos,omitempty"`
 	Merge      MergeSettings  `json:"merge"`
 	Review     ReviewSettings `json:"review"`
 	RunAs      string         `json:"run_as,omitempty"`
@@ -532,7 +546,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings()})
+		out = append(out, WorkstreamView{Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -28,6 +28,8 @@ const (
 	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
 	EvPlanStarted             = "plan_started"
+	EvPlanClaimed             = "plan_claimed"
+	EvWorkstreamReposSet      = "workstream_repos_set"
 	EvPlanProposed            = "plan_proposed"
 	EvPlanApproved            = "plan_approved"
 	EvPlanDropped             = "plan_dropped"
@@ -58,9 +60,12 @@ const (
 	CloseSubmitted    = "submitted"
 	CloseReleased     = "released"
 	CloseLeaseExpired = "lease_expired"
+	CloseProposed     = "proposed"
+	CloseSuperseded   = "superseded"
 )
 
 type itemAdded struct {
+	Criteria      []string    `json:"criteria,omitempty"`
 	After         []string    `json:"after,omitempty"`
 	PRs           []string    `json:"prs,omitempty"`
 	Workstream    string      `json:"workstream,omitempty"`
@@ -82,13 +87,14 @@ type itemRef struct {
 }
 
 type itemUpdated struct {
-	After  []string `json:"after,omitempty"`
-	PRs    []string `json:"prs,omitempty"`
-	ItemID string   `json:"item_id"`
-	Rank   int      `json:"rank"`
-	Title  string   `json:"title"`
-	Intent string   `json:"intent"`
-	Labels []string `json:"labels,omitempty"`
+	Criteria []string `json:"criteria,omitempty"`
+	After    []string `json:"after,omitempty"`
+	PRs      []string `json:"prs,omitempty"`
+	ItemID   string   `json:"item_id"`
+	Rank     int      `json:"rank"`
+	Title    string   `json:"title"`
+	Intent   string   `json:"intent"`
+	Labels   []string `json:"labels,omitempty"`
 }
 
 type itemShelved struct {
@@ -98,6 +104,7 @@ type itemShelved struct {
 }
 
 type planProposed struct {
+	RunID    string      `json:"run_id,omitempty"`
 	ItemID   string      `json:"item_id"`
 	Slices   []SliceSpec `json:"slices"`
 	Approver string      `json:"approver"`
@@ -305,6 +312,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		s.Items[p.ItemID] = &Item{
+			Criteria:   slices.Clone(p.Criteria),
 			After:      slices.Clone(p.After),
 			Workstream: p.Workstream,
 			ID:         p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
@@ -332,6 +340,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is %s, not %s", it.ID, it.Status, want)
 		}
 		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
+		it.Criteria = slices.Clone(p.Criteria)
 		it.Labels = append([]string{}, p.Labels...)
 		it.PRs = slices.Clone(p.PRs)
 		it.After = slices.Clone(p.After)
@@ -374,6 +383,11 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
+		it.PlanStalledAt = time.Time{}
+		it.ProposalRun, it.ProposedBy = p.RunID, ""
+		if p.RunID != "" {
+			it.ProposedBy = e.Actor
+		}
 	case EvPlanApproved:
 		var p planApproved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -384,6 +398,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
+		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
 		for i, spec := range it.Proposal {
 			if i >= len(p.SliceIDs) {
@@ -398,6 +413,7 @@ func (s *State) apply(e Event) error {
 				after = append(after, p.SliceIDs[position-1])
 			}
 			s.Slices[id] = &Slice{
+				Notes:      spec.Notes,
 				Workstream: it.Workstream,
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,
@@ -412,12 +428,17 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.PlanStalledAt = time.Time{}
 	case EvItemParked:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Front, it.Proposal = ItemReady, false, true, nil
+		if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged && it.PlanStalledAt.IsZero() {
+			it.PlanResume = ResumeAskTimedOut
+		}
+		it.PlanRunID, it.ProposalRun, it.ProposedBy, it.PlanStalledAt = "", "", "", time.Time{}
 	case EvFlagRaised:
 		var p flagRaised
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -444,6 +465,14 @@ func (s *State) apply(e Event) error {
 				sl.Resume = ResumeAnswered
 			}
 		}
+		if f.Subject.Kind == SubjectItem {
+			it := s.Items[f.Subject.ID]
+			if it != nil && it.Status == ItemPlanning && f.Ask != AskApprove && it.PlanRunID == "" && len(it.Proposal) == 0 && len(s.openFlagsFor(f.Subject)) == 0 {
+				if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
+					it.PlanResume, it.PlanStalledAt = ResumeAnswered, e.At
+				}
+			}
+		}
 	case EvFlagTimedOut:
 		var p flagRef
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -454,6 +483,28 @@ func (s *State) apply(e Event) error {
 			return errUnknown("flag", p.FlagID)
 		}
 		f.Closed, f.Outcome = true, "timed_out"
+	case EvWorkstreamReposSet:
+		var p workstreamRepos
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		ws.Repos = p.Repos
+	case EvPlanClaimed:
+		var p planClaimed
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, Stage: "plan", ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, PlanHistory: s.planHistory(it)}
+		it.PlanRunID, it.LastPlanRunID = p.RunID, p.RunID
+		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 	case EvSliceClaimed:
 		var p sliceClaimed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -489,6 +540,23 @@ func (s *State) apply(e Event) error {
 			return errUnknown("run", p.RunID)
 		}
 		r.Closed, r.ClosedReason = true, p.Reason
+		if r.Stage == "plan" {
+			it := s.Items[r.ItemID]
+			it.PlanRunID = ""
+			switch p.Reason {
+			case CloseReleased:
+				it.PlanResume, it.PlanStalledAt = ResumeDropped, e.At
+			case CloseLeaseExpired:
+				it.PlanResume, it.PlanStalledAt = ResumeLeaseExpired, r.LeaseUntil
+			case CloseFlagged, CloseProposed:
+				it.PlanStalledAt = time.Time{}
+			case CloseSuperseded:
+				it.PlanResume, it.PlanStalledAt = CloseSuperseded, time.Time{}
+			default:
+				return fmt.Errorf("unknown planning close reason %q", p.Reason)
+			}
+			break
+		}
 		sl := s.Slices[r.SliceID]
 		sl.RunID = ""
 		sl.Version++
