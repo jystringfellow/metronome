@@ -1,0 +1,225 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func TestMergeSnapshot(t *testing.T) {
+	data := `{"number":7,"headRefOid":"aaa","state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BEHIND","statusCheckRollup":[
+	{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T01:00:00Z"},
+	{"__typename":"CheckRun","name":"external","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T02:00:00Z"},
+	{"__typename":"StatusContext","context":"policy","state":"FAILURE"},
+	{"__typename":"CheckRun","name":"old","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T01:00:00Z"},
+	{"__typename":"CheckRun","name":"old","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T03:00:00Z"}]}`
+	snap, err := ParsePRList("acme/app", []byte("["+data+"]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.behind() || snap.HeadChecks != ChecksFailure || !snap.FailedAt.Equal(time.Date(2026, 11, 29, 2, 0, 0, 0, time.UTC)) || !slices.Equal(snap.Unrerunnable, []string{"external", "policy"}) {
+		t.Fatal(snap)
+	}
+	pr, err := ParsePR("acme/app", []byte(data))
+	if err != nil || !pr.Snapshot.behind() {
+		t.Fatal(pr, err)
+	}
+}
+
+func TestMergeReconcile(t *testing.T) {
+	for _, test := range []struct {
+		name                                    string
+		status                                  flow.SliceStatus
+		mergeable, state, conflict, behind, red string
+		checks                                  Checks
+		draft                                   bool
+		want                                    []string
+		reason                                  string
+	}{
+		{"conflict", flow.SliceInReview, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksFailure, false, []string{"pr-rework"}, flow.ResumeConflictsWithBase},
+		{"submitted conflict", flow.SliceSubmitted, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksNone, false, []string{"pr-opened", "pr-rework"}, flow.ResumeConflictsWithBase},
+		{"open conflict without checks", flow.SlicePROpen, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksNone, false, []string{"pr-rework"}, flow.ResumeConflictsWithBase},
+		{"queued conflict", flow.SliceQueued, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksNone, false, nil, ""},
+		{"running conflict", flow.SliceRunning, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksNone, false, nil, ""},
+		{"conflict after approval", flow.SliceApproved, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksSuccess, false, []string{"pr-rework"}, flow.ResumeConflictsWithBase},
+		{"ignore", flow.SliceApproved, "CONFLICTING", "DIRTY", "ignore", "update", "rerun_then_rework", ChecksSuccess, false, nil, ""},
+		{"draft", flow.SliceApproved, "CONFLICTING", "DIRTY", "rework", "update", "rerun_then_rework", ChecksSuccess, true, nil, ""},
+		{"behind rework", flow.SliceInReview, "MERGEABLE", "BEHIND", "rework", "rework", "rerun_then_rework", ChecksSuccess, false, []string{"pr-rework"}, flow.ResumeBehindBase},
+		{"behind update", flow.SliceApproved, "MERGEABLE", "BEHIND", "rework", "update", "rerun_then_rework", ChecksSuccess, false, nil, ""},
+		{"red", flow.SliceApproved, "MERGEABLE", "UNSTABLE", "rework", "update", "rerun_then_rework", ChecksFailure, false, []string{"checks"}, ""},
+		{"red rework", flow.SliceApproved, "MERGEABLE", "UNSTABLE", "rework", "update", "rework", ChecksFailure, false, []string{"checks", "pr-rework"}, flow.ResumeChecksFailedAfterApproval},
+		{"unknown", flow.SliceApproved, "UNKNOWN", "BEHIND", "rework", "rework", "rework", ChecksFailure, false, []string{"checks"}, ""},
+		{"blocked", flow.SliceApproved, "MERGEABLE", "BLOCKED", "rework", "rework", "rework", ChecksSuccess, false, nil, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sl := inReview("aaa")
+			sl.Status = test.status
+			if sl.Status == flow.SliceSubmitted {
+				sl.PR = nil
+			} else if sl.Status == flow.SlicePROpen {
+				sl.PR.ChecksRecorded, sl.PR.ChecksGreen = false, false
+			}
+			if sl.Status == flow.SliceApproved {
+				sl.PR.ApprovedSHA = "aaa"
+			}
+			snap := open("aaa", test.checks)
+			snap.Mergeable, snap.MergeState, snap.Draft = test.mergeable, test.state, test.draft
+			settings := flow.MergeSettings{OnConflict: test.conflict, OnBehind: test.behind, OnRedAfterApproval: test.red}
+			actions, notes := ReconcileWith(sl, snap, settings)
+			if !slices.Equal(events(actions), test.want) {
+				t.Fatal(actions, notes)
+			}
+			if test.reason != "" {
+				last := actions[len(actions)-1]
+				if last.Request.Reason != test.reason {
+					t.Fatal(last)
+				}
+				sl.Version++
+				again, _ := ReconcileWith(sl, snap, settings)
+				if again[len(again)-1].RequestID != last.RequestID {
+					t.Fatal("version-dependent rework")
+				}
+			}
+			if test.mergeable == "UNKNOWN" && !strings.Contains(strings.Join(notes, " "), "still computing") {
+				t.Fatal(notes)
+			}
+		})
+	}
+}
+
+func TestMergeReconcileApprovedChecksRecovery(t *testing.T) {
+	sl := inReview("aaa")
+	sl.Status, sl.PR.ApprovedSHA = flow.SliceApproved, "aaa"
+	sl.PR.ChecksGreen = false
+	snap := open("aaa", ChecksFailure)
+	for _, test := range []struct {
+		name   string
+		checks Checks
+		want   []string
+	}{
+		{"unchanged failure", ChecksFailure, nil},
+		{"recovered checks", ChecksSuccess, []string{"checks"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snap.HeadChecks = test.checks
+			actions, notes := Reconcile(sl, snap)
+			if !slices.Equal(events(actions), test.want) || len(notes) != 0 {
+				t.Fatal(actions, notes)
+			}
+			if len(actions) > 0 && !actions[0].Request.Success {
+				t.Fatal(actions)
+			}
+		})
+	}
+}
+
+func TestGHMergeActions(t *testing.T) {
+	var calls []string
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[2] == "GET" {
+			return []byte(`{"total_count":2,"workflow_runs":[{"id":12,"status":"completed","conclusion":"failure"},{"id":13,"status":"completed","conclusion":"success"}]}`), nil
+		}
+		return nil, nil
+	}}
+	if err := gh.UpdateBranch(t.Context(), "acme/app", 7, "aaa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"api -X PUT repos/acme/app/pulls/7/update-branch -f expected_head_sha=aaa", "api -X GET repos/acme/app/actions/runs -f head_sha=aaa -f per_page=100", "api -X POST repos/acme/app/actions/runs/12/rerun-failed-jobs"}
+	if !slices.Equal(calls, want) {
+		t.Fatal(calls)
+	}
+}
+
+func TestGHRerunFailedChecksErrors(t *testing.T) {
+	for _, test := range []struct {
+		name, response, wantError string
+		wantPosts                 int
+	}{
+		{"incomplete", `{"total_count":2,"workflow_runs":[{"id":12,"status":"completed","conclusion":"failure"}]}`, "incomplete GitHub Actions run list", 0},
+		{"no failures", `{"total_count":4,"workflow_runs":[{"id":12,"status":"completed","conclusion":"success"},{"id":13,"status":"completed","conclusion":"neutral"},{"id":14,"status":"completed","conclusion":"skipped"},{"id":15,"status":"in_progress","conclusion":""}]}`, "no failed GitHub Actions run on aaa to re-run", 0},
+		{"post fails", `{"total_count":2,"workflow_runs":[{"id":12,"status":"completed","conclusion":"failure"},{"id":13,"status":"completed","conclusion":"failure"}]}`, "permission denied", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			posts := 0
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				if args[2] == "GET" {
+					return []byte(test.response), nil
+				}
+				posts++
+				if !slices.Equal(args, []string{"api", "-X", "POST", "repos/acme/app/actions/runs/12/rerun-failed-jobs"}) {
+					t.Fatal(args)
+				}
+				return nil, errors.New("permission denied")
+			}}
+			if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa"); err == nil || err.Error() != test.wantError || posts != test.wantPosts {
+				t.Fatal(err, posts)
+			}
+		})
+	}
+}
+
+func TestMergeStepGraceAndPrecedence(t *testing.T) {
+	settings := flow.DefaultMergeSettings()
+	sl := inReview("aaa")
+	sl.Status, sl.PR.ApprovedSHA = flow.SliceApproved, "aaa"
+	snap := open("aaa", ChecksSuccess)
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "update" {
+		t.Fatal(step)
+	}
+	sl.BranchUpdate = &flow.HeadAttempt{HeadSHA: "aaa", At: t0}
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace-time.Second)); step.Kind != "wait" {
+		t.Fatal(step)
+	}
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace)); step.Reason != flow.ResumeBranchUpdateFailed {
+		t.Fatal(step)
+	}
+	snap.HeadChecks, snap.FailedAt = ChecksFailure, t0
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rerun" {
+		t.Fatal(step)
+	}
+	snap.Unrerunnable = []string{"policy"}
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rework" || !step.RecordRerun {
+		t.Fatal(step)
+	}
+	snap.Unrerunnable = nil
+	sl.ChecksRerun = &flow.HeadAttempt{HeadSHA: "aaa", At: t0, FailedAt: t0}
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace-time.Second)); step.Kind != "wait" {
+		t.Fatal(step)
+	}
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace)); step.Reason != flow.ResumeChecksFailedAfterApproval || step.RecordRerun {
+		t.Fatal(step)
+	}
+	snap.FailedAt = t0.Add(time.Second)
+	if step := MergeStep(sl, snap, settings, t0.Add(time.Second)); step.Reason != flow.ResumeChecksFailedAfterApproval {
+		t.Fatal(step)
+	}
+	snap.Mergeable = "CONFLICTING"
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "" {
+		t.Fatal(step)
+	}
+	settings.OnConflict = "ignore"
+	sl.ChecksRerun = nil
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rerun" {
+		t.Fatal(step)
+	}
+	settings.OnConflict = "rework"
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	snap.HeadSHA, sl.PR.HeadSHA, sl.PR.ApprovedSHA = "bbb", "bbb", "bbb"
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rerun" {
+		t.Fatal(step)
+	}
+	snap.HeadChecks = ChecksSuccess
+	if step := MergeStep(sl, snap, settings, t0); step.Kind != "update" {
+		t.Fatal(step)
+	}
+}

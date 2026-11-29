@@ -267,7 +267,7 @@ same event; ask changes follow them.
 | `claimed`, `submitted` | Slice claimed or submitted. |
 | `adopted` | An existing PR is adopted into a slice with its branch and head. |
 | `pr_open`, `in_review`, `approved`, `merged` | PR stages, including return to PR open on approval withdrawal and return to review after a fix outside a run. |
-| `rework` | Failed checks, requested changes, a trusted command or new review comments after the quiet period. |
+| `rework` | Failed checks, requested changes, a trusted command, new review comments after the quiet period, conflicts, a behind branch requiring rework, a failed branch update or failed checks after approval. |
 | `stalled`, `parked`, `flagged` | Slice waiting, returned to queue, or flagged. |
 | `asked`, `answered`, `ask_timed_out` | Human ask raised, resolved or timed out. |
 
@@ -275,6 +275,7 @@ See [review comments](runners.md#review-comments) for per-workstream trigger and
 the visibility-based `auto` default and explicit bot allowlist. If review activity is incomplete or a
 required permission lookup fails, the poller reports the error rather than publishing an approval or
 review-driven rework transition for that slice.
+Merge-related rework that withdraws an approval publishes `pr_open` followed by `rework`.
 
 ## Writing a publisher
 

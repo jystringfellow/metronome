@@ -24,13 +24,14 @@ type Config struct {
 }
 
 type Workstream struct {
-	Review     *ReviewConfig      `json:"review"`
-	RunAs      *string            `json:"run_as"`
-	Name       string             `json:"name"`
-	Limits     flow.PartialLimits `json:"limits"`
-	AdoptLabel *string            `json:"adopt_label"`
-	Intake     *Command           `json:"intake"`
-	Publish    []Publisher        `json:"publish"`
+	Merge      *flow.PartialMergeSettings `json:"merge"`
+	Review     *ReviewConfig              `json:"review"`
+	RunAs      *string                    `json:"run_as"`
+	Name       string                     `json:"name"`
+	Limits     flow.PartialLimits         `json:"limits"`
+	AdoptLabel *string                    `json:"adopt_label"`
+	Intake     *Command                   `json:"intake"`
+	Publish    []Publisher                `json:"publish"`
 }
 
 type ReviewConfig struct{ flow.PartialReviewSettings }
@@ -149,6 +150,11 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("invalid or duplicate workstream name %q", ws.Name)
 		}
 		names[ws.Name] = true
+		if ws.Merge != nil {
+			if _, err := ws.Merge.Merge(flow.DefaultMergeSettings()); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
+			}
+		}
 		for name, value := range map[string]*int{"ready": ws.Limits.Ready, "plan": ws.Limits.Plan, "execute": ws.Limits.Execute, "review": ws.Limits.Review, "release": ws.Limits.Release} {
 			if value != nil && *value < 0 {
 				return fmt.Errorf("workstream %s: limits.%s must be nonnegative", ws.Name, name)

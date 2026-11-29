@@ -100,6 +100,8 @@ type PR struct {
 }
 
 type Slice struct {
+	BranchUpdate       *HeadAttempt     `json:"branch_update,omitempty"`
+	ChecksRerun        *HeadAttempt     `json:"checks_rerun,omitempty"`
 	ReviewRequestIDs   []string         `json:"review_request_ids,omitempty"`
 	PendingReplies     []PendingReplies `json:"pending_replies,omitempty"`
 	ReviewHandled      []string         `json:"review_handled,omitempty"`
@@ -493,6 +495,7 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
+	Merge      *MergeSettings  `json:"merge,omitempty"`
 	Review     *ReviewSettings `json:"review,omitempty"`
 	RunAs      string          `json:"run_as,omitempty"`
 	AdoptLabel string          `json:"adopt_label,omitempty"`
@@ -509,6 +512,7 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
+	Merge      MergeSettings  `json:"merge"`
 	Review     ReviewSettings `json:"review"`
 	RunAs      string         `json:"run_as,omitempty"`
 	AdoptLabel string         `json:"adopt_label,omitempty"`
@@ -520,7 +524,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings()})
+		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

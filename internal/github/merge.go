@@ -1,0 +1,195 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
+)
+
+const AttemptGrace = 15 * time.Minute
+
+func (snap *Snapshot) unknown() bool {
+	return snap.Mergeable == "UNKNOWN" || snap.MergeState == "UNKNOWN"
+}
+func (snap *Snapshot) conflicting() bool { return snap.Mergeable == "CONFLICTING" }
+func (snap *Snapshot) behind() bool {
+	return snap.Mergeable == "MERGEABLE" && snap.MergeState == "BEHIND"
+}
+
+type MergeSource interface {
+	UpdateBranch(context.Context, string, int, string) error
+	RerunFailedChecks(context.Context, string, string) error
+}
+
+func (g GH) UpdateBranch(ctx context.Context, repo string, number int, head string) error {
+	_, err := g.call(ctx, repo, "api", "-X", "PUT", fmt.Sprintf("repos/%s/pulls/%d/update-branch", repo, number), "-f", "expected_head_sha="+head)
+	return err
+}
+
+func (g GH) RerunFailedChecks(ctx context.Context, repo, head string) error {
+	data, err := g.call(ctx, repo, "api", "-X", "GET", "repos/"+repo+"/actions/runs", "-f", "head_sha="+head, "-f", "per_page=100")
+	if err != nil {
+		return err
+	}
+	var response struct {
+		Runs []struct {
+			ID         int64  `json:"id"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"workflow_runs"`
+		Total int `json:"total_count"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	if response.Total > len(response.Runs) {
+		return errors.New("incomplete GitHub Actions run list")
+	}
+	found := false
+	for _, run := range response.Runs {
+		if run.Status != "completed" || run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped" {
+			continue
+		}
+		found = true
+		if _, err := g.call(ctx, repo, "api", "-X", "POST", fmt.Sprintf("repos/%s/actions/runs/%d/rerun-failed-jobs", repo, run.ID)); err != nil {
+			return err
+		}
+	}
+	if !found {
+		return fmt.Errorf("no failed GitHub Actions run on %s to re-run", head)
+	}
+	return nil
+}
+
+type Step struct {
+	Kind        string
+	Reason      string
+	Detail      string
+	RecordRerun bool
+}
+
+func MergeStep(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, now time.Time) Step {
+	if snap == nil || snap.State != PROpen || snap.Draft || snap.unknown() || (snap.conflicting() && settings.OnConflict == "rework") || sl.PR == nil || sl.PR.HeadSHA != snap.HeadSHA || sl.PR.Repo != snap.Repo || sl.PR.Number != snap.Number {
+		return Step{}
+	}
+	if sl.Status != flow.SlicePROpen && sl.Status != flow.SliceInReview && sl.Status != flow.SliceApproved {
+		return Step{}
+	}
+	if sl.Status == flow.SliceApproved && snap.HeadChecks == ChecksFailure {
+		if settings.OnRedAfterApproval != "rerun_then_rework" {
+			return Step{}
+		}
+		attempt := sl.ChecksRerun
+		if attempt == nil || attempt.HeadSHA != snap.HeadSHA {
+			if len(snap.Unrerunnable) > 0 {
+				return Step{Kind: "rework", Reason: flow.ResumeChecksFailedAfterApproval, Detail: "re-run not possible: " + strings.Join(snap.Unrerunnable, ", ") + " are not GitHub Actions runs", RecordRerun: true}
+			}
+			return Step{Kind: "rerun"}
+		}
+		if snap.FailedAt.After(attempt.FailedAt) {
+			return Step{Kind: "rework", Reason: flow.ResumeChecksFailedAfterApproval, Detail: "failed again after re-run"}
+		}
+		if now.Sub(attempt.At) >= AttemptGrace {
+			return Step{Kind: "rework", Reason: flow.ResumeChecksFailedAfterApproval, Detail: "re-run reported no new result within 15m"}
+		}
+		return Step{Kind: "wait", Detail: "waiting for re-run result"}
+	}
+	if snap.behind() && settings.OnBehind == "update" {
+		attempt := sl.BranchUpdate
+		if attempt == nil || attempt.HeadSHA != snap.HeadSHA {
+			return Step{Kind: "update"}
+		}
+		if now.Sub(attempt.At) >= AttemptGrace {
+			return Step{Kind: "rework", Reason: flow.ResumeBranchUpdateFailed, Detail: "GitHub accepted the update but the head did not move within 15m"}
+		}
+		return Step{Kind: "wait", Detail: "waiting for branch update"}
+	}
+	return Step{}
+}
+
+func mergeDetail(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, githubapp.Redact(text))
+	if len(text) > 500 {
+		text = text[:500]
+		for !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	return text
+}
+
+func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, res *PollResult) {
+	now := time.Now()
+	if p.Now != nil {
+		now = p.Now()
+	}
+	step := MergeStep(sl, snap, settings, now)
+	if step.Kind == "" {
+		return
+	}
+	if step.Kind == "wait" {
+		res.Notes = append(res.Notes, sl.ID+": "+step.Detail)
+		return
+	}
+	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
+	prefix := fmt.Sprintf("github:%s:%s#%d:", sl.ID, snap.Repo, snap.Number)
+	rework := func(reason, detail string) {
+		req := base
+		req.Reason, req.Detail = reason, mergeDetail(detail)
+		p.recordActions(ctx, []Action{{Event: "pr-rework", RequestID: prefix + "rework:" + reason + ":" + snap.HeadSHA, Request: req}}, res)
+	}
+	if step.Kind == "rework" && !step.RecordRerun {
+		rework(step.Reason, step.Detail)
+		return
+	}
+	event, reason := "branch-update", flow.ResumeBranchUpdateFailed
+	kind := step.Kind
+	if step.RecordRerun {
+		kind = "rerun"
+	}
+	if kind == "rerun" {
+		event, reason = "checks-rerun", flow.ResumeChecksFailedAfterApproval
+		base.FailedAt = snap.FailedAt
+	}
+	action := Action{Event: event, RequestID: prefix + kind + ":" + snap.HeadSHA, Request: base}
+	var out flow.Result
+	if err := p.Client.Post(ctx, "/v1/github/"+event, action.RequestID, base, &out); err != nil {
+		var refusal *flow.Error
+		if !errors.As(err, &refusal) || refusal.Code != flow.CodeConflict {
+			res.Errors = append(res.Errors, action.String()+": "+err.Error())
+		}
+		return
+	}
+	if out.Duplicate || len(out.Events) == 0 {
+		return
+	}
+	res.Recorded = append(res.Recorded, action)
+	var err error
+	switch {
+	case step.RecordRerun:
+		err = errors.New(step.Detail)
+	case p.Merges == nil:
+		err = errors.New("GitHub merge actions unavailable")
+	case step.Kind == "update":
+		err = p.Merges.UpdateBranch(ctx, snap.Repo, snap.Number, snap.HeadSHA)
+	default:
+		err = p.Merges.RerunFailedChecks(ctx, snap.Repo, snap.HeadSHA)
+	}
+	if err != nil {
+		rework(reason, err.Error())
+	}
+}

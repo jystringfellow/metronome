@@ -92,6 +92,9 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
+	Reason   string               `json:"reason,omitempty"`
+	Detail   string               `json:"detail,omitempty"`
+	FailedAt time.Time            `json:"failed_at,omitzero"`
 	Trigger  string               `json:"trigger,omitempty"`
 	Comments []flow.ReviewComment `json:"comments,omitempty"`
 	SliceID  string               `json:"slice_id"`
@@ -161,6 +164,9 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{name}/run-as", command(func(r *http.Request, c call, req RunAsRequest) (flow.Result, error) {
 		return eng.SetRunAs(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.RunAs)
 	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/merge", command(func(r *http.Request, c call, req flow.PartialMergeSettings) (flow.Result, error) {
+		return eng.SetMergeSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
+	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/review", command(func(r *http.Request, c call, req flow.PartialReviewSettings) (flow.Result, error) {
 		return eng.SetReviewSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
 	}))
@@ -223,6 +229,12 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
 		switch r.PathValue("event") {
+		case "branch-update":
+			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA)
+		case "checks-rerun":
+			return eng.ChecksRerunRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.FailedAt)
+		case "pr-rework":
+			return eng.PRRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Reason, req.Detail)
 		case "pr-opened":
 			return eng.PROpened(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
 		case "checks":

@@ -69,6 +69,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		identityChanged := false
 		reviewChanged := false
+		mergeChanged := false
+		if ws.Merge != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/merge", "", ws.Merge, &result); err != nil {
+				return err
+			}
+			mergeChanged = len(result.Events) > 0
+		}
 		if ws.Review != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/review", "", ws.Review.PartialReviewSettings, &result); err != nil {
@@ -90,7 +98,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reviewChanged:
+		case !identityChanged && !reviewChanged && !mergeChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
@@ -98,6 +106,9 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		if reviewChanged {
 			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)
+		}
+		if mergeChanged {
+			fmt.Fprintf(a.out, "config: workstream %s merge settings set\n", ws.Name)
 		}
 	}
 	return nil
@@ -178,7 +189,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	}
 	if poll := cfg.GitHubPoll; poll != nil {
 		add("github poll", poll.Schedule, func(ctx context.Context, local *app) error {
-			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now})
+			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now, Merges: mergeSource(local.prs)})
 		})
 	}
 	return loops

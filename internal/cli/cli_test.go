@@ -437,6 +437,25 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 	}
 }
 
+func TestWorkstreamMergeFlags(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework")
+	out := e.ok("pat", "workstream", "list", "--json")
+	for _, want := range []string{`"on_conflict": "ignore"`, `"on_behind": "ignore"`, `"on_red_after_approval": "rework"`} {
+		if !strings.Contains(out, want) {
+			t.Fatal(out)
+		}
+	}
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--on-behind", "always"}, {"--on-conflict", "ignore", "--changes-requested", "on"}, {"--on-behind", "ignore", "--execute", "1"}} {
+		if output, code := e.run("pat", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(output)
+		}
+	}
+}
+
 func TestBoardLabels(t *testing.T) {
 	e := newEnv(t)
 	items := []flow.BacklogItem{
@@ -565,6 +584,37 @@ func TestNextReworkAfterFailedChecks(t *testing.T) {
 	history = e.resumedBrief("after-drop", "resume:    run R2 was dropped\n", "rework:    checks failed on abc123\n")
 	if !reflect.DeepEqual(history, want) {
 		t.Fatalf("history = %#v, want %#v", history, want)
+	}
+}
+
+func TestNextMergeReworkBrief(t *testing.T) {
+	for _, test := range []struct {
+		reason, description string
+	}{
+		{flow.ResumeConflictsWithBase, "PR conflicts with its base at abc123: merge the base branch into this branch, resolve the conflicts, run the tests and push"},
+		{flow.ResumeBehindBase, "PR is behind its base at abc123: merge the base branch in, run the tests and push"},
+		{flow.ResumeBranchUpdateFailed, "GitHub could not update the branch at abc123: merge the base branch in, resolve any conflicts, run the tests and push"},
+		{flow.ResumeChecksFailedAfterApproval, "checks failed after approval on abc123; the approval was withdrawn: fix the failure and push"},
+	} {
+		t.Run(test.reason, func(t *testing.T) {
+			e := newBriefEnv(t)
+			want := e.submittedBrief()
+			if test.reason == flow.ResumeChecksFailedAfterApproval {
+				e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--success")
+				e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+				e.ok("github", "github", "approved", "--slice", "I1.1", "--head", "abc123", "--by", "rev")
+				e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--failure")
+			}
+			client := &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: e.http}
+			if err := client.Post(t.Context(), "/v1/github/pr-rework", "", api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc123", Reason: test.reason}, nil); err != nil {
+				t.Fatal(err)
+			}
+			want["reason"], want["rework_reason"], want["failed_head"] = test.reason, test.reason, "abc123"
+			history := e.resumedBrief("resume", "resume:    "+test.description+"\n", "rework:    "+test.description+"\n")
+			if !reflect.DeepEqual(history, want) {
+				t.Fatalf("history = %#v, want %#v", history, want)
+			}
+		})
 	}
 }
 

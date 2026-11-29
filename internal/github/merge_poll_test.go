@@ -1,0 +1,300 @@
+package github_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
+)
+
+type fakeMerges struct {
+	updates, reruns int
+	err             error
+	calls           []string
+}
+
+func (fake *fakeMerges) UpdateBranch(_ context.Context, repo string, number int, head string) error {
+	fake.updates++
+	fake.calls = append(fake.calls, fmt.Sprintf("update %s#%d %s", repo, number, head))
+	return fake.err
+}
+func (fake *fakeMerges) RerunFailedChecks(_ context.Context, repo, head string) error {
+	fake.reruns++
+	fake.calls = append(fake.calls, "rerun "+repo+" "+head)
+	return fake.err
+}
+
+func pollMerge(t *testing.T, poller github.Poller) github.PollResult {
+	t.Helper()
+	res, err := poller.Once(t.Context())
+	if err != nil || len(res.Errors) > 0 {
+		t.Fatal(res, err)
+	}
+	return res
+}
+
+func wantMergeRework(t *testing.T, eng *flow.Engine, reason, detail string) {
+	t.Helper()
+	current := slice(t, eng)
+	if current.Status != flow.SliceQueued || current.ReworkReason != reason || current.Resume != reason || current.FailedHead != "aaa" || current.PR.ApprovedSHA != "" {
+		t.Fatal(current)
+	}
+	count := 0
+	for _, event := range eng.EventsAfter(0, 0) {
+		if event.Type != flow.EvPRReworkRequested {
+			continue
+		}
+		count++
+		var data struct {
+			Reason string `json:"reason"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Reason != reason || data.Detail != detail {
+			t.Fatalf("rework event = %+v, want reason %q, detail %q", data, reason, detail)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("rework events = %d, want one", count)
+	}
+}
+
+func TestPollMergePolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name, mergeable, state, policy, reason, detail string
+		red, fail, external                            bool
+		updates, reruns                                int
+	}{
+		{name: "conflict", mergeable: "CONFLICTING", state: "DIRTY", reason: flow.ResumeConflictsWithBase},
+		{name: "ignore conflict", mergeable: "CONFLICTING", state: "DIRTY", policy: "ignore"},
+		{name: "ignore conflict with red checks", mergeable: "CONFLICTING", state: "DIRTY", policy: "ignore", red: true, reruns: 1},
+		{name: "behind update", mergeable: "MERGEABLE", state: "BEHIND", updates: 1},
+		{name: "behind update failure", mergeable: "MERGEABLE", state: "BEHIND", updates: 1, fail: true, reason: flow.ResumeBranchUpdateFailed, detail: "permission denied [redacted]"},
+		{name: "behind rework", mergeable: "MERGEABLE", state: "BEHIND", policy: "rework", reason: flow.ResumeBehindBase},
+		{name: "behind ignore", mergeable: "MERGEABLE", state: "BEHIND", policy: "ignore"},
+		{name: "red rework", mergeable: "MERGEABLE", state: "UNSTABLE", policy: "rework", red: true, reason: flow.ResumeChecksFailedAfterApproval},
+		{name: "red rerun", mergeable: "MERGEABLE", state: "UNSTABLE", red: true, reruns: 1},
+		{name: "red rerun failure", mergeable: "MERGEABLE", state: "UNSTABLE", red: true, reruns: 1, fail: true, reason: flow.ResumeChecksFailedAfterApproval, detail: "permission denied [redacted]"},
+		{name: "external failure", mergeable: "MERGEABLE", state: "UNSTABLE", red: true, external: true, reason: flow.ResumeChecksFailedAfterApproval, detail: "re-run not possible: policy are not GitHub Actions runs"},
+		{name: "unknown", mergeable: "UNKNOWN", state: "BEHIND", red: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			if tc.policy != "" {
+				var partial flow.PartialMergeSettings
+				switch {
+				case tc.mergeable == "CONFLICTING":
+					partial.OnConflict = &tc.policy
+				case tc.red:
+					partial.OnRedAfterApproval = &tc.policy
+				case tc.state == "BEHIND":
+					partial.OnBehind = &tc.policy
+				default:
+					partial.OnConflict = &tc.policy
+				}
+				result, err := eng.SetMergeSettings(t.Context(), "pat", "", "default", partial)
+				must(t, result, err)
+			}
+			snap.Mergeable, snap.MergeState = tc.mergeable, tc.state
+			clock := time.Now()
+			if tc.red {
+				snap.HeadChecks = github.ChecksFailure
+				snap.FailedAt = clock
+			}
+			if tc.external {
+				snap.Unrerunnable = []string{"policy"}
+			}
+			merges := &fakeMerges{}
+			if tc.fail {
+				merges.err = errors.New("permission denied\n" + "ghs_" + strings.Repeat("a", 20))
+			}
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: func() time.Time { return clock }}
+			poll := func() github.PollResult {
+				return pollMerge(t, poller)
+			}
+			poll()
+			wantRecorded(t, poll())
+			if merges.updates != tc.updates || merges.reruns != tc.reruns {
+				t.Fatal(merges)
+			}
+			current := slice(t, eng)
+			if tc.reason != "" {
+				wantMergeRework(t, eng, tc.reason, tc.detail)
+				return
+			}
+			if current.Status != flow.SliceApproved {
+				t.Fatal(current)
+			}
+			if tc.mergeable == "UNKNOWN" {
+				snap.Mergeable, snap.MergeState = "CONFLICTING", "DIRTY"
+				wantRecorded(t, poll(), "pr-rework")
+				wantRecorded(t, poll())
+				wantMergeRework(t, eng, flow.ResumeConflictsWithBase, "")
+				if len(merges.calls) != 0 {
+					t.Fatal(merges.calls)
+				}
+			}
+			if tc.updates == 1 {
+				if !slices.Equal(merges.calls, []string{"update acme/app#7 aaa"}) {
+					t.Fatal(merges.calls)
+				}
+				snap.HeadSHA, snap.MergeState = "bbb", "CLEAN"
+				poll()
+				if got := slice(t, eng); got.Status != flow.SliceInReview || got.PR.ApprovedSHA != "" {
+					t.Fatal(got)
+				}
+				snap.MergeState = "BEHIND"
+				wantRecorded(t, poll(), "branch-update")
+				wantRecorded(t, poll())
+				if !slices.Equal(merges.calls, []string{"update acme/app#7 aaa", "update acme/app#7 bbb"}) {
+					t.Fatal(merges.calls)
+				}
+			}
+			if tc.reruns == 1 {
+				if !slices.Equal(merges.calls, []string{"rerun acme/app aaa"}) {
+					t.Fatal(merges.calls)
+				}
+				snap.HeadChecks = github.ChecksPending
+				poll()
+				snap.HeadChecks = github.ChecksSuccess
+				poll()
+				if got := slice(t, eng); got.Status != flow.SliceApproved || !got.PR.ChecksGreen {
+					t.Fatal(got)
+				}
+				snap.HeadChecks = github.ChecksFailure
+				snap.FailedAt = clock.Add(time.Minute)
+				poll()
+				if got := slice(t, eng); got.Status != flow.SliceQueued || got.ReworkReason != flow.ResumeChecksFailedAfterApproval || merges.reruns != 1 {
+					t.Fatal(got, merges)
+				}
+			}
+		})
+	}
+}
+
+func mergePollClient(eng *flow.Engine) *api.Client {
+	return &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
+}
+
+func TestPollUnapprovedMergePolicies(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		initial          flow.SliceStatus
+		mergeable, state string
+		ignoreConflict   bool
+		wantEvent        string
+		wantStatus       flow.SliceStatus
+	}{
+		{"review conflict", flow.SliceInReview, "CONFLICTING", "DIRTY", false, "pr-rework", flow.SliceQueued},
+		{"open conflict", flow.SlicePROpen, "CONFLICTING", "DIRTY", false, "pr-rework", flow.SliceQueued},
+		{"ignore conflict and approve", flow.SliceInReview, "CONFLICTING", "DIRTY", true, "approved", flow.SliceApproved},
+		{"review behind", flow.SliceInReview, "MERGEABLE", "BEHIND", false, "branch-update", flow.SliceInReview},
+		{"open behind", flow.SlicePROpen, "MERGEABLE", "BEHIND", false, "branch-update", flow.SlicePROpen},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			submittedSlice(t, eng)
+			merges := &fakeMerges{}
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksPending}
+			if test.initial == flow.SliceInReview {
+				snap.HeadChecks = github.ChecksSuccess
+			}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Reviews: &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}}}
+			pollMerge(t, poller)
+			if current := slice(t, eng); current.Status != test.initial {
+				t.Fatal(current)
+			}
+			if test.ignoreConflict {
+				ignore := "ignore"
+				if err := poller.Client.Post(t.Context(), "/v1/workstreams/default/merge", "", flow.PartialMergeSettings{OnConflict: &ignore}, nil); err != nil {
+					t.Fatal(err)
+				}
+				snap.Reviews = []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}}
+			}
+			snap.Mergeable, snap.MergeState = test.mergeable, test.state
+			wantRecorded(t, pollMerge(t, poller), test.wantEvent)
+			wantRecorded(t, pollMerge(t, poller))
+			if current := slice(t, eng); current.Status != test.wantStatus {
+				t.Fatal(current)
+			}
+			if test.wantEvent == "pr-rework" {
+				wantMergeRework(t, eng, flow.ResumeConflictsWithBase, "")
+			}
+			var wantCalls []string
+			if test.wantEvent == "branch-update" {
+				wantCalls = []string{"update acme/app#7 aaa"}
+			}
+			if !slices.Equal(merges.calls, wantCalls) {
+				t.Fatal(merges.calls)
+			}
+		})
+	}
+}
+
+func TestPollMergeAttemptSurvivesRestartAndTimesOut(t *testing.T) {
+	for _, test := range []struct {
+		name, state, attempt, reason, detail, call string
+		checks                                     github.Checks
+	}{
+		{"update", "BEHIND", "branch-update", flow.ResumeBranchUpdateFailed, "GitHub accepted the update but the head did not move within 15m", "update acme/app#7 aaa", github.ChecksSuccess},
+		{"rerun", "UNSTABLE", "checks-rerun", flow.ResumeChecksFailedAfterApproval, "re-run reported no new result within 15m", "rerun acme/app aaa", github.ChecksFailure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+			now := func() time.Time { return clock }
+			events := store.NewMemory()
+			newEngine := func() *flow.Engine {
+				t.Helper()
+				eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), events, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return eng
+			}
+			eng := newEngine()
+			submittedSlice(t, eng)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess, Reviews: []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: clock}}}
+			merges := &fakeMerges{}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now}
+			pollMerge(t, poller)
+			if current := slice(t, eng); current.Status != flow.SliceApproved {
+				t.Fatal(current)
+			}
+			snap.Mergeable, snap.MergeState, snap.HeadChecks, snap.FailedAt = "MERGEABLE", test.state, test.checks, clock
+			if test.checks == github.ChecksFailure {
+				wantRecorded(t, pollMerge(t, poller), "checks", test.attempt)
+			} else {
+				wantRecorded(t, pollMerge(t, poller), test.attempt)
+			}
+			eng = newEngine()
+			poller.Client = mergePollClient(eng)
+			clock = clock.Add(github.AttemptGrace - time.Second)
+			wantRecorded(t, pollMerge(t, poller))
+			if current := slice(t, eng); current.Status != flow.SliceApproved {
+				t.Fatal(current)
+			}
+			clock = clock.Add(2 * time.Second)
+			wantRecorded(t, pollMerge(t, poller), "pr-rework")
+			wantRecorded(t, pollMerge(t, poller))
+			wantMergeRework(t, eng, test.reason, test.detail)
+			if !slices.Equal(merges.calls, []string{test.call}) {
+				t.Fatal(merges.calls)
+			}
+		})
+	}
+}
