@@ -49,6 +49,8 @@ A missing installation lookup is remembered for five minutes for that repository
 owner lookup supersedes earlier missing entries. If minting returns 404, Metronome forgets the installation
 and tries discovery again once. A repository without an installation is reported by name once per poll
 round; other repositories continue. A round with errors is still reported as incomplete.
+For an installation limited to selected repositories, an uncovered repository is reported as not installed
+until another repository has cached the owner's installation, after which it fails in `gh` as an ordinary per-slice error.
 
 Set `METRONOME_GITHUB_APP_INSTALLATION_ID` to opt into limit mode. All calls then use only the configured
 installation, without discovery, even when commands name different owners.

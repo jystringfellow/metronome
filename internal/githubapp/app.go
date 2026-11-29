@@ -57,6 +57,7 @@ type Source struct {
 	key                           *rsa.PrivateKey
 	enterprise                    bool
 	mu                            sync.RWMutex
+	logMu                         sync.Mutex
 	issued                        map[string]time.Time
 	installations                 map[string]*installationState
 	owners                        map[string]*ownerLookup
@@ -387,9 +388,9 @@ func (s *Source) installationToken(ctx context.Context, id string) (string, erro
 	if state.token != "" && state.expiresAt.After(s.Now().Add(time.Minute)) {
 		if s.Log != nil {
 			message := s.Redact(last.Error())
-			s.mu.Lock()
+			s.logMu.Lock()
 			fmt.Fprintf(s.Log, "github app: installation %s token refresh failed; using the current token until %s: %s\n", id, state.expiresAt.Format(time.RFC3339), message)
-			s.mu.Unlock()
+			s.logMu.Unlock()
 		}
 		return state.token, nil
 	}

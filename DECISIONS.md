@@ -29,6 +29,7 @@ open.
 - Whether limit mode should check that an owner matches the configured installation, and whether five
   minutes is the right negative-cache TTL for operators.
 - Unverified: user-installation fallback for organisations and GHES discovery paths on live installations.
+- Follow-up test coverage (2026-11-29): lookup 5xx retries with 1s/2s/4s waits and non-retryable 401, with no response body echoed.
 
 ## Agent decision (2026-11-28): per-owner GitHub App installations
 
@@ -41,6 +42,20 @@ open.
 - Give each child one owner's token, inferred from `--repo` and `--project` or explicitly selected with
   `github_owner` / `--github-owner`. No key or token map is passed to children. Report missing installations
   once per repository per poll round and continue other repositories; no event or replay changes.
+- A poll round with errors now fails with `N problem(s) in this poll round`; operators matching the old message must update.
+
+## Agent decision (2026-11-29): per-owner token tests
+
+- Pin the repository or Project owner for each issue intake, rank lookup, Project status and issue edit
+  in `TestGHTargetsPerCall`.
+- Extend `TestPollReportsMissingInstallationOnce` to cover source PRs, labelled PR discovery and adopted
+  slices, while a healthy repository still reconciles and the missing one is reported once per round.
+- Exercise both configured `github_owner` values through discovery-mode `serve` in
+  `TestGitHubAppDiscoveryServe`, verifying the distinct tokens received by intake and publish children.
+- No routing defect was found. A dedicated refresh-log mutex avoids blocking credential checks on slow
+  log writes. Document the selected-repository lookup limitation; no event or replay changes.
+- Defer `TestLookupFailures` to the App authentication follow-up; this rework adds only the requested
+  regression tests.
 
 ## Decided by the maintainer (2026-11-28): hosted shadow mode
 

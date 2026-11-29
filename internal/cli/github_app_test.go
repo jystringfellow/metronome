@@ -8,11 +8,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,12 +84,14 @@ func TestGitHubAppIntakeAndPublish(t *testing.T) {
 	e.ok("pat", "publish", "--workstream", "example", "--name", "other", "--", "sh", "-c", `test "$GH_TOKEN" = operator-fixture && cat >/dev/null`)
 }
 
-func TestGitHubAppDiscoveryChildren(t *testing.T) {
-	e := newEnv(t)
-	e.ok("pat", "workstream", "create", "example")
-	appFixture(t)
-	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
+func discoveryServer(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
 		switch r.URL.Path {
 		case "/orgs/acme/installation":
 			json.NewEncoder(w).Encode(map[string]int{"id": 11})
@@ -106,7 +111,20 @@ func TestGitHubAppDiscoveryChildren(t *testing.T) {
 			w.WriteHeader(400)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(paths)
+	}
+}
+
+func TestGitHubAppDiscoveryChildren(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "create", "example")
+	appFixture(t)
+	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
+	server, _ := discoveryServer(t)
 	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
 	script := `test "$GH_TOKEN" = "$1" && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s\n' "$GH_TOKEN" >&2; printf '%s' '{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}'`
 	for _, args := range [][]string{
@@ -139,6 +157,80 @@ func TestGitHubAppDiscoveryChildren(t *testing.T) {
 		t.Fatal("bad publish failure", output, code)
 	}
 	e.ok("pat", "publish", "--workstream", "example", "--name", "board", "--", "sh", "-c", `test "$GH_TOKEN" = fixture-example && cat >/dev/null`, "sh", "--project", "example/3")
+}
+
+func TestGitHubAppDiscoveryServe(t *testing.T) {
+	appFixture(t)
+	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
+	server, discoveryPaths := discoveryServer(t)
+	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
+	dir := t.TempDir()
+	db, config, published := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json"), filepath.Join(dir, "published")
+	intake, _ := json.Marshal([]string{"sh", "-c", `test "$GH_TOKEN" = fixture-acme && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s' '{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}'`})
+	publish, _ := json.Marshal([]string{"sh", "-c", `test "$GH_TOKEN" = fixture-example || exit 9; cat >> "$1"`, "sh", published})
+	text := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","intake":{"every":"10ms","github_owner":"acme","command":%s},"publish":[{"name":"board","every":"10ms","github_owner":"example","command":%s}]}]}`, intake, publish)
+	if err := os.WriteFile(config, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	started := make(chan string, 1)
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.RunWithDeps(ctx, []string{"--as", "pat", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h"}, serveOutput{&out, started}, &errOut, cli.Deps{})
+	}()
+	func() {
+		defer func() {
+			cancel()
+			if code := <-done; code != 0 {
+				t.Errorf("serve: %d", code)
+			}
+			if t.Failed() {
+				t.Logf("serve logs: %.2000s\n%.2000s", out.String(), errOut.String())
+			}
+		}()
+		var client *api.Client
+		select {
+		case address := <-started:
+			client = &api.Client{BaseURL: address, Actor: "pat"}
+		case <-ctx.Done():
+			t.Fatal("serve did not start")
+		}
+		waitFor := func(description string, condition func() bool) {
+			t.Helper()
+			for !condition() {
+				select {
+				case <-ctx.Done():
+					t.Fatal(description)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}
+		waitFor("intake did not sync an item", func() bool {
+			var board api.Board
+			return client.Get(ctx, "/v1/board?workstream=example", &board) == nil && len(board.Items) == 1
+		})
+		if err := client.Post(ctx, "/v1/plan/start", "", api.PlanStartRequest{Workstream: "example"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		waitFor("publisher did not receive the planning transition", func() bool {
+			data, _ := os.ReadFile(published)
+			return strings.Contains(string(data), `"ref":"ACME-1"`) && strings.Contains(string(data), `"transition":"planning"`)
+		})
+	}()
+	if logs := out.String() + errOut.String(); strings.Contains(logs, "fixture-acme") || strings.Contains(logs, "fixture-example") {
+		t.Fatal("serve output leaked a token")
+	}
+	if logs := errOut.String(); strings.Contains(logs, "cannot tell which GitHub owner") || strings.Contains(logs, "round 1 failed") {
+		t.Fatal(logs)
+	}
+	paths := discoveryPaths()
+	for _, path := range []string{"/orgs/acme/installation", "/orgs/example/installation"} {
+		if !slices.Contains(paths, path) {
+			t.Fatalf("missing discovery path %q: %v", path, paths)
+		}
+	}
 }
 
 func TestGitHubAppPoll(t *testing.T) {

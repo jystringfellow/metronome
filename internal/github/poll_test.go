@@ -50,13 +50,44 @@ func (f fakeGitHub) PRForBranch(_ context.Context, repo, branch string) (*github
 	return f[repo+" "+branch], nil
 }
 
+type missingAdoption struct {
+	reads []string
+}
+
+func (source *missingAdoption) PR(_ context.Context, repo string, number int) (*github.PullRequest, error) {
+	source.reads = append(source.reads, fmt.Sprintf("%s#%d", repo, number))
+	if repo == "nobody/app" {
+		return nil, &githubapp.NotInstalledError{Owner: "nobody"}
+	}
+	return nil, fmt.Errorf("unexpected PR read: %s#%d", repo, number)
+}
+
+func (source *missingAdoption) LabelledPRs(_ context.Context, repo, label string) ([]github.LabelledPR, error) {
+	source.reads = append(source.reads, "labelled "+repo+" "+label)
+	if repo == "nobody/app" {
+		switch label {
+		case "adopt":
+			return nil, &githubapp.NotInstalledError{Owner: "nobody"}
+		case "example-adopt":
+			return []github.LabelledPR{{Number: 8, Labels: []string{label}}}, nil
+		}
+	}
+	return nil, nil
+}
+
 func TestPollReportsMissingInstallationOnce(t *testing.T) {
 	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	r, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "A", Title: "example", Owner: "pat"}})
+	r, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "A", Title: "example", Owner: "pat"}, {Ref: "B", Title: "example", Owner: "pat", PRs: []string{"nobody/app#7"}}})
+	must(t, r, err)
+	r, err = eng.CreateWorkstream(ctx, "pat", "", "example", flow.PartialLimits{})
+	must(t, r, err)
+	r, err = eng.SetAdoptLabel(ctx, "pat", "", "default", "adopt")
+	must(t, r, err)
+	r, err = eng.SetAdoptLabel(ctx, "pat", "", "example", "example-adopt")
 	must(t, r, err)
 	r, err = eng.StartPlan(ctx, "pat", "", "", "")
 	must(t, r, err)
@@ -70,15 +101,29 @@ func TestPollReportsMissingInstallationOnce(t *testing.T) {
 		r, err = eng.Submit(ctx, "pat", "", fmt.Sprintf("R%d", index+1), branch)
 		must(t, r, err)
 	}
-	poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app three": {Repo: "acme/app", Number: 8, HeadSHA: "bbb", State: github.PROpen, HeadChecks: github.ChecksPending}}}
+	r, err = eng.AdoptPR(ctx, "pat", "", flow.Adoption{Repo: "nobody/app", Number: 9, HeadRepo: "nobody/app", Branch: "adopted", HeadSHA: "ccc", Author: "pat", Title: "example"})
+	must(t, r, err)
+	source := &missingAdoption{}
+	poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app three": {Repo: "acme/app", Number: 8, HeadSHA: "bbb", State: github.PROpen, HeadChecks: github.ChecksPending}}, Adopt: source, AdoptRepos: []string{"acme/app", "nobody/app"}}
 	for round := 0; round < 2; round++ {
+		source.reads = nil
 		result, err := poller.Once(ctx)
-		if err != nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "nobody/app") {
+		if err != nil || len(result.Errors) != 1 || strings.Count(strings.Join(result.Errors, "\n"), "nobody/app") != 1 {
 			t.Fatal("wrong missing installation report", result, err)
 		}
 		if round == 0 && (len(result.Recorded) != 1 || result.Recorded[0].Request.SliceID != "I1.3") {
 			t.Fatal("healthy repository did not reconcile", result)
 		}
+		for _, read := range []string{"nobody/app#7", "labelled nobody/app adopt", "labelled nobody/app example-adopt", "nobody/app#8", "nobody/app#9", "labelled acme/app adopt"} {
+			if !slices.Contains(source.reads, read) {
+				t.Fatalf("round %d missing read %q: %v", round, read, source.reads)
+			}
+		}
+	}
+	source.reads = nil
+	result, err := poller.Follow(ctx, "I3.1")
+	if err != nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "nobody/app") || strings.Contains(result.Errors[0], "I3.1") || !slices.Equal(source.reads, []string{"nobody/app#9"}) {
+		t.Fatal("wrong adopted slice report", result, err, source.reads)
 	}
 }
 
