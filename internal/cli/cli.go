@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -49,6 +50,7 @@ Workstreams:
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
+  workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework
   workstream list [--json]        limits and usage per workstream
 
@@ -74,6 +76,9 @@ Runners (the connector operations):
   run --stage plan --runner ID [--item I] -- CMD [ARGS...]  propose from METRONOME_PLAN_FILE
   run --runner ID [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
   run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
+  run --runner ID --open-pr [--pr-base BRANCH] [--draft] -- CMD [ARGS...]  open or reuse a PR after submit
+  dispatch --runner ID [--stage execute|plan] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
+           [--every 5m] [--remote [--poll 30s]] [--open-pr [--pr-base BRANCH] [--draft]] -- CMD [ARGS...]
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
@@ -120,6 +125,11 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 `
 
 type app struct {
+	prOpener     github.PROpener
+	random       func() float64
+	childURL     string
+	group        bool
+	abortClose   <-chan struct{}
 	auth         *appAuth
 	out, errOut  io.Writer
 	client       *api.Client
@@ -138,6 +148,8 @@ type app struct {
 }
 
 type Deps struct {
+	PROpener     github.PROpener
+	Random       func() float64
 	Getenv       func(string) string
 	HTTP         *http.Client
 	GitHub       github.Source
@@ -207,6 +219,14 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
 	a.adoPublisher = deps.ADOPublisher
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
+	a.prOpener = deps.PROpener
+	if a.prOpener == nil {
+		a.prOpener = gh
+	}
+	a.random = deps.Random
+	if a.random == nil {
+		a.random = rand.Float64
+	}
 	if a.prs == nil {
 		a.prs = gh
 	}
@@ -285,6 +305,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.next(ctx, args)
 	case "run":
 		return a.run(ctx, args)
+	case "dispatch":
+		return a.dispatchCommand(ctx, args)
 	case "report":
 		return a.report(ctx, args)
 	case "ask":
@@ -370,6 +392,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	var loops []supervise.Loop
 	if *configPath != "" {
 		local := *a
+		address := ln.Addr().(*net.TCPAddr)
+		local.childURL = "http://" + address.String()
+		if address.IP.IsUnspecified() {
+			local.childURL = fmt.Sprintf("http://127.0.0.1:%d", address.Port)
+		}
 		local.client = &api.Client{BaseURL: "http://example.com", Actor: cfg.Actor, HTTP: api.LocalHTTP(svc)}
 		local.requestID = ""
 		local.out, local.errOut = synchronizedOutputs(a.out, a.errOut)
@@ -1304,7 +1331,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, bots, footer *string
+	var changes, command, quiet, trust, bots, footer, prFooter *string
 	if sub == "set" {
 		for name := range mergeValues {
 			mergeFlags[name] = fs.String(name, "", "")
@@ -1318,6 +1345,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		trust = fs.String("trust", "", "")
 		bots = fs.String("trusted-bots", "", "")
 		footer = fs.String("reply-footer", "", "")
+		prFooter = fs.String("pr-footer", "", "")
 	}
 	values := map[string]**int{"ready": &p.Ready, "plan": &p.Plan, "execute": &p.Execute, "review": &p.Review, "release": &p.Release}
 	flags := map[string]*int{}
@@ -1378,6 +1406,11 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				reviewErr = usagef("invalid reply footer")
 			}
 			settings.ReplyFooter = (*flow.ReplyFooter)(footer)
+		} else if f.Name == "pr-footer" {
+			if !utf8.ValidString(*prFooter) {
+				reviewErr = usagef("invalid PR footer")
+			}
+			settings.PRFooter = (*flow.ReplyFooter)(prFooter)
 		} else {
 			*values[f.Name] = flags[f.Name]
 		}

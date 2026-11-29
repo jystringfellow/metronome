@@ -3,6 +3,41 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decisions (2026-11-29): dispatch and PR opening
+
+- Reuse the claim and run lifecycle in process. This preserves tracker refusals, renewals, drops, remote
+  polling, planning and review replies without interpreting CLI output. No new event types are needed.
+- Open PRs on opt-in, on the host after an accepted execute submit. The runner pushes while the host uses
+  its GitHub App installation or ambient `gh` credentials, so PR creation needs no host key in the child.
+  Reuse an open PR without edits (also after a create race); do not supersede a closed or merged PR.
+  Use the default branch unless overridden. Default to ready for review so polling can advance the slice.
+  Opening failure is nonzero but cannot roll back the submit.
+- Capture `pr_footer` on opening, not in a claim event. Match reply-footer validation, append it verbatim,
+  and interpret absent settings in old events as empty. Metronome supplies no attribution of its own.
+  Quote untrusted text using fences longer than embedded backticks, replace control/format characters and
+  escape each angle bracket (even ordinary comparisons) to neutralize overlapping comment markers. Replace
+  `@` in the single-line title. Byte caps: title 200; item ref, item and slice title 500 each; branch 256;
+  criteria 1000 each, at most 50; summary 8192; generated body at most 60,000 bytes before the footer.
+  Read the originally opened summary file so replacing its path cannot redirect the host to another file.
+- Use one serial claimer per dispatcher and at most N active runs. Idle, capacity, conflict and transient
+  claim refusals wait uniformly between half and all of a doubling interval (30s to 5m by default).
+  Reuse the request ID on uncertain claim outcomes. Reset the interval on a claim. Count failures in
+  completion order: only a zero exit and a tracker-confirmed submit, proposal or ask reset the count.
+  Delay after failure; keep a slot reserved if closure is unconfirmed. Stop after three consecutive failures
+  by default. Under `serve`, stay stopped until restart.
+- First signal drains, second terminates child process groups, third abandons close retries. Null stdin and
+  separate groups prevent terminal contention and accidental early interrupts. Service shutdown terminates
+  children immediately and waits for closes before closing the store. Child processes need the real listener
+  URL, not the service's in-process transport placeholder. Workspace isolation belongs to the runner command.
+
+## Open (2026-11-29): dispatcher follow-up
+
+- Reconcile the draft wording in SPEC section 2.3 with review polling; consider per-repository base branches.
+- Whether GitHub PR titles notify mentions is unverified. Should rework update an existing PR body?
+- Should a stopped dispatcher raise an ask? Should failed PR opening be retried automatically?
+- Should service shutdown force-kill children after a grace period? Tracker-wide local-runner caps remain open;
+  per-dispatcher concurrency is not a global limit.
+
 ## Agent decision (2026-11-29): planners pull planning work
 
 Planning runs share run IDs, reporting, asks and lease semantics with slice runs, but have a distinct
@@ -1252,3 +1287,18 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   and omits the ref until it arrives, but the item may enter Plan before the next source round.
 - Whether the brief should also include slice-level dependencies and whether deferred successors should
   be visible on the board before entry.
+
+## Agent decision (2026-11-29): dispatcher tests name their actor
+
+- The failing tests relied on ambient `METRONOME_ACTOR` or `$USER`. Without either, the tracker refused
+  their claims, including the two runs whose test commands never started and timed out waiting for readiness.
+- Dispatch and run already preserve the resolved actor (`--as`, then `METRONOME_ACTOR`, then `$USER`)
+  on tracker requests, including the PR footer read, and export it to child commands and remote status
+  commands. GitHub PR operations use the host's GitHub credentials. No product or event change is needed.
+- Tests now name their actors explicitly. The dispatch regression checks child execution, PR creation
+  and all tracker request headers with the ambient actor absent and with an unrelated actor present.
+
+## Open (2026-11-29): dispatcher actor follow-up
+
+- Should `run` and `dispatch` return a usage error before claiming if no actor resolves, rather than
+  fail with the tracker's `missing X-Metronome-Actor header` error?

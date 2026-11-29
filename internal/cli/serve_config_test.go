@@ -31,6 +31,77 @@ func (out serveOutput) Write(data []byte) (int, error) {
 	return out.Writer.Write(data)
 }
 
+func TestServeConfigDispatcher(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "tracker.db")
+	config := filepath.Join(dir, "config.json")
+	cmd := []string{"sh", "-ec", `test "$METRONOME_ACTOR" = builder; "$1" report; if [ "$METRONOME_RUN_ID" = R1 ]; then echo example > "$METRONOME_BRANCH_FILE"; else exec "$1" trap "$2/ready" "$2/signal"; fi`, "sh", helper(t)[0], dir}
+	argv, _ := json.Marshal(cmd)
+	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"example","actor":"builder","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	started := make(chan string, 1)
+	done := make(chan struct{})
+	var log runOutputBuffer
+	var code int
+	go func() {
+		defer close(done)
+		code = cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db}, serveOutput{&log, started}, &log)
+	}()
+	defer func() { cancel(); <-done }()
+	var address string
+	select {
+	case address = <-started:
+	case <-ctx.Done():
+		t.Fatal(log.String())
+	}
+	client := api.Client{BaseURL: address, Actor: "pat"}
+	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
+	item := flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}
+	for _, step := range []struct {
+		path string
+		body any
+	}{{"/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{item}}}, {"/v1/plan/start", api.PlanStartRequest{}}, {"/v1/items/I1/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}}}, {"/v1/items/I1/plan/approve", api.ApproveRequest{}}} {
+		if err := client.Post(ctx, step.path, "", step.body, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { return fileExists(filepath.Join(dir, "ready")) })
+	cancel()
+	<-done
+	if code != 0 || !fileExists(filepath.Join(dir, "signal")) {
+		t.Fatal(code, log.String())
+	}
+	database, err := store.OpenSQLite(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	events, err := database.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	reports := 0
+	for _, event := range events {
+		if event.Type == flow.EvHeartbeat && event.Actor == "builder" {
+			reports++
+		}
+		if event.Type == flow.EvRunClosed {
+			var close struct{ Reason string }
+			if err := json.Unmarshal(event.Data, &close); err != nil {
+				t.Fatal(err)
+			}
+			reasons = append(reasons, close.Reason)
+		}
+	}
+	if reports != 2 || !slices.Equal(reasons, []string{flow.CloseSubmitted, flow.CloseReleased}) {
+		t.Fatal(reports, reasons, log.String())
+	}
+}
+
 func TestServeConfig(t *testing.T) {
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")

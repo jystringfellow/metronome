@@ -46,6 +46,8 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "report":
+			return cli.Run(context.Background(), []string{"report", os.Getenv("METRONOME_RUN_ID"), "--note", "started"}, os.Stdout, os.Stderr), nil
 		case "remote-submit":
 			if _, err := runHelper([]string{"env", filepath.Join(args[1], "env.json")}); err != nil {
 				return 0, err

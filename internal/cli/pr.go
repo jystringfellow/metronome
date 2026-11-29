@@ -1,0 +1,77 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+)
+
+func (a *app) prFooter(ctx context.Context, workstream string) (string, error) {
+	var streams []flow.WorkstreamView
+	if err := a.client.Get(ctx, "/v1/workstreams", &streams); err != nil {
+		return "", err
+	}
+	for _, stream := range streams {
+		if stream.Name == workstream {
+			return stream.Review.PRFooter, nil
+		}
+	}
+	return "", fmt.Errorf("workstream %q not found while reading PR footer", workstream)
+}
+
+func (a *app) reuseBranchPR(ctx context.Context, repo, branch string) (bool, error) {
+	pr, err := a.prs.PRForBranch(ctx, repo, branch)
+	if err != nil || pr == nil {
+		return false, err
+	}
+	switch pr.State {
+	case github.PROpen:
+		fmt.Fprintf(a.errOut, "metronome run: PR %s#%d is already open for branch %s; not opening another\n", repo, pr.Number, branch)
+		return true, nil
+	case github.PRClosed, github.PRMerged:
+		return false, fmt.Errorf("PR %s#%d is %s; not opening another for branch %s", repo, pr.Number, pr.State, branch)
+	default:
+		return false, fmt.Errorf("unknown PR state %q", pr.State)
+	}
+}
+
+func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summary io.Reader, options runOptions) error {
+	repo := b.Slice.Repo
+	if !github.ValidRepo(repo) {
+		return fmt.Errorf("invalid repository %q", repo)
+	}
+	footer, err := a.prFooter(ctx, b.Claim.Workstream)
+	if err != nil {
+		return err
+	}
+	if found, err := a.reuseBranchPR(ctx, repo, branch); found || err != nil {
+		return err
+	}
+	base := options.prBase
+	if base == "" {
+		base, err = a.prOpener.DefaultBranch(ctx, repo)
+		if err != nil {
+			return err
+		}
+	}
+	text, err := io.ReadAll(io.LimitReader(summary, maxPRSummary+1))
+	if err != nil {
+		return err
+	}
+	pr := github.NewPR{Title: prTitle(b), Body: prBody(b, branch, string(text), footer), Base: base, Head: branch, Draft: options.draft}
+	number, url, err := a.prOpener.CreatePR(ctx, repo, pr)
+	if errors.Is(err, github.ErrPRRejected) {
+		if found, lookupErr := a.reuseBranchPR(ctx, repo, branch); found || lookupErr != nil {
+			return lookupErr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.errOut, "metronome run: opened PR %s#%d for run %s on branch %s: %s\n", repo, number, b.Claim.RunID, branch, url)
+	return nil
+}

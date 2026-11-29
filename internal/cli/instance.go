@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -190,6 +191,23 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
+			})
+		}
+		for _, dispatcher := range ws.Dispatch {
+			add("dispatch "+ws.Name+"/"+dispatcher.Name, dispatcher.Schedule, func(ctx context.Context, local *app) error {
+				options := runOptions{args: dispatcher.Command, runner: dispatcher.Runner, workstream: ws.Name, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}
+				if dispatcher.Remote {
+					options.poll = 30 * time.Second
+					if dispatcher.Poll != "" {
+						options.poll, _ = time.ParseDuration(dispatcher.Poll)
+					}
+				}
+				err := local.dispatchRuns(ctx, dispatcher, options, nil)
+				if errors.Is(err, errDispatchStopped) {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return err
 			})
 		}
 		for _, pub := range ws.Publish {

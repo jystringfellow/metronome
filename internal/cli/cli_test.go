@@ -80,6 +80,10 @@ func (e *env) runOutput(as string, args ...string) (string, string, int) {
 	return out.String(), errOut.String(), code
 }
 
+func as(actor string, args ...string) []string {
+	return append([]string{"--server", "http://metronome.test", "--as", actor}, args...)
+}
+
 func (e *env) ok(as string, args ...string) string {
 	e.t.Helper()
 	out, code := e.run(as, args...)
@@ -516,6 +520,18 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 		t.Fatal(out)
 	}
 	if out := e.ok("pat", "help"); !strings.Contains(out, "--reply-footer TEXT") {
+		t.Fatal(out)
+	}
+}
+
+func TestWorkstreamPRFooterFlag(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--pr-footer", "For example")
+	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": "For example"`) {
+		t.Fatal(out)
+	}
+	e.ok("pat", "workstream", "set", "default", "--pr-footer", "")
+	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": ""`) {
 		t.Fatal(out)
 	}
 }

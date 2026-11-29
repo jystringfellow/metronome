@@ -36,48 +36,95 @@ const (
 	closeAttemptTimeout = 10 * time.Second
 )
 
-func (a *app) run(ctx context.Context, args []string) error {
+type runOptions struct {
+	runner, stage, workstream, prBase string
+	every, poll                       time.Duration
+	openPR, draft, remote             bool
+	args                              []string
+}
+
+type runResult struct {
+	branch, action string
+}
+
+func (options *runOptions) flags(fs *flag.FlagSet) {
+	fs.StringVar(&options.runner, "runner", "", "")
+	fs.StringVar(&options.stage, "stage", "execute", "")
+	fs.StringVar(&options.workstream, "workstream", "", "")
+	fs.DurationVar(&options.every, "every", 5*time.Minute, "")
+	fs.DurationVar(&options.poll, "poll", 30*time.Second, "")
+	fs.BoolVar(&options.remote, "remote", false, "")
+	fs.BoolVar(&options.openPR, "open-pr", false, "")
+	fs.StringVar(&options.prBase, "pr-base", "", "")
+	fs.BoolVar(&options.draft, "draft", false, "")
+}
+
+func (a *app) parseRun(fs *flag.FlagSet, options *runOptions, args []string) error {
 	separator := slices.Index(args, "--")
-	if separator < 0 || separator == len(args)-1 {
+	if separator < 0 || separator == len(args)-1 || args[separator+1] == "" {
 		return usagef("give -- CMD [ARGS...]")
 	}
-	fs := newFlags("run")
-	runner := fs.String("runner", "", "")
-	slice := fs.String("slice", "", "")
-	stage := fs.String("stage", "execute", "")
-	item := fs.String("item", "", "")
-	ws := fs.String("workstream", "", "")
-	every := fs.Duration("every", 5*time.Minute, "")
-	remote := fs.Bool("remote", false, "")
-	poll := fs.Duration("poll", 30*time.Second, "")
+	options.flags(fs)
+	options.args = args[separator+1:]
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
 	}
-	if *runner == "" {
+	if options.runner == "" {
 		return usagef("--runner ID is required")
 	}
-	if *every <= 0 {
+	if options.every <= 0 {
 		return usagef("--every must be positive")
 	}
-	pollSet := false
-	fs.Visit(func(option *flag.Flag) { pollSet = pollSet || option.Name == "poll" })
-	if !*remote && pollSet || *poll <= 0 {
+	set := map[string]bool{}
+	fs.Visit(func(option *flag.Flag) { set[option.Name] = true })
+	if !options.remote && set["poll"] || options.poll <= 0 {
 		return usagef("--poll must be positive and requires --remote")
 	}
-	if !*remote {
-		*poll = 0
+	if !options.remote {
+		options.poll = 0
 	}
-	b, err := a.claimWork(ctx, *stage, *runner, *slice, *ws, *item)
+	if options.stage != "execute" && options.stage != "plan" {
+		return usagef("--stage must be execute or plan")
+	}
+	if !options.openPR && (set["pr-base"] || set["draft"]) {
+		return usagef("--pr-base and --draft require --open-pr")
+	}
+	if options.openPR {
+		if options.stage == "plan" {
+			return usagef("--open-pr requires --stage execute")
+		}
+		return a.loadGitHubApp()
+	}
+	return nil
+}
+
+func (a *app) run(ctx context.Context, args []string) error {
+	fs := newFlags("run")
+	slice := fs.String("slice", "", "")
+	item := fs.String("item", "", "")
+	var options runOptions
+	if err := a.parseRun(fs, &options, args); err != nil {
+		return err
+	}
+	b, err := a.claimWork(ctx, options.stage, options.runner, *slice, options.workstream, *item)
 	if err != nil {
 		if b.Claim.RunID != "" {
 			a.closeRun(ctx, b.Claim.RunID, "", "brief could not be read")
 		}
 		return err
 	}
-	return a.runClaim(ctx, b, *runner, *every, *poll, args[separator+1:])
+	_, err = a.runClaim(ctx, b, options)
+	return err
 }
 
-func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll time.Duration, args []string) error {
+func (a *app) runClaim(ctx context.Context, b brief, options runOptions) (runResult, error) {
+	var result runResult
+	err := a.executeClaim(ctx, b, options, &result)
+	return result, err
+}
+
+func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, result *runResult) (runErr error) {
+	runner, every, poll, args := options.runner, options.every, options.poll, options.args
 	runID := b.Claim.RunID
 	started := false
 	defer func() {
@@ -124,15 +171,29 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll 
 		"METRONOME_BRIEF="+briefPath,
 		"METRONOME_BRANCH_FILE="+branchPath,
 		"METRONOME_REPLIES_FILE="+repliesPath,
-		"METRONOME_URL="+a.client.BaseURL,
+		"METRONOME_URL="+a.runnerURL(),
 		"METRONOME_ACTOR="+a.client.Actor,
 	)
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
-		return strings.HasPrefix(entry, "METRONOME_STAGE=") || strings.HasPrefix(entry, "METRONOME_ITEM_ID=") || strings.HasPrefix(entry, "METRONOME_PLAN_FILE=") || (b.Plan != nil && (strings.HasPrefix(entry, "METRONOME_BRANCH_FILE=") || strings.HasPrefix(entry, "METRONOME_REPLIES_FILE=") || strings.HasPrefix(entry, "METRONOME_TASK=")))
+		return strings.HasPrefix(entry, "METRONOME_SUMMARY_FILE=") || strings.HasPrefix(entry, "METRONOME_STAGE=") || strings.HasPrefix(entry, "METRONOME_ITEM_ID=") || strings.HasPrefix(entry, "METRONOME_PLAN_FILE=") || (b.Plan != nil && (strings.HasPrefix(entry, "METRONOME_BRANCH_FILE=") || strings.HasPrefix(entry, "METRONOME_REPLIES_FILE=") || strings.HasPrefix(entry, "METRONOME_TASK=")))
 	})
 	if b.Plan != nil {
 		cmd.Env = append(cmd.Env, "METRONOME_STAGE=plan", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_PLAN_FILE="+branchPath)
 	} else {
+		summary, err := os.OpenFile(filepath.Join(dir, "summary"), os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer summary.Close()
+		cmd.Env = append(cmd.Env, "METRONOME_SUMMARY_FILE="+summary.Name())
+		defer func() {
+			if options.openPR && result.branch != "" {
+				if err := a.openSubmittedPR(ctx, b, result.branch, summary, options); err != nil {
+					fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", runID, result.branch, a.redact(err.Error()), result.branch, b.Slice.Repo)
+					runErr = exitStatus(1)
+				}
+			}
+		}()
 		cmd.Env = append(cmd.Env, "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
 	}
 	var outputMu sync.Mutex
@@ -143,18 +204,28 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll 
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
 		cmd.Stdout = &submitOutput
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
-	terminal := a.terminal()
+	var signals <-chan os.Signal
+	if !a.group {
+		local := make(chan os.Signal, 1)
+		signal.Notify(local, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(local)
+		signals = local
+	} else {
+		cmd.Stdin = nil
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	terminal := !a.group && a.terminal()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	started = true
 	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
 	code := a.waitCommand(ctx, cmd, signals, terminal)
+	if a.group && ctx.Err() != nil && code == 0 {
+		code = 128 + int(syscall.SIGTERM)
+	}
 	if poll > 0 {
-		return a.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor)
+		return a.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
 	lease := monitor.stop()
 	if !lease.closed {
@@ -170,7 +241,7 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll 
 		} else {
 			reason = exitStatus(code).Error()
 		}
-		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, repliesPath); err != nil && code == 0 {
+		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, result, repliesPath); err != nil && code == 0 {
 			code = 1
 		}
 	} else if b.Plan != nil && code == 0 {
@@ -206,6 +277,20 @@ func forwards(sig os.Signal, terminal bool) bool {
 	return sig != os.Interrupt || !terminal
 }
 
+func (a *app) runnerURL() string {
+	if a.childURL != "" {
+		return a.childURL
+	}
+	return a.client.BaseURL
+}
+
+func (a *app) signalCommand(cmd *exec.Cmd, sig os.Signal) error {
+	if a.group {
+		return syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal))
+	}
+	return cmd.Process.Signal(sig)
+}
+
 func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal, terminal bool) int {
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
@@ -214,10 +299,10 @@ func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.
 		select {
 		case sig := <-signals:
 			if forwards(sig, terminal) {
-				_ = cmd.Process.Signal(sig)
+				_ = a.signalCommand(cmd, sig)
 			}
 		case <-cancelled:
-			_ = cmd.Process.Signal(syscall.SIGTERM)
+			_ = a.signalCommand(cmd, syscall.SIGTERM)
 			cancelled = nil
 		case err := <-waited:
 			if err == nil {
@@ -417,10 +502,12 @@ func readReplies(path string) ([]flow.ReviewReply, error) {
 	return replies, nil
 }
 
-func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, replyPaths ...string) error {
-	select {
-	case <-signals:
-	default:
+func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, result *runResult, replyPaths ...string) error {
+	if !a.group {
+		select {
+		case <-signals:
+		default:
+		}
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	watching := make(chan struct{})
@@ -428,6 +515,8 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		defer close(watching)
 		select {
 		case <-signals:
+			cancel()
+		case <-a.abortClose:
 			cancel()
 		case <-ctx.Done():
 		}
@@ -487,6 +576,10 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		err = a.closeAttempt(ctx, operation, requestID)
 		if err == nil {
+			if operation.action == "submit" {
+				result.branch = branch
+			}
+			result.action = operation.action
 			return replyErr
 		}
 		var status *api.StatusError

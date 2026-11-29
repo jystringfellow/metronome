@@ -160,6 +160,35 @@ func TestReplyFooter(t *testing.T) {
 	check("")
 }
 
+func TestPRFooter(t *testing.T) {
+	h := newHarness(t, nil)
+	footer := flow.ReplyFooter("Written for example.\nBy pat.")
+	reply := flow.ReplyFooter("Reply only")
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &footer, ReplyFooter: &reply}))
+	if len(h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &footer})).Events) != 0 {
+		t.Fatal("same footer emitted an event")
+	}
+	for _, invalid := range []flow.ReplyFooter{"<!--", "\xff", "```", " x", flow.ReplyFooter(strings.Repeat("x", 1001))} {
+		_, err := h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &invalid})
+		wantCode(t, err, flow.CodeInvalid)
+	}
+	h.eng = h.reload()
+	h.eng.View(func(state *flow.State) {
+		settings := state.Workstreams["default"].ReviewSettings()
+		if settings.PRFooter != string(footer) || settings.ReplyFooter != string(reply) {
+			t.Fatal(settings)
+		}
+	})
+	cleared := flow.ReplyFooter("")
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &cleared}))
+	h.eng.View(func(state *flow.State) {
+		settings := state.Workstreams["default"].ReviewSettings()
+		if settings.PRFooter != "" || settings.ReplyFooter != string(reply) {
+			t.Fatal(settings)
+		}
+	})
+}
+
 func TestLegacyReviewReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
