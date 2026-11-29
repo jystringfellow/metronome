@@ -24,6 +24,23 @@ func adoArgs() []string {
 	return []string{"ado", "items", "--org", "https://dev.azure.com/example/", "--project", "acme", "--query", adoGUID, "--owner", "pat"}
 }
 
+func TestADOItemsInstance(t *testing.T) {
+	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[7] == "wiql" {
+			return []byte(`{"queryResultType":"workItem","workItems":[{"id":12}]}`), nil
+		}
+		return []byte(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"Committed","System.AssignedTo":{"uniqueName":"pat@example.com"},"System.Tags":"metronome:claimed:laptop-a"}}]}`), nil
+	}}
+	var out, notes bytes.Buffer
+	args := append(adoArgs(), "--instance", "laptop-a")
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code != 0 || strings.Contains(out.String(), "claimed_by") || !strings.Contains(out.String(), "AB#12") {
+		t.Fatal(code, out.String(), notes.String())
+	}
+	if code := cli.RunWithDeps(t.Context(), append(adoArgs(), "--instance", "A"), &out, &notes, cli.Deps{Boards: az}); code != 2 {
+		t.Fatal(code, notes.String())
+	}
+}
+
 func TestADOItemsPrintsBacklogForIntake(t *testing.T) {
 	e := newEnv(t)
 	file := filepath.Join(e.dir, "items.wiql")
@@ -149,7 +166,7 @@ func TestADOItemsRunsAZFromPath(t *testing.T) {
 	}
 	out.Reset()
 	stderr.Reset()
-	if code := cli.Run(context.Background(), adoArgs(), &out, &stderr); code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "permission denied") {
+	if code := cli.Run(context.Background(), adoArgs(), &out, &stderr); code != 1 || out.Len() != 0 || strings.Contains(stderr.String(), "permission denied") || !strings.Contains(stderr.String(), "exit status 1") {
 		t.Fatal(code, out.String(), stderr.String())
 	}
 }
