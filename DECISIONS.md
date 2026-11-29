@@ -21,6 +21,14 @@ five consecutive status errors. Failure, give-up and lease loss exit 1; success 
 closes exit 0; interrupted polls exit 128 + signal. Preserve a failed submit command's exit code.
 Never cancel a platform task implicitly. See [runners](docs/runners.md#run-on-a-remote-execution-platform).
 
+## Agent decision (2026-11-29): remote mode after lease loss
+
+A failed submit keeps its exit code even if the run closed or expired during submission; invalid
+task output exits 1 and retains its diagnostic. Print a task reference only when one exists, and
+announce polling only while renewal has not stopped. Preserve branch recovery instructions when a
+successful status poll races with lease expiry. A failed close after success exits 1 without repeating
+the close diagnostic. No event or replay changes.
+
 ## Open (2026-11-28): remote execution follow-up
 
 - Should `run_closed` carry a separate close reason, and should adapters expose cancellation? If so,

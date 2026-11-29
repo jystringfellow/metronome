@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +190,58 @@ func TestRemoteLease(t *testing.T) {
 	}
 }
 
+func TestRemoteSucceedsAfterLeaseExpired(t *testing.T) {
+	for _, name := range []string{"submit sees closure", "renewal sees closure"} {
+		t.Run(name, func(t *testing.T) {
+			clock := newRunClock()
+			e := newBriefEnvWithClock(t, clock)
+			transport := e.http.Transport
+			var hold atomic.Bool
+			var once sync.Once
+			held := make(chan struct{})
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/heartbeat") {
+					if !hold.Load() {
+						return nil, errors.New("unavailable")
+					}
+					once.Do(func() { close(held) })
+					select {
+					case <-req.Context().Done():
+						return transport.RoundTrip(req.Clone(context.Background()))
+					case <-time.After(10 * time.Second):
+						return nil, errors.New("timed out waiting for heartbeat cancellation")
+					}
+				}
+				return transport.RoundTrip(req)
+			})
+			cmd := startRun(e, remoteArgs(e)...)
+			waitPolls(e, 1)
+			waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "unavailable") })
+			clock.advance(flow.DefaultConfig().Lease + time.Second)
+			e.ok("pat", "tick")
+			if name == "renewal sees closure" {
+				hold.Store(true)
+				select {
+				case <-held:
+				case <-time.After(10 * time.Second):
+					t.Fatal("heartbeat was not held")
+				}
+			}
+			writeRemote(e, "branch", "example/finished")
+			writeRemote(e, "state", "succeeded")
+			cmd.expectExit(t, 1)
+			stderr := cmd.errOut.String()
+			if !strings.Contains(stderr, "branch example/finished was not submitted") || !strings.HasSuffix(strings.TrimSpace(stderr), "under the new run") {
+				t.Fatal(stderr)
+			}
+			assertRunClosed(e, flow.CloseLeaseExpired, "")
+			if e.board().Slices[0].Status != flow.SliceStalled {
+				t.Fatal("slice not stalled")
+			}
+		})
+	}
+}
+
 func TestRemoteSubmitErrors(t *testing.T) {
 	for _, text := range []string{"", "bad", `{"task":"","status":["unused"]}`, `{"task":"T1","status":[]}`, `{"task":"T1","status":[""]}`, `{"task":"T1","status":["unused"]} {}`, `{"task":"bad\nref","status":["unused"]}`, strings.Repeat(" ", 65536) + `{"task":"T1","status":["unused"]}`} {
 		e := newBriefEnv(t)
@@ -242,18 +296,37 @@ func TestRemoteInterrupted(t *testing.T) {
 }
 
 func TestRemoteClosedDuringSubmit(t *testing.T) {
-	e := newBriefEnv(t)
-	ready := filepath.Join(e.dir, "ready")
-	cmd := startRun(e, remoteArgs(e, "wait", ready, filepath.Join(e.dir, "release"), "remote-submit", e.dir)...)
-	waitFor(t, func() bool { return fileExists(ready) })
-	e.ok("pat", "drop", "R1")
-	waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "stopped renewing") })
-	writeRemote(e, "release", "")
-	cmd.expectExit(t, 0)
-	if fileExists(filepath.Join(e.dir, "polls")) || !strings.Contains(cmd.errOut.String(), "T1") {
-		t.Fatal(cmd.errOut.String())
+	for _, tc := range []struct {
+		name string
+		tail []string
+		code int
+		want string
+	}{
+		{"submitted", nil, 0, "T1"},
+		{"failed submit", []string{"exit", "3"}, 3, ""},
+		{"invalid output", []string{"stdout", "bad"}, 1, "remote submit printed no valid task"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBriefEnv(t)
+			tail := tc.tail
+			if tail == nil {
+				tail = []string{"remote-submit", e.dir}
+			}
+			ready := filepath.Join(e.dir, "ready")
+			submit := append([]string{"wait", ready, filepath.Join(e.dir, "release")}, tail...)
+			cmd := startRun(e, remoteArgs(e, submit...)...)
+			waitFor(t, func() bool { return fileExists(ready) })
+			e.ok("pat", "drop", "R1")
+			waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "stopped renewing") })
+			writeRemote(e, "release", "")
+			cmd.expectExit(t, tc.code)
+			stderr := cmd.errOut.String()
+			if fileExists(filepath.Join(e.dir, "polls")) || strings.Contains(stderr, `remote task ""`) || strings.Contains(stderr, "polling every") || !strings.Contains(stderr, tc.want) {
+				t.Fatal(stderr)
+			}
+			assertRunClosed(e, flow.CloseReleased, "")
+		})
 	}
-	assertRunClosed(e, flow.CloseReleased, "")
 }
 
 func TestRemoteFlagUsage(t *testing.T) {

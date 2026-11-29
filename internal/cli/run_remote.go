@@ -96,40 +96,41 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string) (
 }
 
 type remoteOutcome struct {
-	code   int
-	reason string
-	report bool
+	code      int
+	reason    string
+	report    bool
+	succeeded bool
 }
 
 func (a *app) pollRemote(ctx context.Context, task remoteTask, env []string, interval time.Duration) remoteOutcome {
 	env = append(env, "METRONOME_TASK="+task.Task)
-	errors := 0
+	failures := 0
 	for a.wait(ctx, interval) == nil && ctx.Err() == nil {
 		state, reason, err := a.remoteStatus(ctx, task, env)
 		if ctx.Err() != nil {
 			break
 		}
 		if err != nil {
-			errors++
-			fmt.Fprintf(a.errOut, "metronome run: remote task %s status error (%d/5): %v\n", task.Task, errors, err)
-			if errors == 5 {
-				return remoteOutcome{1, fmt.Sprintf("remote task %s status command failed 5 times: %v", task.Task, err), true}
+			failures++
+			fmt.Fprintf(a.errOut, "metronome run: remote task %s status error (%d/5): %v\n", task.Task, failures, err)
+			if failures == 5 {
+				return remoteOutcome{code: 1, reason: fmt.Sprintf("remote task %s status command failed 5 times: %v", task.Task, err), report: true}
 			}
 			continue
 		}
-		errors = 0
+		failures = 0
 		switch state {
 		case "succeeded":
-			return remoteOutcome{reason: "no branch in $METRONOME_BRANCH_FILE"}
+			return remoteOutcome{reason: "no branch in $METRONOME_BRANCH_FILE", succeeded: true}
 		case "failed", "cancelled":
-			return remoteOutcome{1, fmt.Sprintf("remote task %s %s: %s", task.Task, state, reason), true}
+			return remoteOutcome{code: 1, reason: fmt.Sprintf("remote task %s %s: %s", task.Task, state, reason), report: true}
 		}
 	}
 	return stoppedRemote(task.Task, syscall.SIGTERM)
 }
 
 func stoppedRemote(ref string, sig syscall.Signal) remoteOutcome {
-	return remoteOutcome{128 + int(sig), fmt.Sprintf("stopped waiting for remote task %s: %s; cancel it on the platform if needed", ref, sig), true}
+	return remoteOutcome{code: 128 + int(sig), reason: fmt.Sprintf("stopped waiting for remote task %s: %s; cancel it on the platform if needed", ref, sig), report: true}
 }
 
 func (a *app) waitRemote(ctx context.Context, task remoteTask, env []string, poll time.Duration, signals <-chan os.Signal, leaseDone <-chan struct{}) remoteOutcome {
@@ -147,6 +148,11 @@ func (a *app) waitRemote(ctx context.Context, task remoteTask, env []string, pol
 	case outcome = <-finished:
 		return outcome
 	case <-leaseDone:
+		stop()
+		if polled := <-finished; polled.succeeded {
+			return polled
+		}
+		return remoteOutcome{}
 	case sig := <-signals:
 		outcome = stoppedRemote(task.Task, sig.(syscall.Signal))
 	case <-ctx.Done():
@@ -164,16 +170,33 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 		var err error
 		task, err = parseRemoteTask(output)
 		if err != nil {
-			outcome = remoteOutcome{1, "remote submit printed no valid task: " + err.Error(), false}
+			outcome = remoteOutcome{code: 1, reason: "remote submit printed no valid task: " + err.Error()}
 		}
 	}
 	if task.Task != "" {
-		fmt.Fprintf(a.errOut, "metronome run: remote task %s submitted for run %s; polling every %s\n", task.Task, b.Claim.RunID, poll)
+		var polling string
+		select {
+		case <-monitor.done:
+		default:
+			polling = fmt.Sprintf("; polling every %s", poll)
+		}
+		fmt.Fprintf(a.errOut, "metronome run: remote task %s submitted for run %s%s\n", task.Task, b.Claim.RunID, polling)
 		outcome = a.waitRemote(ctx, task, env, poll, signals, monitor.done)
 	}
 	lease := monitor.stop()
+	var branch string
+	if outcome.succeeded {
+		branch = a.readBranch(branchPath)
+	}
 	if lease.closed || lease.expired {
-		return a.remoteAlreadyClosed(ctx, b, runner, task.Task, lease)
+		if code == 0 && task.Task == "" {
+			fmt.Fprintln(a.errOut, "metronome run: "+outcome.reason)
+		}
+		err := a.remoteAlreadyClosed(ctx, b, runner, task.Task, branch, lease)
+		if task.Task == "" && outcome.code != 0 {
+			return exitStatus(outcome.code)
+		}
+		return err
 	}
 	if outcome.report {
 		note := outcome.reason
@@ -185,7 +208,7 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 		err := a.client.Post(reportCtx, "/v1/runs/"+b.Claim.RunID+"/heartbeat", "", api.ReportRequest{Note: note}, &result)
 		cancel()
 		if flow.CodeOf(err) == flow.CodeConflict {
-			return a.remoteAlreadyClosed(ctx, b, runner, task.Task, lease)
+			return a.remoteAlreadyClosed(ctx, b, runner, task.Task, branch, lease)
 		}
 		if err != nil {
 			fmt.Fprintf(a.errOut, "metronome run: could not report %s: %v\n", note, err)
@@ -193,21 +216,21 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			lease.until = heartbeatDeadline(result, lease.until)
 		}
 	}
-	var branch string
-	if outcome.code == 0 {
-		branch = a.readBranch(branchPath)
+	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals); err != nil && outcome.code == 0 {
+		return exitStatus(1)
 	}
-	err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals)
 	if outcome.code != 0 {
 		return exitStatus(outcome.code)
 	}
-	return err
+	return nil
 }
 
-func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref string, lease renewal) error {
-	fmt.Fprintf(a.errOut, "metronome run: stopped waiting for remote task %q; cancel it on the platform if needed\n", ref)
+func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, branch string, lease renewal) error {
+	if ref != "" {
+		fmt.Fprintf(a.errOut, "metronome run: stopped waiting for remote task %q; cancel it on the platform if needed\n", ref)
+	}
 	if lease.expired {
-		a.reportExpired(b, runner, "", lease.until)
+		a.reportExpired(b, runner, branch, lease.until)
 		return exitStatus(1)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
@@ -217,7 +240,11 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref stri
 		return err
 	}
 	if run.ClosedReason == flow.CloseLeaseExpired {
-		fmt.Fprintf(a.errOut, "metronome run: lease expired on %s; slice %s is stalled\n", run.ID, run.SliceID)
+		if branch != "" {
+			a.reportExpired(b, runner, branch, run.LeaseUntil)
+		} else {
+			fmt.Fprintf(a.errOut, "metronome run: lease expired on %s; slice %s is stalled\n", run.ID, run.SliceID)
+		}
 		return exitStatus(1)
 	}
 	return nil

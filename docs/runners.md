@@ -50,8 +50,8 @@ metronome next --runner laptop --json
 ```json
 {
   "claim": {
-    "workstream": "default",
     "run_as": "",
+    "workstream": "default",
     "run_id": "R1",
     "slice_id": "I1.1",
     "lease_until": "2026-11-27T12:15:00Z"
@@ -365,7 +365,7 @@ environment, with `METRONOME_TASK` set and stdin closed to input. Exit zero and 
 
 | Other outcome | Action | Wrapper exit |
 | --- | --- | --- |
-| Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output |
+| Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output, even if the run closed meanwhile |
 | Status exits nonzero, times out or prints invalid output | Retry after the next interval. After five consecutive errors, report and drop. A valid poll resets the count. | 1 on giving up |
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
@@ -406,7 +406,7 @@ case "$state" in
     printf '%s\n' "$branch" > "$METRONOME_BRANCH_FILE"
     printf '%s\n' succeeded ;;
   failed|cancelled)
-    reason=$(printf '%s\n' "$reply" | jq -er '.reason // "no reason supplied"')
+    reason=$(printf '%s\n' "$reply" | jq -er '.reason // "no reason supplied"' | tr '\n' ' ')
     printf '%s %s\n' "$state" "$reason" ;;
   *) exit 1 ;;
 esac
