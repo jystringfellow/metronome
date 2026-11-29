@@ -333,12 +333,16 @@ func TestNextPrintsTheSliceBrief(t *testing.T) {
 			t.Errorf("next missing %q:\n%s", want, out)
 		}
 	}
-	for _, label := range []string{"rework:", "previous:", "asks:", "labels:"} {
+	for _, label := range []string{"rework:", "previous:", "asks:", "labels:", "run as:"} {
 		if strings.Contains(out, label) {
 			t.Fatalf("fresh claim contains %q:\n%s", label, out)
 		}
 	}
+	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
 	out = e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.2")
+	if !strings.Contains(out, "workstream: default\nrun as:    svc-example\n") {
+		t.Fatal(out)
+	}
 	if !strings.Contains(out, "slice:     I1.2 Docs\nrepo:      acme/docs\n") || !strings.Contains(out, "criteria:  none given\n") || strings.Contains(out, "approvers:") {
 		t.Fatalf("next without criteria or approvers:\n%s", out)
 	}
@@ -379,7 +383,7 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 		t.Fatalf("lease_until = %q, want a future UTC timestamp", lease)
 	}
 	want := map[string]map[string]any{
-		"claim":   {"workstream": "default", "run_id": "R1", "slice_id": "I1.1", "lease_until": lease},
+		"claim":   {"workstream": "default", "run_as": "", "run_id": "R1", "slice_id": "I1.1", "lease_until": lease},
 		"slice":   {"id": "I1.1", "repo": "acme/app", "title": "API endpoint", "criteria": []any{"GET /export returns CSV", "An empty account exports a header row\nNo data rows"}, "approvers": []any{"rev", "sam"}, "adopted": nil},
 		"item":    {"id": "I1", "ref": "ACME-1", "title": "Add export", "intent": "Let customers download their data\nInclude all records", "labels": []any{}},
 		"history": emptyHistory(),
@@ -387,12 +391,33 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 	if !reflect.DeepEqual(brief, want) || !strings.Contains(out, `"asks": []`) || !strings.Contains(out, `"pr": null`) || !strings.Contains(out, `"labels": []`) {
 		t.Fatalf("brief = %#v, want %#v", brief, want)
 	}
+	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
 	out = e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.2", "--json")
 	brief = decodeBrief(t, out)
-	want["claim"] = map[string]any{"workstream": "default", "run_id": "R2", "slice_id": "I1.2", "lease_until": brief["claim"]["lease_until"]}
+	want["claim"] = map[string]any{"workstream": "default", "run_as": "svc-example", "run_id": "R2", "slice_id": "I1.2", "lease_until": brief["claim"]["lease_until"]}
 	want["slice"] = map[string]any{"id": "I1.2", "repo": "acme/docs", "title": "Docs", "criteria": []any{}, "approvers": []any{}, "adopted": nil}
 	if !reflect.DeepEqual(brief, want) || !strings.Contains(out, `"approvers": []`) {
 		t.Fatalf("second brief = %s, want %#v", out, want)
+	}
+}
+
+func TestWorkstreamRunAs(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+	for _, extra := range [][]string{{"--adopt-label", ""}, {"--review", "0"}} {
+		if out, code := e.run("pat", append([]string{"workstream", "set", "default", "--run-as", ""}, extra...)...); code != 2 {
+			t.Fatal(code, out)
+		}
+	}
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "RUN AS") || !strings.Contains(out, "svc-example") {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"run_as": "svc-example"`) {
+		t.Fatal(out)
+	}
+	e.ok("pat", "workstream", "set", "default", "--run-as", "")
+	if out := e.ok("pat", "workstream", "list"); !strings.HasSuffix(strings.TrimSpace(out), "-") {
+		t.Fatal(out)
 	}
 }
 

@@ -596,6 +596,7 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 }
 
 type Claim struct {
+	RunAs      string    `json:"run_as"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
@@ -610,7 +611,7 @@ func ClaimFrom(r Result) (Claim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream}, true
+				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs}, true
 			}
 		}
 	}
@@ -691,6 +692,7 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 			}
 		}
 		d.emit(EvSliceClaimed, sliceClaimed{
+			RunAs:      d.s.Workstreams[chosen.Workstream].RunAs,
 			Workstream: chosen.Workstream,
 			RunID:      d.nextRunID(), SliceID: chosen.ID, RunnerID: runnerID,
 			LeaseUntil: d.now.Add(d.cfg.Lease), TakesExecute: !chosen.HoldsExecute, TakesReview: !chosen.HoldsReview,

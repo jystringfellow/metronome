@@ -50,6 +50,7 @@ metronome next --runner laptop --json
 ```json
 {
   "claim": {
+    "run_as": "",
     "workstream": "default",
     "run_id": "R1",
     "slice_id": "I1.1",
@@ -85,7 +86,8 @@ metronome next --runner laptop --json
 ```
 
 - `claim`: the run ID for reporting, asking, submitting or dropping, the slice ID and the lease deadline
-  (RFC 3339 in UTC).
+  (RFC 3339 in UTC). `claim.run_as` is the workstream's opaque run identity at claim time. It is empty
+  by default. Changing the identity does not affect an existing claim or a retry of that claim.
 - `slice`: the work to deliver, its repository, title, acceptance criteria and named approvers.
   `adopted` is `null` for fresh work, or an object with `repo`, `number`, `branch` and `author` for an adopted PR.
 - `item`: the parent item's ID, backlog reference, title, intent and labels.
@@ -231,6 +233,8 @@ overrides:
 | `METRONOME_RUN_ID` | Claimed run ID. |
 | `METRONOME_SLICE_ID` | Claimed slice ID. |
 | `METRONOME_RUNNER` | Runner ID from `--runner`. |
+| `METRONOME_RUN_AS` | Identity from the claim, even when empty; overrides the inherited value. |
+| `METRONOME_TASK` | In a remote status command, the task reference printed by the submit command. |
 | `METRONOME_BRIEF` | Absolute path to a file containing the same JSON as `next --json`. |
 | `METRONOME_BRANCH_FILE` | Absolute path to an initially empty file for the branch name. |
 | `METRONOME_URL` | Service URL in effect. |
@@ -330,6 +334,83 @@ needs to ask, either arrange access to the service and pass `METRONOME_URL`, `ME
 case, the host script reads the question and calls `metronome ask --run "$METRONOME_RUN_ID" --type answer
 --question "$question"` before exiting. It must not ship or write a branch after asking. These are wrapper
 responsibilities, not built-in sandbox support.
+
+## Run on a remote execution platform
+
+Use `--remote` when the submit command returns before the task finishes. Keep the wrapper running:
+it owns the claim, renews the lease during submission and polling, and closes the run. The team chooses
+the platform identity with `metronome workstream set default --run-as svc-example` (`--run-as ''` clears
+it). Workstreams may share an identity. The string is not a credential and grants no permissions in
+Metronome. The adapter and the platform are responsible for authentication and authorization.
+
+```sh
+metronome run --runner example --remote --poll 10s -- ./submit.sh
+```
+
+The submit command gets the usual stdin and run environment. On success it prints **one JSON object**
+to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference is nonempty, at most
+256 bytes, with no control characters. `status` is an argument vector of nonempty strings, executed
+directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
+send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
+
+Every `--poll` interval (default `30s`) the wrapper starts the status command in the same directory and
+environment, with `METRONOME_TASK` set and stdin closed to input. Exit zero and write one line:
+
+| Status | Action | Wrapper exit |
+| --- | --- | --- |
+| `running` | Keep polling; any reason is ignored. | — |
+| `succeeded` | Submit the shipped branch from the host branch file; drop if empty. | 0 on successful close |
+| `failed REASON` | Record the failure and drop. | 1 |
+| `cancelled REASON` | Record the cancellation and drop. | 1 |
+
+| Other outcome | Action | Wrapper exit |
+| --- | --- | --- |
+| Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output, even if the run closed meanwhile |
+| Status exits nonzero, times out or prints invalid output | Retry after the next interval. After five consecutive errors, report and drop. A valid poll resets the count. | 1 on giving up |
+| Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
+| Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
+| Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
+
+Each status call has one minute to finish, then gets SIGTERM and five seconds before a forced kill.
+Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper
+best-effort records the reason in a heartbeat (`last_note`). A drop stalls the slice with its slots,
+just like a local failure. The normal close retries and branch recovery instructions still apply.
+Stopping the wrapper **does not cancel the remote task**. Use the printed reference to inspect or
+cancel it on the platform; don't keep working on a closed claim.
+
+For example, suppose a platform accepts a JSON brief and an identity header, returns `{"id":"T1"}`,
+and exposes a status endpoint returning `state`, `branch` (only once shipped) and `reason`. Two POSIX
+scripts using `curl` and `jq` are enough. Keep platform-specific scripts outside this repository.
+
+`submit.sh`:
+
+```sh
+#!/bin/sh
+set -eu
+reply=$(curl -fsS -H 'Content-Type: application/json' -H "Run-As: $METRONOME_RUN_AS" \
+  --data-binary "@$METRONOME_BRIEF" https://tasks.example.com/tasks)
+printf '%s\n' "$reply" | jq -ce '{task: (.id | strings | select(length > 0)), status: ["./status.sh"]}'
+```
+
+`status.sh`:
+
+```sh
+#!/bin/sh
+set -eu
+reply=$(curl -fsSG --data-urlencode "task=$METRONOME_TASK" https://tasks.example.com/status)
+state=$(printf '%s\n' "$reply" | jq -er .state)
+case "$state" in
+  queued|active) printf '%s\n' running ;;
+  complete)
+    branch=$(printf '%s\n' "$reply" | jq -er '.branch | strings | select(length > 0)')
+    printf '%s\n' "$branch" > "$METRONOME_BRANCH_FILE"
+    printf '%s\n' succeeded ;;
+  failed|cancelled)
+    reason=$(printf '%s\n' "$reply" | jq -er '.reason // "no reason supplied"' | tr '\n' ' ')
+    printf '%s %s\n' "$state" "$reason" ;;
+  *) exit 1 ;;
+esac
+```
 
 ## Rules for agents
 

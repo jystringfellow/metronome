@@ -15,6 +15,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "name": "example",
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
+      "run_as": "svc-example",
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -41,6 +42,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   Execute 5, Review 8 and Release 2. Omitted limits on existing streams are left alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
   ignoring case and surrounding whitespace, at most 50 characters, with no comma.
+- `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
+  it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
+  surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

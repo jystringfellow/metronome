@@ -44,7 +44,7 @@ func TestServeConfig(t *testing.T) {
 	command := []string{"sh", "-c", `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret || exit 2; echo '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-c", `cat >> "$1"`, "sh", published})
-	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
+	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":"svc-example","limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -105,6 +105,7 @@ func TestServeConfig(t *testing.T) {
 	}
 	writeConfig(`{"version":1,"actor":"pat","workstreams":[{"name":"example","limits":{"execute":3}}]}`)
 	var lastSeq int64
+	identity := "svc-example"
 	check := func(ctx context.Context, client *api.Client) {
 		waitFor(ctx, func() bool {
 			var views []flow.WorkstreamView
@@ -112,7 +113,7 @@ func TestServeConfig(t *testing.T) {
 				return false
 			}
 			for _, view := range views {
-				if view.Name == "example" && view.Limits.Execute == 3 && view.Limits.Plan == 7 {
+				if view.Name == "example" && view.Limits.Execute == 3 && view.Limits.Plan == 7 && view.RunAs == identity {
 					return true
 				}
 			}
@@ -131,6 +132,12 @@ func TestServeConfig(t *testing.T) {
 	}
 	start(check)
 	start(check)
+	identity, lastSeq = "", 0
+	writeConfig(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":""}]}`)
+	out, _ = start(check)
+	if !strings.Contains(out, "config: workstream example run identity set") {
+		t.Fatal(out)
+	}
 }
 
 func TestServeInvalidConfig(t *testing.T) {
