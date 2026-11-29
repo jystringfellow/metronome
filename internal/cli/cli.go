@@ -55,19 +55,20 @@ Workstreams:
 Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)
                          skips items with "claimed_by" set
-                         items may carry "labels", "prs", "slices" (as plan propose) and an optional "predicted_tier" (default 1); see docs/backlog.md
+                         items may carry "labels", "prs", "after" item refs, "slices" (as plan propose) and an optional "predicted_tier" (default 1); see docs/backlog.md
   intake --workstream NAME [--github-owner OWNER] [--every D] -- CMD [ARGS...]  mirror Ready from a source command; see docs/intake.md
+                         a predecessor that disappears from the source still blocks while held in Plan, Execute or Release
   publish --workstream NAME [--github-owner OWNER] --name PUBLISHER [--every D] [--batch N] -- CMD [ARGS...]
                          mirror transitions to a publisher command; see docs/intake.md
   plan start [--workstream NAME] [ITEM]  pull the top ready item with capacity
                          an item with backlog slices is proposed and its owner asked to approve
   plan propose ITEM --slices FILE [--approver WHO]
-                         a slice may list "after": [N] positions that merge first
+                         a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N]
   plan drop ITEM
 
 Runners (the connector operations):
-  next --runner ID [--workstream NAME] [--slice S] [--json]  claim the next slice whose dependencies have merged and print its brief (next_work)
+  next --runner ID [--workstream NAME] [--slice S] [--json]  claim the next slice whose dependencies have merged and whose item dependencies are done; print its brief (next_work)
   run --runner ID [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
   run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
@@ -484,7 +485,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if it.Status == flow.ItemDone || it.Status == flow.ItemDropped || it.Status == flow.ItemShelved {
 				continue
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", it.ID, it.Status, it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), it.Title)
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", it.ID, itemStatus(it), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
 		for _, sl := range b.Slices {
@@ -515,13 +516,35 @@ func (a *app) board(ctx context.Context, args []string) error {
 }
 
 func sliceStatus(sl flow.Slice) string {
-	if len(sl.WaitsOn) > 0 {
-		return string(sl.Status) + " (waits on " + strings.Join(sl.WaitsOn, ", ") + ")"
+	waits := append([]string{}, sl.WaitsOn...)
+	for _, ref := range sl.WaitsOnItems {
+		waits = append(waits, "item "+ref)
+	}
+	if len(waits) > 0 {
+		return string(sl.Status) + " (waits on " + strings.Join(waits, ", ") + ")"
 	}
 	if sl.Rework {
 		return string(sl.Status) + " (rework)"
 	}
 	return string(sl.Status)
+}
+
+func itemStatus(it flow.Item) string {
+	var parts, waits []string
+	for _, dep := range it.Dependencies {
+		if dep.Waiting {
+			waits = append(waits, dep.Ref)
+		} else if dep.Reason != "" {
+			parts = append(parts, "not waiting on "+dep.Ref+": "+dep.Reason)
+		}
+	}
+	if len(waits) > 0 {
+		parts = append([]string{"waits on " + strings.Join(waits, ", ")}, parts...)
+	}
+	if len(parts) > 0 {
+		return string(it.Status) + " (" + strings.Join(parts, "; ") + ")"
+	}
+	return string(it.Status)
 }
 
 func slots(sl flow.Slice) string {
@@ -676,6 +699,9 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string) (brie
 	if err := a.client.Post(ctx, "/v1/claims", a.requestID, api.ClaimRequest{RunnerID: runner, SliceID: slice, Workstream: workstream}, &res); err != nil {
 		return brief{}, err
 	}
+	for _, note := range res.Notes {
+		fmt.Fprintln(a.errOut, note)
+	}
 	c, ok := flow.ClaimFrom(res)
 	if !ok {
 		return brief{}, fmt.Errorf("the claim returned no run")
@@ -707,12 +733,28 @@ func newBriefClaim(c flow.Claim) briefClaim {
 }
 
 type briefSlice struct {
-	Adopted   *flow.AdoptedPR `json:"adopted"`
-	ID        string          `json:"id"`
-	Repo      string          `json:"repo"`
-	Title     string          `json:"title"`
-	Criteria  []string        `json:"criteria"`
-	Approvers []string        `json:"approvers"`
+	ItemDependencies []briefItemDependency `json:"item_dependencies"`
+	Adopted          *flow.AdoptedPR       `json:"adopted"`
+	ID               string                `json:"id"`
+	Repo             string                `json:"repo"`
+	Title            string                `json:"title"`
+	Criteria         []string              `json:"criteria"`
+	Approvers        []string              `json:"approvers"`
+}
+
+type briefItemDependency struct {
+	Ref    string          `json:"ref"`
+	ItemID string          `json:"item_id"`
+	Status flow.ItemStatus `json:"status"`
+	Reason string          `json:"reason,omitempty"`
+}
+
+func briefDependencies(deps []flow.ItemDependency) []briefItemDependency {
+	out := make([]briefItemDependency, 0, len(deps))
+	for _, dep := range deps {
+		out = append(out, briefItemDependency{Ref: dep.Ref, ItemID: dep.ItemID, Status: dep.Status, Reason: dep.Reason})
+	}
+	return out
 }
 
 type briefItem struct {
@@ -792,7 +834,7 @@ func (a *app) readBrief(ctx context.Context, c flow.Claim) (brief, error) {
 				}
 				return brief{
 					Claim: newBriefClaim(c),
-					Slice: briefSlice{ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted,
+					Slice: briefSlice{ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
 						Criteria: append([]string{}, sl.Criteria...), Approvers: append([]string{}, sl.Approvers...)},
 					Item:    briefItem{ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Labels: append([]string{}, it.Labels...)},
 					History: newBriefHistory(snapshot),
@@ -812,6 +854,22 @@ func (b brief) writeText(w io.Writer) error {
 		fmt.Fprintf(&text, "run as:    %s\n", b.Claim.RunAs)
 	}
 	fmt.Fprintf(&text, "slice:     %s %s\nrepo:      %s\n", b.Slice.ID, b.Slice.Title, b.Slice.Repo)
+	if len(b.Slice.ItemDependencies) > 0 {
+		var names []string
+		for _, dep := range b.Slice.ItemDependencies {
+			status := string(dep.Status)
+			if status == "" {
+				status = dep.Reason
+			} else if dep.Reason != "" && dep.Reason != status {
+				status += ": " + dep.Reason
+			}
+			if dep.Reason != "" {
+				status += "; not waited on"
+			}
+			names = append(names, dep.Ref+" ("+status+")")
+		}
+		fmt.Fprintf(&text, "after:     %s\n", strings.Join(names, ", "))
+	}
 	if pr := b.Slice.Adopted; pr != nil {
 		fmt.Fprintf(&text, "adopted:   PR %s#%d by %s on branch %s; others may push to it: bring it up to date with the branch's latest commits first, and ask if that is not clean\n", pr.Repo, pr.Number, pr.Author, pr.Branch)
 	}

@@ -25,6 +25,7 @@ const (
 	EvItemAdded               = "item_added"
 	EvItemUpdated             = "item_updated"
 	EvItemShelved             = "item_shelved"
+	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
 	EvPlanStarted             = "plan_started"
 	EvPlanProposed            = "plan_proposed"
@@ -60,6 +61,7 @@ const (
 )
 
 type itemAdded struct {
+	After         []string    `json:"after,omitempty"`
 	PRs           []string    `json:"prs,omitempty"`
 	Workstream    string      `json:"workstream,omitempty"`
 	ItemID        string      `json:"item_id"`
@@ -80,6 +82,7 @@ type itemRef struct {
 }
 
 type itemUpdated struct {
+	After  []string `json:"after,omitempty"`
 	PRs    []string `json:"prs,omitempty"`
 	ItemID string   `json:"item_id"`
 	Rank   int      `json:"rank"`
@@ -236,6 +239,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			it = &Item{ID: p.ItemID, Workstream: p.Workstream, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner, Rank: p.Rank, TierDefaulted: p.TierDefaulted, AddedAt: e.At, Labels: []string{}, Slices: []string{}}
 			s.Items[it.ID] = it
+			s.byRef[it.Ref] = it.ID
 		} else if it.Status != ItemReady {
 			return fail(CodeConflict, "item %s is not ready", it.ID)
 		}
@@ -301,6 +305,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		s.Items[p.ItemID] = &Item{
+			After:      slices.Clone(p.After),
 			Workstream: p.Workstream,
 			ID:         p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
 			Labels: append([]string{}, p.Labels...),
@@ -309,6 +314,7 @@ func (s *State) apply(e Event) error {
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
 		}
+		s.byRef[p.Ref] = p.ItemID
 	case EvItemUpdated, EvItemRestored:
 		var p itemUpdated
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -328,6 +334,7 @@ func (s *State) apply(e Event) error {
 		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
 		it.Labels = append([]string{}, p.Labels...)
 		it.PRs = slices.Clone(p.PRs)
+		it.After = slices.Clone(p.After)
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
 	case EvItemShelved:
 		var p itemShelved
@@ -342,6 +349,15 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is %s, not ready", it.ID, it.Status)
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemShelved, p.Reason, p.ClaimedBy
+	case EvItemUnlisted:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		if it.Status != ItemShelved {
+			return fail(CodeConflict, "item %s is %s, not shelved", it.ID, it.Status)
+		}
+		it.ShelvedReason, it.ClaimedBy = "missing", ""
 	case EvPlanStarted:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
@@ -385,7 +401,7 @@ func (s *State) apply(e Event) error {
 				Workstream: it.Workstream,
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,
-				After: after, WaitsOn: slices.Clone(after),
+				After: after, WaitsOn: slices.Clone(after), AfterItems: slices.Clone(spec.AfterItems),
 			}
 			it.Slices = append(it.Slices, id)
 		}

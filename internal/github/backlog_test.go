@@ -27,6 +27,37 @@ func TestIssueBacklogMapsAnIssue(t *testing.T) {
 	}
 }
 
+func TestIssueBacklogAfterLines(t *testing.T) {
+	issues := []Issue{{Number: 1, Title: "Adoption", Body: "After: #2\nafter: acme/app#2\nAfter: ACME-2\nAfter: #9\n\nAdopt the library.\n\n```\nAfter: #8\n```"}, {Number: 2, Title: "Library", Body: "Metronome: ACME-2"}}
+	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+	if err != nil || !slices.Equal(items[0].After, []string{"ACME-2"}) || items[0].Intent != "Adopt the library." || len(notes) != 1 || !strings.Contains(notes[0], "After: #9 is not an open labelled issue here") {
+		t.Fatal(items, notes, err)
+	}
+	for _, body := range []string{"After:", "After: #2 #3", "After: the page loads in 1s"} {
+		issues[0].Body = body
+		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+		if err != nil || len(items) != 2 || len(items[0].After) != 0 || items[0].Intent != body || len(notes) != 0 {
+			t.Fatal(items, notes, err)
+		}
+	}
+}
+
+func TestIssueBacklogOmitsDependenciesForAdoption(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		issues := []Issue{{Number: 1, Title: "Predecessor"}, {Number: 2, Title: "Adoption", Body: "After: #1\nAfter: acme/app#1"}, {Number: 3, Title: "Other work"}}
+		var linked map[int][]string
+		if explicit {
+			issues[1].Body += "\nPR: acme/app#7"
+		} else {
+			linked = map[int][]string{2: {"acme/app#7"}}
+		}
+		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", linked)
+		if err != nil || len(items) != 3 || len(items[1].After) != 0 || !slices.Equal(items[1].PRs, []string{"acme/app#7"}) || !slices.Equal(notes, []string{"acme/app#2 names PRs for adoption; after acme/app#1 is not carried"}) {
+			t.Fatal(items, notes, err)
+		}
+	}
+}
+
 func TestIssueTier(t *testing.T) {
 	for _, test := range []struct {
 		labels []string

@@ -66,6 +66,25 @@ func isPRLine(line string) bool {
 	return ok && strings.EqualFold(key, "PR")
 }
 
+func afterLine(line string) string {
+	key, value, ok := strings.Cut(line, ":")
+	fields := strings.Fields(value)
+	if ok && strings.EqualFold(key, "After") && len(fields) == 1 {
+		return fields[0]
+	}
+	return ""
+}
+
+func bodyAfter(body string) []string {
+	var refs []string
+	for _, line := range bodyLines(body) {
+		if ref := afterLine(line); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
 func bodyPRs(body string) ([]string, error) {
 	var refs []string
 	for _, line := range bodyLines(body) {
@@ -105,7 +124,7 @@ func bodyIntent(body string) string {
 	var paragraph []string
 	list := false
 	for index, line := range lines {
-		if line == "" || bodyHeading.MatchString(line) || refLine(line) != "" || isPRLine(line) || (index >= start && index < end) || bodyList.MatchString(line) {
+		if line == "" || bodyHeading.MatchString(line) || refLine(line) != "" || isPRLine(line) || afterLine(line) != "" || (index >= start && index < end) || bodyList.MatchString(line) {
 			if len(paragraph) > 0 {
 				break
 			}
@@ -152,7 +171,7 @@ func bodyCriteria(body string) []string {
 				}
 				criteria = append(criteria, strings.Join(strings.Fields(text), " "))
 			}
-		} else if line == "" || bodyHeading.MatchString(line) || refLine(line) != "" || isPRLine(line) {
+		} else if line == "" || bodyHeading.MatchString(line) || refLine(line) != "" || isPRLine(line) || afterLine(line) != "" {
 			continuing = false
 		} else if continuing {
 			criteria[len(criteria)-1] += " " + strings.Join(strings.Fields(line), " ")

@@ -348,6 +348,80 @@ func TestNextPrintsTheSliceBrief(t *testing.T) {
 	}
 }
 
+func TestItemDependencyBoardBriefAndReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "items.db")
+	db, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	e := newEnvWithStore(t, db)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Library", Owner: "pat", PredictedTier: intp(2), Slices: []flow.SliceSpec{{Title: "Release", Repo: "acme/library", Approvers: []string{"rev"}}}}, {Ref: "ACME-2", Title: "Adopt library", Owner: "pat", After: []string{"ACME-1"}, Slices: []flow.SliceSpec{{Title: "Upgrade", Repo: "acme/app"}, {Title: "Docs", Repo: "acme/docs", AfterItems: []string{"ACME-1"}}}}}
+	e.ok("pat", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: items}))
+	for _, id := range []string{"I1", "I2"} {
+		e.ok("pat", "plan", "start", id)
+		e.ok("pat", "plan", "approve", id)
+	}
+	if out := e.ok("pat", "board"); !strings.Contains(out, "queued (waits on item ACME-1)") {
+		t.Fatal(out)
+	}
+	before := e.ok("pat", "board", "--json")
+	view := e.board()
+	if len(view.Items[1].Dependencies) != 1 || !view.Items[1].Dependencies[0].Waiting || len(view.Slices[1].WaitsOnItems) != 1 || len(view.Slices[2].ItemDependencies) != 1 || len(view.Slices[0].ItemDependencies) != 0 {
+		t.Fatal(before)
+	}
+	if strings.Count(before, `"dependencies"`) != 1 || strings.Count(before, `"waits_on_items"`) != 2 || strings.Count(before, `"item_dependencies"`) != 2 {
+		t.Fatal(before)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	e = newEnvWithStore(t, reopened)
+	if got := e.ok("pat", "board", "--json"); got != before {
+		t.Fatalf("replay changed board:\n%s\n%s", before, got)
+	}
+	if out, code := e.run("laptop", "next", "--runner", "laptop", "--slice", "I2.1"); code != 1 || !strings.Contains(out, "waits on item ACME-1 (I1, executing)") {
+		t.Fatal(code, out)
+	}
+	if out, code := e.run("laptop", append([]string{"run", "--runner", "laptop", "--slice", "I2.1", "--"}, helper(t, "stdout", "unexpected")...)...); code != 1 || !strings.Contains(out, "waits on item ACME-1") || strings.Contains(out, "unexpected") {
+		t.Fatal(code, out)
+	}
+	e.ok("laptop", "next", "--runner", "laptop")
+	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/library", "--number", "7", "--head", "abc")
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc", "--success")
+	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+	e.ok("github", "github", "approved", "--slice", "I1.1", "--head", "abc", "--by", "rev")
+	e.ok("github", "github", "merged", "--slice", "I1.1")
+	if out, code := e.run("laptop", "next", "--runner", "laptop"); code != 1 || !strings.Contains(out, "I2.1 waits on item ACME-1") {
+		t.Fatal(code, out)
+	}
+	e.ok("pat", "release-done", "I1")
+	var brief struct {
+		Slice struct {
+			ID               string
+			ItemDependencies []struct {
+				Ref    string
+				Status string
+			} `json:"item_dependencies"`
+		}
+	}
+	if err := json.Unmarshal([]byte(e.ok("laptop", "next", "--runner", "laptop", "--json")), &brief); err != nil || brief.Slice.ID != "I2.1" || !reflect.DeepEqual(brief.Slice.ItemDependencies, []struct {
+		Ref    string
+		Status string
+	}{{"ACME-1", "done"}}) {
+		t.Fatal(brief, err)
+	}
+	if out := e.ok("laptop", append([]string{"run", "--runner", "laptop", "--slice", "I2.2", "--"}, helper(t, "stdout", "worked")...)...); !strings.Contains(out, "after:     ACME-1 (done)") || !strings.Contains(out, "worked") {
+		t.Fatal(out)
+	}
+}
+
 func decodeBrief(t *testing.T, out string) map[string]map[string]any {
 	t.Helper()
 	decoder := json.NewDecoder(strings.NewReader(out))
@@ -384,7 +458,7 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 	}
 	want := map[string]map[string]any{
 		"claim":   {"workstream": "default", "run_as": "", "run_id": "R1", "slice_id": "I1.1", "lease_until": lease},
-		"slice":   {"id": "I1.1", "repo": "acme/app", "title": "API endpoint", "criteria": []any{"GET /export returns CSV", "An empty account exports a header row\nNo data rows"}, "approvers": []any{"rev", "sam"}, "adopted": nil},
+		"slice":   {"id": "I1.1", "repo": "acme/app", "title": "API endpoint", "criteria": []any{"GET /export returns CSV", "An empty account exports a header row\nNo data rows"}, "approvers": []any{"rev", "sam"}, "adopted": nil, "item_dependencies": []any{}},
 		"item":    {"id": "I1", "ref": "ACME-1", "title": "Add export", "intent": "Let customers download their data\nInclude all records", "labels": []any{}},
 		"history": emptyHistory(),
 	}
@@ -395,7 +469,7 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 	out = e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.2", "--json")
 	brief = decodeBrief(t, out)
 	want["claim"] = map[string]any{"workstream": "default", "run_as": "svc-example", "run_id": "R2", "slice_id": "I1.2", "lease_until": brief["claim"]["lease_until"]}
-	want["slice"] = map[string]any{"id": "I1.2", "repo": "acme/docs", "title": "Docs", "criteria": []any{}, "approvers": []any{}, "adopted": nil}
+	want["slice"] = map[string]any{"id": "I1.2", "repo": "acme/docs", "title": "Docs", "criteria": []any{}, "approvers": []any{}, "adopted": nil, "item_dependencies": []any{}}
 	if !reflect.DeepEqual(brief, want) || !strings.Contains(out, `"approvers": []`) {
 		t.Fatalf("second brief = %s, want %#v", out, want)
 	}

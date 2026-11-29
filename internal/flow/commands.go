@@ -12,6 +12,7 @@ import (
 )
 
 type BacklogItem struct {
+	After         []string    `json:"after,omitempty"`
 	PRs           []string    `json:"prs,omitempty"`
 	Ref           string      `json:"ref"`
 	Title         string      `json:"title"`
@@ -83,13 +84,15 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 		if ws == nil {
 			return errUnknown("workstream", workstream)
 		}
-		known := map[string]bool{}
 		byRef := map[string]*Item{}
 		for _, it := range d.s.Items {
-			known[it.Ref] = true
 			byRef[it.Ref] = it
 		}
 		items, err := normaliseBacklog(items)
+		if err != nil {
+			return err
+		}
+		items, err = d.prepareDependencies(workstream, items, false)
 		if err != nil {
 			return err
 		}
@@ -99,24 +102,10 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 			}
 			if bi.ClaimedBy != "" {
 				d.note("%s is claimed by %s in the source; skipped", bi.Ref, bi.ClaimedBy)
-				known[bi.Ref] = true
 			}
 		}
 		ready := d.s.StageUsage(workstream).Ready
-		if ready >= d.cfg.Limits.ReadyRefillBelow {
-			return nil
-		}
-		for i, bi := range items {
-			if ready >= ws.Limits.Ready {
-				break
-			}
-			if known[bi.Ref] {
-				continue
-			}
-			known[bi.Ref] = true
-			d.addBacklogItem(workstream, bi, i+1)
-			ready++
-		}
+		d.refillItems(workstream, items, ready, ws.Limits.Ready, ready < d.cfg.Limits.ReadyRefillBelow, false)
 		return nil
 	})
 }
@@ -139,6 +128,14 @@ func NormaliseLabel(label string) (string, error) {
 func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	items = slices.Clone(items)
 	for i, bi := range items {
+		if err := validateItemRefs(bi.Ref, bi.After); err != nil {
+			return nil, err
+		}
+		for _, spec := range bi.Slices {
+			if err := validateItemRefs(bi.Ref, spec.AfterItems); err != nil {
+				return nil, err
+			}
+		}
 		if bi.Ref == "" || bi.Title == "" || bi.Owner == "" {
 			return nil, fail(CodeInvalid, "backlog item %d needs ref, title and owner", i+1)
 		}
@@ -171,7 +168,7 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(prs) > 0 && (len(bi.Slices) > 1 || (len(bi.Slices) == 1 && len(bi.Slices[0].After) > 0)) {
+		if len(prs) > 0 && (len(allItemRefs(bi)) > 0 || len(bi.Slices) > 1 || (len(bi.Slices) == 1 && len(bi.Slices[0].After) > 0)) {
 			return nil, fail(CodeInvalid, "backlog item %q names PRs and must have at most one slice without dependencies", bi.Ref)
 		}
 		items[i].PRs = prs
@@ -185,6 +182,7 @@ func (d *decider) addBacklogItem(workstream string, bi BacklogItem, rank int) {
 		tier = *bi.PredictedTier
 	}
 	d.emit(EvItemAdded, itemAdded{
+		After:      bi.After,
 		Workstream: workstream,
 		ItemID:     d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
 		Labels: bi.Labels,
@@ -213,6 +211,10 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 				return fail(CodeInvalid, "repeated backlog ref %q", bi.Ref)
 			}
 			positions[bi.Ref] = i + 1
+		}
+		items, err = d.prepareDependencies(workstream, items, true)
+		if err != nil {
+			return err
 		}
 		known := map[string]*Item{}
 		var existing []*Item
@@ -243,12 +245,20 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 					d.note("%s (%s) is claimed by %s in the source; shelved", it.Ref, it.ID, bi.ClaimedBy)
 					ready--
 				default:
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) {
-						d.emit(EvItemUpdated, itemUpdated{ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs})
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) {
+						d.emit(EvItemUpdated, itemUpdated{ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
+			case ItemShelved:
+				if rank == 0 && it.ShelvedReason == "claimed" {
+					d.emit(EvItemUnlisted, itemRef{ItemID: it.ID})
+					d.note("%s (%s) is no longer in the source; shelved", it.Ref, it.ID)
+				}
 			case ItemPlanning, ItemExecuting, ItemAwaitingRelease, ItemReleasing:
+				if rank != 0 && d.s.heldDependenciesChanged(it, bi.After, positions) {
+					d.note("%s (%s, %s): the source changed after; intake updates after only on Ready items; a person must decide", it.Ref, it.ID, it.Status)
+				}
 				if rank == 0 && !d.directlyAdopted(it) {
 					d.note("%s (%s, %s) is no longer in the source; Metronome keeps it; a person must decide", it.Ref, it.ID, it.Status)
 				} else if bi.ClaimedBy != "" {
@@ -257,8 +267,7 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 			}
 		}
 		refill := ready < d.cfg.Limits.ReadyRefillBelow
-		waiting := 0
-		for i, bi := range items {
+		for _, bi := range items {
 			it := known[bi.Ref]
 			if it != nil && it.Workstream != workstream {
 				d.note("%s is in workstream %s; not synced", bi.Ref, it.Workstream)
@@ -271,17 +280,10 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 				d.note("%s is claimed by %s in the source; skipped", bi.Ref, bi.ClaimedBy)
 				continue
 			}
-			if !refill || ready >= ws.Limits.Ready {
-				waiting++
-				continue
-			}
-			if it == nil {
-				d.addBacklogItem(workstream, bi, i+1)
-			} else {
-				d.emit(EvItemRestored, itemUpdated{ItemID: it.ID, Rank: i + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs})
-				d.noteBacklogDifferences(it, bi)
-			}
-			ready++
+		}
+		ready, waiting := d.refillItems(workstream, items, ready, ws.Limits.Ready, refill, true)
+		if err := d.noteReleasedDependencies(workstream); err != nil {
+			return err
 		}
 		if waiting > 0 {
 			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, ws.Limits.Ready, d.cfg.Limits.ReadyRefillBelow)
@@ -296,10 +298,10 @@ func (d *decider) noteBacklogDifferences(it *Item, bi BacklogItem) {
 		tier = *bi.PredictedTier
 	}
 	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, func(left, right SliceSpec) bool {
-		return left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After)
+		return left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
 	})
 	if it.Owner != bi.Owner || it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
-		d.note("%s (%s): the source changed owner, value, tier or slices; intake updates only rank, title, intent and labels, plus PR references", it.Ref, it.ID)
+		d.note("%s (%s): the source changed owner, value, tier or slices; intake updates only rank, title, intent and labels, plus PR references and after", it.Ref, it.ID)
 	}
 }
 
@@ -411,6 +413,24 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 			return err
 		}
 		if err := validateSpecs(slices); err != nil {
+			return err
+		}
+		graph := d.s.itemGraph(it.Workstream)
+		for _, spec := range slices {
+			if err := validateItemRefs(it.Ref, spec.AfterItems); err != nil {
+				return err
+			}
+			for _, ref := range spec.AfterItems {
+				if target := d.s.itemByRef(ref); target == nil || target.Workstream != it.Workstream {
+					return fail(CodeInvalid, "item %s lists after %s, which is not in this workstream", it.Ref, ref)
+				}
+			}
+			if len(it.PRs) > 0 && len(spec.AfterItems) > 0 {
+				return fail(CodeInvalid, "item %s names PRs and dependencies", it.Ref)
+			}
+		}
+		graph[it.Ref] = allItemRefs(BacklogItem{After: it.After, Slices: slices})
+		if err := validateItemGraph(graph); err != nil {
 			return err
 		}
 		if approver == "" {
@@ -649,14 +669,8 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 			if chosen.Status != SliceQueued && chosen.Status != SliceStalled {
 				return fail(CodeConflict, "slice %s is %s, not claimable", chosen.ID, chosen.Status)
 			}
-			if len(chosen.WaitsOn) > 0 {
-				var waiting []string
-				for _, dep := range d.s.Dependencies(chosen.ID) {
-					if dep.Status != SliceMerged {
-						waiting = append(waiting, fmt.Sprintf("%s (%s)", dep.SliceID, dep.Status))
-					}
-				}
-				return fail(CodeConflict, "slice %s waits on %s to merge", chosen.ID, joinedNames(waiting))
+			if message := d.s.waitMessage(chosen, true); message != "" {
+				return fail(CodeConflict, "slice %s %s", chosen.ID, message)
 			}
 			if err := fits(chosen); err != nil {
 				return err
@@ -681,14 +695,21 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 				if firstErr == nil {
 					var waiting []string
 					for _, sl := range d.s.Slices {
-						if len(sl.WaitsOn) > 0 && (workstream == "" || sl.Workstream == workstream) {
-							waiting = append(waiting, fmt.Sprintf("%s waits on %s to merge", sl.ID, joinedNames(sl.WaitsOn)))
+						if (sl.Status == SliceQueued || sl.Status == SliceStalled) && (workstream == "" || sl.Workstream == workstream) {
+							if message := d.s.waitMessage(sl, false); message != "" {
+								waiting = append(waiting, sl.ID+" "+message)
+							}
 						}
 					}
 					sort.Strings(waiting)
 					return fail(CodeNoWork, "%s", strings.Join(append([]string{"no claimable slices"}, waiting...), "; "))
 				}
 				return firstErr
+			}
+		}
+		for _, dep := range d.s.ItemDependencies(chosen.ID) {
+			if !dep.Waiting && dep.Reason != "" {
+				d.note("%s does not wait on %s: %s", chosen.ID, dep.Ref, dep.Reason)
 			}
 		}
 		d.emit(EvSliceClaimed, sliceClaimed{

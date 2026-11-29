@@ -643,13 +643,17 @@ func TestAClosedDependencyPRIsReportedForTheSlicesThatWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Migration", Owner: "pat"}})
+	result, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Migration", Owner: "pat"}, {Ref: "ACME-2", Title: "Adopt migration", Owner: "pat", After: []string{"ACME-1"}, Slices: []flow.SliceSpec{{Title: "Adopt", Repo: "acme/app"}}}})
 	must(t, result, err)
 	result, err = eng.StartPlan(ctx, "agent", "", "", "I1")
 	must(t, result, err)
 	result, err = eng.ProposePlan(ctx, "agent", "", "I1", []flow.SliceSpec{{Title: "Schema", Repo: "acme/app"}, {Title: "Backfill", Repo: "acme/app", After: []int{1}}}, "")
 	must(t, result, err)
 	result, err = eng.ApprovePlan(ctx, "pat", "", "I1", nil)
+	must(t, result, err)
+	result, err = eng.StartPlan(ctx, "agent", "", "", "I2")
+	must(t, result, err)
+	result, err = eng.ApprovePlan(ctx, "pat", "", "I2", nil)
 	must(t, result, err)
 	result, err = eng.Claim(ctx, "laptop", "", "laptop", "", "")
 	must(t, result, err)
@@ -675,11 +679,17 @@ func TestAClosedDependencyPRIsReportedForTheSlicesThatWait(t *testing.T) {
 	if err != nil || len(poll.Errors) != 0 || len(poll.Recorded) != 0 || len(eng.EventsAfter(0, 0)) != before || !strings.Contains(strings.Join(poll.Notes, "\n"), "I1.2 cannot be claimed: it waits on I1.1, whose PR acme/app#7 is closed on GitHub but not merged in Metronome; a person must decide") {
 		t.Fatalf("closed poll = %+v, err = %v", poll, err)
 	}
+	if !strings.Contains(strings.Join(poll.Notes, "\n"), "I2.1 cannot be claimed: it waits on item ACME-1, whose slice I1.1 PR acme/app#7 is closed on GitHub but not merged in Metronome; a person must decide") {
+		t.Fatal(poll.Notes)
+	}
 	checkWaiting([]string{"I1.1"})
 	snap.State = github.PRMerged
 	poll, err = p.Once(ctx)
 	if err != nil || len(poll.Errors) != 0 || len(poll.Recorded) != 0 || len(eng.EventsAfter(0, 0)) != before || !strings.Contains(strings.Join(poll.Notes, "\n"), "I1.2 cannot be claimed: it waits on I1.1, whose PR acme/app#7 is merged on GitHub but not merged in Metronome; a person must decide") {
 		t.Fatalf("merge without a merger poll = %+v, err = %v", poll, err)
+	}
+	if !strings.Contains(strings.Join(poll.Notes, "\n"), "I2.1 cannot be claimed: it waits on item ACME-1, whose slice I1.1 PR acme/app#7 is merged on GitHub but not merged in Metronome; a person must decide") {
+		t.Fatal(poll.Notes)
 	}
 	checkWaiting([]string{"I1.1"})
 	snap.State, snap.MergedBy = github.PRMerged, "pat"

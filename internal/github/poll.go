@@ -73,10 +73,22 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 			}
 		}
 	}
-	waiters := map[string][]string{}
+	waiters := map[string][]dependencyWaiter{}
+	byRef := map[string]flow.Item{}
+	for _, it := range b.Items {
+		byRef[it.Ref] = it
+	}
 	for _, sl := range b.Slices {
 		for _, id := range sl.WaitsOn {
-			waiters[id] = append(waiters[id], sl.ID)
+			waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID})
+		}
+		if sl.Status != flow.SliceQueued && sl.Status != flow.SliceStalled {
+			continue
+		}
+		for _, ref := range sl.WaitsOnItems {
+			for _, id := range byRef[ref].Slices {
+				waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID, itemRef: ref})
+			}
 		}
 	}
 	for _, sl := range b.Slices {
@@ -104,7 +116,9 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 	return res, nil
 }
 
-func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]string, res *PollResult) {
+type dependencyWaiter struct{ sliceID, itemRef string }
+
+func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
 	var snap *Snapshot
 	var err error
 	if sl.Adopted != nil && p.Adopt != nil {
@@ -172,8 +186,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	if snap != nil && snap.State != PROpen && !merged {
-		for _, id := range waiters[sl.ID] {
-			res.Notes = append(res.Notes, fmt.Sprintf("%s cannot be claimed: it waits on %s, whose PR %s#%d is %s on GitHub but not merged in Metronome; a person must decide", id, sl.ID, snap.Repo, snap.Number, strings.ToLower(string(snap.State))))
+		for _, waiter := range waiters[sl.ID] {
+			dependency := sl.ID + ", whose"
+			if waiter.itemRef != "" {
+				dependency = "item " + waiter.itemRef + ", whose slice " + sl.ID
+			}
+			res.Notes = append(res.Notes, fmt.Sprintf("%s cannot be claimed: it waits on %s PR %s#%d is %s on GitHub but not merged in Metronome; a person must decide", waiter.sliceID, dependency, snap.Repo, snap.Number, strings.ToLower(string(snap.State))))
 		}
 	}
 	if ok && snap != nil && snap.State == PROpen && !snap.Draft && !snap.unknown() && (snap.behind() || snap.HeadChecks == ChecksFailure) {

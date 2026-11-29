@@ -49,7 +49,7 @@ func TestADOItemsPrintsBacklogForIntake(t *testing.T) {
 	if code != 0 || !slices.Equal(calls, []string{"wiql", "workitemsbatch"}) {
 		t.Fatal(code, stderr.String(), calls)
 	}
-	for _, note := range []string{"AB#2 is Done", "AB#1 waits on AB#5 (in this result)", "AB#1 waits on AB#99, which is outside"} {
+	for _, note := range []string{"AB#2 is Done", "AB#1 waits on AB#99, which is outside"} {
 		if !strings.Contains(stderr.String(), note) {
 			t.Fatal(stderr.String())
 		}
@@ -61,7 +61,7 @@ func TestADOItemsPrintsBacklogForIntake(t *testing.T) {
 		t.Fatal(out.String(), err)
 	}
 	items := *req.Items
-	if items[0].Intent != `Export "all" <records>` || !slices.Equal(items[0].Slices[0].Criteria, []string{"CSV & JSON", "Keep <tags>"}) || items[1].ClaimedBy != "rev" || items[2].ClaimedBy != "state Committed" {
+	if items[0].Intent != `Export "all" <records>` || !slices.Equal(items[0].After, []string{"AB#5"}) || !slices.Equal(items[0].Slices[0].Criteria, []string{"CSV & JSON", "Keep <tags>"}) || items[1].ClaimedBy != "rev" || items[2].ClaimedBy != "state Committed" {
 		t.Fatal(items)
 	}
 	file = filepath.Join(e.dir, "ado.json")
@@ -76,7 +76,7 @@ func TestADOItemsPrintsBacklogForIntake(t *testing.T) {
 		t.Fatal(result)
 	}
 	board := e.board()
-	if len(board.Items) != 2 || board.Items[0].Ref != "AB#1" || board.Items[1].Ref != "AB#5" || !slices.Equal(board.Items[0].Labels, []string{"export"}) {
+	if len(board.Items) != 2 || board.Items[0].Ref != "AB#5" || board.Items[1].Ref != "AB#1" || !slices.Equal(board.Items[1].Labels, []string{"export"}) || !slices.Equal(board.Items[1].After, []string{"AB#5"}) {
 		t.Fatal(board.Items)
 	}
 }

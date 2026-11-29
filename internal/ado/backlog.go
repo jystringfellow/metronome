@@ -173,13 +173,19 @@ func Backlog(items []WorkItem, owner string, ready []string) (Result, error) {
 			}
 			backlog.Slices = []flow.SliceSpec{{Title: work.Title, Repo: repo, Criteria: checks, Approvers: []string{}}}
 		}
+		seenAfter := map[string]bool{}
 		for _, predecessor := range work.Predecessors {
 			pred := ref(predecessor)
 			result.Predecessors[id] = append(result.Predecessors[id], pred)
 			if state, ok := states[predecessor]; !ok {
 				result.Notes = append(result.Notes, fmt.Sprintf("%s waits on %s, which is outside the query result", id, pred))
-			} else if !finished(state) {
-				result.Notes = append(result.Notes, fmt.Sprintf("%s waits on %s (in this result); items cannot depend on items yet, so the link is not carried", id, pred))
+			} else if !finished(state) && !seenAfter[pred] {
+				seenAfter[pred] = true
+				if len(backlog.PRs) > 0 {
+					result.Notes = append(result.Notes, fmt.Sprintf("%s names PRs for adoption; after %s is not carried", id, pred))
+				} else {
+					backlog.After = append(backlog.After, pred)
+				}
 			}
 		}
 		result.Items = append(result.Items, backlog)
