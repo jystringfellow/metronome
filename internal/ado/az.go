@@ -3,7 +3,9 @@ package ado
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -33,27 +35,28 @@ type WorkItem struct {
 	Rank                                                      *float64
 	Tags                                                      []string
 	Predecessors                                              []int
+	Rev                                                       int
+	Project                                                   string
+	Links                                                     []string
 }
 
 func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "az", args...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
+	cmd.Stderr = io.Discard
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("az devops invoke: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, err
 	}
 	return out, nil
 }
 
-func (az AZ) invoke(ctx context.Context, org, project, resource, id string, body any) ([]byte, error) {
+func (az AZ) invoke(ctx context.Context, org, project, resource, id, method, mediaType string, body any) ([]byte, error) {
 	args := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", resource, "--route-parameters", "project=" + project}
 	if id != "" {
 		args = append(args, "id="+id)
 	}
-	if body == nil {
-		args = append(args, "--http-method", "GET")
-	} else {
+	args = append(args, "--http-method", method)
+	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
@@ -67,14 +70,26 @@ func (az AZ) invoke(ctx context.Context, org, project, resource, id string, body
 		if err := os.WriteFile(file, data, 0600); err != nil {
 			return nil, err
 		}
-		args = append(args, "--http-method", "POST", "--in-file", file)
+		args = append(args, "--in-file", file)
+	}
+	if mediaType != "" {
+		args = append(args, "--media-type", mediaType)
 	}
 	args = append(args, "--api-version", "7.1", "--detect", "false", "--output", "json")
 	run := az.Run
 	if run == nil {
 		run = runAZ
 	}
-	return run(ctx, args...)
+	data, err := run(ctx, args...)
+	if err != nil {
+		status := "failed"
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			status = fmt.Sprintf("exit status %d", exit.ExitCode())
+		}
+		return nil, fmt.Errorf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
+	}
+	return data, nil
 }
 
 func (az AZ) Query(ctx context.Context, target Target) ([]int, error) {
@@ -82,7 +97,11 @@ func (az AZ) Query(ctx context.Context, target Target) ([]int, error) {
 	if target.QueryID == "" {
 		body = map[string]string{"query": target.WIQL}
 	}
-	data, err := az.invoke(ctx, target.Org, target.Project, "wiql", target.QueryID, body)
+	method := "GET"
+	if body != nil {
+		method = "POST"
+	}
+	data, err := az.invoke(ctx, target.Org, target.Project, "wiql", target.QueryID, method, "", body)
 	if err != nil {
 		return nil, err
 	}
@@ -117,26 +136,30 @@ func ParseQuery(data []byte) ([]int, error) {
 	return ids, nil
 }
 
+type rawWorkItem struct {
+	ID     int `json:"id"`
+	Rev    int `json:"rev"`
+	Fields *struct {
+		Project            string                                    `json:"System.TeamProject"`
+		Title              string                                    `json:"System.Title"`
+		State              string                                    `json:"System.State"`
+		AssignedTo         *struct{ UniqueName, DisplayName string } `json:"System.AssignedTo"`
+		Description        string                                    `json:"System.Description"`
+		AcceptanceCriteria string                                    `json:"Microsoft.VSTS.Common.AcceptanceCriteria"`
+		Priority           *float64                                  `json:"Microsoft.VSTS.Common.BacklogPriority"`
+		StackRank          *float64                                  `json:"Microsoft.VSTS.Common.StackRank"`
+		Tags               string                                    `json:"System.Tags"`
+	} `json:"fields"`
+	Relations []struct {
+		Rel, URL   string
+		Attributes struct{ Name string }
+	} `json:"relations"`
+}
+
 func ParseWorkItems(data []byte) ([]WorkItem, error) {
 	var result struct {
-		Count *int `json:"count"`
-		Value []struct {
-			ID     int `json:"id"`
-			Fields *struct {
-				Title              string                                    `json:"System.Title"`
-				State              string                                    `json:"System.State"`
-				AssignedTo         *struct{ UniqueName, DisplayName string } `json:"System.AssignedTo"`
-				Description        string                                    `json:"System.Description"`
-				AcceptanceCriteria string                                    `json:"Microsoft.VSTS.Common.AcceptanceCriteria"`
-				Priority           *float64                                  `json:"Microsoft.VSTS.Common.BacklogPriority"`
-				StackRank          *float64                                  `json:"Microsoft.VSTS.Common.StackRank"`
-				Tags               string                                    `json:"System.Tags"`
-			} `json:"fields"`
-			Relations []struct {
-				Rel, URL   string
-				Attributes struct{ Name string }
-			} `json:"relations"`
-		} `json:"value"`
+		Count *int          `json:"count"`
+		Value []rawWorkItem `json:"value"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, fmt.Errorf("work item batch: %w", err)
@@ -146,48 +169,60 @@ func ParseWorkItems(data []byte) ([]WorkItem, error) {
 	}
 	items := make([]WorkItem, 0, len(result.Value))
 	for _, raw := range result.Value {
-		fields := raw.Fields
-		if raw.ID <= 0 || fields == nil || strings.TrimSpace(fields.State) == "" {
-			return nil, fmt.Errorf("AB#%d has missing fields or state, or invalid ID", raw.ID)
-		}
-		item := WorkItem{ID: raw.ID, Title: fields.Title, State: strings.TrimSpace(fields.State), Description: fields.Description, AcceptanceCriteria: fields.AcceptanceCriteria, Rank: fields.Priority}
-		if item.Rank == nil {
-			item.Rank = fields.StackRank
-		}
-		if fields.AssignedTo != nil {
-			item.AssignedTo = strings.TrimSpace(fields.AssignedTo.UniqueName)
-			if item.AssignedTo == "" {
-				item.AssignedTo = strings.TrimSpace(fields.AssignedTo.DisplayName)
-			}
-			if item.AssignedTo == "" {
-				return nil, fmt.Errorf("AB#%d has an assigned identity without a name", raw.ID)
-			}
-		}
-		for _, tag := range strings.Split(fields.Tags, ";") {
-			if tag = strings.TrimSpace(tag); tag != "" {
-				item.Tags = append(item.Tags, tag)
-			}
-		}
-		for _, rel := range raw.Relations {
-			if rel.Rel == "ArtifactLink" && (rel.Attributes.Name == "GitHub Pull Request" || rel.Attributes.Name == "Pull Request") {
-				item.LinkedPRs++
-			}
-			if rel.Rel != "System.LinkTypes.Dependency-Reverse" {
-				continue
-			}
-			parsed, err := url.Parse(rel.URL)
-			if err != nil {
-				return nil, fmt.Errorf("AB#%d: invalid predecessor URL %q", raw.ID, rel.URL)
-			}
-			id, err := strconv.Atoi(path.Base(parsed.Path))
-			if err != nil || id <= 0 {
-				return nil, fmt.Errorf("AB#%d: invalid predecessor URL %q", raw.ID, rel.URL)
-			}
-			item.Predecessors = append(item.Predecessors, id)
+		item, err := raw.workItem()
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+func (raw rawWorkItem) workItem() (WorkItem, error) {
+	fields := raw.Fields
+	if raw.ID <= 0 || fields == nil || strings.TrimSpace(fields.State) == "" {
+		return WorkItem{}, fmt.Errorf("AB#%d has missing fields or state, or invalid ID", raw.ID)
+	}
+	item := WorkItem{ID: raw.ID, Title: fields.Title, State: strings.TrimSpace(fields.State), Description: fields.Description, AcceptanceCriteria: fields.AcceptanceCriteria, Rank: fields.Priority}
+	item.Rev, item.Project = raw.Rev, fields.Project
+	if item.Rank == nil {
+		item.Rank = fields.StackRank
+	}
+	if fields.AssignedTo != nil {
+		item.AssignedTo = strings.TrimSpace(fields.AssignedTo.UniqueName)
+		if item.AssignedTo == "" {
+			item.AssignedTo = strings.TrimSpace(fields.AssignedTo.DisplayName)
+		}
+		if item.AssignedTo == "" {
+			return WorkItem{}, fmt.Errorf("AB#%d has an assigned identity without a name", raw.ID)
+		}
+	}
+	for _, tag := range strings.Split(fields.Tags, ";") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			item.Tags = append(item.Tags, tag)
+		}
+	}
+	for _, rel := range raw.Relations {
+		if rel.Rel == "Hyperlink" {
+			item.Links = append(item.Links, rel.URL)
+		}
+		if rel.Rel == "ArtifactLink" && (rel.Attributes.Name == "GitHub Pull Request" || rel.Attributes.Name == "Pull Request") {
+			item.LinkedPRs++
+		}
+		if rel.Rel != "System.LinkTypes.Dependency-Reverse" {
+			continue
+		}
+		parsed, err := url.Parse(rel.URL)
+		if err != nil {
+			return WorkItem{}, fmt.Errorf("AB#%d: invalid predecessor URL", raw.ID)
+		}
+		id, err := strconv.Atoi(path.Base(parsed.Path))
+		if err != nil || id <= 0 {
+			return WorkItem{}, fmt.Errorf("AB#%d: invalid predecessor URL", raw.ID)
+		}
+		item.Predecessors = append(item.Predecessors, id)
+	}
+	return item, nil
 }
 
 func (az AZ) WorkItems(ctx context.Context, org, project string, ids []int) ([]WorkItem, error) {
@@ -195,7 +230,7 @@ func (az AZ) WorkItems(ctx context.Context, org, project string, ids []int) ([]W
 	for start := 0; start < len(ids); start += 200 {
 		batch := ids[start:min(start+200, len(ids))]
 		body := map[string]any{"ids": batch, "$expand": "relations", "errorPolicy": "fail"}
-		data, err := az.invoke(ctx, org, project, "workitemsbatch", "", body)
+		data, err := az.invoke(ctx, org, project, "workitemsbatch", "", "POST", "", body)
 		if err != nil {
 			return nil, err
 		}

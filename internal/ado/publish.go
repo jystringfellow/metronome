@@ -1,0 +1,319 @@
+package ado
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+)
+
+type PublishOptions struct {
+	Org, Project, Instance, Assignee, StateFile string
+	Mapping                                     map[string]string
+}
+
+type Publisher interface {
+	Publish(context.Context, PublishOptions, io.Reader, io.Writer, io.Writer) error
+}
+
+func ProcessMapping(name string) (map[string]string, bool) {
+	var claimed, done string
+	switch name {
+	case "scrum":
+		claimed, done = "Committed", "Done"
+	case "agile", "cmmi":
+		claimed, done = "Active", "Closed"
+	case "basic":
+		claimed, done = "Doing", "Done"
+	default:
+		return nil, false
+	}
+	return map[string]string{"claimed": claimed, "adopted": claimed, "done": done}, true
+}
+
+type publishedItem struct {
+	State    string   `json:"state,omitempty"`
+	Assigned string   `json:"assigned,omitempty"`
+	Linked   []string `json:"linked,omitempty"`
+}
+
+type publishState struct {
+	Items     map[string]publishedItem `json:"items"`
+	Seq       int64                    `json:"seq,omitempty"`
+	Completed []string                 `json:"completed,omitempty"`
+}
+
+func loadPublishState(path string) (publishState, error) {
+	var state publishState
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return state, err
+		}
+		if len(data) > flow.MaxPublisherState {
+			return state, fmt.Errorf("publisher state too large")
+		}
+		if err := json.Unmarshal(data, &state); err != nil {
+			return state, err
+		}
+	}
+	if state.Items == nil {
+		state.Items = map[string]publishedItem{}
+	}
+	return state, nil
+}
+
+func savePublishState(path string, state publishState) error {
+	if path == "" {
+		return nil
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if len(data) > flow.MaxPublisherState {
+		return fmt.Errorf("publisher state too large")
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".publish-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
+}
+
+var workItemRef = regexp.MustCompile(`^AB#([1-9][0-9]*)$`)
+
+func workItemID(ref string) int {
+	match := workItemRef.FindStringSubmatch(ref)
+	if match == nil {
+		return 0
+	}
+	id, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+func transitionKey(record flow.Transition) string {
+	return record.ItemID + "/" + record.SliceID + "/" + record.Transition
+}
+
+func (state publishState) completed(record flow.Transition) bool {
+	return record.Seq < state.Seq || record.Seq == state.Seq && slices.Contains(state.Completed, transitionKey(record))
+}
+
+func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reader, out, notes io.Writer) error {
+	state, err := loadPublishState(options.StateFile)
+	if err != nil {
+		return err
+	}
+	if options.StateFile == "" {
+		fmt.Fprintln(notes, "publisher state is not persisted; use metronome publish")
+	}
+	var records []flow.Transition
+	var ids []int
+	seen := map[int]bool{}
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var record flow.Transition
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			return fmt.Errorf("transition: %w", err)
+		}
+		if record.Seq <= 0 || record.ItemID == "" || record.Ref == "" || record.Transition == "" {
+			return fmt.Errorf("transition needs seq, item_id, ref and transition")
+		}
+		if !github.KnownTransition(record.Transition) || state.completed(record) {
+			continue
+		}
+		records = append(records, record)
+		if id := workItemID(record.Ref); id > 0 && !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	items, err := az.WorkItems(ctx, options.Org, options.Project, ids)
+	if err != nil {
+		return err
+	}
+	byID := map[int]WorkItem{}
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	for _, record := range records {
+		if state.completed(record) {
+			continue
+		}
+		id := workItemID(record.Ref)
+		item := byID[id]
+		switch {
+		case id == 0:
+			fmt.Fprintf(notes, "%s: not an Azure Boards work item from ado items; skipped\n", record.Ref)
+		case !strings.EqualFold(item.Project, options.Project) || item.Project == "":
+			fmt.Fprintf(notes, "%s: not in the selected project; skipped\n", record.Ref)
+		default:
+			entry := state.Items[record.Ref]
+			updated, entry, err := az.publishRecord(ctx, options, item, entry, record, out, notes)
+			if err != nil {
+				return err
+			}
+			byID[id] = updated
+			if releasing(record.Transition) {
+				delete(state.Items, record.Ref)
+			} else {
+				state.Items[record.Ref] = entry
+			}
+		}
+		if record.Seq > state.Seq {
+			state.Seq, state.Completed = record.Seq, nil
+		}
+		state.Completed = append(state.Completed, transitionKey(record))
+		if err := savePublishState(options.StateFile, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func includesFold(values []string, target string) bool {
+	return slices.ContainsFunc(values, func(value string) bool { return strings.EqualFold(value, target) })
+}
+
+func releasing(transition string) bool { return transition == "done" || transition == "dropped" }
+
+type patchOp struct {
+	Op    string `json:"op"`
+	Path  string `json:"path"`
+	Value any    `json:"value"`
+}
+
+func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, ops []patchOp, addedLink string) (WorkItem, error) {
+	if item.Rev <= 0 {
+		return item, fmt.Errorf("%s: missing work item revision", ref(item.ID))
+	}
+	ops = append([]patchOp{{"test", "/rev", item.Rev}}, ops...)
+	data, err := az.invoke(ctx, options.Org, options.Project, "workitems", strconv.Itoa(item.ID), "PATCH", "application/json-patch+json", ops)
+	if err != nil {
+		return item, fmt.Errorf("%s: az could not update the work item (it may have changed since it was read, or the state may not be valid for its type); the round will be retried: %w", ref(item.ID), err)
+	}
+	var raw rawWorkItem
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return item, fmt.Errorf("%s: invalid work item response: %w", ref(item.ID), err)
+	}
+	updated, err := raw.workItem()
+	if err != nil {
+		return item, err
+	}
+	if updated.ID != item.ID || updated.Rev <= item.Rev || !strings.EqualFold(updated.Project, item.Project) {
+		return item, fmt.Errorf("%s: inconsistent work item response", ref(item.ID))
+	}
+	if raw.Relations == nil {
+		updated.Links = slices.Clone(item.Links)
+		if addedLink != "" && !includesFold(updated.Links, addedLink) {
+			updated.Links = append(updated.Links, addedLink)
+		}
+	}
+	return updated, nil
+}
+
+func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item WorkItem, entry publishedItem, record flow.Transition, out, notes io.Writer) (WorkItem, publishedItem, error) {
+	var ops []patchOp
+	var messages []string
+	var addedLink string
+	field := func(name, value string) { ops = append(ops, patchOp{"add", "/fields/System." + name, value}) }
+	tag := claimPrefix + options.Instance
+	id := record.Ref
+	if record.Transition == "claimed" || record.Transition == "adopted" {
+		if !includesFold(item.Tags, tag) {
+			field("Tags", strings.Join(append(slices.Clone(item.Tags), tag), "; "))
+			messages = append(messages, "claimed "+id)
+		}
+		if record.Transition == "claimed" {
+			switch {
+			case entry.Assigned != "" && item.AssignedTo == "":
+				fmt.Fprintf(notes, "%s is unassigned; left alone\n", id)
+			case entry.Assigned != "" && !strings.EqualFold(item.AssignedTo, entry.Assigned):
+				fmt.Fprintf(notes, "%s is assigned to %s; left alone\n", id, item.AssignedTo)
+			case item.AssignedTo == "" && entry.Assigned == "":
+				field("AssignedTo", options.Assignee)
+				entry.Assigned = options.Assignee
+				messages = append(messages, "assigned "+id+" "+options.Assignee)
+			case !strings.EqualFold(item.AssignedTo, options.Assignee):
+				fmt.Fprintf(notes, "%s is assigned to %s; left alone\n", id, item.AssignedTo)
+			}
+		}
+	}
+	if record.PR != nil && record.PR.Number > 0 {
+		pr := github.FormatPRRef(record.PR.Repo, record.PR.Number)
+		if repo, number, err := github.ParsePRRef(pr); err != nil {
+			fmt.Fprintf(notes, "%s: invalid PR reference; skipped link\n", id)
+		} else if !includesFold(entry.Linked, pr) {
+			link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+			if !includesFold(item.Links, link) {
+				ops = append(ops, patchOp{"add", "/relations/-", map[string]any{"rel": "Hyperlink", "url": link, "attributes": map[string]string{"comment": "Metronome slice " + record.SliceID}}})
+				addedLink = link
+				messages = append(messages, "linked "+id+" "+pr)
+			}
+			entry.Linked = append(entry.Linked, pr)
+		}
+	}
+	if target := options.Mapping[record.Transition]; target != "" {
+		switch {
+		case entry.State != "" && !strings.EqualFold(item.State, entry.State):
+			fmt.Fprintf(notes, "%s: State is %s, changed since Metronome set %s; left alone\n", id, item.State, entry.State)
+		case strings.EqualFold(item.State, target):
+			entry.State = target
+		default:
+			field("State", target)
+			entry.State = target
+			messages = append(messages, "set "+id+" "+target)
+		}
+	}
+	if releasing(record.Transition) {
+		if includesFold(item.Tags, tag) {
+			field("Tags", strings.Join(slices.DeleteFunc(slices.Clone(item.Tags), func(value string) bool { return strings.EqualFold(value, tag) }), "; "))
+			messages = append(messages, "released "+id)
+		}
+		if entry.Assigned != "" && item.AssignedTo != "" {
+			if strings.EqualFold(item.AssignedTo, entry.Assigned) {
+				field("AssignedTo", "")
+			} else {
+				fmt.Fprintf(notes, "%s is assigned to %s; left alone\n", id, item.AssignedTo)
+			}
+		}
+	}
+	if len(ops) != 0 {
+		updated, err := az.patch(ctx, options, item, ops, addedLink)
+		if err != nil {
+			return item, entry, err
+		}
+		item = updated
+		for _, message := range messages {
+			fmt.Fprintln(out, message)
+		}
+	}
+	return item, entry, nil
+}

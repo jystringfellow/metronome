@@ -67,7 +67,9 @@ func prBlocks(blocks []block, refs *[]string) ([]block, error) {
 
 const maxLabels = 20
 
-func Backlog(items []WorkItem, owner string, ready []string) (Result, error) {
+const claimPrefix = "metronome:claimed:"
+
+func Backlog(items []WorkItem, owner string, ready []string, instance string) (Result, error) {
 	items = slices.Clone(items)
 	slices.SortFunc(items, func(left, right WorkItem) int {
 		if left.Rank != nil && right.Rank == nil {
@@ -108,12 +110,32 @@ func Backlog(items []WorkItem, owner string, ready []string) (Result, error) {
 		if backlog.ClaimedBy == "" && !slices.ContainsFunc(ready, func(state string) bool { return strings.EqualFold(state, work.State) }) {
 			backlog.ClaimedBy = "state " + work.State
 		}
+		var foreign []string
+		own := false
+		for _, tag := range work.Tags {
+			if claimant, ok := strings.CutPrefix(strings.ToLower(tag), claimPrefix); ok && claimant != "" {
+				if instance != "" && claimant == instance {
+					own = true
+				} else {
+					foreign = append(foreign, claimant)
+				}
+			}
+		}
+		if len(foreign) > 0 {
+			slices.Sort(foreign)
+			backlog.ClaimedBy = strings.Join(slices.Compact(foreign), ",")
+		} else if own {
+			backlog.ClaimedBy = ""
+		}
 		tier, err := github.TierLabel(work.Tags)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
 		backlog.PredictedTier = tier
 		for _, tag := range work.Tags {
+			if strings.HasPrefix(strings.ToLower(tag), claimPrefix) {
+				continue
+			}
 			key, _, ok := strings.Cut(tag, ":")
 			if ok && strings.EqualFold(key, "tier") {
 				continue

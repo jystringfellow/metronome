@@ -8,6 +8,26 @@ import (
 	"testing"
 )
 
+func TestBacklogClaimTags(t *testing.T) {
+	for _, test := range []struct {
+		instance string
+		tags     []string
+		claimed  string
+	}{
+		{"laptop-a", []string{"Metronome:Claimed:laptop-a"}, ""},
+		{"laptop-a", []string{"metronome:claimed:laptop-c", "metronome:claimed:laptop-a", "metronome:claimed:laptop-b"}, "laptop-b,laptop-c"},
+		{"", []string{"metronome:claimed:laptop-a"}, "laptop-a"},
+		{"laptop-a", []string{"metronome:claimed:"}, "pat@example.com"},
+		{"laptop-a", []string{"metronome:claimed:", "metronome:claimed:laptop-b"}, "laptop-b"},
+	} {
+		item := WorkItem{ID: 12, Title: "Export", State: "Committed", AssignedTo: "pat@example.com", Tags: append(slices.Clone(test.tags), "export")}
+		result, err := Backlog([]WorkItem{item}, "pat", []string{"New"}, test.instance)
+		if err != nil || len(result.Items) != 1 || result.Items[0].ClaimedBy != test.claimed || !slices.Equal(result.Items[0].Labels, []string{"export"}) {
+			t.Fatal(result, err)
+		}
+	}
+}
+
 func TestBacklogMapping(t *testing.T) {
 	items, err := ParseWorkItems([]byte(batchFixture))
 	if err != nil {
@@ -16,7 +36,7 @@ func TestBacklogMapping(t *testing.T) {
 	items[0].Description += `<p>Repo: acme/app</p>`
 	items[0].Predecessors = append(items[0].Predecessors, 3, 99)
 	items = append(items, WorkItem{ID: 3, State: "Done", Tags: []string{"tier:bad"}}, WorkItem{ID: 4, State: "Removed"}, WorkItem{ID: 5, Title: "Committed", State: "Committed"}, WorkItem{ID: 6, Title: "Ready", State: "To Do", Rank: items[0].Rank, AcceptanceCriteria: "<p>Repo: acme/app</p><p>Check one</p>"})
-	result, err := Backlog(items, "pat", strings.Split(DefaultReadyStates, ","))
+	result, err := Backlog(items, "pat", strings.Split(DefaultReadyStates, ","), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +59,7 @@ func TestBacklogMapping(t *testing.T) {
 	if strings.Contains(notes, "waits on AB#3") || !reflect.DeepEqual(result.Predecessors["AB#1"], []string{"AB#2", "AB#3", "AB#99"}) {
 		t.Fatal(result)
 	}
-	result, err = Backlog(items, "pat", []string{"committed", "done"})
+	result, err = Backlog(items, "pat", []string{"committed", "done"}, "")
 	if err != nil || len(result.Items) != 4 || result.Items[3].ClaimedBy != "" || result.Items[0].ClaimedBy != "state New" {
 		t.Fatal(result, err)
 	}
@@ -51,7 +71,7 @@ func TestBacklogLiteralAnglesAndRepo(t *testing.T) {
 		Description:        "Check x < y\nRepo: acme/app",
 		AcceptanceCriteria: "<ul><li>a < b</li><li>a<b</li></ul>",
 	}}
-	result, err := Backlog(items, "pat", []string{"New"})
+	result, err := Backlog(items, "pat", []string{"New"}, "")
 	if err != nil || len(result.Items) != 1 {
 		t.Fatal(result, err)
 	}
@@ -63,7 +83,7 @@ func TestBacklogLiteralAnglesAndRepo(t *testing.T) {
 
 func TestBacklogPRReferences(t *testing.T) {
 	work := WorkItem{ID: 1, Title: "Export", State: "New", Description: "<p>PR: https://github.com/acme/app/pull/12</p><p>Export records</p>", AcceptanceCriteria: "<p>PR: acme/app#13</p><p>CSV</p>", LinkedPRs: 1}
-	result, err := Backlog([]WorkItem{work}, "pat", []string{"New"})
+	result, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, "")
 	if err != nil || len(result.Items) != 1 {
 		t.Fatal(result, err)
 	}
@@ -73,19 +93,19 @@ func TestBacklogPRReferences(t *testing.T) {
 	}
 	work.Description = "Export records"
 	work.AcceptanceCriteria = "CSV"
-	result, err = Backlog([]WorkItem{work}, "pat", []string{"New"})
+	result, err = Backlog([]WorkItem{work}, "pat", []string{"New"}, "")
 	if err != nil || len(result.Items) != 1 || result.Items[0].ClaimedBy != "linked pull request" || !strings.Contains(strings.Join(result.Notes, " "), "add a PR:") {
 		t.Fatal(result, err)
 	}
 	work.Description = "PR: bad"
-	if _, err := Backlog([]WorkItem{work}, "pat", []string{"New"}); err == nil {
+	if _, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, ""); err == nil {
 		t.Fatal("expected invalid PR")
 	}
 }
 
 func TestBacklogErrors(t *testing.T) {
 	items := []WorkItem{{ID: 1, State: "New", Tags: []string{"tier:9"}}, {ID: 2, Title: "Export", State: "New", Tags: []string{"tier:1", "tier:2"}, Description: "Repo: acme/app\nRepo: acme/other"}, {ID: 3, Title: "Import", State: "New", Description: "Repo: bad"}}
-	_, err := Backlog(items, "", []string{"New"})
+	_, err := Backlog(items, "", []string{"New"}, "")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -101,7 +121,7 @@ func TestBacklogNormalisesTagsIntoLabels(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		tags = append(tags, fmt.Sprintf("tag %02d", i))
 	}
-	result, err := Backlog([]WorkItem{{ID: 7, Title: "Adopt", State: "New", Tags: tags, Description: "<p>Repo: acme/app</p>"}}, "pat", nil)
+	result, err := Backlog([]WorkItem{{ID: 7, Title: "Adopt", State: "New", Tags: tags, Description: "<p>Repo: acme/app</p>"}}, "pat", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

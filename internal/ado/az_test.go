@@ -6,10 +6,29 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestRunAZHidesOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "az"), []byte("#!/bin/sh\nprintf 'stdout %s\\n' \"$AZURE_DEVOPS_EXT_PAT\"\nprintf 'stderr %s\\n' \"$AZURE_DEVOPS_EXT_PAT\" >&2\nexit 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AZURE_DEVOPS_EXT_PAT", "pat-token-example")
+	_, err := (AZ{}).WorkItems(t.Context(), "https://dev.azure.com/example", "acme", []int{12})
+	if err == nil || !strings.Contains(err.Error(), "workitemsbatch POST: exit status 3") || strings.Contains(err.Error(), "pat-token-example") || strings.Contains(err.Error(), "stdout") || strings.Contains(err.Error(), "stderr") {
+		t.Fatal(err)
+	}
+}
 
 const queryFixture = `{"queryType":"flat","queryResultType":"workItem","workItems":[{"id":2},{"id":1}]}`
 const batchFixture = `{"count":2,"value":[{"id":1,"fields":{"System.Title":"Export","System.State":"New","System.Description":"<p>&quot;Export&quot; &lt;records&gt;</p>","Microsoft.VSTS.Common.AcceptanceCriteria":"<ul><li>CSV</li></ul>","System.Tags":" tier:0; export ; export ","Microsoft.VSTS.Common.BacklogPriority":1.5},"relations":[{"rel":"System.LinkTypes.Dependency-Reverse","url":"https://dev.azure.com/example/_apis/wit/workItems/2"},{"rel":"System.LinkTypes.Dependency-Forward","url":"https://dev.azure.com/example/_apis/wit/workItems/5"}]},{"id":2,"fields":{"System.Title":"Import","System.State":"Active","System.AssignedTo":{"uniqueName":"rev@example.com","displayName":"rev"},"Microsoft.VSTS.Common.StackRank":2.5}}]}`
@@ -31,6 +50,10 @@ func TestParseQuery(t *testing.T) {
 }
 
 func TestParseWorkItems(t *testing.T) {
+	withLink, err := ParseWorkItems([]byte(`{"count":1,"value":[{"id":12,"rev":3,"fields":{"System.TeamProject":"acme","System.State":"New"},"relations":[{"rel":"Hyperlink","url":"https://github.com/acme/app/pull/12"}]}]}`))
+	if err != nil || len(withLink) != 1 || withLink[0].Rev != 3 || withLink[0].Project != "acme" || !slices.Equal(withLink[0].Links, []string{"https://github.com/acme/app/pull/12"}) || withLink[0].LinkedPRs != 0 {
+		t.Fatal(withLink, err)
+	}
 	items, err := ParseWorkItems([]byte(batchFixture))
 	if err != nil || len(items) != 2 {
 		t.Fatal(items, err)

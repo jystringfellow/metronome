@@ -100,8 +100,10 @@ GitHub:
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
-  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...]
+  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
+  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE]
+                         read transitions and update work item state, assignee, claim tag and PR links
 
 Maintenance:
   tick                            expire leases and asks now
@@ -122,6 +124,7 @@ type app struct {
 	pullRequests github.PRSource
 	issues       github.IssueSource
 	boards       ado.Source
+	adoPublisher ado.Publisher
 	projects     github.ProjectBoard
 	stdin        io.Reader
 	terminal     func() bool
@@ -136,6 +139,7 @@ type Deps struct {
 	PullRequests github.PRSource
 	Issues       github.IssueSource
 	Boards       ado.Source
+	ADOPublisher ado.Publisher
 	Projects     github.ProjectBoard
 	Stdin        io.Reader
 	Terminal     func() bool
@@ -160,6 +164,13 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	}
 	if deps.Boards == nil {
 		deps.Boards = ado.AZ{}
+	}
+	if deps.ADOPublisher == nil {
+		if publisher, ok := deps.Boards.(ado.Publisher); ok {
+			deps.ADOPublisher = publisher
+		} else {
+			deps.ADOPublisher = ado.AZ{}
+		}
 	}
 	if deps.Stdin == nil {
 		deps.Stdin = os.Stdin
@@ -189,6 +200,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	}
 	a := &app{auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
+	a.adoPublisher = deps.ADOPublisher
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	if a.prs == nil {
 		a.prs = gh
