@@ -63,7 +63,7 @@ func migrationSource(t *testing.T) (string, []flow.Event) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.CreateWorkstream(ctx, "pat", "create", "example", flow.PartialLimits{}); err != nil {
+	if _, err := eng.CreateWorkstream(flow.WithAuth(ctx, "https://issuer.example", "pat-id"), "pat", "create", "example", flow.PartialLimits{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.SyncBacklog(ctx, "pat", "sync", "example", []flow.BacklogItem{{Title: "example", Ref: "ACME-1", Owner: "pat"}}); err != nil {
@@ -80,6 +80,17 @@ func TestCompareReplayDetectsDifferentState(t *testing.T) {
 	_, events := migrationSource(t)
 	if err := compareReplay(t.Context(), events, events[:1]); err == nil || !strings.Contains(err.Error(), "replayed state differs") {
 		t.Fatalf("comparator: %v", err)
+	}
+	if events[0].Auth == nil || events[0].Auth.Subject != "pat-id" || events[1].Auth != nil {
+		t.Fatal("event authentication metadata did not round-trip")
+	}
+	withoutAuth := append([]flow.Event(nil), events...)
+	withoutAuth[0].Auth = nil
+	if sameEvent(events[0], withoutAuth[0]) {
+		t.Fatal("event comparison ignored authentication metadata")
+	}
+	if err := compareReplay(t.Context(), events, withoutAuth); err != nil {
+		t.Fatal(err)
 	}
 }
 

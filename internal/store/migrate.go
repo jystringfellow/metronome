@@ -25,7 +25,7 @@ func (log replayLog) Append(context.Context, []flow.Event) ([]flow.Event, error)
 }
 
 func sameEvent(left, right flow.Event) bool {
-	return left.Seq == right.Seq && left.ID == right.ID && left.Type == right.Type && left.At.Equal(right.At) && left.Actor == right.Actor && bytes.Equal(left.Data, right.Data)
+	return left.Seq == right.Seq && left.ID == right.ID && left.Type == right.Type && left.At.Equal(right.At) && left.Actor == right.Actor && bytes.Equal(left.Data, right.Data) && reflect.DeepEqual(left.Auth, right.Auth)
 }
 
 func compareReplay(ctx context.Context, source, target []flow.Event) error {

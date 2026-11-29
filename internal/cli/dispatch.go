@@ -36,6 +36,9 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 	if err := config.Validate(); err != nil {
 		return usagef("%v", err)
 	}
+	if err := a.resolveRunnerActor(ctx); err != nil {
+		return err
+	}
 	a.out, a.errOut = synchronizedOutputs(a.out, a.errOut)
 	if a.auth.source != nil {
 		a.auth.source.Log = a.errOut

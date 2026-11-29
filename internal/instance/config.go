@@ -17,6 +17,7 @@ import (
 )
 
 type Config struct {
+	Auth        *Auth        `json:"auth,omitempty"`
 	Version     int          `json:"version"`
 	Actor       string       `json:"actor"`
 	Workstreams []Workstream `json:"workstreams"`
@@ -118,16 +119,20 @@ type Poll struct {
 	AdoptRepos []string `json:"adopt_repos"`
 }
 
-func Load(path string) (Config, error) {
+func Load(path string, override ...func(*Config)) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Config{}, err
 	}
 	defer file.Close()
-	return Parse(file)
+	return parse(file, override)
 }
 
 func Parse(reader io.Reader) (Config, error) {
+	return parse(reader, nil)
+}
+
+func parse(reader io.Reader, override []func(*Config)) (Config, error) {
 	var cfg Config
 	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()
@@ -136,6 +141,9 @@ func Parse(reader io.Reader) (Config, error) {
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Config{}, fmt.Errorf("expected exactly one JSON value")
+	}
+	for _, apply := range override {
+		apply(&cfg)
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -146,6 +154,11 @@ func Parse(reader io.Reader) (Config, error) {
 func (cfg Config) validate() error {
 	if cfg.Version != 1 {
 		return fmt.Errorf("version must be 1")
+	}
+	if cfg.Auth != nil {
+		if err := cfg.Auth.Validate(); err != nil {
+			return err
+		}
 	}
 	names := map[string]bool{}
 	var labels []string

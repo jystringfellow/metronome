@@ -1,7 +1,7 @@
 # Running Metronome as a service
 
-Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Keep the unauthenticated
-board and API behind an authenticating proxy; probes can reach the service directly.
+Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
+[OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 
 PostgreSQL is recommended for hosted instances. SQLite remains the fully supported default for a laptop
 or single small host; no PostgreSQL installation is required. Select the store using `--db` or `--db-env`.
@@ -9,6 +9,10 @@ or single small host; no PostgreSQL installation is required. Select the store u
 For Kubernetes installations, see the [Helm chart guide](kubernetes.md).
 
 ## PostgreSQL
+
+This version upgrades PostgreSQL event schemas from v1 to v2 under the writer lock. The new column
+stores optional authenticated attribution; existing events are unchanged. The upgrade is one-way:
+older Metronome binaries refuse a v2 database. Take a backup before upgrading if you need to roll back.
 
 Set `METRONOME_DB` to the connection URL using your secret store, and start Metronome with:
 

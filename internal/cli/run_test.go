@@ -343,8 +343,9 @@ func checkRunEnvironment(t *testing.T, identity string) {
 		t.Fatal("runner received the App private key")
 	}
 	for key, want := range map[string]string{
-		"METRONOME_RUN_AS": identity,
-		"METRONOME_RUN_ID": "R1", "METRONOME_SLICE_ID": "I1.1", "METRONOME_RUNNER": "laptop",
+		"METRONOME_RUN_AS":      identity,
+		"METRONOME_CREDENTIALS": "none",
+		"METRONOME_RUN_ID":      "R1", "METRONOME_SLICE_ID": "I1.1", "METRONOME_RUNNER": "laptop",
 		"METRONOME_URL": "http://metronome.test", "METRONOME_ACTOR": "laptop",
 	} {
 		if value, ok := seen.Vars[key]; !ok || value != want {

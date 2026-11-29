@@ -106,6 +106,9 @@ func (a *app) run(ctx context.Context, args []string) error {
 	if err := a.parseRun(fs, &options, args); err != nil {
 		return err
 	}
+	if err := a.resolveRunnerActor(ctx); err != nil {
+		return err
+	}
 	b, err := a.claimWork(ctx, options.stage, options.runner, *slice, options.workstream, *item)
 	if err != nil {
 		if b.Claim.RunID != "" {
@@ -163,7 +166,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		return err
 	}
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(githubapp.WithoutAppSettings(os.Environ()),
+	cmd.Env = append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(os.Environ())),
 		"METRONOME_RUN_ID="+runID,
 		"METRONOME_RUN_AS="+b.Claim.RunAs,
 		"METRONOME_SLICE_ID="+b.Claim.SliceID,

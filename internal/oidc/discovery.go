@@ -1,0 +1,111 @@
+package oidc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+var ErrUnavailable = errors.New("issuer unavailable")
+
+type Discovery struct {
+	Issuer string `json:"issuer"`
+	JWKS   string `json:"jwks_uri"`
+	Device string `json:"device_authorization_endpoint"`
+	Token  string `json:"token_endpoint"`
+}
+
+func SecureURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	host := u.Hostname()
+	return u.Scheme == "https" || u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback())
+}
+
+func ValidIssuer(raw string) bool {
+	return SecureURL(raw) && !strings.ContainsAny(raw, "?#")
+}
+
+func Discover(ctx context.Context, issuer string) (Discovery, error) {
+	var d Discovery
+	if !ValidIssuer(issuer) {
+		return d, errors.New("invalid issuer URL")
+	}
+	if err := exchange(ctx, strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", nil, &d); err != nil {
+		return d, err
+	}
+	if d.Issuer != issuer {
+		return d, errors.New("discovery issuer mismatch")
+	}
+	if !SecureURL(d.JWKS) || d.Device != "" && !SecureURL(d.Device) || d.Token != "" && !SecureURL(d.Token) {
+		return d, errors.New("invalid discovery endpoint")
+	}
+	return d, nil
+}
+
+var httpClient = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+type oauthError struct{ code string }
+
+func (e oauthError) Error() string { return e.code }
+
+func exchange(ctx context.Context, endpoint string, form url.Values, out any) error {
+	if !SecureURL(endpoint) {
+		return errors.New("invalid endpoint URL")
+	}
+	method := http.MethodGet
+	var body io.Reader
+	if form != nil {
+		method, body = http.MethodPost, strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return errors.New("invalid endpoint request")
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrUnavailable
+	}
+	defer resp.Body.Close()
+	const max = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil || len(data) > max {
+		return errors.New("invalid issuer response")
+	}
+	if form != nil {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) == nil {
+			switch failure.Error {
+			case "authorization_pending", "slow_down", "access_denied", "expired_token", "invalid_grant", "invalid_request", "invalid_client", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "server_error", "temporarily_unavailable":
+				return oauthError{failure.Error}
+			}
+		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("issuer HTTP status %d", resp.StatusCode)
+	}
+	if json.Unmarshal(data, out) != nil {
+		return errors.New("invalid issuer response")
+	}
+	return nil
+}

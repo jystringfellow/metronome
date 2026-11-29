@@ -14,6 +14,40 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+func TestLegacySQLiteBackupAndUpgrade(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	src, dest := filepath.Join(dir, "source.db"), filepath.Join(dir, "backup.db")
+	db, err := sql.Open("sqlite", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `CREATE TABLE events (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+		type TEXT NOT NULL, at TEXT NOT NULL, actor TEXT NOT NULL, data BLOB NOT NULL);
+		INSERT INTO events (id,type,at,actor,data) VALUES ('old/0','example','2026-11-29T00:00:00Z','pat',x'7b7d')`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := store.Backup(ctx, src, dest); err != nil || result.Events != 1 {
+		t.Fatalf("legacy backup: %+v, %v", result, err)
+	}
+	upgraded, err := store.OpenSQLite(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	auth := &flow.EventAuth{Issuer: "https://issuer.example", Subject: "pat-id"}
+	if _, err := upgraded.Append(ctx, []flow.Event{{ID: "new/0", Type: "example", At: time.Now(), Actor: "pat", Data: []byte(`{}`), Auth: auth}}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := upgraded.Load(ctx)
+	if err != nil || len(events) != 2 || events[0].Auth != nil || events[1].Auth == nil || *events[1].Auth != *auth {
+		t.Fatalf("legacy upgrade: %+v, %v", events, err)
+	}
+}
+
 func TestBackupUnderConcurrentWrites(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

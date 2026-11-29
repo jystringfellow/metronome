@@ -149,7 +149,11 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 		}
 	}
 	now := e.clock()
-	if _, err := e.tickLocked(ctx, now); err != nil {
+	tickCtx := ctx
+	if AuthFrom(ctx) != nil {
+		tickCtx = context.WithValue(ctx, authContextKey{}, (*EventAuth)(nil))
+	}
+	if _, err := e.tickLocked(tickCtx, now); err != nil {
 		return Result{}, err
 	}
 	d := e.newDecider(now, actor, requestID)
@@ -159,9 +163,25 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 	return e.commit(ctx, d)
 }
 
+type authContextKey struct{}
+
+func WithAuth(ctx context.Context, issuer, subject string) context.Context {
+	return context.WithValue(ctx, authContextKey{}, &EventAuth{Issuer: issuer, Subject: subject})
+}
+
+func AuthFrom(ctx context.Context) *EventAuth {
+	auth, _ := ctx.Value(authContextKey{}).(*EventAuth)
+	return auth
+}
+
 func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	if len(d.events) == 0 {
 		return Result{Events: []Event{}, Notes: d.notes}, nil
+	}
+	if auth := AuthFrom(ctx); auth != nil {
+		for i := range d.events {
+			d.events[i].Auth = auth
+		}
 	}
 	stored, err := e.store.Append(ctx, d.events)
 	if err != nil {

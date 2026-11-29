@@ -36,6 +36,14 @@ const usage = `metronome: a flow record for AI delivery work
 Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
+        [--auth-issuer URL --auth-audience AUD --auth-actor-claim CLAIM]
+        [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
+        [--auth-scopes S,... --auth-anonymous-reads]
+
+Sign-in:
+  login [--server URL]           sign in using the provider's device flow
+  logout [--server URL]          remove this server's cached credentials
+  METRONOME_TOKEN                use a supplied bearer instead of cached credentials
 
 Looking:
   board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs and asks
@@ -131,6 +139,7 @@ type app struct {
 	group        bool
 	abortClose   <-chan struct{}
 	auth         *appAuth
+	credentials  *credentials
 	out, errOut  io.Writer
 	client       *api.Client
 	requestID    string
@@ -148,6 +157,7 @@ type app struct {
 }
 
 type Deps struct {
+	ConfigDir    string
 	PROpener     github.PROpener
 	Random       func() float64
 	Getenv       func(string) string
@@ -205,6 +215,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	global.SetOutput(errOut)
 	global.Usage = func() { fmt.Fprint(errOut, usage) }
 	server := global.String("server", envOr("METRONOME_URL", defaultServer), "")
+	actorEnv := os.Getenv("METRONOME_ACTOR")
 	actor := global.String("as", envOr("METRONOME_ACTOR", os.Getenv("USER")), "")
 	requestID := global.String("request-id", "", "")
 	if err := global.Parse(args); err != nil {
@@ -217,6 +228,18 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	}
 	a := &app{auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
+	configDir := os.UserConfigDir
+	if deps.ConfigDir != "" {
+		configDir = func() (string, error) { return deps.ConfigDir, nil }
+	}
+	a.credentials = &credentials{getenv: deps.Getenv, dir: configDir, now: deps.Now}
+	a.client.ExplicitActor = actorEnv != ""
+	global.Visit(func(f *flag.Flag) {
+		if f.Name == "as" {
+			a.client.ExplicitActor = true
+		}
+	})
+	a.client.Token = func(ctx context.Context) (string, error) { return a.credentials.token(ctx, *server) }
 	a.adoPublisher = deps.ADOPublisher
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	a.prOpener = deps.PROpener
@@ -279,6 +302,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		}
 	}
 	switch cmd {
+	case "login", "logout":
+		return a.signIn(ctx, args, cmd == "logout")
 	case "serve":
 		return a.serve(ctx, args)
 	case "backup":
@@ -339,6 +364,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	dbEnv := fs.String("db-env", "", "")
 	tick := fs.Duration("tick", 30*time.Second, "")
 	configPath := fs.String("config", "", "")
+	mergeAuth := authFlags(fs)
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
@@ -352,12 +378,19 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	var cfg instance.Config
 	if *configPath != "" {
 		var err error
-		cfg, err = instance.Load(*configPath)
+		cfg, err = instance.Load(*configPath, mergeAuth)
 		if err == nil {
 			err = cfg.ResolveActors(a.client.Actor)
 		}
 		if err != nil {
 			return usagef("config %s: %v", *configPath, err)
+		}
+	} else {
+		mergeAuth(&cfg)
+		if cfg.Auth != nil {
+			if err := cfg.Auth.Validate(); err != nil {
+				return usagef("%v", err)
+			}
 		}
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -371,7 +404,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	svc := api.NewService()
+	svc := api.NewService(a.serviceAuth(ctx, cfg.Auth))
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

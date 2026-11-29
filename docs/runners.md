@@ -442,6 +442,19 @@ Source text is length-limited and quoted. The host reads `review.pr_footer` at o
 it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
 the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.
 
+## Sign-in and child credentials
+
+Run `metronome login --server URL` before using a hosted instance that requires OIDC. An explicit
+`--as` or `METRONOME_ACTOR` must match the signed-in actor. With no override, `run` and `dispatch`
+export the signed-in actor to their children.
+
+The wrapper uses its credentials for claims, heartbeats and closing work. Run, dispatch, intake,
+publish and remote status children do not inherit `METRONOME_TOKEN`, and get
+`METRONOME_CREDENTIALS=none` to skip the person's cache. They retain the URL and actor where supplied,
+but direct API calls such as `ask` or `report` get 401 on a hosted instance unless independently
+authenticated. MET-44 will provide run-scoped tokens. This default is not a sandbox: a same-user
+process can still read the user's configuration directory. See [authentication](authentication.md).
+
 ## Dispatch
 
 ```sh

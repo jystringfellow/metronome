@@ -14,6 +14,7 @@ type Pinger interface {
 }
 
 type Service struct {
+	auth  AuthOptions
 	ready atomic.Pointer[readyService]
 }
 
@@ -23,7 +24,13 @@ type readyService struct {
 	handler http.Handler
 }
 
-func NewService() *Service { return &Service{} }
+func NewService(options ...AuthOptions) *Service {
+	s := &Service{}
+	if len(options) != 0 {
+		s.auth = options[0]
+	}
+	return s
+}
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
 	s.ready.Store(&readyService{eng: eng, store: store, handler: Handler(eng)})
@@ -52,6 +59,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "last_seq": ready.eng.LastSeq()})
 			return
 		}
+	}
+	r = s.authenticate(w, r)
+	if r == nil {
+		return
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/v1/auth/config" {
+		if s.auth.Authenticator == nil {
+			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "authentication is off"})
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, s.auth.Config)
+		}
+		return
 	}
 	if ready == nil {
 		w.Header().Set("Retry-After", "1")
