@@ -22,6 +22,10 @@ type Action struct {
 func (a Action) String() string {
 	r := a.Request
 	switch a.Event {
+	case "pr-rework":
+		return strings.TrimSpace(fmt.Sprintf("%s back to rework: %s at %s %s", r.SliceID, strings.ReplaceAll(r.Reason, "_", " "), short(r.HeadSHA), r.Detail))
+	case "branch-update", "checks-rerun":
+		return fmt.Sprintf("%s %s at %s", r.SliceID, a.Event, short(r.HeadSHA))
 	case "adopted":
 		return a.AdoptionText
 	case "pr-opened":
@@ -87,6 +91,10 @@ func reworking(status flow.SliceStatus) bool {
 }
 
 func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string) {
+	return ReconcileWith(sl, snap, flow.DefaultMergeSettings())
+}
+
+func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (actions []Action, notes []string) {
 	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
@@ -177,10 +185,8 @@ func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string)
 	if known {
 		recorded = *sl.PR
 	}
-	if status == flow.SliceApproved && sl.PR.HeadSHA == snap.HeadSHA {
-		if !known {
-			note("PR #%d on the branch is at the approved head; nothing recorded", snap.Number)
-		}
+	if status == flow.SliceApproved && sl.PR.HeadSHA == snap.HeadSHA && !known {
+		note("PR #%d on the branch is at the approved head; nothing recorded", snap.Number)
 		return actions, notes
 	}
 	if !known || status == flow.SliceSubmitted || recorded.HeadSHA != snap.HeadSHA {
@@ -192,6 +198,23 @@ func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string)
 			status = flow.SlicePROpen
 		}
 		recorded = flow.PR{Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
+	}
+	mergeable := !snap.Draft && !snap.unknown() && (status == flow.SlicePROpen || status == flow.SliceInReview || status == flow.SliceApproved)
+	if snap.unknown() {
+		note("GitHub is still computing mergeability; retrying next round")
+	}
+	rework := func(reason string) {
+		req := base
+		req.Reason = reason
+		add("pr-rework", "rework:"+reason+":"+snap.HeadSHA, req)
+	}
+	if mergeable && snap.conflicting() && settings.OnConflict == "rework" {
+		rework(flow.ResumeConflictsWithBase)
+		return actions, notes
+	}
+	if mergeable && snap.behind() && settings.OnBehind == "rework" && status != flow.SliceApproved {
+		rework(flow.ResumeBehindBase)
+		return actions, notes
 	}
 
 	switch snap.HeadChecks {
@@ -207,7 +230,17 @@ func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string)
 			return actions, notes
 		}
 	case ChecksNone:
-		note("no checks reported on %s; a slice moves into review only on green checks", short(snap.HeadSHA))
+		if status != flow.SliceApproved {
+			note("no checks reported on %s; a slice moves into review only on green checks", short(snap.HeadSHA))
+		}
+	}
+	if status == flow.SliceApproved {
+		if mergeable && snap.HeadChecks == ChecksFailure && settings.OnRedAfterApproval == "rework" {
+			rework(flow.ResumeChecksFailedAfterApproval)
+		} else if mergeable && snap.HeadChecks != ChecksFailure && snap.behind() && settings.OnBehind == "rework" {
+			rework(flow.ResumeBehindBase)
+		}
+		return actions, notes
 	}
 	green := recorded.ChecksRecorded && recorded.ChecksGreen
 

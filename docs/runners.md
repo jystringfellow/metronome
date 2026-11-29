@@ -107,6 +107,10 @@ The `history.reason` field explains why work is available again:
 | --- | --- |
 | `""` | No earlier interruption or rework. |
 | `checks_failed` | Checks failed on the head in `failed_head`. |
+| `conflicts_with_base` | Merge the base branch into the recorded PR branch, resolve conflicts, run tests and push. |
+| `behind_base` | Merge the base branch into the recorded PR branch, run tests and push. |
+| `branch_update_failed` | GitHub could not update the branch; merge the base in, resolve conflicts, run tests and push. |
+| `checks_failed_after_approval` | Approval was withdrawn after failed checks; fix the failure and push. |
 | `changes_requested` | Review requested changes; `changes_requested_by` names the reviewer if recorded. |
 | `review_command` | A trusted reviewer issued the configured command. |
 | `review_comments` | New trusted review comments remained unresolved after the quiet period. |
@@ -115,7 +119,7 @@ The `history.reason` field explains why work is available again:
 | `answered_ask` | The last open ask on the flagged slice was answered. |
 | `ask_timed_out` | An unanswered ask timed out and the slice parked. |
 
-`rework` is true after failed checks or review rework. `rework_reason` and its associated `failed_head`
+`rework` is true after failed checks, merge-related rework or review rework. `rework_reason` and its associated `failed_head`
 or `changes_requested_by` persist until the next submit or return to review after a fix outside a run, even if
 a subsequent interruption changes `reason`.
 `previous_run` is the previous run ID and `branch` is the last submitted branch, or `""` when absent.
@@ -126,6 +130,21 @@ Text output shows the resume reason and, when applicable, rework, previous work 
 
 The brief is not the full context bundle. If `next` claims a slice but cannot read the brief, it fails and names the run.
 Drop that run rather than starting work with a partial brief.
+
+## Merge readiness
+
+The poller continues checking approved PRs. Workstreams choose three independent policies with `workstream set`:
+
+- `--on-conflict rework|ignore` (default `rework`): queue work on conflicting PRs and withdraw approval.
+- `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base. The poller requests a branch update, falling back to rework on failure.
+- `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed GitHub Actions jobs once; if they fail again or cannot be rerun, withdraw approval and queue rework.
+
+Drafts are skipped by these policies, and unknown mergeability is retried next round. The poller records an attempt
+before requesting a branch update or rerun, at most once per head. If an accepted request has no new result after
+15 minutes (the branch remains behind or the old failure remains), the poller queues rework. Pending checks wait;
+successful reruns keep approval. A branch update changes the head, so any approval is withdrawn when the new head
+is observed; new green checks and approval are needed. The poller uses its own credentials, not the runner's.
+Base-related rework must submit the recorded PR branch.
 
 ## Review comments
 

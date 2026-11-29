@@ -14,6 +14,7 @@ import (
 )
 
 type Poller struct {
+	Merges     MergeSource
 	Reviews    ReviewSource
 	Now        func() time.Time
 	Client     *api.Client
@@ -23,19 +24,22 @@ type Poller struct {
 }
 
 type PollResult struct {
-	Recorded    []Action
-	Notes       []string
-	Errors      []string
-	missing     map[string]bool
-	settings    map[string]flow.ReviewSettings
-	permissions map[string]bool
+	mergeSettings map[string]flow.MergeSettings
+	Recorded      []Action
+	Notes         []string
+	Errors        []string
+	missing       map[string]bool
+	settings      map[string]flow.ReviewSettings
+	permissions   map[string]bool
 }
 
 func (res *PollResult) reviewSettings(board api.Board) {
 	res.settings = map[string]flow.ReviewSettings{}
+	res.mergeSettings = map[string]flow.MergeSettings{}
 	res.permissions = map[string]bool{}
 	for _, ws := range board.Workstreams {
 		res.settings[ws.Name] = ws.Review
+		res.mergeSettings[ws.Name] = ws.Merge
 	}
 }
 
@@ -120,7 +124,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		res.repoError(repo, sl.ID, err)
 		return
 	}
-	actions, notes := Reconcile(sl, snap)
+	settings, exists := res.mergeSettings[sl.Workstream]
+	if !exists || settings == (flow.MergeSettings{}) {
+		settings = flow.DefaultMergeSettings()
+	}
+	actions, notes := ReconcileWith(sl, snap, settings)
 	res.Notes = append(res.Notes, notes...)
 	if p.Reviews != nil && snap != nil && snap.State == PROpen {
 		normal := actions[:0]
@@ -168,6 +176,14 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			res.Notes = append(res.Notes, fmt.Sprintf("%s cannot be claimed: it waits on %s, whose PR %s#%d is %s on GitHub but not merged in Metronome; a person must decide", id, sl.ID, snap.Repo, snap.Number, strings.ToLower(string(snap.State))))
 		}
 	}
+	if ok && snap != nil && snap.State == PROpen && !snap.Draft && !snap.unknown() && (snap.behind() || snap.HeadChecks == ChecksFailure) {
+		current, err := p.currentSlice(ctx, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return
+		}
+		p.mergeEffects(ctx, current, snap, settings, res)
+	}
 }
 
 func (p Poller) currentSlice(ctx context.Context, id string) (flow.Slice, error) {
@@ -192,6 +208,9 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 		}
 		if out.Duplicate && action.Event == "changes-requested" {
 			res.Notes = append(res.Notes, action.Request.SliceID+": the change request from "+action.Request.By+" on this head was already acted on; waiting for them to review again")
+		}
+		if out.Duplicate && action.Event == "pr-rework" {
+			res.Notes = append(res.Notes, action.String()+": already acted on at this head")
 		}
 		if !out.Duplicate && len(out.Events) > 0 {
 			res.Recorded = append(res.Recorded, action)
@@ -240,7 +259,11 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if action != nil {
 		return []Action{*action}
 	}
-	actions, _ := Reconcile(sl, snap)
+	merge := res.mergeSettings[sl.Workstream]
+	if merge == (flow.MergeSettings{}) {
+		merge = flow.DefaultMergeSettings()
+	}
+	actions, _ := ReconcileWith(sl, snap, merge)
 	for _, action := range actions {
 		if action.Event == "approved" {
 			return []Action{action}

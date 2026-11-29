@@ -77,9 +77,14 @@ are still unverified.
 | Feature | Repository permissions | Organisation permissions |
 | --- | --- | --- |
 | PR poll and adoption | Pull requests, Checks, Commit statuses, Contents, Metadata: read | None |
+| Branch updates (Unverified) | Pull requests, Contents: read/write; Workflows: write when the base changes workflow files | None |
+| Check reruns (Unverified) | Actions: read/write | None |
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
+
+Reading mergeability requires no additional permissions. The poller uses its own installation credentials for branch
+updates and failed-job reruns; non-Actions checks are not rerun and instead cause rework.
 
 The publisher needs `--assignee LOGIN` with an installation token, because there is no signed-in person.
 A GitHub App cannot reach a Project owned by a user account. Use an organisation-owned Project or run that

@@ -254,6 +254,15 @@ func (s *State) apply(e Event) error {
 			cursor.State = p.State
 		}
 		s.Publishers[key] = cursor
+	case EvWorkstreamMergeSet:
+		var p mergeSettingsSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		if s.Workstreams[p.Workstream] == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		s.Workstreams[p.Workstream].Merge = &p.Settings
 	case EvWorkstreamReviewSet:
 		var p reviewSettingsSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -587,6 +596,32 @@ func (s *State) apply(e Event) error {
 			if sib.Status == SliceApproved || sib.Status == SliceMerged {
 				sib.HoldsReview = false
 			}
+		}
+	case EvBranchUpdateRequested, EvChecksRerunRequested, EvPRReworkRequested:
+		var p mergeRequest
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		switch e.Type {
+		case EvBranchUpdateRequested:
+			sl.BranchUpdate = &HeadAttempt{HeadSHA: p.HeadSHA, At: e.At}
+		case EvChecksRerunRequested:
+			sl.ChecksRerun = &HeadAttempt{HeadSHA: p.HeadSHA, At: e.At, FailedAt: p.FailedAt}
+		case EvPRReworkRequested:
+			if sl.PR == nil {
+				return errUnknown("slice PR", p.SliceID)
+			}
+			sl.PR.ApprovedSHA = ""
+			sl.Status, sl.Rework = SliceQueued, true
+			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
+			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
+			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+			sl.ReworkAt = e.At
+			sl.Version++
 		}
 	case EvPRChangesRequested:
 		var p prChangesRequested

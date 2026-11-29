@@ -49,6 +49,7 @@ Workstreams:
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
+  workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework
   workstream list [--json]        limits and usage per workstream
 
 Backlog and plan:
@@ -857,6 +858,14 @@ func (h briefHistory) describe(reason string) string {
 		return "no earlier run"
 	case flow.ResumeChecksFailed:
 		return "checks failed on " + h.FailedHead
+	case flow.ResumeConflictsWithBase:
+		return "PR conflicts with its base at " + h.FailedHead + ": merge the base branch into this branch, resolve the conflicts, run the tests and push"
+	case flow.ResumeBehindBase:
+		return "PR is behind its base at " + h.FailedHead + ": merge the base branch in, run the tests and push"
+	case flow.ResumeBranchUpdateFailed:
+		return "GitHub could not update the branch at " + h.FailedHead + ": merge the base branch in, resolve any conflicts, run the tests and push"
+	case flow.ResumeChecksFailedAfterApproval:
+		return "checks failed after approval on " + h.FailedHead + "; the approval was withdrawn: fix the failure and push"
 	case flow.ResumeReviewCommand:
 		return "review command from " + h.ReworkBy
 	case flow.ResumeReviewComments:
@@ -1078,7 +1087,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *every < 0 {
 		return usagef("--every must be positive")
 	}
-	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now}
+	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now, Merges: mergeSource(a.prs)}
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -1147,6 +1156,11 @@ func reviewSource(source github.Source) github.ReviewSource {
 	return reviews
 }
 
+func mergeSource(source github.Source) github.MergeSource {
+	merges, _ := source.(github.MergeSource)
+	return merges
+}
+
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return usagef("usage: workstream create|set|list")
@@ -1166,10 +1180,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			return writeJSON(a.out, views)
 		}
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS")
+		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review))
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval}, ","))
 		}
 		return tw.Flush()
 	}
@@ -1179,8 +1193,14 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var p flow.PartialLimits
 	var adoptLabel, runAs *string
 	var settings flow.PartialReviewSettings
+	var merge flow.PartialMergeSettings
+	mergeFlags := map[string]*string{}
+	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
 	var changes, command, quiet, trust, bots, footer *string
 	if sub == "set" {
+		for name := range mergeValues {
+			mergeFlags[name] = fs.String(name, "", "")
+		}
 		adoptLabel = fs.String("adopt-label", "", "")
 		runAs = fs.String("run-as", "", "")
 		changes = fs.String("changes-requested", "", "")
@@ -1201,7 +1221,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	labelSet, identitySet := false, false
 	var reviewErr error
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "adopt-label" {
+		if dest, ok := mergeValues[f.Name]; ok {
+			*dest = mergeFlags[f.Name]
+		} else if f.Name == "adopt-label" {
 			labelSet = true
 		} else if f.Name == "run-as" {
 			identitySet = true
@@ -1239,6 +1261,15 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	})
 	if reviewErr != nil {
 		return reviewErr
+	}
+	if merge != (flow.PartialMergeSettings{}) {
+		if labelSet || identitySet || p != (flow.PartialLimits{}) || settings != (flow.PartialReviewSettings{}) {
+			return usagef("merge settings cannot be combined with other settings")
+		}
+		if _, err := merge.Merge(flow.DefaultMergeSettings()); err != nil {
+			return usagef("%s", err)
+		}
+		return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/merge", merge)
 	}
 	if settings != (flow.PartialReviewSettings{}) {
 		if labelSet || identitySet || p != (flow.PartialLimits{}) {

@@ -49,15 +49,19 @@ type Review struct {
 }
 
 type Snapshot struct {
-	Repo       string
-	Number     int
-	HeadSHA    string
-	HeadAuthor string
-	Draft      bool
-	State      PRState
-	HeadChecks Checks
-	Reviews    []Review
-	MergedBy   string
+	Mergeable    string
+	MergeState   string
+	FailedAt     time.Time
+	Unrerunnable []string
+	Repo         string
+	Number       int
+	HeadSHA      string
+	HeadAuthor   string
+	Draft        bool
+	State        PRState
+	HeadChecks   Checks
+	Reviews      []Review
+	MergedBy     string
 }
 
 type Source interface {
@@ -71,7 +75,7 @@ type GH struct {
 	Holds   func([]byte) bool
 }
 
-const prFields = "number,headRefOid,isDraft,state,updatedAt,mergedBy,reviews,statusCheckRollup,commits"
+const prFields = "number,headRefOid,isDraft,state,updatedAt,mergedBy,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
@@ -116,6 +120,8 @@ func runGH(ctx context.Context, environ func(context.Context, string, []string) 
 }
 
 type ghPR struct {
+	Mergeable  string                  `json:"mergeable"`
+	MergeState string                  `json:"mergeStateStatus"`
 	Number     int                     `json:"number"`
 	HeadRefOid string                  `json:"headRefOid"`
 	IsDraft    bool                    `json:"isDraft"`
@@ -165,7 +171,7 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
-	snap := &Snapshot{Repo: repo, Number: p.Number, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone}
+	snap := &Snapshot{Repo: repo, Number: p.Number, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState}
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}
@@ -189,20 +195,35 @@ func snapshotOf(repo string, p ghPR) *Snapshot {
 		snap.Reviews = append(snap.Reviews, Review{ID: id, Author: r.Author.Login, State: r.State, CommitSHA: r.Commit.Oid, SubmittedAt: r.SubmittedAt})
 	}
 	type run struct {
-		result  Checks
-		started time.Time
+		result       Checks
+		started      time.Time
+		unrerunnable string
 	}
 	latest := map[string]run{}
 	for _, c := range p.StatusCheckRollup {
 		key := c.Typename + "/" + c.WorkflowName + "/" + c.Name + "/" + c.Context
-		r := run{checkResult(c.Typename, c.Status, c.Conclusion, c.State), c.StartedAt}
+		r := run{result: checkResult(c.Typename, c.Status, c.Conclusion, c.State), started: c.StartedAt}
+		if c.Typename == "StatusContext" {
+			r.unrerunnable = c.Context
+		} else if c.WorkflowName == "" {
+			r.unrerunnable = c.Name
+		}
 		if prev, ok := latest[key]; !ok || !r.started.Before(prev.started) {
 			latest[key] = r
 		}
 	}
 	for _, r := range latest {
 		snap.HeadChecks = worse(snap.HeadChecks, r.result)
+		if r.result == ChecksFailure {
+			if r.started.After(snap.FailedAt) {
+				snap.FailedAt = r.started
+			}
+			if r.unrerunnable != "" {
+				snap.Unrerunnable = append(snap.Unrerunnable, r.unrerunnable)
+			}
+		}
 	}
+	sort.Strings(snap.Unrerunnable)
 	return snap
 }
 

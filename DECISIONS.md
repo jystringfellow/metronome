@@ -1112,6 +1112,27 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
   the `workstream list` table.
 - Open, 2026-11-29: whether to restrict raw HTML block starts in footers to further protect marker rendering.
 
+## 2026-11-29: PR merge readiness
+
+- Maintainer: conflict rework by default; merge the base into the PR branch, resolve, test and push.
+  Withdraw existing approval. Update behind branches by default, with rework on failure; `rework` and
+  `ignore` are alternatives. Only act on GitHub's `BEHIND` status. Rerun failed approved-head checks once
+  by default, then withdraw approval and rework on repeat failure or an unavailable rerun; alternatively
+  rework immediately. Workstream settings control all three policies; unknown mergeability waits.
+- Agent: allow `ignore` for conflicts. Use an additive `workstream_merge_set` event and partial `merge`
+  configuration block. Skip drafts and give conflict rework precedence over checks and behind rework.
+  Ignoring conflicts does not disable the independent policy for checks failing after approval.
+  Reasons are `conflicts_with_base`, `behind_base`, `branch_update_failed`, `checks_failed_after_approval`.
+  Base-related rework must submit the recorded branch. Detail is recorded in the event and poll output, not the brief.
+- Agent: record intent before acting, deduplicate attempts per head and rework per reason and head.
+  Wait 15 minutes for a moved head or new failed result before fallback; compare failed check start times
+  using GitHub's clock. Non-Actions failures cannot be rerun by this implementation; incomplete Actions
+  run listings also fail closed. Clear the approved SHA in the new rework event, without changing old events.
+- Open: whether conflict rework counts toward the three-pass fixer cap; whether non-Actions suites should
+  be re-requested; how to handle busy repositories where repeated updates withdraw approval.
+- Unverified: GitHub reporting `BLOCKED` instead of `BEHIND` before reviews are satisfied, empty
+  `workflowName` for non-Actions check runs, update and rerun permissions, and GHES `mergeStateStatus` support.
+
 ## Agent decision (2026-11-29): implementing the Azure DevOps publisher
 
 There are no maintainer decisions beyond the backlog criteria; the following choices are the agent's.

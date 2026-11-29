@@ -17,6 +17,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "reply_footer": "Written by an automated agent."},
+      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -58,6 +59,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   Lines starting with three backticks or three tildes after up to three spaces are also refused to keep
   the reply marker hidden.
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
+- `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
+  `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
+  (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
