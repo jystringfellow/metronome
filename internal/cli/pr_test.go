@@ -88,7 +88,7 @@ func TestRunPR(t *testing.T) {
 				want = 1
 			}
 			var output bytes.Buffer
-			code := cli.RunWithDeps(t.Context(), append(args, "--", "sh", "-ec", script), &output, &output, deps)
+			code := cli.RunWithDeps(t.Context(), as("laptop", append(args, "--", "sh", "-ec", script)...), &output, &output, deps)
 			if code != want || source.creates != creates || source.reads != reads {
 				t.Fatalf("code %d, source %+v: %s", code, source, output.String())
 			}
@@ -152,7 +152,7 @@ func TestRunNoPRAfterAskOrExpiry(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			var code int
-			go func() { defer close(done); code = cli.RunWithDeps(ctx, args, &output, &output, deps) }()
+			go func() { defer close(done); code = cli.RunWithDeps(ctx, as("laptop", args...), &output, &output, deps) }()
 			defer func() { cancel(); <-done }()
 			waitFor(t, func() bool { return fileExists(filepath.Join(e.dir, "ready")) })
 			want := 0
@@ -180,7 +180,7 @@ func TestRemotePRUsesStatusSummary(t *testing.T) {
 	deps.PROpener, deps.GitHub = source, source
 	task := e.file("task.json", map[string]any{"task": "example", "status": []string{"sh", "-ec", `echo remote-summary > "$METRONOME_SUMMARY_FILE"; echo example > "$METRONOME_BRANCH_FILE"; echo succeeded`}})
 	var output bytes.Buffer
-	code := cli.RunWithDeps(t.Context(), []string{"run", "--runner", "example", "--open-pr", "--remote", "--poll", "1ms", "--", "cat", task}, &output, &output, deps)
+	code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--remote", "--poll", "1ms", "--", "cat", task), &output, &output, deps)
 	if code != 0 || source.creates != 1 || !strings.Contains(source.pr.Body, "remote-summary") {
 		t.Fatal(code, source.pr, output.String())
 	}

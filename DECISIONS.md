@@ -1287,3 +1287,18 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   and omits the ref until it arrives, but the item may enter Plan before the next source round.
 - Whether the brief should also include slice-level dependencies and whether deferred successors should
   be visible on the board before entry.
+
+## Agent decision (2026-11-29): dispatcher tests name their actor
+
+- The failing tests relied on ambient `METRONOME_ACTOR` or `$USER`. Without either, the tracker refused
+  their claims, including the two runs whose test commands never started and timed out waiting for readiness.
+- Dispatch and run already preserve the resolved actor (`--as`, then `METRONOME_ACTOR`, then `$USER`)
+  on tracker requests, including the PR footer read, and export it to child commands and remote status
+  commands. GitHub PR operations use the host's GitHub credentials. No product or event change is needed.
+- Tests now name their actors explicitly. The dispatch regression checks child execution, PR creation
+  and all tracker request headers with the ambient actor absent and with an unrelated actor present.
+
+## Open (2026-11-29): dispatcher actor follow-up
+
+- Should `run` and `dispatch` return a usage error before claiming if no actor resolves, rather than
+  fail with the tracker's `missing X-Metronome-Actor header` error?

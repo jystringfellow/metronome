@@ -80,6 +80,10 @@ func (e *env) runOutput(as string, args ...string) (string, string, int) {
 	return out.String(), errOut.String(), code
 }
 
+func as(actor string, args ...string) []string {
+	return append([]string{"--server", "http://metronome.test", "--as", actor}, args...)
+}
+
 func (e *env) ok(as string, args ...string) string {
 	e.t.Helper()
 	out, code := e.run(as, args...)

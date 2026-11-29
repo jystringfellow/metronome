@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,7 +57,7 @@ func TestDispatchBacksOffWithJitter(t *testing.T) {
 		return nil
 	}
 	var output bytes.Buffer
-	code := cli.RunWithDeps(t.Context(), dispatchArgs("--idle", "4s", "--max-idle", "16s", "--", "true"), &output, &output, deps)
+	code := cli.RunWithDeps(t.Context(), as("laptop", dispatchArgs("--idle", "4s", "--max-idle", "16s", "--", "true")...), &output, &output, deps)
 	if code != 0 || !slices.Equal(delays, []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 12 * time.Second, 12 * time.Second}) || strings.Count(output.String(), "no work (") != 5 {
 		t.Fatal(code, delays, output.String())
 	}
@@ -99,11 +101,64 @@ func TestDispatchConflictBackoffResetsOnClaim(t *testing.T) {
 		return nil
 	}
 	var output bytes.Buffer
-	code := cli.RunWithDeps(t.Context(), dispatchArgs("--idle", "4s", "--", "sh", "-c", `echo example > "$METRONOME_BRANCH_FILE"`), &output, &output, deps)
+	code := cli.RunWithDeps(t.Context(), as("laptop", dispatchArgs("--idle", "4s", "--", "sh", "-c", `echo example > "$METRONOME_BRANCH_FILE"`)...), &output, &output, deps)
 	if code != 0 || !slices.Equal(delays, []time.Duration{2 * time.Second, 4 * time.Second, 2 * time.Second, 4 * time.Second}) {
 		t.Fatal(code, delays, output.String())
 	}
 	assertRunClosed(e, flow.CloseSubmitted, "example")
+}
+
+func TestDispatchCarriesItsActor(t *testing.T) {
+	for _, mode := range []string{"unset", "unrelated"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("USER", "")
+			if err := os.Unsetenv("USER"); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("METRONOME_ACTOR", "someone-else")
+			if mode == "unset" {
+				if err := os.Unsetenv("METRONOME_ACTOR"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := newBriefEnv(t)
+			footer := "Written by example."
+			e.ok("pat", "workstream", "set", "default", "--pr-footer", footer)
+			deps := e.deps()
+			source := new(recordingPR)
+			deps.PROpener, deps.GitHub = source, source
+			var mu sync.Mutex
+			var requests []struct{ path, actor string }
+			original := e.http.Transport
+			deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				requests = append(requests, struct{ path, actor string }{req.URL.Path, req.Header.Get(api.HeaderActor)})
+				mu.Unlock()
+				return original.RoundTrip(req)
+			})}
+			deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+			var output bytes.Buffer
+			args := as("dispatcher", dispatchArgs("--idle", "1ms", "--open-pr", "--", "sh", "-ec", `test "$METRONOME_ACTOR" = dispatcher; echo example > "$METRONOME_BRANCH_FILE"`)...)
+			if code := cli.RunWithDeps(t.Context(), args, &output, &output, deps); code != 0 || source.creates != 1 || source.pr.Head != "example" || !strings.HasSuffix(source.pr.Body, "\n\n"+footer) {
+				t.Fatal(code, source, output.String())
+			}
+			assertRunClosed(e, flow.CloseSubmitted, "example")
+			mu.Lock()
+			defer mu.Unlock()
+			paths := map[string]bool{}
+			for _, request := range requests {
+				if request.actor != "dispatcher" {
+					t.Errorf("%s: actor %q, want dispatcher", request.path, request.actor)
+				}
+				paths[request.path] = true
+			}
+			for _, path := range []string{"/v1/claims", "/v1/workstreams", "/v1/runs/R1"} {
+				if !paths[path] {
+					t.Errorf("missing request to %s", path)
+				}
+			}
+		})
+	}
 }
 
 func TestDispatchReservesSlotUntilCloseConfirmed(t *testing.T) {
@@ -138,7 +193,7 @@ func TestDispatchTransientClaimRetriesSameRequestID(t *testing.T) {
 		return resp, err
 	})}
 	var output bytes.Buffer
-	code := cli.RunWithDeps(t.Context(), dispatchArgs("--idle", "1ms", "--max-failures", "1", "--", "false"), &output, &output, deps)
+	code := cli.RunWithDeps(t.Context(), as("laptop", dispatchArgs("--idle", "1ms", "--max-failures", "1", "--", "false")...), &output, &output, deps)
 	if code != 1 || len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] || len(e.board().Runs) != 0 {
 		t.Fatal(ids, code, output.String())
 	}
