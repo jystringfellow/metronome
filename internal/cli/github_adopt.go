@@ -37,7 +37,7 @@ func (a *app) githubAdopt(ctx context.Context, args []string) error {
 	if id == "" {
 		id = "github:adopt:" + ref
 	}
-	poller := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests}
+	poller := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, Reviews: a.reviews, Now: a.now}
 	action, notes, err := poller.AdoptOne(ctx, req, id)
 	if err != nil {
 		return err

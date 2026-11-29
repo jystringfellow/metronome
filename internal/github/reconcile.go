@@ -12,6 +12,8 @@ import (
 
 type Action struct {
 	AdoptionText string
+	ReplyText    string
+	CommandText  string
 	Event        string
 	RequestID    string
 	Request      api.GitHubRequest
@@ -34,6 +36,13 @@ func (a Action) String() string {
 		return fmt.Sprintf("%s approved by %s at %s", r.SliceID, r.By, short(r.HeadSHA))
 	case "changes-requested":
 		return fmt.Sprintf("%s changes requested by %s", r.SliceID, r.By)
+	case "review-rework":
+		if r.Trigger == "command" {
+			return fmt.Sprintf("%s rework requested by %s with %s", r.SliceID, r.By, a.CommandText)
+		}
+		return fmt.Sprintf("%s rework after %d quiet comments", r.SliceID, len(r.Comments))
+	case "review-replies":
+		return a.ReplyText
 	case "rework-fixed":
 		text := fmt.Sprintf("%s back in review at %s, fixed outside a run", r.SliceID, short(r.HeadSHA))
 		if r.By != "" {
@@ -56,6 +65,9 @@ func short(sha string) string {
 }
 
 func Tracked(sl flow.Slice) bool {
+	if sl.PR != nil && len(sl.PendingReplies) > 0 {
+		return true
+	}
 	if sl.Branch == "" || sl.Repo == "" {
 		return false
 	}
@@ -75,7 +87,7 @@ func reworking(status flow.SliceStatus) bool {
 }
 
 func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string) {
-	if snap == nil {
+	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
 	pr := snap.Repo + "#" + fmt.Sprint(snap.Number)

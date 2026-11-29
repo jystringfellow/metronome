@@ -87,19 +87,25 @@ type ReportRequest struct {
 }
 
 type SubmitRequest struct {
-	Branch string `json:"branch"`
+	Replies []flow.ReviewReply `json:"replies,omitempty"`
+	Branch  string             `json:"branch"`
 }
 
 type GitHubRequest struct {
-	SliceID string `json:"slice_id"`
-	Repo    string `json:"repo"`
-	Number  int    `json:"number"`
-	HeadSHA string `json:"head_sha"`
-	Success bool   `json:"success"`
-	By      string `json:"by"`
+	Trigger  string               `json:"trigger,omitempty"`
+	Comments []flow.ReviewComment `json:"comments,omitempty"`
+	SliceID  string               `json:"slice_id"`
+	Repo     string               `json:"repo"`
+	Number   int                  `json:"number"`
+	HeadSHA  string               `json:"head_sha"`
+	Success  bool                 `json:"success"`
+	By       string               `json:"by"`
 }
 
 type AdoptRequest = flow.Adoption
+type ReviewSettingsRequest = flow.PartialReviewSettings
+type ReviewReworkRequest = flow.ReviewReworkRequest
+type ReviewRepliesRequest = flow.ReviewRepliesRequest
 
 type AdoptLabelRequest struct {
 	Label string `json:"label"`
@@ -155,6 +161,9 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{name}/run-as", command(func(r *http.Request, c call, req RunAsRequest) (flow.Result, error) {
 		return eng.SetRunAs(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.RunAs)
 	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/review", command(func(r *http.Request, c call, req flow.PartialReviewSettings) (flow.Result, error) {
+		return eng.SetReviewSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
+	}))
 	mux.HandleFunc("GET /v1/inbox/{owner}", s.inbox)
 	mux.HandleFunc("GET /v1/events", s.events)
 	mux.HandleFunc("GET /v1/runs/{id}", s.run)
@@ -200,13 +209,16 @@ func Handler(eng *flow.Engine) http.Handler {
 		return eng.FlagRun(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Ask, req.Question, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/submit", command(func(r *http.Request, c call, req SubmitRequest) (flow.Result, error) {
-		return eng.Submit(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Branch)
+		return eng.Submit(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Branch, req.Replies)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.ReleaseRun(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
+		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)
 	}))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
@@ -220,7 +232,9 @@ func Handler(eng *flow.Engine) http.Handler {
 		case "approved":
 			return eng.PRApproved(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By)
 		case "changes-requested":
-			return eng.PRChangesRequested(ctx, c.actor, c.requestID, req.SliceID, req.By)
+			return eng.PRChangesRequested(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments)
+		case "review-rework":
+			return eng.ReviewRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments)
 		case "rework-fixed":
 			return eng.ReworkFixed(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By)
 		case "merged":

@@ -1,0 +1,304 @@
+package flow
+
+import (
+	"context"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	EvReviewRepliesSubmitted = "review_replies_submitted"
+	EvReviewRepliesPosted    = "review_replies_posted"
+	EvWorkstreamReviewSet    = "workstream_review_set"
+	EvReviewReworkRequested  = "review_rework_requested"
+	ResumeReviewCommand      = "review_command"
+	ResumeReviewComments     = "review_comments"
+)
+
+type ReviewReply struct {
+	Comment   string `json:"comment"`
+	Addressed bool   `json:"addressed"`
+	Note      string `json:"note,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+type PendingReplies struct {
+	RunID     string          `json:"run_id"`
+	Repo      string          `json:"repo,omitempty"`
+	Number    int             `json:"number,omitempty"`
+	StartHead string          `json:"start_head"`
+	Head      string          `json:"head"`
+	Replies   []ReviewReply   `json:"replies"`
+	Comments  []ReviewComment `json:"comments"`
+}
+type reviewRepliesSubmitted struct {
+	SliceID string `json:"slice_id"`
+	PendingReplies
+}
+type ReviewRepliesRequest struct {
+	SliceID string   `json:"slice_id"`
+	RunID   string   `json:"run_id"`
+	Replied []string `json:"replied"`
+	Posted  []string `json:"posted"`
+}
+
+func ValidateReplyIDs(replies []ReviewReply, comments []ReviewComment) error {
+	known := map[string]bool{}
+	for _, comment := range comments {
+		known[comment.ID] = true
+	}
+	seen := map[string]bool{}
+	for _, reply := range replies {
+		if reply.Comment == "" || seen[reply.Comment] {
+			return fail(CodeInvalid, "missing or duplicate reply comment ID")
+		}
+		seen[reply.Comment] = true
+		if !known[reply.Comment] {
+			return fail(CodeInvalid, "reply does not name a brief comment")
+		}
+	}
+	return nil
+}
+
+func ValidateReplyNotes(replies []ReviewReply) error {
+	for _, reply := range replies {
+		for _, text := range []string{reply.Note, reply.Reason} {
+			if len(text) > 500 || !utf8.ValidString(text) || strings.ContainsFunc(text, unicode.IsControl) {
+				return fail(CodeInvalid, "reply note and reason must be single-line text of at most 500 bytes")
+			}
+		}
+	}
+	return nil
+}
+func (e *Engine) ReviewRepliesPosted(ctx context.Context, actor, requestID string, req ReviewRepliesRequest) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl := d.s.Slices[req.SliceID]
+		if sl == nil {
+			return errUnknown("slice", req.SliceID)
+		}
+		for _, pending := range sl.PendingReplies {
+			if pending.RunID != req.RunID {
+				continue
+			}
+			if pending.Head == "" {
+				return fail(CodeConflict, "no recorded submitted head")
+			}
+			if len(req.Replied) != len(pending.Comments) {
+				return fail(CodeInvalid, "replies must cover all brief comments")
+			}
+			posted := map[string]bool{}
+			for _, id := range req.Posted {
+				if id == "" || posted[id] {
+					return fail(CodeInvalid, "missing or duplicate posted reply ID")
+				}
+				posted[id] = true
+			}
+			for _, comment := range pending.Comments {
+				if !slices.Contains(req.Replied, comment.ID) {
+					return fail(CodeInvalid, "missing reply for %s", comment.ID)
+				}
+			}
+			d.emit(EvReviewRepliesPosted, req)
+			return nil
+		}
+		return fail(CodeConflict, "no pending replies for run %s", req.RunID)
+	})
+}
+
+type ReviewSettings struct {
+	ChangesRequested bool     `json:"changes_requested"`
+	Command          string   `json:"command"`
+	QuietSeconds     int      `json:"quiet_seconds"`
+	Trust            string   `json:"trust"`
+	Logins           []string `json:"logins,omitempty"`
+	TrustedBots      []string `json:"trusted_bots"`
+}
+
+func DefaultReviewSettings() ReviewSettings {
+	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}}
+}
+
+func (ws Workstream) ReviewSettings() ReviewSettings {
+	if ws.Review == nil {
+		return DefaultReviewSettings()
+	}
+	return *ws.Review
+}
+
+type PartialReviewSettings struct {
+	ChangesRequested *bool     `json:"changes_requested,omitempty"`
+	Command          *string   `json:"command,omitempty"`
+	QuietSeconds     *int      `json:"quiet_seconds,omitempty"`
+	Trust            *string   `json:"trust,omitempty"`
+	Logins           *[]string `json:"logins,omitempty"`
+	TrustedBots      *[]string `json:"trusted_bots,omitempty"`
+}
+
+var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+
+func normalizeLogins(values []string, bots bool) ([]string, error) {
+	result := []string{}
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if bots {
+			value = strings.TrimSuffix(value, "[bot]")
+		}
+		if !loginPattern.MatchString(value) {
+			return nil, fail(CodeInvalid, "invalid GitHub login %q", value)
+		}
+		result = append(result, value)
+	}
+	slices.Sort(result)
+	return slices.Compact(result), nil
+}
+
+func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, error) {
+	if p.ChangesRequested != nil {
+		settings.ChangesRequested = *p.ChangesRequested
+	}
+	if p.Command != nil {
+		settings.Command = *p.Command
+	}
+	if p.QuietSeconds != nil {
+		settings.QuietSeconds = *p.QuietSeconds
+	}
+	if p.Trust != nil {
+		settings.Trust = *p.Trust
+		settings.Logins = nil
+		switch settings.Trust {
+		case "auto", "all", "write", "approvers":
+		case "logins":
+			if p.Logins == nil {
+				return settings, fail(CodeInvalid, "trust logins requires a login list")
+			}
+		default:
+			logins, err := normalizeLogins(strings.Split(settings.Trust, ","), false)
+			if err != nil {
+				return settings, err
+			}
+			settings.Trust = "logins"
+			settings.Logins = logins
+		}
+	}
+	if p.Logins != nil {
+		if p.Trust != nil && *p.Trust != "logins" {
+			return settings, fail(CodeInvalid, "login list cannot be combined with a trust mode")
+		}
+		logins, err := normalizeLogins(*p.Logins, false)
+		if err != nil {
+			return settings, err
+		}
+		if len(logins) == 0 {
+			return settings, fail(CodeInvalid, "empty trust login list")
+		}
+		settings.Trust, settings.Logins = "logins", logins
+	}
+	if p.TrustedBots != nil {
+		bots, err := normalizeLogins(*p.TrustedBots, true)
+		if err != nil {
+			return settings, err
+		}
+		settings.TrustedBots = bots
+	}
+	if settings.QuietSeconds < 0 || settings.QuietSeconds > 7*24*3600 {
+		return settings, fail(CodeInvalid, "quiet period must be between zero and seven days")
+	}
+	cmd := settings.Command
+	invalidCommandCharacter := func(char rune) bool {
+		return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) || (unicode.IsSpace(char) && char != ' ')
+	}
+	if cmd != "" && (!strings.HasPrefix(cmd, "/") || len(cmd) > 100 || strings.TrimSpace(cmd) != cmd || strings.ContainsFunc(cmd, invalidCommandCharacter) || !utf8.ValidString(cmd)) {
+		return settings, fail(CodeInvalid, "invalid review command")
+	}
+	return settings, nil
+}
+
+type reviewSettingsSet struct {
+	Workstream string         `json:"workstream"`
+	Settings   ReviewSettings `json:"settings"`
+}
+
+func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workstream string, partial PartialReviewSettings) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		ws := d.s.Workstreams[workstream]
+		if ws == nil {
+			return errUnknown("workstream", workstream)
+		}
+		settings, err := partial.Merge(ws.ReviewSettings())
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(settings, ws.ReviewSettings()) {
+			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{workstream, settings})
+		}
+		return nil
+	})
+}
+
+type ReviewComment struct {
+	Kind      string    `json:"kind"`
+	ID        string    `json:"id"`
+	Author    string    `json:"author"`
+	Path      string    `json:"path"`
+	Line      int       `json:"line"`
+	Outdated  bool      `json:"outdated"`
+	URL       string    `json:"url"`
+	CreatedAt time.Time `json:"created_at"`
+	Text      string    `json:"text"`
+}
+
+type ReviewReworkRequest struct {
+	SliceID  string          `json:"slice_id"`
+	HeadSHA  string          `json:"head_sha"`
+	Trigger  string          `json:"trigger"`
+	By       string          `json:"by"`
+	Comments []ReviewComment `json:"comments"`
+}
+
+func validateComments(comments []ReviewComment) error {
+	if len(comments) > 100 {
+		return fail(CodeInvalid, "too many review comments")
+	}
+	ids := map[string]bool{}
+	for _, comment := range comments {
+		if comment.ID == "" || ids[comment.ID] || len(comment.Text) > 8192 {
+			return fail(CodeInvalid, "invalid review comment")
+		}
+		for _, value := range []string{comment.ID, comment.Author, comment.Path, comment.URL, comment.Text} {
+			if !utf8.ValidString(value) {
+				return fail(CodeInvalid, "review comment fields must be UTF-8")
+			}
+		}
+		ids[comment.ID] = true
+		switch comment.Kind {
+		case "thread", "conversation", "review":
+		default:
+			return fail(CodeInvalid, "invalid review comment kind")
+		}
+	}
+	return nil
+}
+
+func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		if sl.Status != SliceInReview || sl.PR.HeadSHA != headSHA {
+			return fail(CodeConflict, "review rework requires the current head in review")
+		}
+		if (trigger != "command" && trigger != "comments") || len(comments) == 0 {
+			return fail(CodeInvalid, "invalid review rework trigger or empty comments")
+		}
+		if err := validateComments(comments); err != nil {
+			return err
+		}
+		d.emit(EvReviewReworkRequested, ReviewReworkRequest{sliceID, headSHA, trigger, by, comments})
+		return nil
+	})
+}

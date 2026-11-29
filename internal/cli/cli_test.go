@@ -416,8 +416,24 @@ func TestWorkstreamRunAs(t *testing.T) {
 		t.Fatal(out)
 	}
 	e.ok("pat", "workstream", "set", "default", "--run-as", "")
-	if out := e.ok("pat", "workstream", "list"); !strings.HasSuffix(strings.TrimSpace(out), "-") {
+	if out := e.ok("pat", "workstream", "list"); strings.Contains(out, "svc-example") || !strings.Contains(out, "REVIEW TRIGGERS") {
 		t.Fatal(out)
+	}
+}
+
+func TestWorkstreamReviewFlags(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "/example fix", "--quiet-period", "2m", "--trust", "Pat,Sam", "--trusted-bots", "example[bot]")
+	out := e.ok("pat", "workstream", "list", "--json")
+	for _, want := range []string{`"changes_requested": false`, `"command": "/example fix"`, `"quiet_seconds": 120`, `"trust": "logins"`, `"pat"`, `"sam"`, `"example"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s in %s", want, out)
+		}
+	}
+	for _, args := range [][]string{{"--changes-requested", "maybe"}, {"--quiet-period", "500ms"}, {"--changes-requested", "on", "--run-as", "example"}, {"--fix-command", "bad"}} {
+		if output, code := e.run("pat", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(output)
+		}
 	}
 }
 
@@ -480,7 +496,7 @@ func TestNextIncludesLabels(t *testing.T) {
 }
 
 func emptyHistory() map[string]any {
-	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}}
+	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "review_comments_notice": ""}
 }
 
 func (e *env) resumedBrief(requestID string, wantText ...string) map[string]any {
@@ -559,6 +575,7 @@ func TestNextReworkAfterChangeRequest(t *testing.T) {
 	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
 	e.ok("github", "github", "changes-requested", "--slice", "I1.1", "--by", "rev")
 	want["reason"], want["rework_reason"], want["changes_requested_by"] = "changes_requested", "changes_requested", "rev"
+	want["review_trigger"], want["rework_by"] = "changes_requested", "rev"
 	history := e.resumedBrief("resume", "resume:    changes requested by rev\n", "rework:    changes requested by rev\n")
 	if !reflect.DeepEqual(history, want) {
 		t.Fatalf("history = %#v, want %#v", history, want)

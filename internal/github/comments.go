@@ -1,0 +1,556 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+type ReviewSource interface {
+	Activity(context.Context, string, int) (*Activity, error)
+	CanWrite(context.Context, string, string) (bool, error)
+	ReplyToThread(context.Context, string, int, string, string) (string, error)
+	ResolveThread(context.Context, string, string) error
+	CommentOnPR(context.Context, string, int, string) (string, error)
+}
+
+type Author struct {
+	Login  string
+	Bot    bool
+	Person bool
+}
+
+func (author *Author) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Login string
+		Type  string `json:"__typename"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*author = Author{Login: wire.Login, Bot: wire.Type == "Bot", Person: wire.Type == "User"}
+	return nil
+}
+
+type Comment struct {
+	ID, URL, Body string
+	Author        Author
+	CreatedAt     time.Time
+}
+type Thread struct {
+	ID, Path           string
+	Line               int
+	Resolved, Outdated bool
+	Comments           []Comment
+}
+type ReviewBody struct {
+	Comment
+	State     ReviewState
+	CommitSHA string
+}
+type Activity struct {
+	Visibility, Viewer string
+	Threads            []Thread
+	Conversation       []Comment
+	ReviewBodies       []ReviewBody
+	Truncated          bool
+}
+type connection[T any] struct {
+	Nodes      []T
+	TotalCount int
+	PageInfo   struct{ HasNextPage, HasPreviousPage bool }
+}
+
+func (c connection[T]) truncated() bool {
+	return c.TotalCount > len(c.Nodes) || c.PageInfo.HasNextPage || c.PageInfo.HasPreviousPage
+}
+
+const commentFields = `id url body createdAt author { login __typename }`
+const pageFields = `totalCount pageInfo { hasNextPage hasPreviousPage }`
+const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}}}}}`
+
+func ParseActivity(data []byte) (*Activity, error) {
+	var wire struct {
+		Data struct {
+			Viewer     struct{ Login string }
+			Repository struct {
+				Visibility  string
+				PullRequest *struct {
+					ReviewThreads connection[struct {
+						ID, Path               string
+						Line, OriginalLine     int
+						IsResolved, IsOutdated bool
+						Comments               connection[Comment]
+					}]
+					Comments connection[Comment]
+					Reviews  connection[struct {
+						ID, URL, Body string
+						Author        Author
+						SubmittedAt   time.Time
+						State         ReviewState
+						Commit        struct{ Oid string }
+					}]
+				}
+			}
+		}
+		Errors []json.RawMessage
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return nil, err
+	}
+	pr := wire.Data.Repository.PullRequest
+	if len(wire.Errors) > 0 || pr == nil {
+		return nil, fmt.Errorf("incomplete GitHub review activity")
+	}
+	activity := &Activity{Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pr.Comments.Nodes, Truncated: pr.Comments.truncated() || pr.ReviewThreads.truncated() || pr.Reviews.truncated()}
+	for _, thread := range pr.ReviewThreads.Nodes {
+		line := thread.Line
+		if line == 0 {
+			line = thread.OriginalLine
+		}
+		activity.Threads = append(activity.Threads, Thread{thread.ID, thread.Path, line, thread.IsResolved, thread.IsOutdated, thread.Comments.Nodes})
+		activity.Truncated = activity.Truncated || thread.Comments.truncated()
+	}
+	for _, review := range pr.Reviews.Nodes {
+		activity.ReviewBodies = append(activity.ReviewBodies, ReviewBody{Comment: Comment{review.ID, review.URL, review.Body, review.Author, review.SubmittedAt}, State: review.State, CommitSHA: review.Commit.Oid})
+	}
+	return activity, nil
+}
+func (g GH) Activity(ctx context.Context, repo string, number int) (*Activity, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return nil, fmt.Errorf("invalid repository")
+	}
+	data, err := g.call(ctx, repo, "api", "graphql", "-f", "query="+activityQuery, "-f", "owner="+owner, "-f", "name="+name, "-F", fmt.Sprintf("number=%d", number))
+	if err != nil {
+		return nil, err
+	}
+	return ParseActivity(data)
+}
+func (g GH) CanWrite(ctx context.Context, repo, login string) (bool, error) {
+	data, err := g.call(ctx, repo, "api", "repos/"+repo+"/collaborators/"+login+"/permission")
+	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return false, nil
+		}
+		return false, err
+	}
+	var permission struct {
+		Permission string
+		User       struct{ Permissions struct{ Push bool } }
+	}
+	if err := json.Unmarshal(data, &permission); err != nil {
+		return false, err
+	}
+	return permission.User.Permissions.Push || permission.Permission == "admin" || permission.Permission == "maintain" || permission.Permission == "write", nil
+}
+func (g GH) ReplyToThread(ctx context.Context, repo string, number int, threadID, body string) (string, error) {
+	data, err := g.call(ctx, repo, "api", "graphql", "-f", `query=mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}`, "-f", "id="+threadID, "-f", "body="+body)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Data struct {
+			AddPullRequestReviewThreadReply struct{ Comment struct{ ID string } }
+		}
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", err
+	}
+	id := result.Data.AddPullRequestReviewThreadReply.Comment.ID
+	if id == "" {
+		return "", fmt.Errorf("missing reply ID")
+	}
+	return id, nil
+}
+func (g GH) ResolveThread(ctx context.Context, repo, threadID string) error {
+	data, err := g.call(ctx, repo, "api", "graphql", "-f", `query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`, "-f", "id="+threadID)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Data struct {
+			ResolveReviewThread struct{ Thread struct{ IsResolved bool } }
+		}
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return err
+	}
+	if !result.Data.ResolveReviewThread.Thread.IsResolved {
+		return fmt.Errorf("GitHub did not confirm thread resolution")
+	}
+	return nil
+}
+func (g GH) CommentOnPR(ctx context.Context, repo string, number int, body string) (string, error) {
+	data, err := g.call(ctx, repo, "api", fmt.Sprintf("repos/%s/issues/%d/comments", repo, number), "-f", "body="+body)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		ID string `json:"node_id"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", err
+	}
+	if result.ID == "" {
+		return "", fmt.Errorf("missing comment ID")
+	}
+	return result.ID, nil
+}
+
+func includes(logins []string, login string) bool {
+	for _, entry := range logins {
+		if strings.EqualFold(entry, login) {
+			return true
+		}
+	}
+	return false
+}
+
+const replyMarker = "<!-- metronome:reply"
+
+func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) {
+	if sl.PR == nil || sl.PR.Repo != snap.Repo || sl.PR.Number != snap.Number {
+		return
+	}
+	activity, err := p.Reviews.Activity(ctx, snap.Repo, snap.Number)
+	if err != nil {
+		res.repoError(snap.Repo, sl.ID, err)
+		return
+	}
+	if activity == nil || activity.Truncated || activity.Viewer == "" {
+		res.Notes = append(res.Notes, "incomplete GitHub activity; replies deferred")
+		return
+	}
+	for _, pending := range sl.PendingReplies {
+		if pending.Head == "" {
+			continue
+		}
+		if pending.Repo != snap.Repo || pending.Number != snap.Number {
+			res.Notes = append(res.Notes, sl.ID+": submitted PR differs from the PR in the review brief; replies deferred")
+			continue
+		}
+		req := flow.ReviewRepliesRequest{SliceID: sl.ID, RunID: pending.RunID}
+		var conversation []string
+		var conversationMarkers []string
+		resolved := 0
+		find := func(comments []Comment, marker string) string {
+			for _, comment := range comments {
+				if isViewer(comment.Author, activity.Viewer) && strings.Contains(comment.Body, marker) {
+					return comment.ID
+				}
+			}
+			return ""
+		}
+		for index, comment := range pending.Comments {
+			reply := pending.Replies[index]
+			if pending.Head == pending.StartHead {
+				reply.Addressed = false
+				reply.Reason = "run pushed no new commit"
+			}
+			body := fmt.Sprintf("Not addressed by run %s: %s. Leaving this open for a person.", pending.RunID, reply.Reason)
+			if reply.Addressed {
+				body = fmt.Sprintf("Addressed in `%s` by run %s.", short(pending.Head), pending.RunID)
+				if reply.Note != "" {
+					body += "\n\n> " + reply.Note
+				}
+			}
+			body = strings.ReplaceAll(body, replyMarker, "&lt;!-- metronome:reply")
+			marker := fmt.Sprintf("%s %s %s -->", replyMarker, pending.RunID, comment.ID)
+			body += "\n\n" + marker
+			if comment.Kind != "thread" {
+				conversation = append(conversation, strings.ReplaceAll(comment.URL, replyMarker, "&lt;!-- metronome:reply")+"\n\n"+body)
+				conversationMarkers = append(conversationMarkers, marker)
+				req.Replied = append(req.Replied, comment.ID)
+				continue
+			}
+			var thread *Thread
+			for index := range activity.Threads {
+				if activity.Threads[index].ID == comment.ID {
+					thread = &activity.Threads[index]
+					break
+				}
+			}
+			if thread == nil {
+				res.Notes = append(res.Notes, "review thread no longer available: "+comment.ID)
+				req.Replied = append(req.Replied, comment.ID)
+				continue
+			}
+			id := find(thread.Comments, marker)
+			if id == "" {
+				id, err = p.Reviews.ReplyToThread(ctx, snap.Repo, snap.Number, comment.ID, body)
+				if err != nil {
+					break
+				}
+			}
+			if reply.Addressed && !thread.Resolved {
+				err = p.Reviews.ResolveThread(ctx, snap.Repo, comment.ID)
+				if err != nil {
+					break
+				}
+			}
+			if reply.Addressed {
+				resolved++
+			}
+			req.Replied = append(req.Replied, comment.ID)
+			req.Posted = append(req.Posted, id)
+		}
+		if err != nil {
+			res.repoError(snap.Repo, sl.ID, err)
+			return
+		}
+		if len(conversation) > 0 {
+			var remaining []string
+			for index, marker := range conversationMarkers {
+				id := find(activity.Conversation, marker)
+				if id == "" {
+					remaining = append(remaining, conversation[index])
+				} else if !slices.Contains(req.Posted, id) {
+					req.Posted = append(req.Posted, id)
+				}
+			}
+			if len(remaining) > 0 {
+				id, err := p.Reviews.CommentOnPR(ctx, snap.Repo, snap.Number, strings.Join(remaining, "\n\n"))
+				if err != nil {
+					res.repoError(snap.Repo, sl.ID, err)
+					return
+				}
+				req.Posted = append(req.Posted, id)
+			}
+		}
+		var out flow.Result
+		err = p.Client.Post(ctx, "/v1/github/review-replies", fmt.Sprintf("github:%s:replies:%s", sl.ID, pending.RunID), req, &out)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return
+		}
+		if !out.Duplicate {
+			res.Recorded = append(res.Recorded, Action{Event: "review-replies", Request: api.GitHubRequest{SliceID: sl.ID}, ReplyText: fmt.Sprintf("%s replied to %d comments for run %s (%d resolved)", sl.ID, len(req.Replied), pending.RunID, resolved)})
+		}
+	}
+}
+
+func isViewer(author Author, viewer string) bool {
+	login := strings.ToLower(author.Login)
+	viewer = strings.ToLower(viewer)
+	if login == "" || viewer == "" {
+		return false
+	}
+	if author.Bot || strings.HasSuffix(login, "[bot]") {
+		return strings.TrimSuffix(login, "[bot]") == strings.TrimSuffix(viewer, "[bot]")
+	}
+	return login == viewer
+}
+
+func Counted(comment Comment, settings flow.ReviewSettings, sl flow.Slice, activity *Activity, canWrite func(string) (bool, error)) (bool, error) {
+	author := comment.Author
+	login := strings.ToLower(author.Login)
+	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
+		return false, nil
+	}
+	if author.Bot || strings.HasSuffix(login, "[bot]") {
+		return includes(settings.TrustedBots, strings.TrimSuffix(login, "[bot]")), nil
+	}
+	if !author.Person {
+		return false, nil
+	}
+	switch settings.Trust {
+	case "all":
+		return true, nil
+	case "auto":
+		if activity.Visibility == "PRIVATE" || activity.Visibility == "INTERNAL" {
+			return true, nil
+		}
+	case "approvers":
+		if len(sl.Approvers) > 0 {
+			return includes(sl.Approvers, login), nil
+		}
+	case "logins":
+		return includes(settings.Logins, login), nil
+	}
+	return canWrite(login)
+}
+func commandBody(body, command string) (bool, string) {
+	if command == "" {
+		return false, body
+	}
+	lines := strings.Split(body, "\n")
+	for index, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.EqualFold(line, command) {
+			return true, strings.TrimSpace(strings.Join(lines[index+1:], "\n"))
+		}
+		break
+	}
+	return false, body
+}
+func capText(text string) string {
+	if len(text) <= 8192 {
+		return text
+	}
+	text = text[:8192-len("[truncated]")]
+	for !utf8.ValidString(text) {
+		text = text[:len(text)-1]
+	}
+	return text + "[truncated]"
+}
+
+func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, error) {
+	if activity == nil || activity.Truncated {
+		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil
+	}
+	anchor := sl.PR.HeadSeenAt
+	if sl.ReworkAt.After(anchor) {
+		anchor = sl.ReworkAt
+	}
+	var comments []flow.ReviewComment
+	var newest, command Comment
+	var bareCommand flow.ReviewComment
+	var count int
+	consider := func(comment Comment, quiet bool) {
+		if !comment.CreatedAt.After(anchor) {
+			return
+		}
+		matched, _ := commandBody(comment.Body, settings.Command)
+		if matched && comment.CreatedAt.After(command.CreatedAt) {
+			command = comment
+		}
+		if quiet {
+			count++
+			if comment.CreatedAt.After(newest.CreatedAt) {
+				newest = comment
+			}
+		}
+	}
+	for _, thread := range activity.Threads {
+		if thread.Resolved {
+			continue
+		}
+		var entry flow.ReviewComment
+		var texts []string
+		for _, comment := range thread.Comments {
+			ok, err := Counted(comment, settings, sl, activity, canWrite)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !ok {
+				continue
+			}
+			consider(comment, true)
+			if entry.ID == "" {
+				entry = flow.ReviewComment{Kind: "thread", ID: thread.ID, Author: comment.Author.Login, Path: thread.Path, Line: thread.Line, Outdated: thread.Outdated, URL: comment.URL, CreatedAt: comment.CreatedAt}
+			}
+			texts = append(texts, comment.Author.Login+": "+comment.Body)
+		}
+		if entry.ID != "" {
+			entry.Text = capText(strings.Join(texts, "\n"))
+			comments = append(comments, entry)
+		}
+	}
+	addComment := func(comment Comment, kind string) error {
+		ok, err := Counted(comment, settings, sl, activity, canWrite)
+		if err != nil {
+			return err
+		}
+		if !ok || !comment.CreatedAt.After(sl.PR.FirstSeenAt) || slices.Contains(sl.ReviewHandled, comment.ID) {
+			return nil
+		}
+		matched, text := commandBody(comment.Body, settings.Command)
+		consider(comment, strings.TrimSpace(text) != "")
+		entry := flow.ReviewComment{Kind: kind, ID: comment.ID, Author: comment.Author.Login, URL: comment.URL, CreatedAt: comment.CreatedAt, Text: capText(text)}
+		if strings.TrimSpace(text) != "" {
+			comments = append(comments, entry)
+		} else if matched && comment.ID == command.ID {
+			bareCommand = entry
+		}
+		return nil
+	}
+	for _, comment := range activity.Conversation {
+		if err := addComment(comment, "conversation"); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, review := range activity.ReviewBodies {
+		if err := addComment(review.Comment, "review"); err != nil {
+			return nil, nil, err
+		}
+	}
+	var notes []string
+	if len(comments) > 100 {
+		notes = append(notes, fmt.Sprintf("%d additional review comments omitted", len(comments)-100))
+		comments = comments[:100]
+	}
+	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA, Comments: comments}
+	for _, verdict := range latestVerdicts(snap.Reviews, sl.Approvers) {
+		if verdict.State != ReviewChangesRequested || verdict.CommitSHA != snap.HeadSHA {
+			continue
+		}
+		if !settings.ChangesRequested {
+			notes = append(notes, "Request changes rework disabled; waiting for a person")
+			continue
+		}
+		requestID := fmt.Sprintf("github:%s:%s#%d:review:%s", sl.ID, snap.Repo, snap.Number, verdict.ID)
+		if slices.Contains(sl.ReviewRequestIDs, requestID+"/0") {
+			notes = append(notes, "change request from "+verdict.Author+" was already acted on; waiting for another review")
+			continue
+		}
+		for _, review := range activity.ReviewBodies {
+			if review.ID != verdict.ID {
+				continue
+			}
+			ok, err := Counted(review.Comment, settings, sl, activity, canWrite)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ok {
+				if strings.TrimSpace(review.Body) != "" && !slices.Contains(sl.ReviewHandled, review.ID) {
+					found := false
+					for _, comment := range request.Comments {
+						if comment.ID == review.ID {
+							found = true
+							break
+						}
+					}
+					if !found {
+						entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: capText(review.Body)}
+						if len(request.Comments) == 100 {
+							request.Comments[99] = entry
+						} else {
+							request.Comments = append(request.Comments, entry)
+						}
+					}
+				}
+				request.By = verdict.Author
+				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, notes, nil
+			}
+		}
+		notes = append(notes, "change request from "+verdict.Author+" did not pass review trust")
+	}
+	if command.ID != "" {
+		if len(request.Comments) == 0 && bareCommand.ID == command.ID {
+			request.Comments = []flow.ReviewComment{bareCommand}
+		}
+		request.Trigger = "command"
+		request.By = command.Author.Login
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, notes, nil
+	}
+	if settings.QuietSeconds > 0 && count > 0 {
+		deadline := newest.CreatedAt.Add(time.Duration(settings.QuietSeconds) * time.Second)
+		if !now.Before(deadline) {
+			request.Trigger = "comments"
+			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, notes, nil
+		}
+		notes = append(notes, fmt.Sprintf("%d new comments; rework at %s unless more arrive", count, deadline.Format("15:04")))
+	}
+	return nil, notes, nil
+}

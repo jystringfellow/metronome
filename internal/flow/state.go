@@ -89,41 +89,51 @@ type SliceSpec struct {
 }
 
 type PR struct {
-	Repo           string `json:"repo"`
-	Number         int    `json:"number"`
-	HeadSHA        string `json:"head_sha"`
-	ApprovedSHA    string `json:"approved_sha,omitempty"`
-	ChecksGreen    bool   `json:"checks_green"`
-	ChecksRecorded bool   `json:"checks_recorded"`
+	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
+	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
+	Repo           string    `json:"repo"`
+	Number         int       `json:"number"`
+	HeadSHA        string    `json:"head_sha"`
+	ApprovedSHA    string    `json:"approved_sha,omitempty"`
+	ChecksGreen    bool      `json:"checks_green"`
+	ChecksRecorded bool      `json:"checks_recorded"`
 }
 
 type Slice struct {
-	Adopted            *AdoptedPR  `json:"adopted,omitempty"`
-	Workstream         string      `json:"workstream"`
-	ID                 string      `json:"id"`
-	ItemID             string      `json:"item_id"`
-	Seq                int         `json:"seq"`
-	Title              string      `json:"title"`
-	Repo               string      `json:"repo"`
-	Criteria           []string    `json:"criteria"`
-	Approvers          []string    `json:"approvers"`
-	After              []string    `json:"after,omitempty"`
-	WaitsOn            []string    `json:"waits_on,omitempty"`
-	Status             SliceStatus `json:"status"`
-	HoldsExecute       bool        `json:"holds_execute"`
-	HoldsReview        bool        `json:"holds_review"`
-	Rework             bool        `json:"rework"`
-	Resume             string      `json:"resume,omitempty"`
-	ReworkReason       string      `json:"rework_reason,omitempty"`
-	FailedHead         string      `json:"failed_head,omitempty"`
-	ChangesRequestedBy string      `json:"changes_requested_by,omitempty"`
-	LastRunID          string      `json:"last_run_id,omitempty"`
-	Front              bool        `json:"front"`
-	RunID              string      `json:"run_id,omitempty"`
-	StalledAt          time.Time   `json:"stalled_at,omitzero"`
-	Branch             string      `json:"branch,omitempty"`
-	Version            int         `json:"version"`
-	PR                 *PR         `json:"pr,omitempty"`
+	ReviewRequestIDs   []string         `json:"review_request_ids,omitempty"`
+	PendingReplies     []PendingReplies `json:"pending_replies,omitempty"`
+	ReviewHandled      []string         `json:"review_handled,omitempty"`
+	ReviewReplies      []string         `json:"review_replies,omitempty"`
+	ReworkAt           time.Time        `json:"rework_at,omitzero"`
+	ReviewTrigger      string           `json:"review_trigger,omitempty"`
+	ReworkBy           string           `json:"rework_by,omitempty"`
+	ReviewComments     []ReviewComment  `json:"review_comments,omitempty"`
+	Adopted            *AdoptedPR       `json:"adopted,omitempty"`
+	Workstream         string           `json:"workstream"`
+	ID                 string           `json:"id"`
+	ItemID             string           `json:"item_id"`
+	Seq                int              `json:"seq"`
+	Title              string           `json:"title"`
+	Repo               string           `json:"repo"`
+	Criteria           []string         `json:"criteria"`
+	Approvers          []string         `json:"approvers"`
+	After              []string         `json:"after,omitempty"`
+	WaitsOn            []string         `json:"waits_on,omitempty"`
+	Status             SliceStatus      `json:"status"`
+	HoldsExecute       bool             `json:"holds_execute"`
+	HoldsReview        bool             `json:"holds_review"`
+	Rework             bool             `json:"rework"`
+	Resume             string           `json:"resume,omitempty"`
+	ReworkReason       string           `json:"rework_reason,omitempty"`
+	FailedHead         string           `json:"failed_head,omitempty"`
+	ChangesRequestedBy string           `json:"changes_requested_by,omitempty"`
+	LastRunID          string           `json:"last_run_id,omitempty"`
+	Front              bool             `json:"front"`
+	RunID              string           `json:"run_id,omitempty"`
+	StalledAt          time.Time        `json:"stalled_at,omitzero"`
+	Branch             string           `json:"branch,omitempty"`
+	Version            int              `json:"version"`
+	PR                 *PR              `json:"pr,omitempty"`
 }
 
 func (s *Slice) claimable() bool {
@@ -180,15 +190,18 @@ const (
 )
 
 type SliceHistory struct {
-	Reason             string       `json:"reason"`
-	Rework             bool         `json:"rework"`
-	ReworkReason       string       `json:"rework_reason"`
-	FailedHead         string       `json:"failed_head"`
-	ChangesRequestedBy string       `json:"changes_requested_by"`
-	PreviousRun        string       `json:"previous_run"`
-	Branch             string       `json:"branch"`
-	PR                 *HistoryPR   `json:"pr"`
-	Asks               []HistoryAsk `json:"asks"`
+	ReviewTrigger      string          `json:"review_trigger"`
+	ReworkBy           string          `json:"rework_by"`
+	ReviewComments     []ReviewComment `json:"review_comments"`
+	Reason             string          `json:"reason"`
+	Rework             bool            `json:"rework"`
+	ReworkReason       string          `json:"rework_reason"`
+	FailedHead         string          `json:"failed_head"`
+	ChangesRequestedBy string          `json:"changes_requested_by"`
+	PreviousRun        string          `json:"previous_run"`
+	Branch             string          `json:"branch"`
+	PR                 *HistoryPR      `json:"pr"`
+	Asks               []HistoryAsk    `json:"asks"`
 }
 
 type HistoryPR struct {
@@ -258,6 +271,7 @@ func NewState() *State {
 
 func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	history := SliceHistory{
+		ReviewTrigger: sl.ReviewTrigger, ReworkBy: sl.ReworkBy, ReviewComments: append([]ReviewComment{}, sl.ReviewComments...),
 		Reason: sl.Resume, Rework: sl.Rework, ReworkReason: sl.ReworkReason,
 		FailedHead: sl.FailedHead, ChangesRequestedBy: sl.ChangesRequestedBy,
 		PreviousRun: sl.LastRunID, Branch: sl.Branch, Asks: []HistoryAsk{},
@@ -479,11 +493,12 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
-	RunAs      string      `json:"run_as,omitempty"`
-	AdoptLabel string      `json:"adopt_label,omitempty"`
-	Name       string      `json:"name"`
-	Limits     StageLimits `json:"limits"`
-	CreatedAt  time.Time   `json:"created_at,omitzero"`
+	Review     *ReviewSettings `json:"review,omitempty"`
+	RunAs      string          `json:"run_as,omitempty"`
+	AdoptLabel string          `json:"adopt_label,omitempty"`
+	Name       string          `json:"name"`
+	Limits     StageLimits     `json:"limits"`
+	CreatedAt  time.Time       `json:"created_at,omitzero"`
 }
 
 type StageUsage = StageLimits
@@ -494,17 +509,18 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
-	RunAs      string      `json:"run_as,omitempty"`
-	AdoptLabel string      `json:"adopt_label,omitempty"`
-	Name       string      `json:"name"`
-	Limits     StageLimits `json:"limits"`
-	Usage      StageUsage  `json:"usage"`
+	Review     ReviewSettings `json:"review"`
+	RunAs      string         `json:"run_as,omitempty"`
+	AdoptLabel string         `json:"adopt_label,omitempty"`
+	Name       string         `json:"name"`
+	Limits     StageLimits    `json:"limits"`
+	Usage      StageUsage     `json:"usage"`
 }
 
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs})
+		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

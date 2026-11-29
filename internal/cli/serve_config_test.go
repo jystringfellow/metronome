@@ -44,7 +44,7 @@ func TestServeConfig(t *testing.T) {
 	command := []string{"sh", "-c", `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret || exit 2; echo '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-c", `cat >> "$1"`, "sh", published})
-	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":"svc-example","limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
+	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -113,7 +113,7 @@ func TestServeConfig(t *testing.T) {
 				return false
 			}
 			for _, view := range views {
-				if view.Name == "example" && view.Limits.Execute == 3 && view.Limits.Plan == 7 && view.RunAs == identity {
+				if view.Name == "example" && view.Limits.Execute == 3 && view.Limits.Plan == 7 && view.RunAs == identity && !view.Review.ChangesRequested && view.Review.QuietSeconds == 120 && view.Review.Trust == "logins" && len(view.Review.Logins) == 2 {
 					return true
 				}
 			}

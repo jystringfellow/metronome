@@ -1,0 +1,228 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func TestReviewTrust(t *testing.T) {
+	for _, test := range []struct {
+		name, visibility, trust, login string
+		person, bot, write, want       bool
+		approvers, logins, bots        []string
+	}{
+		{name: "private auto", visibility: "PRIVATE", trust: "auto", login: "pat", person: true, want: true},
+		{name: "internal auto", visibility: "INTERNAL", trust: "auto", login: "pat", person: true, want: true},
+		{name: "public auto reader", visibility: "PUBLIC", trust: "auto", login: "pat", person: true},
+		{name: "public auto writer", visibility: "PUBLIC", trust: "auto", login: "pat", person: true, write: true, want: true},
+		{name: "unknown visibility", trust: "auto", login: "pat", person: true},
+		{name: "all", visibility: "PUBLIC", trust: "all", login: "pat", person: true, want: true},
+		{name: "write on private", visibility: "PRIVATE", trust: "write", login: "pat", person: true},
+		{name: "writer on private", visibility: "PRIVATE", trust: "write", login: "pat", person: true, write: true, want: true},
+		{name: "approvers", trust: "approvers", login: "PAT", person: true, approvers: []string{"pat"}, want: true},
+		{name: "not approver", trust: "approvers", login: "sam", person: true, approvers: []string{"pat"}, write: true},
+		{name: "unnamed approvers", trust: "approvers", login: "pat", person: true, write: true, want: true},
+		{name: "named login", trust: "logins", login: "PAT", person: true, logins: []string{"pat"}, want: true},
+		{name: "unlisted login", trust: "logins", login: "sam", person: true, logins: []string{"pat"}},
+		{name: "bot", visibility: "PRIVATE", trust: "auto", login: "example[bot]", bot: true},
+		{name: "public bot", visibility: "PUBLIC", trust: "all", login: "example[bot]", bot: true, write: true},
+		{name: "trusted bot case", visibility: "PUBLIC", trust: "write", login: "EXAMPLE[bot]", bot: true, bots: []string{"example"}, want: true},
+		{name: "trusted bot", visibility: "PUBLIC", trust: "write", login: "example[bot]", bot: true, bots: []string{"example"}, want: true},
+		{name: "ghost", visibility: "PRIVATE", trust: "all", login: "ghost"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := flow.DefaultReviewSettings()
+			settings.Trust, settings.Logins, settings.TrustedBots = test.trust, test.logins, test.bots
+			got, err := Counted(Comment{Author: Author{Login: test.login, Person: test.person, Bot: test.bot}}, settings, flow.Slice{Approvers: test.approvers}, &Activity{Visibility: test.visibility}, func(string) (bool, error) { return test.write, nil })
+			if err != nil || got != test.want {
+				t.Fatalf("counted=%v err=%v want %v", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestReviewTriggers(t *testing.T) {
+	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	now := start.Add(20 * time.Minute)
+	sl := flow.Slice{ID: "I1.1", Status: flow.SliceInReview, PR: &flow.PR{HeadSHA: "abc", FirstSeenAt: start, HeadSeenAt: start}}
+	snap := &Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc"}
+	settings := flow.DefaultReviewSettings()
+	comment := Comment{ID: "C1", Author: Author{Login: "pat", Person: true}, Body: "Please add a test", CreatedAt: start.Add(time.Minute)}
+	activity := &Activity{Visibility: "PRIVATE", Viewer: "example[bot]", Threads: []Thread{{ID: "T1", Path: "app.go", Line: 5, Comments: []Comment{comment}}}}
+	trigger := func(at time.Time, want string) {
+		t.Helper()
+		action, _, err := ReviewTrigger(sl, settings, activity, snap, at, func(string) (bool, error) { return false, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" {
+			if action != nil {
+				t.Fatalf("unexpected trigger %#v", action)
+			}
+			return
+		}
+		if action == nil || action.Request.Trigger != want {
+			t.Fatalf("trigger %#v want %s", action, want)
+		}
+	}
+	trigger(start.Add(10*time.Minute), "")
+	trigger(start.Add(11*time.Minute), "comments")
+	sl.ReworkAt = now
+	trigger(now.Add(time.Hour), "")
+	sl.ReworkAt = time.Time{}
+	settings.QuietSeconds = 0
+	trigger(now, "")
+	activity.Threads[0].Comments[0].Body = " > /metronome fix"
+	trigger(now, "")
+	activity.Threads[0].Comments[0].Body = "\n /METRONOME FIX\nPlease add a test"
+	trigger(now, "command")
+	settings.Command = ""
+	trigger(now, "")
+	settings.Command = "/metronome fix"
+	activity.Truncated = true
+	trigger(now, "")
+	activity.Truncated = false
+	settings.QuietSeconds = 600
+	activity.Threads = nil
+	activity.Conversation = []Comment{comment}
+	trigger(now, "comments")
+	sl.ReviewHandled = []string{comment.ID}
+	trigger(now, "")
+	sl.ReviewHandled = nil
+	sl.PR.HeadSeenAt = now
+	trigger(now.Add(time.Hour), "")
+	activity.Conversation = append(activity.Conversation, Comment{ID: "C2", Author: Author{Login: "example", Bot: true}, Body: replyMarker + " R1 C1 -->", CreatedAt: now.Add(time.Minute)})
+	settings.TrustedBots = []string{"example"}
+	trigger(now.Add(time.Hour), "")
+	activity.Conversation[1].Author = Author{Login: "example", Person: true}
+	trigger(now.Add(time.Hour), "comments")
+}
+
+func TestCommentTriggerBoundaries(t *testing.T) {
+	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	sl := flow.Slice{ID: "I1.1", PR: &flow.PR{HeadSHA: "abc", FirstSeenAt: start, HeadSeenAt: start}}
+	snap := &Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc"}
+	settings := flow.DefaultReviewSettings()
+	person := Author{Login: "pat", Person: true}
+	command := Comment{ID: "C1", Author: person, Body: settings.Command, CreatedAt: start.Add(time.Minute)}
+	activity := &Activity{Visibility: "PUBLIC"}
+	write := false
+	check := func(now time.Time, want string, count int) *Action {
+		t.Helper()
+		action, _, err := ReviewTrigger(sl, settings, activity, snap, now, func(string) (bool, error) { return write, nil })
+		if err != nil || (want == "" && action != nil) || (want != "" && (action == nil || action.Request.Trigger != want || len(action.Request.Comments) != count)) {
+			t.Fatalf("action=%+v err=%v want %s/%d", action, err, want, count)
+		}
+		return action
+	}
+	now := start.Add(2 * time.Minute)
+	activity.Conversation = []Comment{command}
+	check(now, "", 0)
+	write = true
+	activity.Conversation[0].Author = Author{Login: "example", Bot: true}
+	check(now, "", 0)
+	activity.Conversation[0] = command
+	activity.Conversation[0].CreatedAt = start.Add(-time.Minute)
+	check(now, "", 0)
+	activity.Conversation[0] = command
+	activity.Conversation[0].Body = "Please /metronome fix"
+	check(now, "", 0)
+	activity.Conversation[0] = command
+	check(now, "command", 1)
+	feedback := Comment{ID: "C2", Author: person, Body: "Add tests", CreatedAt: now}
+	activity.Threads = []Thread{{ID: "T1", Outdated: true, Comments: []Comment{feedback}}, {ID: "T2", Resolved: true, Comments: []Comment{feedback}}}
+	action := check(now, "command", 1)
+	if action.Request.Comments[0].ID != "T1" || !action.Request.Comments[0].Outdated {
+		t.Fatal(action)
+	}
+	activity.Conversation = []Comment{{ID: "old", Author: person, Body: "Older feedback", CreatedAt: start.Add(-time.Minute)}}
+	activity.Threads[0].Comments = append(activity.Threads[0].Comments, Comment{ID: "C3", Author: person, Body: "More feedback", CreatedAt: start.Add(9 * time.Minute)})
+	check(start.Add(12*time.Minute), "", 0)
+	check(start.Add(19*time.Minute), "comments", 1)
+	activity.Threads = nil
+	activity.Conversation = []Comment{command}
+	for index := range 101 {
+		activity.Conversation = append(activity.Conversation, Comment{ID: fmt.Sprintf("entry-%d", index), Author: person, Body: strings.Repeat("é", 5000), CreatedAt: now})
+	}
+	action = check(now, "command", 100)
+	if len(action.Request.Comments[0].Text) > 8192 || !strings.HasSuffix(action.Request.Comments[0].Text, "[truncated]") {
+		t.Fatal("missing text cap")
+	}
+}
+
+func TestRequestChangesPrecedenceAndTrust(t *testing.T) {
+	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	comment := Comment{ID: "R1", Author: Author{Login: "pat", Person: true}, Body: "/metronome fix\nPlease add tests", CreatedAt: start.Add(time.Minute)}
+	activity := &Activity{Visibility: "PUBLIC", ReviewBodies: []ReviewBody{{Comment: comment, State: ReviewChangesRequested, CommitSHA: "abc"}}}
+	sl := flow.Slice{ID: "I1.1", PR: &flow.PR{HeadSHA: "abc", FirstSeenAt: start, HeadSeenAt: start}}
+	snap := &Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", Reviews: []Review{{ID: "R1", Author: "pat", State: ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: comment.CreatedAt}}}
+	settings := flow.DefaultReviewSettings()
+	check := func(write bool, want string) {
+		t.Helper()
+		action, _, err := ReviewTrigger(sl, settings, activity, snap, start.Add(20*time.Minute), func(string) (bool, error) { return write, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" {
+			if action != nil {
+				t.Fatal(action)
+			}
+			return
+		}
+		if action == nil || action.Event != want || len(action.Request.Comments) != 1 {
+			t.Fatalf("action=%#v want=%s", action, want)
+		}
+	}
+	check(true, "changes-requested")
+	sl.ReviewRequestIDs = []string{"github:I1.1:acme/app#7:review:R1/0"}
+	sl.ReworkAt = start.Add(2 * time.Minute)
+	sl.ReviewHandled = []string{"R1"}
+	activity.Conversation = []Comment{{ID: "C1", Author: comment.Author, Body: "/metronome fix\nNew feedback", CreatedAt: start.Add(3 * time.Minute)}}
+	check(true, "review-rework")
+	sl.ReviewRequestIDs = nil
+	sl.ReworkAt = time.Time{}
+	sl.ReviewHandled = nil
+	activity.Conversation = nil
+	check(false, "")
+	settings.ChangesRequested = false
+	check(true, "review-rework")
+	if _, _, err := ReviewTrigger(sl, settings, activity, snap, start.Add(time.Hour), func(string) (bool, error) { return false, errors.New("permission unavailable") }); err == nil {
+		t.Fatal("permission failure ignored")
+	}
+}
+
+func TestParseActivity(t *testing.T) {
+	activity, err := ParseActivity([]byte(`{"data":{"viewer":{"login":"example[bot]"},"repository":{"visibility":"INTERNAL","pullRequest":{"reviewThreads":{"totalCount":2,"nodes":[{"id":"T1","path":"app.go","originalLine":12,"isOutdated":true,"comments":{"totalCount":3,"nodes":[{"id":"C1","author":{"login":"pat","__typename":"User"}},{"id":"C2","author":{"login":"example[bot]","__typename":"Bot"}},{"id":"C3","author":{"login":"sam","__typename":"Mannequin"}}]}}]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := activity.Threads[0]
+	if !activity.Truncated || activity.Visibility != "INTERNAL" || activity.Viewer != "example[bot]" || thread.Line != 12 || !thread.Outdated || !thread.Comments[0].Author.Person || !thread.Comments[1].Author.Bot || thread.Comments[2].Author.Person {
+		t.Fatalf("activity=%+v", activity)
+	}
+}
+
+func TestCanWritePermission(t *testing.T) {
+	for _, test := range []struct {
+		body string
+		err  error
+		want bool
+	}{{body: `{"permission":"write"}`, want: true}, {body: `{"permission":"maintain"}`, want: true}, {body: `{"permission":"admin"}`, want: true}, {body: `{"permission":"read","user":{"permissions":{"push":true}}}`, want: true}, {body: `{"permission":"triage"}`}, {err: errors.New("gh: not found (HTTP 404)")}} {
+		source := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) != 2 || args[1] != "repos/acme/app/collaborators/pat/permission" {
+				t.Fatal(args)
+			}
+			return []byte(test.body), test.err
+		}}
+		got, err := source.CanWrite(t.Context(), "acme/app", "pat")
+		if err != nil || got != test.want {
+			t.Fatalf("permission=%v err=%v want %v", got, err, test.want)
+		}
+	}
+}

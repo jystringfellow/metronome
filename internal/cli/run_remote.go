@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -216,7 +217,7 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			lease.until = heartbeatDeadline(result, lease.until)
 		}
 	}
-	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals); err != nil && outcome.code == 0 {
+	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals, filepath.Join(filepath.Dir(branchPath), "replies.json")); err != nil && outcome.code == 0 {
 		return exitStatus(1)
 	}
 	if outcome.code != 0 {
