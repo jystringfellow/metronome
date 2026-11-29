@@ -12,6 +12,7 @@ Metronome is a design and an early proof of concept.
 - [docs/backlog.md](docs/backlog.md): the backlog JSON contract.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
+- [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs and CLI sign-in.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.
 - [docs/configuration.md](docs/configuration.md): declare workstreams and supervised loops in one file.
 - [docs/container.md](docs/container.md): running and extending the container image.
@@ -146,10 +147,10 @@ While `serve` runs, open <http://127.0.0.1:7340/> for a read-only board with wor
 and usage, live lease countdowns, open asks and readable recent activity. Switch workstreams or filter by a
 label using links that update the page address, without changing capacity totals. All workstreams' live
 work appears before the compact, grouped Ready and shelved backlogs. The page refreshes every few seconds,
-highlights changes, ships inside the binary and changes nothing. The page and API are unauthenticated;
-keep the service on loopback or behind an authenticating proxy.
+highlights changes, ships inside the binary and changes nothing. The API is unauthenticated unless OIDC
+is configured. Keep an unauthenticated service on loopback or behind an authenticating proxy.
 
-For a hosted service, keep the board and API behind an authenticating proxy. See
+For a hosted service, enable [OIDC](docs/authentication.md) or keep the board and API behind an authenticating proxy. See
 [running as a service](docs/operations.md) for probes and online backups.
 
 Run an instance from one file with `metronome serve --config instance.json`. It applies workstream settings

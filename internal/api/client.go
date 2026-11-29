@@ -4,18 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
 )
 
 type Client struct {
-	BaseURL string
-	Actor   string
-	HTTP    *http.Client
+	BaseURL       string
+	Actor         string
+	HTTP          *http.Client
+	Token         func(context.Context) (string, error)
+	ExplicitActor bool
 }
 
 type StatusError struct {
@@ -47,7 +51,25 @@ func (c *Client) do(ctx context.Context, method, path, requestID string, body, o
 	if err != nil {
 		return err
 	}
-	req.Header.Set(HeaderActor, c.Actor)
+	var token string
+	if c.Token != nil {
+		token, err = c.Token(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if token == "" || c.ExplicitActor {
+		req.Header.Set(HeaderActor, c.Actor)
+	}
+	if token != "" {
+		if !oidc.SecureURL(req.URL.String()) {
+			return fmt.Errorf("refusing to send credentials to %s without HTTPS", req.URL.Host)
+		}
+		if strings.ContainsAny(token, " \t\r\n") {
+			return errors.New("invalid bearer token format")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if requestID != "" {
 		req.Header.Set(HeaderRequestID, requestID)
 	}
@@ -57,6 +79,11 @@ func (c *Client) do(ctx context.Context, method, path, requestID string, body, o
 	hc := c.HTTP
 	if hc == nil {
 		hc = http.DefaultClient
+	}
+	if token != "" {
+		safe := *hc
+		safe.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		hc = &safe
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -69,8 +96,16 @@ func (c *Client) do(ctx context.Context, method, path, requestID string, body, o
 			var fe flow.Error
 			if json.Unmarshal(data, &fe) == nil && fe.Code != "" {
 				err = &fe
+			} else if token != "" {
+				err = fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
 			} else {
 				err = fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))
+			}
+			if c.Token != nil && token == "" && resp.StatusCode == http.StatusUnauthorized {
+				err = fmt.Errorf("%w; run: metronome login --server %s", err, c.BaseURL)
+			}
+			if token != "" && strings.Contains(err.Error(), token) {
+				err = errors.New(strings.ReplaceAll(err.Error(), token, "[REDACTED]"))
 			}
 		}
 		return &StatusError{Code: resp.StatusCode, Err: err}

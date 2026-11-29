@@ -15,7 +15,7 @@ func (t localTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	recorder := httptest.NewRecorder()
-	t.handler.ServeHTTP(recorder, req)
+	t.handler.ServeHTTP(recorder, trustLocal(req))
 	return recorder.Result(), nil
 }
 

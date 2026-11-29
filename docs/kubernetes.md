@@ -8,7 +8,7 @@ installed by the chart.
 
 Use a published image version or digest. The examples use `1.4.2` as an illustrative version;
 replace it with a published version. By default the Service is private (ClusterIP), ingress is disabled,
-and no service account token is mounted. The board and API have no built-in authentication.
+and no service account token is mounted. Enable [OIDC authentication](authentication.md) for a shared API.
 
 ## PostgreSQL (default)
 
@@ -141,6 +141,13 @@ the existing image entrypoint.
 
 ## Authenticating proxy and ingress
 
+To use Metronome OIDC, put `auth` in the instance configuration. You may set
+`ingress.allowWithoutProxy: true` when Metronome enforces authentication itself. Keep anonymous reads
+off unless the data is intended to be public or the proxy and network policy protect those reads.
+With a browser sign-in proxy, pass `Authorization: Bearer` through unchanged or bypass the browser
+sign-in for `/v1/`, including `/v1/auth/config`. Metronome authenticates API requests itself;
+probes stay open. A proxy session alone does not authenticate requests to Metronome.
+
 The optional sidecar is proxy-neutral. Supply a pinned proxy image that accepts the configured arguments
 and can run with the pod's restricted security settings. It must listen on all pod interfaces and send
 authenticated requests to `http://127.0.0.1:7340`. The Service forwards only to the proxy port when enabled.
@@ -188,6 +195,6 @@ Service must authenticate; the proxy does not provide per-action authorization. 
 authenticating ingress controller protects the whole application instead, explicitly set
 `ingress.allowWithoutProxy: true`. The chart otherwise refuses ingress without a proxy. Do not use a
 public LoadBalancer or NodePort Service without authentication. Apply network controls to restrict
-direct in-cluster access to the pod's unauthenticated port 7340; a proxy is not a network policy.
+direct in-cluster access to the pod's port 7340; a proxy is not a network policy.
 For private diagnostics with the proxy enabled, forward the Deployment's port 7340 locally rather
 than the Service port. Only trusted operators should have permission to do this.

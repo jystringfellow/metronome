@@ -41,14 +41,15 @@ func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]st
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
+	base = withoutMetronomeCredentials(slices.Clone(base))
 	if a.auth == nil || a.auth.source == nil {
-		return nil, nil
+		return base, nil
 	}
 	return a.auth.source.Environ(ctx, target, base)
 }
 
 func (a *app) childEnv(ctx context.Context, owner string, args []string, extra ...string) ([]string, error) {
-	base := os.Environ()
+	base := withoutMetronomeCredentials(os.Environ())
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
@@ -66,9 +67,6 @@ func (a *app) childEnv(ctx context.Context, owner string, args []string, extra .
 	env, err := a.githubEnv(ctx, owner, base)
 	if err != nil {
 		return nil, fmt.Errorf("github app token: %w", err)
-	}
-	if env == nil {
-		env = base
 	}
 	return append(env, extra...), nil
 }
@@ -100,6 +98,9 @@ func commandOwners(args []string) []string {
 }
 
 func (a *app) redact(value string) string {
+	if a.credentials != nil {
+		value = a.credentials.redact(value)
+	}
 	if a.auth != nil {
 		return a.auth.source.Redact(value)
 	}

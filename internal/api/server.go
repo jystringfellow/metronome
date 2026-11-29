@@ -144,6 +144,7 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("GET /{$}", asset("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /board.js", asset("board.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /board.css", asset("board.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
 	mux.HandleFunc("POST /v1/plan/claims", command(func(r *http.Request, c call, req PlanClaimRequest) (flow.Result, error) {
 		return eng.ClaimPlan(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
@@ -476,6 +477,9 @@ func writeError(w http.ResponseWriter, err error) {
 		return
 	}
 	status := map[flow.ErrorCode]int{
+		"unauthenticated":   http.StatusUnauthorized,
+		"forbidden":         http.StatusForbidden,
+		"unavailable":       http.StatusServiceUnavailable,
 		flow.CodeInvalid:    http.StatusBadRequest,
 		flow.CodeNotFound:   http.StatusNotFound,
 		flow.CodeConflict:   http.StatusConflict,

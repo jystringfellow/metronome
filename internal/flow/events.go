@@ -14,6 +14,12 @@ type Event struct {
 	At    time.Time       `json:"at"`
 	Actor string          `json:"actor"`
 	Data  json.RawMessage `json:"data"`
+	Auth  *EventAuth      `json:"auth,omitempty"`
+}
+
+type EventAuth struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
 }
 
 const (

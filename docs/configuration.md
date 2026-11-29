@@ -41,6 +41,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies workstream settings.
+- `auth`: optional OIDC authentication. Set `issuer` (HTTPS, or loopback HTTP), `audience`, and `actor_claim`.
+  Optional fields are `actor_domain`, `client_id` (required for CLI sign-in), `cli_token` (`access_token`
+  by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
+  and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
+  fields; `--auth-scopes` accepts comma-separated values. See [authentication](authentication.md).
 - `workstreams`: defaults to an empty array. Each `name` is unique and follows the workstream naming rule
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
 - `limits`: optional nonnegative integers, including zero. On creation the defaults are Ready 10, Plan 3,

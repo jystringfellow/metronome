@@ -22,7 +22,7 @@ var (
 	ErrFenced             = errors.New("metronome lost its PostgreSQL writer lock and the event log may have changed; restart to replay")
 )
 
-const postgresVersion = 1
+const postgresVersion = 2
 
 type Postgres struct {
 	mu             sync.Mutex
@@ -169,7 +169,7 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, initial bool) error {
 	if err != nil {
 		return err
 	}
-	if exists {
+	if exists && version != 1 {
 		return errors.New("PostgreSQL schema has an events table metronome did not create")
 	}
 	tx, err := conn.Begin(ctx)
@@ -182,10 +182,16 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, initial bool) error {
 			return postgresError("create schema version table", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL)`); err != nil {
-		return postgresError("create event table", err)
+	if version == 1 {
+		if _, err := tx.Exec(ctx, `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`); err != nil {
+			return postgresError("upgrade event table", err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`); err != nil {
+			return postgresError("create event table", err)
+		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES (1)`); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion); err != nil {
 		return postgresError("record schema version", err)
 	}
 	return postgresError("commit schema migration", tx.Commit(ctx))
@@ -264,7 +270,7 @@ func (s *Postgres) Load(ctx context.Context) ([]flow.Event, error) {
 	if err := s.checkSequence(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.conn.Query(ctx, `SELECT seq,id,type,at,actor,data FROM events ORDER BY seq`)
+	rows, err := s.conn.Query(ctx, `SELECT seq,id,type,at,actor,data,auth FROM events ORDER BY seq`)
 	if err != nil {
 		return nil, postgresError("load events", err)
 	}
@@ -272,9 +278,12 @@ func (s *Postgres) Load(ctx context.Context) ([]flow.Event, error) {
 	var out []flow.Event
 	for rows.Next() {
 		var ev flow.Event
-		var at string
-		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.Type, &at, &ev.Actor, &ev.Data); err != nil {
+		var at, auth string
+		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.Type, &at, &ev.Actor, &ev.Data, &auth); err != nil {
 			return nil, postgresError("read event", err)
+		}
+		if err := decodeAuth(&ev, auth); err != nil {
+			return nil, err
 		}
 		if ev.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
 			return nil, errors.New("invalid PostgreSQL event timestamp")
@@ -335,9 +344,10 @@ func (s *Postgres) append(ctx context.Context, events []flow.Event) ([]flow.Even
 		ev.At = ev.At.UTC()
 		out[index] = ev
 	}
-	_, err = tx.CopyFrom(ctx, pgx.Identifier{"events"}, []string{"seq", "id", "type", "at", "actor", "data"}, pgx.CopyFromSlice(len(out), func(index int) ([]any, error) {
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"events"}, []string{"seq", "id", "type", "at", "actor", "data", "auth"}, pgx.CopyFromSlice(len(out), func(index int) ([]any, error) {
 		ev := out[index]
-		return []any{ev.Seq, ev.ID, ev.Type, ev.At.Format(time.RFC3339Nano), ev.Actor, []byte(ev.Data)}, nil
+		auth, err := encodeAuth(ev.Auth)
+		return []any{ev.Seq, ev.ID, ev.Type, ev.At.Format(time.RFC3339Nano), ev.Actor, []byte(ev.Data), auth}, err
 	}))
 	if err != nil {
 		var pgErr *pgconn.PgError

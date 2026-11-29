@@ -61,7 +61,8 @@ on the item, including when the owner proposed a plan without a new claim.
 - Should plan rejection return the proposal to a planner with a reason?
 - Should publishers map planning transitions and tag source items, and should adapters populate item criteria?
 - Should planning have a separate lease duration or carry repository guidance in the brief?
-- How should actors be authenticated so owner approval is more than a convention?
+- How should actors be authenticated so owner approval is more than a convention? Hosted API actor
+  authentication is addressed by OIDC below; wider authorization remains open.
 
 ## Agent decision (2026-11-28): run identity per workstream
 
@@ -1099,7 +1100,7 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
 - 2026-11-27: what a withdrawal should do when a sibling PR of the item has already merged; today the item
   returns to executing and the merged PR stays merged.
 - 2026-11-27: the board page has no authentication, like the API it reads; keep it on the default loopback
-  address. How to protect the page and API when hosted with OIDC sign-in remains undecided.
+  address unless protected. OIDC now protects API data; built-in browser sign-in remains open.
 - 2026-11-27: whether to add a tail query to the events feed once logs grow, to avoid reading the whole log
   on first load.
 - 2026-11-27: whether to list item-level asks and timed-out asks in the runner brief.
@@ -1108,7 +1109,25 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
 - How the local service authenticates to the approver's results.
 - When a workstream's own backlog and its subscriptions compete for one free slot, which goes first.
 - Which other kinds of identity link to support, such as agent attribution tools.
-- How the OIDC provider is configured for a self-hosted install.
+- How the OIDC provider is configured for a self-hosted install: addressed by the OIDC decision below.
+
+## Agent decision (2026-11-29): OIDC sign-in
+
+- Use the standard library with RS256 and ES256, 60 seconds of skew, an hourly JWKS refresh and a
+  30-second unknown-key refresh limit. Provider outages fail closed with 503 without preventing startup.
+- Require an explicit actor claim and allow domain stripping. Expose issuer and public client settings
+  for device sign-in; allow selecting access or ID tokens. Probes, assets and auth configuration are open.
+  Optional anonymous reads cover board, events and workstreams, but a bad bearer gets 401 even there.
+  Conflicting actor headers get 403. Only in-process `LocalHTTP` calls bypass bearer authentication.
+- Stamp optional issuer and subject on events. SQLite upgrades additively; PostgreSQL advances to v2
+  under the writer lock and older binaries cannot use it. Replay does not interpret the new field.
+- Use a private per-server cache and a file lock for refresh, refuse unsafe modes and require TLS
+  except on loopback. Only `login` starts a device flow. A bearer supersedes the `$USER` fallback,
+  but must match an explicit actor. Children get neither the bearer nor default cache access until MET-44.
+
+**Open (2026-11-29):** proxy identity headers, browser PKCE sign-in, per-action roles, provider-specific
+`audience`/`resource` device parameters, additional signing algorithms, logout revocation, GitHub identity
+linking and whether to hide authenticated subjects from anonymous feeds.
 
 ## Review comments become rework (2026-11-29)
 

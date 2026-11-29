@@ -98,7 +98,12 @@ func openExistingSQLite(ctx context.Context, src string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s has no metronome event log", src)
 	}
-	return &SQLite{db: db}, nil
+	hasAuth, err := sqliteHasAuth(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &SQLite{db: db, hasAuth: hasAuth}, nil
 }
 
 func verifyBackup(ctx context.Context, path string) (BackupResult, error) {

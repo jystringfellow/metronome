@@ -49,12 +49,33 @@ func TestPostgresWriterLock(t *testing.T) {
 	testPostgres(t, url)
 }
 
+func TestPostgresUpgradesV1(t *testing.T) {
+	url := pgtest.URL(t)
+	admin := adminConnection(t, url)
+	_, err := admin.Exec(t.Context(), `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+			INSERT INTO metronome_schema(version) VALUES (1);
+			CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL);
+			INSERT INTO events VALUES (1,'old/0','example','2026-11-29T00:00:00Z','pat','{}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := testPostgres(t, url)
+	events, err := s.Load(t.Context())
+	if err != nil || len(events) != 1 || events[0].ID != "old/0" || events[0].Auth != nil {
+		t.Fatalf("legacy events: %+v, %v", events, err)
+	}
+	var version int
+	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != postgresVersion {
+		t.Fatalf("version %d: %v", version, err)
+	}
+}
+
 func TestPostgresSchemaVersion(t *testing.T) {
 	url := pgtest.URL(t)
 	first := testPostgres(t, url)
 	admin := adminConnection(t, url)
 	var version int
-	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != 1 {
+	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != postgresVersion {
 		t.Fatalf("version %d: %v", version, err)
 	}
 	first.Close()
@@ -90,7 +111,7 @@ func TestPostgresFenceOnSchemaVersionChange(t *testing.T) {
 	}{
 		{"missing-table", `ALTER TABLE metronome_schema RENAME TO old_version`, `ALTER TABLE old_version RENAME TO metronome_schema`},
 		{"missing-column", `ALTER TABLE metronome_schema RENAME COLUMN version TO old_version`, `ALTER TABLE metronome_schema RENAME COLUMN old_version TO version`},
-		{"missing-version", `DELETE FROM metronome_schema`, `INSERT INTO metronome_schema(version) VALUES (1)`},
+		{"missing-version", `DELETE FROM metronome_schema`, `INSERT INTO metronome_schema(version) VALUES (2)`},
 		{"newer-version", `INSERT INTO metronome_schema(version) VALUES (99)`, `DELETE FROM metronome_schema WHERE version=99`},
 	} {
 		t.Run(change.name, func(t *testing.T) {
