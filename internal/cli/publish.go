@@ -17,6 +17,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 func (a *app) publish(ctx context.Context, args []string) error {
@@ -26,11 +27,15 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	}
 	fs := newFlags("publish")
 	ws := fs.String("workstream", "", "")
+	owner := fs.String("github-owner", "", "")
 	name := fs.String("name", "", "")
 	every := fs.Duration("every", 0, "")
 	limit := fs.Int("batch", 100, "")
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
+	}
+	if *owner != "" && !githubapp.ValidOwner(*owner) {
+		return usagef("invalid --github-owner")
 	}
 	if *ws == "" || *name == "" {
 		return usagef("--workstream and --name are required")
@@ -38,7 +43,9 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	if *every < 0 || *limit < 1 || *limit > 1000 || a.requestID != "" {
 		return usagef("invalid --every, --batch or --request-id")
 	}
-	round := func(ctx context.Context) error { return a.publishOnce(ctx, *ws, *name, *limit, args[separator+1:]) }
+	round := func(ctx context.Context) error {
+		return a.publishOnce(ctx, *ws, *name, *owner, *limit, args[separator+1:])
+	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *every == 0 {
@@ -59,7 +66,7 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) publishOnce(ctx context.Context, ws, name string, limit int, args []string) error {
+func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int, args []string) error {
 	path := "/v1/workstreams/" + url.PathEscape(ws) + "/publishers/" + url.PathEscape(name)
 	for {
 		var batch api.PublishBatch
@@ -69,7 +76,7 @@ func (a *app) publishOnce(ctx context.Context, ws, name string, limit int, args 
 		if len(batch.Transitions) == 0 {
 			return nil
 		}
-		if err := a.publishBatch(ctx, path, batch, args); err != nil {
+		if err := a.publishBatch(ctx, path, batch, owner, args); err != nil {
 			return err
 		}
 		if !batch.More {
@@ -78,7 +85,7 @@ func (a *app) publishOnce(ctx context.Context, ws, name string, limit int, args 
 	}
 }
 
-func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, args []string) error {
+func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner string, args []string) error {
 	dir, err := os.MkdirTemp("", "metronome-publisher-*")
 	if err != nil {
 		return err
@@ -103,7 +110,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	stdout := &redactingOutput{writer: a.out, redact: a.redact}
 	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = &input, stdout, stderr
-	cmd.Env, err = a.childEnv(ctx, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file)
+	cmd.Env, err = a.childEnv(ctx, owner, args, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file)
 	if err != nil {
 		return fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}

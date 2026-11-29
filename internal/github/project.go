@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 const projectPublishQuery = `query($owner: String!, $number: Int!, $field: String!, $endCursor: String) {
@@ -33,16 +36,19 @@ func (i *projectIssue) ref() string      { return fmt.Sprintf("%s#%d", i.Repo, i
 func (i *projectIssue) endpoint() string { return fmt.Sprintf("repos/%s/issues/%d", i.Repo, i.Number) }
 
 type projectBoard struct {
-	ID, Field string
-	Options   map[string]string
-	Issues    []*projectIssue
+	ID, Field, Owner string
+	Options          map[string]string
+	Issues           []*projectIssue
 }
 
-func (g GH) call(ctx context.Context, args ...string) ([]byte, error) {
+func (g GH) call(ctx context.Context, target string, args ...string) ([]byte, error) {
 	if g.Run != nil {
 		return g.Run(ctx, args...)
 	}
-	data, err := runGH(ctx, g.Environ, args...)
+	data, err := runGH(ctx, g.Environ, target, args...)
+	if errors.Is(err, githubapp.ErrNotInstalled) {
+		return nil, err
+	}
 	if err != nil && g.Redact != nil {
 		return nil, fmt.Errorf("%s", g.Redact(err.Error()))
 	}
@@ -53,11 +59,13 @@ func (g GH) call(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func (g GH) scanProject(ctx context.Context, project Project, field string) (projectBoard, error) {
-	data, err := g.call(ctx, "api", "graphql", "--paginate", "-f", "query="+projectPublishQuery, "-f", "owner="+project.Owner, "-F", "number="+strconv.Itoa(project.Number), "-f", "field="+field)
+	data, err := g.call(ctx, project.Owner, "api", "graphql", "--paginate", "-f", "query="+projectPublishQuery, "-f", "owner="+project.Owner, "-F", "number="+strconv.Itoa(project.Number), "-f", "field="+field)
 	if err != nil {
 		return projectBoard{}, err
 	}
-	return parsePublishProject(data)
+	board, err := parsePublishProject(data)
+	board.Owner = project.Owner
+	return board, err
 }
 
 func parsePublishProject(data []byte) (projectBoard, error) {
@@ -140,7 +148,7 @@ func parsePublishProject(data []byte) (projectBoard, error) {
 const setStatusMutation = `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }`
 
 func (g GH) setStatus(ctx context.Context, board projectBoard, issue *projectIssue, target string) error {
-	data, err := g.call(ctx, "api", "graphql", "-f", "query="+setStatusMutation, "-f", "project="+board.ID, "-f", "item="+issue.ID, "-f", "field="+board.Field, "-f", "option="+board.Options[target])
+	data, err := g.call(ctx, board.Owner, "api", "graphql", "-f", "query="+setStatusMutation, "-f", "project="+board.ID, "-f", "item="+issue.ID, "-f", "field="+board.Field, "-f", "option="+board.Options[target])
 	if err != nil {
 		return err
 	}
@@ -164,7 +172,7 @@ func (g GH) setStatus(ctx context.Context, board projectBoard, issue *projectIss
 
 func (g GH) getIssue(ctx context.Context, repo string, number int) (*projectIssue, error) {
 	issue := &projectIssue{Repo: repo, Number: number}
-	data, err := g.call(ctx, "api", issue.endpoint())
+	data, err := g.call(ctx, issue.Repo, "api", issue.endpoint())
 	if err != nil {
 		return nil, err
 	}

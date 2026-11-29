@@ -70,3 +70,14 @@ func TestInvalidConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubOwner(t *testing.T) {
+	input := `{"version":1,"workstreams":[{"name":"example","intake":{"every":"1s","command":["cat"],"github_owner":"acme"},"publish":[{"name":"board","every":"1s","command":["cat"],"github_owner":"example"}]}]}`
+	cfg, err := Parse(strings.NewReader(input))
+	if err != nil || cfg.Workstreams[0].Intake.GitHubOwner != "acme" || cfg.Workstreams[0].Publish[0].GitHubOwner != "example" {
+		t.Fatal("owner not parsed", err)
+	}
+	if _, err := Parse(strings.NewReader(strings.Replace(input, `"acme"`, `"acme/app"`, 1))); err == nil || !strings.Contains(err.Error(), "github_owner") {
+		t.Fatal("invalid owner accepted", err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 type Config struct {
@@ -42,7 +43,8 @@ func (s Schedule) Interval() time.Duration {
 
 type Command struct {
 	Schedule
-	Command []string `json:"command"`
+	Command     []string `json:"command"`
+	GitHubOwner string   `json:"github_owner,omitempty"`
 }
 
 type Publisher struct {
@@ -161,6 +163,9 @@ func (s Schedule) validate() error {
 }
 
 func (c Command) validate() error {
+	if c.GitHubOwner != "" && !githubapp.ValidOwner(c.GitHubOwner) {
+		return fmt.Errorf("invalid github_owner")
+	}
 	if err := c.Schedule.validate(); err != nil {
 		return err
 	}

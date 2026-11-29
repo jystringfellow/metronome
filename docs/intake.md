@@ -8,6 +8,10 @@ metronome intake --workstream example -- ./backlog-from-source.sh
 metronome intake --workstream example --every 10m -- ./backlog-from-source.sh
 ```
 
+With [GitHub App discovery](github-app.md), intake and publish each give their child one owner's token.
+The owner is inferred from the child's `--repo` or `--project`, or explicitly selected with the parent's
+`--github-owner OWNER` flag. Split commands that need multiple owners.
+
 The workstream must already exist. With a positive `--every`, intake runs immediately, then periodically,
 one round at a time, until interrupted (Ctrl-C or SIGTERM). Without it, or with `--every 0`, it runs once.
 Do not use `--request-id`: each round is idempotent by content rather than by reusing a request ID.

@@ -153,7 +153,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	for _, ws := range cfg.Workstreams {
 		if ws.Intake != nil {
 			add("intake "+ws.Name, ws.Intake.Schedule, func(ctx context.Context, local *app) error {
-				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.Command); err != nil {
+				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.Command); err != nil {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
@@ -161,7 +161,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 		for _, pub := range ws.Publish {
 			add("publish "+ws.Name+"/"+pub.Name, pub.Schedule, func(ctx context.Context, local *app) error {
-				return local.publishOnce(ctx, ws.Name, pub.Name, pub.BatchSize(), pub.Command.Command)
+				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.BatchSize(), pub.Command.Command)
 			})
 		}
 	}

@@ -158,7 +158,7 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		}
 	}
 	if options.Assignee == "" {
-		data, err := g.call(ctx, "api", "user", "--jq", ".login")
+		data, err := g.call(ctx, options.Project.Owner, "api", "user", "--jq", ".login")
 		if err != nil {
 			return fmt.Errorf("could not read the signed-in login (give --assignee LOGIN; required with a GitHub App): %w", err)
 		}
@@ -225,19 +225,19 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 	if record.Transition == "claimed" || record.Transition == "adopted" {
 		if !includesFold(issue.Labels, label) {
 			if !created[issue.Repo] {
-				if _, err := g.call(ctx, "label", "create", label, "--repo", issue.Repo, "--force", "--color", "BFDADC", "--description", "Claimed by Metronome instance "+options.Instance); err != nil {
+				if _, err := g.call(ctx, issue.Repo, "label", "create", label, "--repo", issue.Repo, "--force", "--color", "BFDADC", "--description", "Claimed by Metronome instance "+options.Instance); err != nil {
 					return err
 				}
 				created[issue.Repo] = true
 			}
-			if _, err := g.call(ctx, "api", "-X", "POST", endpoint+"/labels", "-f", "labels[]="+label); err != nil {
+			if _, err := g.call(ctx, issue.Repo, "api", "-X", "POST", endpoint+"/labels", "-f", "labels[]="+label); err != nil {
 				return err
 			}
 			issue.Labels = append(issue.Labels, label)
 			fmt.Fprintf(out, "claimed %s\n", issue.ref())
 		}
 		if record.Transition == "claimed" && !includesFold(issue.Assignees, options.Assignee) {
-			if _, err := g.call(ctx, "api", "-X", "POST", endpoint+"/assignees", "-f", "assignees[]="+options.Assignee); err != nil {
+			if _, err := g.call(ctx, issue.Repo, "api", "-X", "POST", endpoint+"/assignees", "-f", "assignees[]="+options.Assignee); err != nil {
 				return err
 			}
 			issue.Assignees = append(issue.Assignees, options.Assignee)
@@ -251,13 +251,13 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 		pr := fmt.Sprintf("%s#%d", record.PR.Repo, record.PR.Number)
 		if !slices.Contains(entry.Linked, pr) {
 			marker := "<!-- metronome:pr " + pr + " -->"
-			linked, err := g.hasComment(ctx, endpoint, marker)
+			linked, err := g.hasComment(ctx, issue.Repo, endpoint, marker)
 			if err != nil {
 				return err
 			}
 			if !linked {
 				body := fmt.Sprintf("Metronome slice %s: https://github.com/%s/pull/%d\n\n%s", record.SliceID, record.PR.Repo, record.PR.Number, marker)
-				if _, err := g.call(ctx, "api", endpoint+"/comments", "-f", "body="+body); err != nil {
+				if _, err := g.call(ctx, issue.Repo, "api", endpoint+"/comments", "-f", "body="+body); err != nil {
 					return err
 				}
 				fmt.Fprintf(out, "commented %s %s\n", issue.ref(), pr)
@@ -288,7 +288,7 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 		}
 	}
 	if record.Transition == "done" && !strings.EqualFold(issue.State, "closed") {
-		if _, err := g.call(ctx, "api", "-X", "PATCH", endpoint, "-f", "state=closed", "-f", "state_reason=completed"); err != nil {
+		if _, err := g.call(ctx, issue.Repo, "api", "-X", "PATCH", endpoint, "-f", "state=closed", "-f", "state_reason=completed"); err != nil {
 			return err
 		}
 		issue.State = "closed"
@@ -296,13 +296,13 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 	}
 	if record.Transition == "done" || record.Transition == "dropped" {
 		if includesFold(issue.Labels, label) {
-			if _, err := g.call(ctx, "api", "-X", "DELETE", endpoint+"/labels/"+url.PathEscape(label)); err != nil {
+			if _, err := g.call(ctx, issue.Repo, "api", "-X", "DELETE", endpoint+"/labels/"+url.PathEscape(label)); err != nil {
 				return err
 			}
 			issue.Labels = slices.DeleteFunc(issue.Labels, func(value string) bool { return strings.EqualFold(value, label) })
 		}
 		if entry.Assigned != "" && includesFold(issue.Assignees, entry.Assigned) {
-			if _, err := g.call(ctx, "api", "-X", "DELETE", endpoint+"/assignees", "-f", "assignees[]="+entry.Assigned); err != nil {
+			if _, err := g.call(ctx, issue.Repo, "api", "-X", "DELETE", endpoint+"/assignees", "-f", "assignees[]="+entry.Assigned); err != nil {
 				return err
 			}
 			issue.Assignees = slices.DeleteFunc(issue.Assignees, func(value string) bool { return strings.EqualFold(value, entry.Assigned) })
@@ -311,8 +311,8 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 	return nil
 }
 
-func (g GH) hasComment(ctx context.Context, endpoint, marker string) (bool, error) {
-	data, err := g.call(ctx, "api", "--paginate", endpoint+"/comments")
+func (g GH) hasComment(ctx context.Context, repo, endpoint, marker string) (bool, error) {
+	data, err := g.call(ctx, repo, "api", "--paginate", endpoint+"/comments")
 	if err != nil {
 		return false, err
 	}

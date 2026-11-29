@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,19 +37,33 @@ func (a *app) loadGitHubApp() error {
 	return a.auth.err
 }
 
-func (a *app) githubEnv(ctx context.Context, base []string) ([]string, error) {
+func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]string, error) {
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
 	if a.auth == nil || a.auth.source == nil {
 		return nil, nil
 	}
-	return a.auth.source.Environ(ctx, base)
+	return a.auth.source.Environ(ctx, target, base)
 }
 
-func (a *app) childEnv(ctx context.Context, extra ...string) ([]string, error) {
+func (a *app) childEnv(ctx context.Context, owner string, args []string, extra ...string) ([]string, error) {
 	base := os.Environ()
-	env, err := a.githubEnv(ctx, base)
+	if err := a.loadGitHubApp(); err != nil {
+		return nil, err
+	}
+	if a.auth != nil && a.auth.source != nil && a.auth.source.Discovering() && owner == "" {
+		owners := commandOwners(args)
+		switch len(owners) {
+		case 0:
+			return nil, fmt.Errorf("cannot tell which GitHub owner the command touches; set github_owner (or --github-owner)")
+		case 1:
+			owner = owners[0]
+		default:
+			return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
+		}
+	}
+	env, err := a.githubEnv(ctx, owner, base)
 	if err != nil {
 		return nil, fmt.Errorf("github app token: %w", err)
 	}
@@ -56,6 +71,32 @@ func (a *app) childEnv(ctx context.Context, extra ...string) ([]string, error) {
 		env = base
 	}
 	return append(env, extra...), nil
+}
+
+func commandOwners(args []string) []string {
+	var owners []string
+	for index := 1; index < len(args); index++ {
+		flag, value, inline := strings.Cut(args[index], "=")
+		if flag != "--repo" && flag != "--project" {
+			continue
+		}
+		if !inline {
+			if index+1 == len(args) {
+				continue
+			}
+			index++
+			value = args[index]
+		}
+		owner, name, ok := strings.Cut(value, "/")
+		if !ok || name == "" || !githubapp.ValidOwner(owner) {
+			continue
+		}
+		owner = strings.ToLower(owner)
+		if !slices.Contains(owners, owner) {
+			owners = append(owners, owner)
+		}
+	}
+	return owners
 }
 
 func (a *app) redact(value string) string {

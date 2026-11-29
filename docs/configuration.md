@@ -46,8 +46,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
   surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
-  required nonempty argument array, and `actor` is optional.
-- `publish`: optional list of publishers, each with `every`, `command` and optional `actor` as for intake,
+  required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
+  the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+- `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty).
