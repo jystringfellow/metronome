@@ -48,6 +48,7 @@ func TestConfig(t *testing.T) {
 
 func TestInvalidConfig(t *testing.T) {
 	for _, test := range []struct{ input, message string }{
+		{`{"version":1,"workstreams":[{"name":"example","run_as":"a\nb"}]}`, "run_as"},
 		{`{}`, "version"}, {`{"version":2}`, "version"}, {`{"version":1,"token":"example"}`, "token"},
 		{`{"version":1,"workstreams":[{"name":"example","intake":{"env":{}}}]}`, "env"},
 		{`{"version":1,"workstreams":[{"name":"example"},{"name":"example"}]}`, "name"},

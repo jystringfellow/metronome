@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,6 +46,8 @@ func (a *app) run(ctx context.Context, args []string) error {
 	slice := fs.String("slice", "", "")
 	ws := fs.String("workstream", "", "")
 	every := fs.Duration("every", 5*time.Minute, "")
+	remote := fs.Bool("remote", false, "")
+	poll := fs.Duration("poll", 30*time.Second, "")
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
 	}
@@ -54,6 +57,14 @@ func (a *app) run(ctx context.Context, args []string) error {
 	if *every <= 0 {
 		return usagef("--every must be positive")
 	}
+	pollSet := false
+	fs.Visit(func(option *flag.Flag) { pollSet = pollSet || option.Name == "poll" })
+	if !*remote && pollSet || *poll <= 0 {
+		return usagef("--poll must be positive and requires --remote")
+	}
+	if !*remote {
+		*poll = 0
+	}
 	b, err := a.claim(ctx, *runner, *slice, *ws)
 	if err != nil {
 		if b.Claim.RunID != "" {
@@ -61,10 +72,10 @@ func (a *app) run(ctx context.Context, args []string) error {
 		}
 		return err
 	}
-	return a.runClaim(ctx, b, *runner, *every, args[separator+1:])
+	return a.runClaim(ctx, b, *runner, *every, *poll, args[separator+1:])
 }
 
-func (a *app) runClaim(ctx context.Context, b brief, runner string, every time.Duration, args []string) error {
+func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll time.Duration, args []string) error {
 	runID := b.Claim.RunID
 	started := false
 	defer func() {
@@ -98,6 +109,7 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every time.D
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = append(githubapp.WithoutAppSettings(os.Environ()),
 		"METRONOME_RUN_ID="+runID,
+		"METRONOME_RUN_AS="+b.Claim.RunAs,
 		"METRONOME_SLICE_ID="+b.Claim.SliceID,
 		"METRONOME_RUNNER="+runner,
 		"METRONOME_BRIEF="+briefPath,
@@ -108,6 +120,11 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every time.D
 	var outputMu sync.Mutex
 	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.out, a.errOut
+	var submitOutput remoteOutput
+	if poll > 0 {
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
+		cmd.Stdout = &submitOutput
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -116,12 +133,12 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every time.D
 		return err
 	}
 	started = true
-	renewCtx, stopRenewing := context.WithCancel(context.WithoutCancel(ctx))
-	renewed := make(chan renewal, 1)
-	go func() { renewed <- a.renew(renewCtx, runID, every, b.Claim.LeaseUntil) }()
+	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
 	code := a.waitCommand(ctx, cmd, signals, terminal)
-	stopRenewing()
-	lease := <-renewed
+	if poll > 0 {
+		return a.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor)
+	}
+	lease := monitor.stop()
 	if !lease.closed {
 		var branch, reason string
 		if code == 0 {
@@ -194,20 +211,79 @@ func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.
 }
 
 type renewal struct {
-	closed bool
-	until  time.Time
+	closed  bool
+	expired bool
+	until   time.Time
 }
 
-func (a *app) renew(ctx context.Context, runID string, every time.Duration, leaseUntil time.Time) renewal {
+type leaseMonitor struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+	result renewal
+}
+
+func (a *app) startRenewal(ctx context.Context, runID string, every time.Duration, until time.Time, remote bool) *leaseMonitor {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	monitor := &leaseMonitor{done: make(chan struct{}), cancel: cancel}
+	go func() {
+		defer close(monitor.done)
+		monitor.result = a.renew(ctx, runID, every, until, remote)
+	}()
+	return monitor
+}
+
+func (monitor *leaseMonitor) stop() renewal {
+	monitor.cancel()
+	<-monitor.done
+	return monitor.result
+}
+
+func heartbeatDeadline(result flow.Result, previous time.Time) time.Time {
+	for _, event := range result.Events {
+		if event.Type != flow.EvHeartbeat {
+			continue
+		}
+		var heartbeat struct {
+			LeaseUntil time.Time `json:"lease_until"`
+		}
+		if json.Unmarshal(event.Data, &heartbeat) == nil && !heartbeat.LeaseUntil.IsZero() {
+			return heartbeat.LeaseUntil
+		}
+	}
+	return previous
+}
+
+func (a *app) renew(ctx context.Context, runID string, every time.Duration, leaseUntil time.Time, remote bool) renewal {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
+	var expiry <-chan time.Time
+	var deadline *time.Timer
+	if remote {
+		deadline = time.NewTimer(leaseUntil.Add(closeLeaseGrace).Sub(a.now()))
+		defer deadline.Stop()
+		expiry = deadline.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return renewal{until: leaseUntil}
+		case <-expiry:
+			return renewal{expired: true, until: leaseUntil}
 		case <-ticker.C:
 			var result flow.Result
-			err := a.client.Post(ctx, "/v1/runs/"+runID+"/heartbeat", "", api.ReportRequest{}, &result)
+			requestCtx := ctx
+			var cancel context.CancelFunc
+			if remote {
+				remaining := leaseUntil.Add(closeLeaseGrace).Sub(a.now())
+				if remaining <= 0 {
+					return renewal{expired: true, until: leaseUntil}
+				}
+				requestCtx, cancel = context.WithTimeout(ctx, remaining)
+			}
+			err := a.client.Post(requestCtx, "/v1/runs/"+runID+"/heartbeat", "", api.ReportRequest{}, &result)
+			if cancel != nil {
+				cancel()
+			}
 			if flow.CodeOf(err) == flow.CodeConflict {
 				fmt.Fprintf(a.errOut, "metronome run: run %s is closed; stopped renewing: %v\n", runID, err)
 				return renewal{closed: true, until: leaseUntil}
@@ -216,16 +292,9 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 				fmt.Fprintf(a.errOut, "metronome run: renew %s: %v\n", runID, err)
 			}
 			if err == nil {
-				for _, event := range result.Events {
-					if event.Type != flow.EvHeartbeat {
-						continue
-					}
-					var heartbeat struct {
-						LeaseUntil time.Time `json:"lease_until"`
-					}
-					if json.Unmarshal(event.Data, &heartbeat) == nil && !heartbeat.LeaseUntil.IsZero() {
-						leaseUntil = heartbeat.LeaseUntil
-					}
+				leaseUntil = heartbeatDeadline(result, leaseUntil)
+				if remote {
+					deadline.Reset(leaseUntil.Add(closeLeaseGrace).Sub(a.now()))
 				}
 			}
 		}

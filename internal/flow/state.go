@@ -158,6 +158,7 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	RunAs        string       `json:"run_as,omitempty"`
 	History      SliceHistory `json:"-"`
 	ID           string       `json:"id"`
 	SliceID      string       `json:"slice_id"`
@@ -478,6 +479,7 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
+	RunAs      string      `json:"run_as,omitempty"`
 	AdoptLabel string      `json:"adopt_label,omitempty"`
 	Name       string      `json:"name"`
 	Limits     StageLimits `json:"limits"`
@@ -492,6 +494,7 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
+	RunAs      string      `json:"run_as,omitempty"`
 	AdoptLabel string      `json:"adopt_label,omitempty"`
 	Name       string      `json:"name"`
 	Limits     StageLimits `json:"limits"`
@@ -501,7 +504,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel})
+		out = append(out, WorkstreamView{Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -19,6 +19,7 @@ type Event struct {
 const (
 	EvPRAdopted               = "pr_adopted"
 	EvWorkstreamAdoptLabelSet = "workstream_adopt_label_set"
+	EvWorkstreamRunAsSet      = "workstream_run_as_set"
 	EvWorkstreamCreated       = "workstream_created"
 	EvWorkstreamLimitsSet     = "workstream_limits_set"
 	EvItemAdded               = "item_added"
@@ -124,6 +125,7 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
+	RunAs        string    `json:"run_as,omitempty"`
 	Workstream   string    `json:"workstream,omitempty"`
 	RunID        string    `json:"run_id"`
 	SliceID      string    `json:"slice_id"`
@@ -204,6 +206,16 @@ func (s *State) Apply(e Event) error {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvWorkstreamRunAsSet:
+		var p runAsSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		ws.RunAs = p.RunAs
 	case EvWorkstreamAdoptLabelSet:
 		var p adoptLabelSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -416,7 +428,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl)}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl)}
 		sl.LastRunID = p.RunID
 		sl.Status, sl.RunID, sl.Front, sl.StalledAt = SliceRunning, p.RunID, false, time.Time{}
 		sl.Version++

@@ -105,6 +105,10 @@ type AdoptLabelRequest struct {
 	Label string `json:"label"`
 }
 
+type RunAsRequest struct {
+	RunAs string `json:"run_as"`
+}
+
 type server struct {
 	eng *flow.Engine
 }
@@ -147,6 +151,9 @@ func Handler(eng *flow.Engine) http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/adopt-label", command(func(r *http.Request, c call, req AdoptLabelRequest) (flow.Result, error) {
 		return eng.SetAdoptLabel(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Label)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/run-as", command(func(r *http.Request, c call, req RunAsRequest) (flow.Result, error) {
+		return eng.SetRunAs(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.RunAs)
 	}))
 	mux.HandleFunc("GET /v1/inbox/{owner}", s.inbox)
 	mux.HandleFunc("GET /v1/events", s.events)

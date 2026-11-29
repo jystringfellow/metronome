@@ -67,6 +67,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			}
 			labelChanged = len(result.Events) > 0
 		}
+		identityChanged := false
+		if ws.RunAs != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/run-as", "", api.RunAsRequest{RunAs: *ws.RunAs}, &result); err != nil {
+				return err
+			}
+			identityChanged = len(result.Events) > 0
+		}
 		switch {
 		case created:
 			fmt.Fprintf(a.out, "config: created workstream %s\n", ws.Name)
@@ -74,8 +82,11 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		default:
+		case !identityChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
+		}
+		if identityChanged {
+			fmt.Fprintf(a.out, "config: workstream %s run identity set\n", ws.Name)
 		}
 	}
 	return nil
