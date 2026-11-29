@@ -777,8 +777,8 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		for _, comment := range pending.Comments {
 			pending.Replies = append(pending.Replies, known[comment.ID])
 		}
-		if r.History.ReviewTrigger != "" && r.History.Branch != "" && branch != r.History.Branch {
-			return fail(CodeConflict, "review rework must be submitted on the recorded PR branch")
+		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason)) && r.History.Branch != "" && branch != r.History.Branch {
+			return fail(CodeConflict, "rework must be submitted on the recorded PR branch")
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch})
 		if len(pending.Comments) > 0 {
@@ -816,10 +816,7 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		}
 		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
 		if sl.Status == SliceApproved {
-			d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sl.PR.ApprovedSHA, HeadSHA: headSHA})
-			if d.s.Items[sl.ItemID].Status == ItemReleasing {
-				d.fillReleaseSlot(sl.Workstream)
-			}
+			d.withdrawApproval(sl, headSHA)
 		}
 		return nil
 	})

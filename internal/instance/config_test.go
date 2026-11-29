@@ -68,6 +68,22 @@ func TestReviewConfig(t *testing.T) {
 	}
 }
 
+func TestMergeConfig(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":{"on_behind":"ignore"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	merge := cfg.Workstreams[0].Merge
+	if merge == nil || merge.OnBehind == nil || *merge.OnBehind != "ignore" || merge.OnConflict != nil {
+		t.Fatal(merge)
+	}
+	for _, invalid := range []string{`{"unknown":true}`, `{"on_conflict":"update"}`, `{"on_red_after_approval":"ignore"}`, `{"on_behind":"always"}`} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":` + invalid + `}]}`)); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	for _, test := range []struct{ input, message string }{
 		{`{"version":1,"workstreams":[{"name":"example","run_as":"a\nb"}]}`, "run_as"},
