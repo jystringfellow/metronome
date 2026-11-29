@@ -56,7 +56,7 @@ func (a *app) childEnv(ctx context.Context, owner string, args []string, extra .
 		owners := commandOwners(args)
 		switch len(owners) {
 		case 0:
-			return nil, fmt.Errorf("cannot tell which GitHub owner the command touches; set github_owner (or --github-owner)")
+			return append(githubapp.WithoutCredentials(base), extra...), nil
 		case 1:
 			owner = owners[0]
 		default:

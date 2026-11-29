@@ -136,12 +136,16 @@ func TestGitHubAppDiscoveryChildren(t *testing.T) {
 			t.Fatal("child output leaked")
 		}
 	}
+	t.Setenv("GH_TOKEN", "ambient-person-token")
+	tokenless := `test "${GH_TOKEN-unset}" = unset && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset && test "${METRONOME_GITHUB_APP_ID-unset}" = unset || exit 9; printf '%s' '{"items":[{"ref":"ACME-2","title":"no github","owner":"pat"}]}'`
+	if output := e.ok("pat", "intake", "--workstream", "example", "--", "sh", "-c", tokenless); !strings.Contains(output, "ACME-2") {
+		t.Fatal("a command that names no GitHub owner should run without a token", output)
+	}
 	before := e.ok("pat", "events")
 	for _, test := range []struct {
 		args    []string
 		message string
 	}{
-		{nil, "cannot tell which GitHub owner"},
 		{[]string{"--repo", "acme/app", "--project=example/3"}, "names GitHub owners"},
 		{[]string{"--repo", "nobody/app"}, "not installed for nobody"},
 	} {

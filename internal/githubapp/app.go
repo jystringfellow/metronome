@@ -407,7 +407,7 @@ func WithoutAppSettings(base []string) []string {
 	return env
 }
 
-func Environ(base []string, token string, enterprise bool) []string {
+func WithoutCredentials(base []string) []string {
 	var env []string
 	for _, entry := range WithoutAppSettings(base) {
 		name, _, _ := strings.Cut(entry, "=")
@@ -417,7 +417,11 @@ func Environ(base []string, token string, enterprise bool) []string {
 		}
 		env = append(env, entry)
 	}
-	env = append(env, "GH_TOKEN="+token)
+	return env
+}
+
+func Environ(base []string, token string, enterprise bool) []string {
+	env := append(WithoutCredentials(base), "GH_TOKEN="+token)
 	if enterprise {
 		env = append(env, "GH_ENTERPRISE_TOKEN="+token)
 	}
