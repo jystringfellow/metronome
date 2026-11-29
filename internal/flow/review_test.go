@@ -27,6 +27,8 @@ func TestReviewReworkAndRepliesReplay(t *testing.T) {
 		wantCode(t, err, flow.CodeInvalid)
 	}
 	h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "command", "pat", comments))
+	footer := "Written by an agent.\nFor pat."
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", sl.Workstream, flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&footer)}))
 	rework := h.claim("example")
 	history := h.history(rework.RunID)
 	_, err = h.eng.Submit(ctx(), "example", "", rework.RunID, "other-branch")
@@ -38,8 +40,13 @@ func TestReviewReworkAndRepliesReplay(t *testing.T) {
 	wantCode(t, err, flow.CodeInvalid)
 	h.ok(h.eng.Submit(ctx(), "example", "", rework.RunID, history.Branch, []flow.ReviewReply{{Comment: "T1", Addressed: true, Note: "Added tests"}}))
 	pending := h.slice(sl.ID).PendingReplies[0]
-	if pending.Head != "" || pending.StartHead != sl.PR.HeadSHA || pending.Replies[1].Addressed || pending.Replies[1].Reason == "" {
+	if pending.Head != "" || pending.StartHead != sl.PR.HeadSHA || pending.Replies[1].Addressed || pending.Replies[1].Reason == "" || pending.Footer != footer {
 		t.Fatalf("pending=%+v", pending)
+	}
+	changed := flow.ReplyFooter("New signature")
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", sl.Workstream, flow.PartialReviewSettings{ReplyFooter: &changed}))
+	if h.slice(sl.ID).PendingReplies[0].Footer != footer {
+		t.Fatal("pending footer changed")
 	}
 	h.clock.advance(time.Minute)
 	h.ok(h.eng.PROpened(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, "newhead"))
@@ -102,6 +109,57 @@ func TestReviewReplyValidation(t *testing.T) {
 	}
 }
 
+func TestReplyFooter(t *testing.T) {
+	h := newHarness(t, nil)
+	set := func(footer string) (flow.Result, error) {
+		return h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&footer)})
+	}
+	check := func(want string) {
+		t.Helper()
+		h.eng.View(func(state *flow.State) {
+			if got := state.Workstreams["default"].ReviewSettings().ReplyFooter; got != want {
+				t.Fatalf("footer = %q, want %q", got, want)
+			}
+		})
+	}
+	check("")
+	h.ok(h.eng.CreateWorkstream(ctx(), "pat", "", "example", flow.PartialLimits{}))
+	footer := "Written by an agent.\nFor pat."
+	h.ok(set(footer))
+	if len(h.ok(set(footer)).Events) != 0 {
+		t.Fatal("same footer emitted an event")
+	}
+	h.eng = h.reload()
+	check(footer)
+	h.eng.View(func(state *flow.State) {
+		if state.Workstreams["example"].ReviewSettings().ReplyFooter != "" {
+			t.Fatal("footer leaked into another workstream")
+		}
+	})
+	for _, invalid := range []string{
+		strings.Repeat("x", 1001), "\xff", "a\rb", "a\tb", "a\x00b", "a\u202eb", "a\u200bb",
+		" x", "x ", "\nx", "x\n", "<!--", "-->", "<!-- metronome:reply R1 T1 -->",
+		"```", "~~~", "x\n```go", "x\n ~~~", "x\n  ~~~", "a\n   ```", "x\n````\ny",
+	} {
+		_, err := set(invalid)
+		wantCode(t, err, flow.CodeInvalid)
+		check(footer)
+	}
+	for _, valid := range []string{"Inline ```text```", "x\n    ~~~", "x\n``"} {
+		h.ok(set(valid))
+		check(valid)
+	}
+	maxFooter := strings.Repeat("é", 500)
+	h.ok(set(maxFooter))
+	check(maxFooter)
+	h.ok(set(""))
+	if len(h.ok(set("")).Events) != 0 {
+		t.Fatal("clearing empty footer emitted an event")
+	}
+	h.eng = h.reload()
+	check("")
+}
+
 func TestLegacyReviewReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
@@ -116,11 +174,21 @@ func TestLegacyReviewReplay(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"legacy-review/0","type":"pr_changes_requested","at":"2026-11-26T09:01:00Z","actor":"github","data":{"slice_id":"I1.1","by":"rev"}}`), &oldEvent); err != nil {
 		t.Fatal(err)
 	}
+	var legacySettings, legacyReplies flow.Event
+	if err := json.Unmarshal([]byte(`{"id":"legacy-settings/0","type":"workstream_review_set","at":"2026-11-26T09:01:00Z","actor":"pat","data":{"workstream":"default","settings":{"changes_requested":true,"command":"/metronome fix","quiet_seconds":600,"trust":"auto","trusted_bots":[]}}}`), &legacySettings); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"legacy-replies/0","type":"review_replies_submitted","at":"2026-11-26T09:01:00Z","actor":"pat","data":{"slice_id":"I1.1","run_id":"R1","repo":"acme/app","number":1,"start_head":"old","head":"new","replies":[{"comment":"T1","addressed":true}],"comments":[{"kind":"thread","id":"T1"}]}}`), &legacyReplies); err != nil {
+		t.Fatal(err)
+	}
 	h.store = store.NewMemory()
-	if _, err := h.store.Append(ctx(), append(events, oldEvent)); err != nil {
+	if _, err := h.store.Append(ctx(), append(events, legacySettings, legacyReplies, oldEvent)); err != nil {
 		t.Fatal(err)
 	}
 	h.eng = h.reload()
+	if pending := h.slice(claim.SliceID).PendingReplies; len(pending) != 1 || pending[0].Footer != "" {
+		t.Fatal(pending)
+	}
 	h.eng.View(func(state *flow.State) {
 		if !reflect.DeepEqual(state.Workstreams["default"].ReviewSettings(), flow.DefaultReviewSettings()) {
 			t.Fatal("legacy workstream defaults changed")

@@ -51,7 +51,8 @@ workstreams, and the board shows a section for each workstream.
 Each workstream can configure review triggers and trust with `workstream set`: Request changes is on,
 the command is `/metronome fix`, and the quiet period is `10m` by default. Automatic trust counts people on
 private and internal repositories, and only people with write access on public repositories. Bots require an
-explicit allowlist because they can quote text they did not write. See [review comments](docs/runners.md#review-comments).
+explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
+automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
 branches GitHub marks as behind are updated automatically. Failed checks after approval are rerun once before rework.
 An update that moves the head withdraws approval. See [merge readiness](docs/runners.md#merge-readiness) for the

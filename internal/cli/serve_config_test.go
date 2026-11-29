@@ -155,6 +155,22 @@ func TestServeInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestServeInvalidUTF8ReplyFooter(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
+	data := `{"version":1,"actor":"pat","workstreams":[{"name":"team"},{"name":"example","review":{"reply_footer":"invalid` + "\xff" + `"}}]}`
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"serve", "--config", config, "--db", db, "--addr", "invalid"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "footer") {
+		t.Errorf("expected invalid footer, got %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Fatalf("invalid config must be rejected before opening the database: %v", err)
+	}
+}
+
 func TestServeConfigApplyFailure(t *testing.T) {
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")

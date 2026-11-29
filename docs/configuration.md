@@ -16,7 +16,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
-      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": []},
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "reply_footer": "Written by an automated agent."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework"},
       "intake": {
         "every": "10m",
@@ -52,6 +52,12 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
+  `reply_footer` lets a project identify automated replies when the poller uses a person's GitHub token.
+  The operator supplies the text, captured on submission; it defaults to empty and `""` clears it.
+  Use valid UTF-8 up to 1000 bytes, no surrounding whitespace,
+  no controls except newline, no Unicode format characters, and no HTML comment delimiters (`<!--`, `-->`).
+  Lines starting with three backticks or three tildes after up to three spaces are also refused to keep
+  the reply marker hidden.
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`

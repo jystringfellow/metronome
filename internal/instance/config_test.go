@@ -48,16 +48,20 @@ func TestConfig(t *testing.T) {
 
 func TestReviewConfig(t *testing.T) {
 	for _, trust := range []string{`"auto"`, `["Pat","Sam"]`} {
-		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"changes_requested":false,"fix_command":"","quiet_period":"0","trust":` + trust + `,"trusted_bots":["example[bot]"]}}]}`))
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"changes_requested":false,"fix_command":"","quiet_period":"0","trust":` + trust + `,"trusted_bots":["example[bot]"],"reply_footer":"Written by an agent"}}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		review := cfg.Workstreams[0].Review
-		if review == nil || *review.ChangesRequested || *review.Command != "" || *review.QuietSeconds != 0 || len(*review.TrustedBots) != 1 {
+		if review == nil || *review.ChangesRequested || *review.Command != "" || *review.QuietSeconds != 0 || len(*review.TrustedBots) != 1 || review.ReplyFooter == nil || *review.ReplyFooter != "Written by an agent" {
 			t.Fatal(review)
 		}
 	}
-	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`} {
+	cleared, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"reply_footer":""}}]}`))
+	if err != nil || cleared.Workstreams[0].Review.ReplyFooter == nil || *cleared.Workstreams[0].Review.ReplyFooter != "" {
+		t.Fatal(cleared, err)
+	}
+	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
 		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}

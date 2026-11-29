@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"regexp"
 	"slices"
@@ -34,6 +35,7 @@ type PendingReplies struct {
 	Head      string          `json:"head"`
 	Replies   []ReviewReply   `json:"replies"`
 	Comments  []ReviewComment `json:"comments"`
+	Footer    string          `json:"footer,omitempty"`
 }
 type reviewRepliesSubmitted struct {
 	SliceID string `json:"slice_id"`
@@ -116,6 +118,7 @@ type ReviewSettings struct {
 	Trust            string   `json:"trust"`
 	Logins           []string `json:"logins,omitempty"`
 	TrustedBots      []string `json:"trusted_bots"`
+	ReplyFooter      string   `json:"reply_footer"`
 }
 
 func DefaultReviewSettings() ReviewSettings {
@@ -129,13 +132,23 @@ func (ws Workstream) ReviewSettings() ReviewSettings {
 	return *ws.Review
 }
 
+type ReplyFooter string
+
+func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return fail(CodeInvalid, "invalid reply footer")
+	}
+	return json.Unmarshal(data, (*string)(footer))
+}
+
 type PartialReviewSettings struct {
-	ChangesRequested *bool     `json:"changes_requested,omitempty"`
-	Command          *string   `json:"command,omitempty"`
-	QuietSeconds     *int      `json:"quiet_seconds,omitempty"`
-	Trust            *string   `json:"trust,omitempty"`
-	Logins           *[]string `json:"logins,omitempty"`
-	TrustedBots      *[]string `json:"trusted_bots,omitempty"`
+	ChangesRequested *bool        `json:"changes_requested,omitempty"`
+	Command          *string      `json:"command,omitempty"`
+	QuietSeconds     *int         `json:"quiet_seconds,omitempty"`
+	Trust            *string      `json:"trust,omitempty"`
+	Logins           *[]string    `json:"logins,omitempty"`
+	TrustedBots      *[]string    `json:"trusted_bots,omitempty"`
+	ReplyFooter      *ReplyFooter `json:"reply_footer,omitempty"`
 }
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
@@ -203,6 +216,22 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 			return settings, err
 		}
 		settings.TrustedBots = bots
+	}
+	if p.ReplyFooter != nil {
+		settings.ReplyFooter = string(*p.ReplyFooter)
+	}
+	footer := settings.ReplyFooter
+	invalidFooterCharacter := func(char rune) bool {
+		return (unicode.IsControl(char) && char != '\n') || unicode.Is(unicode.Cf, char)
+	}
+	if len(footer) > 1000 || !utf8.ValidString(footer) || strings.TrimSpace(footer) != footer || strings.ContainsFunc(footer, invalidFooterCharacter) || strings.Contains(footer, "<!--") || strings.Contains(footer, "-->") {
+		return settings, fail(CodeInvalid, "invalid reply footer")
+	}
+	for _, line := range strings.Split(footer, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) <= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
+			return settings, fail(CodeInvalid, "invalid reply footer")
+		}
 	}
 	if settings.QuietSeconds < 0 || settings.QuietSeconds > 7*24*3600 {
 		return settings, fail(CodeInvalid, "quiet period must be between zero and seven days")

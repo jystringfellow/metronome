@@ -423,17 +423,24 @@ func TestWorkstreamRunAs(t *testing.T) {
 
 func TestWorkstreamReviewFlags(t *testing.T) {
 	e := newEnv(t)
-	e.ok("pat", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "/example fix", "--quiet-period", "2m", "--trust", "Pat,Sam", "--trusted-bots", "example[bot]")
+	e.ok("pat", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "/example fix", "--quiet-period", "2m", "--trust", "Pat,Sam", "--trusted-bots", "example[bot]", "--reply-footer", "Line one\nLine two")
 	out := e.ok("pat", "workstream", "list", "--json")
-	for _, want := range []string{`"changes_requested": false`, `"command": "/example fix"`, `"quiet_seconds": 120`, `"trust": "logins"`, `"pat"`, `"sam"`, `"example"`} {
+	for _, want := range []string{`"changes_requested": false`, `"command": "/example fix"`, `"quiet_seconds": 120`, `"trust": "logins"`, `"pat"`, `"sam"`, `"example"`, `"reply_footer": "Line one\nLine two"`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s in %s", want, out)
 		}
 	}
-	for _, args := range [][]string{{"--changes-requested", "maybe"}, {"--quiet-period", "500ms"}, {"--changes-requested", "on", "--run-as", "example"}, {"--fix-command", "bad"}} {
+	for _, args := range [][]string{{"--changes-requested", "maybe"}, {"--quiet-period", "500ms"}, {"--changes-requested", "on", "--run-as", "example"}, {"--fix-command", "bad"}, {"--reply-footer", "<!--"}, {"--reply-footer", "\xff"}, {"--reply-footer", "X", "--run-as", "Y"}} {
 		if output, code := e.run("pat", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
 			t.Fatal(output)
 		}
+	}
+	e.ok("pat", "workstream", "set", "default", "--reply-footer", "")
+	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"reply_footer": ""`) {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "help"); !strings.Contains(out, "--reply-footer TEXT") {
+		t.Fatal(out)
 	}
 }
 
