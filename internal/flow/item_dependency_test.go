@@ -161,6 +161,110 @@ func TestIntakeKeepsAbsentReleasingPredecessor(t *testing.T) {
 	}
 }
 
+func TestAbsentReadyOrClaimedPredecessorIsNotKept(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		for _, adopting := range []bool{false, true} {
+			t.Run(fmt.Sprintf("claimed=%t/adopting=%t", claimed, adopting), func(t *testing.T) {
+				h := newHarness(t, nil)
+				items := sourceItems(1, 2)
+				items[1].After = []string{"ACME-1"}
+				h.intake(items...)
+				event := flow.EvItemShelved
+				if claimed {
+					items[0].ClaimedBy = "pat"
+					h.intake(items...)
+					event = flow.EvItemUnlisted
+				}
+				items[1].After = nil
+				if adopting {
+					items[1].PRs = []string{"acme/app#7"}
+				}
+				result := h.intake(items[1:]...)
+				wantEventTypes(t, result, event, flow.EvItemUpdated)
+				if predecessor, successor := h.item("I1"), h.item("I2"); predecessor.Status != flow.ItemShelved || predecessor.ShelvedReason != "missing" || len(successor.After) != 0 || !reflect.DeepEqual(successor.PRs, items[1].PRs) {
+					t.Fatal(predecessor, successor)
+				}
+				if strings.Contains(strings.Join(result.Notes, "\n"), "does not wait on ACME-1") {
+					t.Fatal(result)
+				}
+				wantEventTypes(t, h.intake(items[1:]...))
+			})
+		}
+	}
+}
+
+func TestAdoptingSuccessorDoesNotFailOnAbsentHeldPredecessor(t *testing.T) {
+	for _, shelved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shelved=%t", shelved), func(t *testing.T) {
+			h := newHarness(t, nil)
+			items := sourceItems(1, 2)
+			items[1].After = []string{"ACME-1"}
+			h.intake(items...)
+			if shelved {
+				h.intake(items[:1]...)
+			}
+			h.approvedItemAt("I1", 1, 2)
+			h.claim("laptop")
+			h.mergeDependency("I1.1")
+			items[1].After = nil
+			items[1].PRs = []string{"acme/app#7"}
+			result := h.intake(items[1:]...)
+			if shelved {
+				wantEventTypes(t, result, flow.EvItemRestored)
+			} else {
+				wantEventTypes(t, result, flow.EvItemUpdated)
+			}
+			if successor := h.item("I2"); successor.Status != flow.ItemReady || len(successor.After) != 0 || !reflect.DeepEqual(successor.PRs, items[1].PRs) {
+				t.Fatal(successor)
+			}
+			wantNote(t, result, "ACME-2 names PRs for adoption; after ACME-1 is not kept")
+		})
+	}
+}
+
+func TestShelvingAReadyItemDoesNotCreateAFalseCycle(t *testing.T) {
+	for _, reason := range []string{"missing", "claimed"} {
+		t.Run(reason, func(t *testing.T) {
+			h := newHarness(t, nil)
+			items := sourceItems(1, 2)
+			items[0].After = []string{"ACME-2"}
+			h.intake(items...)
+			items[1].After = []string{"ACME-1"}
+			if reason == "missing" {
+				h.intake(items[1:]...)
+			} else {
+				items[0].ClaimedBy = "pat"
+				h.intake(items...)
+			}
+			if predecessor, successor := h.item("I2"), h.item("I1"); predecessor.Ref != "ACME-1" || successor.Ref != "ACME-2" || predecessor.Status != flow.ItemShelved || predecessor.ShelvedReason != reason || !reflect.DeepEqual(successor.After, items[1].After) {
+				t.Fatal(predecessor, successor)
+			}
+		})
+	}
+}
+
+func TestNewSuccessorWaitsForAbsentReleasingPredecessor(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Ready, cfg.Limits.ReadyRefillBelow = 1, 1 })
+	items := sourceItems(1, 2)
+	items[1].After = []string{"ACME-1"}
+	wantEventTypes(t, h.intake(items...), flow.EvItemAdded)
+	h.approvedItemAt("I1", 1, 2)
+	h.claim("laptop")
+	h.mergeDependency("I1.1")
+	wantEventTypes(t, h.intake(items[1:]...), flow.EvItemAdded)
+	if !reflect.DeepEqual(h.item("I2").After, items[1].After) {
+		t.Fatal(h.item("I2"))
+	}
+	h.approvedItemAt("I2", 1, 1)
+	_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.1")
+	wantCode(t, err, flow.CodeConflict)
+	if !strings.Contains(err.Error(), "item ACME-1 (I1, releasing)") {
+		t.Fatal(err)
+	}
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.1"))
+}
+
 func TestIntakeDoesNotReportClosedOrOmittedHeldDependenciesAsEdits(t *testing.T) {
 	h := newHarness(t, nil)
 	h.workstream("example", flow.PartialLimits{})

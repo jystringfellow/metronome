@@ -1175,6 +1175,15 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
   in this workstream. Source closure cannot stand in for release completion. Removing a link to a target
   still in the source is an edit. For held items report actual changes to known, same-workstream refs,
   not the omission of absent predecessors or refs intake would not carry.
+- Agent review follow-up (2026-11-29): retain omitted, absent predecessor refs on Ready or restored
+  items only while the predecessor is held in Plan, Execute or Release, and not when the successor names
+  PRs for adoption (report the omitted wait). Exclude old item-level edges from cycle checks for Ready
+  items being shelved in the same round. Superseding the earlier source mapping rules, Azure DevOps
+  carries finished predecessors in the query result, and GitHub carries unresolved local issue numbers
+  as default `OWNER/NAME#N` refs. Known releasing predecessors thus block successors that enter later;
+  unknown refs are reported and omitted by Metronome. Closed issues with `Metronome:` ref overrides
+  cannot be resolved by issue number without further reads. GitHub reports and skips self-references
+  instead of refusing the source round; hand-written self-dependencies remain invalid.
 
 ## Open (2026-11-29): item dependencies follow-up
 

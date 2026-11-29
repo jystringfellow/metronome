@@ -106,7 +106,18 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 			if !ok {
 				ref, ok = refs[token]
 			}
+			if !ok {
+				if hash := strings.LastIndex(token, "#"); hash >= 0 && (hash == 0 || strings.EqualFold(token[:hash], repo)) {
+					if number, err := strconv.Atoi(token[hash+1:]); err == nil && number > 0 {
+						ref, ok = fmt.Sprintf("%s#%d", repo, number), true
+					}
+				}
+			}
 			if ok {
+				if ref == items[index].Ref {
+					notes = append(notes, fmt.Sprintf("%s: After: %s names this issue; not carried", id, token))
+					continue
+				}
 				if seenAfter[ref] {
 					continue
 				}

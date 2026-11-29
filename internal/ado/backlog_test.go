@@ -36,11 +36,24 @@ func TestBacklogMapping(t *testing.T) {
 			t.Fatal(notes)
 		}
 	}
-	if strings.Contains(notes, "waits on AB#3") || strings.Contains(notes, "waits on AB#2") || !slices.Equal(first.After, []string{"AB#2"}) || !reflect.DeepEqual(result.Predecessors["AB#1"], []string{"AB#2", "AB#3", "AB#99"}) {
+	if strings.Contains(notes, "waits on AB#3") || strings.Contains(notes, "waits on AB#2") || !slices.Equal(first.After, []string{"AB#2", "AB#3"}) || !reflect.DeepEqual(result.Predecessors["AB#1"], []string{"AB#2", "AB#3", "AB#99"}) {
 		t.Fatal(result)
 	}
 	result, err = Backlog(items, "pat", []string{"committed", "done"})
 	if err != nil || len(result.Items) != 4 || result.Items[3].ClaimedBy != "" || result.Items[0].ClaimedBy != "state New" {
+		t.Fatal(result, err)
+	}
+}
+
+func TestBacklogCarriesFinishedPredecessors(t *testing.T) {
+	items := []WorkItem{{ID: 1, Title: "Predecessor", State: "Closed"}, {ID: 2, Title: "Successor", State: "New", Predecessors: []int{1, 1}}}
+	result, err := Backlog(items, "pat", []string{"New"})
+	if err != nil || len(result.Items) != 1 || result.Items[0].Ref != "AB#2" || !slices.Equal(result.Items[0].After, []string{"AB#1"}) || !strings.Contains(strings.Join(result.Notes, "\n"), "AB#1 is Closed") {
+		t.Fatal(result, err)
+	}
+	items[1].Description = "PR: acme/app#7"
+	result, err = Backlog(items, "pat", []string{"New"})
+	if err != nil || len(result.Items) != 1 || len(result.Items[0].After) != 0 || !slices.Equal(result.Items[0].PRs, []string{"acme/app#7"}) || strings.Count(strings.Join(result.Notes, "\n"), "AB#2 names PRs for adoption; after AB#1 is not carried") != 1 {
 		t.Fatal(result, err)
 	}
 }

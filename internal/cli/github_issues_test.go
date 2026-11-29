@@ -31,12 +31,12 @@ func TestGitHubIssuesPrintsAfterAndDependencyNotes(t *testing.T) {
 		if args[1] == "graphql" {
 			return []byte(linkedJSON), nil
 		}
-		return []byte(`[{"number":1,"title":"Adoption","body":"After: #2\nAfter: #9"},{"number":2,"title":"Library","body":"Metronome: ACME-2"}]`), nil
+		return []byte(`[{"number":1,"title":"Adoption","body":"After: #2\nAfter: #9\nAfter: example/lib#4"},{"number":2,"title":"Library","body":"Metronome: ACME-2"}]`), nil
 	}}
 	var out, stderr bytes.Buffer
 	code := cli.RunWithDeps(t.Context(), []string{"github", "issues", "--repo", "acme/app", "--owner", "pat"}, &out, &stderr, cli.Deps{Issues: gh})
 	var req api.IntakeRequest
-	if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || req.Items == nil || len(*req.Items) != 2 || !reflect.DeepEqual((*req.Items)[0].After, []string{"ACME-2"}) || !strings.Contains(stderr.String(), "acme/app#1: After: #9 is not an open labelled issue here; not carried") {
+	if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || req.Items == nil || len(*req.Items) != 2 || !reflect.DeepEqual((*req.Items)[0].After, []string{"ACME-2", "acme/app#9"}) || !strings.Contains(stderr.String(), "acme/app#1: After: example/lib#4 is not an open labelled issue here; not carried") {
 		t.Fatal(code, out.String(), stderr.String(), err)
 	}
 }

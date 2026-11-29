@@ -97,8 +97,11 @@ Both commands carry item dependencies and defer new items whose predecessors hav
 Intake also defers new or restored successors until a returning, unclaimed, previously missing predecessor
 has itself been restored. Cycle checks ignore edits to held items and unapplied pre-planned slices.
 On a Ready or restored item, removing a link to a still-listed predecessor clears that `after` ref.
-If the predecessor itself disappears, intake keeps the stored ref while the tracker still waits on it,
-including during release. On held items, neither an omitted link to an absent predecessor nor a ref
+If the predecessor itself disappears, intake keeps the stored ref while the predecessor is held in Plan,
+Execute or Release, unless the successor now names PRs for adoption, in which case the ref is omitted
+with a note. An omitted ref to an absent Ready or claimed-shelved predecessor is cleared in the same
+round. Cycle checks ignore the old item-level `after` of Ready items being shelved in that round.
+On held items, neither an omitted link to an absent predecessor nor a ref
 intake could not store is reported as a dependency edit.
 See [backlog dependencies](backlog.md#dependencies-between-items) for validation and release rules.
 
@@ -126,7 +129,7 @@ a person's login. Projects must be organisation-owned.
 | `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
-| `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. |
+| `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. Unresolved local issue numbers use `OWNER/NAME#N`; self-references are skipped. |
 | `slices` | One slice with the same title and repository, no dependencies or named approvers. |
 | `criteria` | List items in an Acceptance criteria heading's section, otherwise markdown task-list items. Wrapped text is joined, including checked tasks. |
 
@@ -137,8 +140,11 @@ The built-in intake command is read-only, reads claims written by `github publis
 Only an `After:` line with exactly one token declares a dependency and is excluded from intent and criteria;
 empty or multi-token lines remain ordinary prose. Issue numbers
 resolve to the ref of the target issue, including any `Metronome:` override. Duplicate targets are carried
-once. Targets outside the open labelled result are reported on stderr and not carried (closed issues are
-finished). If an issue names an explicit or linked PR for adoption, its predecessors are reported and
+once. Local issue numbers outside the open labelled result are carried by their default `OWNER/NAME#N`
+ref, so a closed predecessor still releasing in Metronome blocks even successors entering later.
+Metronome reports and drops unknown refs. A closed issue whose ref came from a `Metronome:` line cannot
+be resolved by issue number. Other unresolved tokens and self-references are reported on stderr and not
+carried. If an issue names an explicit or linked PR for adoption, its predecessors are reported and
 not carried. Native GitHub issue dependencies are not read; the body convention does not require additional
 API calls or permissions.
 
@@ -174,7 +180,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
 | `slices` | One slice if Description or Acceptance Criteria has a standalone `Repo: OWNER/NAME` or `PR:` line; otherwise no pre-planned slices. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria. |
-| `after` | Refs of unfinished predecessors in the query result, in link order without duplicates. |
+| `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
 | `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
 | `claimed_by` | Assignee, or `state STATE` for non-ready, unfinished `System.State`. |
 
@@ -194,9 +200,10 @@ ready-state list with `--ready-states 'New,Ready'` (case-insensitive). Assigned 
 items, including `Committed`, remain in the result with claims so intake skips them. `Done`, `Closed`
 and `Removed` are always omitted and noted on stderr, even if named in the ready-state list.
 
-Predecessor relations (`System.LinkTypes.Dependency-Reverse`) to unfinished work items in the query result
-are carried as `after` refs and gate claims until those items are done. Finished predecessors in the result
-are omitted without a dependency note; predecessors outside the result are reported on stderr and not
+Predecessor relations (`System.LinkTypes.Dependency-Reverse`) to work items in the query result,
+including finished predecessors, are carried as `after` refs. Metronome waits on known predecessors
+until done, subject to its dependency release rules, and reports and drops unknown refs outside the
+offered items. Predecessors outside the query result are reported on stderr and not
 carried. Predecessors of items naming PRs for adoption are also reported rather than carried so the
 whole query can still be imported. Successor links are ignored since Azure DevOps records the reciprocal
 predecessor link.

@@ -73,7 +73,8 @@ For example, a library release and its adoption can be ranked independently:
 Each list accepts at most 20 distinct, nonempty refs without surrounding whitespace. Self-dependencies,
 cycles across items (including slice-level item dependencies), and dependencies declared by items naming
 PRs for adoption are refused. The built-in source adapters instead report and omit predecessors on
-items with PR references so adoption and the rest of the intake remain possible. A hand-written plan
+items with PR references so adoption and the rest of the intake remain possible. The GitHub adapter also
+reports and skips self-referencing `After:` lines. A hand-written plan
 must name known refs in its workstream. Backlog sync and intake
 report and omit refs outside the source and Metronome, or in another workstream. A new or restored item
 whose predecessor is in the source but not yet in Metronome waits to enter Ready until the predecessor is
@@ -81,11 +82,13 @@ added. A returning unclaimed predecessor previously shelved as missing must be r
 a new or restored successor. Refill makes repeated passes in source order, retaining the original ranks; a predecessor claimed
 elsewhere may defer a successor until a later round. Intake applies new `after` refs to Ready items only
 once their targets are known locally. Ready and restored items keep a stored `after` ref if its target
-disappears from the source but still blocks in Metronome. For example, closing a source
-issue during release does not clear the wait. Removing the link while the target is still listed does
+disappears from the source but is held in Plan, Execute or Release, unless the successor now names PRs
+for adoption. For example, closing a source issue during release does not clear the wait, even for a new
+successor naming that predecessor. Removing the link while the target is still listed does
 clear it. Intake does not rewrite pre-planned slices or items in Plan or later. Cycle checks count the
 slice dependencies of the approved plan, current proposal, or pre-planned slices (in that order). A
-shelved item's old item-level `after` is inactive; restoring it checks the refs that would be stored.
+shelved item's old item-level `after` is inactive, including an item shelved in the same round;
+restoring it checks the refs that would be stored.
 
 Done means all slices have merged at tiers 0 and 1, and release has completed at tiers 2 and 3. The tracker
 resolves prerequisites by ref, so no new event is needed when an item becomes done. The board, claim

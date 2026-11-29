@@ -225,8 +225,17 @@ func validateItemGraph(graph map[string][]string) error {
 func (d *decider) prepareDependencies(ws string, items []BacklogItem, update bool) ([]BacklogItem, error) {
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
+	claimed := map[string]bool{}
 	for _, bi := range items {
 		source[bi.Ref] = true
+		claimed[bi.Ref] = bi.ClaimedBy != ""
+	}
+	if update {
+		for _, it := range d.s.Items {
+			if it.Workstream == ws && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
+			}
+		}
 	}
 	for index, bi := range items {
 		known := d.s.itemByRef(bi.Ref)
@@ -267,8 +276,16 @@ func (d *decider) prepareDependencies(ws string, items []BacklogItem, update boo
 			graph[bi.Ref] = append(graph[bi.Ref], allItemRefs(bi)...)
 		} else {
 			for _, dep := range d.s.ItemDependenciesOf(known.ID) {
-				if dep.Waiting && !source[dep.Ref] && !slices.Contains(bi.After, dep.Ref) {
-					bi.After = append(bi.After, dep.Ref)
+				if !dep.Waiting || source[dep.Ref] || slices.Contains(bi.After, dep.Ref) {
+					continue
+				}
+				switch dep.Status {
+				case ItemPlanning, ItemExecuting, ItemAwaitingRelease, ItemReleasing:
+					if len(bi.PRs) > 0 {
+						d.note("%s names PRs for adoption; after %s is not kept", bi.Ref, dep.Ref)
+					} else {
+						bi.After = append(bi.After, dep.Ref)
+					}
 				}
 			}
 			if err := validateItemRefs(bi.Ref, bi.After); err != nil {
