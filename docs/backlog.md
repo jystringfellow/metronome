@@ -18,6 +18,7 @@ an [intake command](intake.md).
 | `ref` | string | Yes | — | Backlog reference, unique across workstreams. Known refs are skipped. |
 | `title` | string | Yes | — | Item title. |
 | `intent` | string | No | `""` | Why the work is needed. |
+| `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
 | `owner` | string | Yes | — | Person responsible for the item and its plan approval. |
 | `value` | number | No | `0` | Item value. |
@@ -49,6 +50,7 @@ These are the same fields as each slice in the array accepted by `plan propose I
 | `title` | string | Yes | — | Slice title. |
 | `repo` | string | Yes | — | Repository, in `OWNER/NAME` form. |
 | `criteria` | array of strings | No | empty | Slice acceptance criteria. |
+| `notes` | string | No | `""` | Planner notes for the implementer, up to 8 KiB of UTF-8; only newline and tab controls are allowed. |
 | `approvers` | array of strings | No | empty | GitHub logins whose reviews count; when empty, anyone's review counts. |
 | `after` | array of integers | No | empty | 1-based positions of other slices in this item's array that must merge first. |
 | `after_items` | array of strings | No | empty | Refs of items that must be done before this slice is claimed. |
@@ -56,6 +58,10 @@ These are the same fields as each slice in the array accepted by `plan propose I
 Required strings must be nonempty. Dependency positions must be in range, distinct, not refer to the
 slice itself and not form a cycle. Unknown JSON fields are refused. All items are validated before refill,
 even known refs; an invalid slice refuses the entire sync and names its item by ref.
+
+Planner proposals additionally require `OWNER/NAME` repositories and respect the workstream restriction
+set by `metronome workstream set default --repos acme/app,acme/docs`. An empty restriction permits any valid
+repository name. Owner approval is still required.
 
 ## Dependencies between items
 

@@ -18,6 +18,7 @@ const (
 )
 
 type Board struct {
+	PlanRuns     []flow.Run            `json:"plan_runs,omitempty"`
 	LeaseSeconds int64                 `json:"lease_seconds"`
 	Workstreams  []flow.WorkstreamView `json:"workstreams"`
 	Limits       flow.Limits           `json:"limits"`
@@ -49,6 +50,21 @@ type PublisherAdvanceRequest struct {
 type PlanStartRequest struct {
 	Workstream string `json:"workstream"`
 	ItemID     string `json:"item_id"`
+}
+
+type PlanClaimRequest struct {
+	RunnerID   string `json:"runner_id"`
+	Workstream string `json:"workstream"`
+	ItemID     string `json:"item_id"`
+}
+
+type RunProposeRequest struct {
+	ItemID string           `json:"item_id"`
+	Slices []flow.SliceSpec `json:"slices"`
+}
+
+type ReposRequest struct {
+	Repos []string `json:"repos"`
 }
 
 type ProposeRequest struct {
@@ -129,6 +145,16 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("GET /board.js", asset("board.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /board.css", asset("board.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /v1/board", s.board)
+	mux.HandleFunc("POST /v1/plan/claims", command(func(r *http.Request, c call, req PlanClaimRequest) (flow.Result, error) {
+		return eng.ClaimPlan(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
+	}))
+	mux.HandleFunc("POST /v1/runs/{id}/propose", command(func(r *http.Request, c call, req RunProposeRequest) (flow.Result, error) {
+		return eng.ProposePlanForRun(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ItemID, req.Slices)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/repos", command(func(r *http.Request, c call, req ReposRequest) (flow.Result, error) {
+		return eng.SetWorkstreamRepos(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Repos)
+	}))
+	mux.HandleFunc("GET /v1/runs/{id}/plan-history", s.planHistory)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
 		eng.View(func(st *flow.State) { writeJSON(w, http.StatusOK, st.WorkstreamViews()) })
 	})
@@ -327,6 +353,12 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 			b.Slices = append(b.Slices, st.SliceView(sl.ID))
 		}
 		for _, r := range st.Runs {
+			if r.Stage == "plan" {
+				if keptItems[r.ItemID] && !r.Closed {
+					b.PlanRuns = append(b.PlanRuns, *r)
+				}
+				continue
+			}
 			if !keptSlices[r.SliceID] {
 				continue
 			}
@@ -353,6 +385,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(b.Items, func(i, j int) bool { return idLess(b.Items[i].ID, b.Items[j].ID) })
 	sort.Slice(b.Slices, func(i, j int) bool { return idLess(b.Slices[i].ID, b.Slices[j].ID) })
 	sort.Slice(b.Runs, func(i, j int) bool { return idLess(b.Runs[i].ID, b.Runs[j].ID) })
+	sort.Slice(b.PlanRuns, func(i, j int) bool { return idLess(b.PlanRuns[i].ID, b.PlanRuns[j].ID) })
 	sort.Slice(b.Flags, func(i, j int) bool { return idLess(b.Flags[i].ID, b.Flags[j].ID) })
 	writeJSON(w, http.StatusOK, b)
 }
@@ -375,13 +408,27 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 func (s *server) history(w http.ResponseWriter, r *http.Request) {
 	var history *flow.SliceHistory
 	s.eng.View(func(st *flow.State) {
-		if run := st.Runs[r.PathValue("id")]; run != nil {
+		if run := st.Runs[r.PathValue("id")]; run != nil && run.Stage != "plan" {
 			snapshot := run.History
 			history = &snapshot
 		}
 	})
 	if history == nil {
 		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown run " + strconv.Quote(r.PathValue("id"))})
+		return
+	}
+	writeJSON(w, http.StatusOK, history)
+}
+
+func (s *server) planHistory(w http.ResponseWriter, r *http.Request) {
+	var history *flow.PlanHistory
+	s.eng.View(func(st *flow.State) {
+		if snapshot, ok := st.PlanHistoryOf(r.PathValue("id")); ok {
+			history = &snapshot
+		}
+	})
+	if history == nil {
+		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown planning run"})
 		return
 	}
 	writeJSON(w, http.StatusOK, history)

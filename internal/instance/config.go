@@ -24,6 +24,7 @@ type Config struct {
 }
 
 type Workstream struct {
+	Repos      *[]string                  `json:"repos"`
 	Merge      *flow.PartialMergeSettings `json:"merge"`
 	Review     *ReviewConfig              `json:"review"`
 	RunAs      *string                    `json:"run_as"`
@@ -163,6 +164,11 @@ func (cfg Config) validate() error {
 		}
 		if ws.RunAs != nil && strings.ContainsFunc(*ws.RunAs, unicode.IsControl) {
 			return fmt.Errorf("workstream %s: invalid run_as", ws.Name)
+		}
+		if ws.Repos != nil {
+			if _, err := flow.NormaliseRepos(*ws.Repos); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
+			}
 		}
 		if ws.AdoptLabel != nil {
 			label := strings.TrimSpace(*ws.AdoptLabel)

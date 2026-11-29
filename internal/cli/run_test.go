@@ -23,6 +23,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -75,6 +76,17 @@ func runHelper(args []string) (int, error) {
 		case "branch":
 			if err := os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte(args[1]+"\n"), 0o600); err != nil {
 				return 0, err
+			}
+			args = args[2:]
+		case "plan":
+			if err := os.WriteFile(os.Getenv("METRONOME_PLAN_FILE"), []byte(args[1]), 0o600); err != nil {
+				return 0, err
+			}
+			args = args[2:]
+		case "ask":
+			code := cli.Run(context.Background(), []string{"--server", os.Getenv("METRONOME_URL"), "--as", os.Getenv("METRONOME_ACTOR"), "ask", "--run", os.Getenv("METRONOME_RUN_ID"), "--type", "answer", "--question", args[1]}, os.Stdout, os.Stderr)
+			if code != 0 {
+				return code, nil
 			}
 			args = args[2:]
 		case "file-output":
@@ -957,6 +969,77 @@ func TestRunSignalStopsCloseRetry(t *testing.T) {
 	code := cli.RunWithDeps(context.Background(), args, &out, &out, deps)
 	if code != 1 || !strings.Contains(out.String(), "gave up submitting run R1 on branch metronome/I1.1") || !strings.Contains(out.String(), "(signal)") {
 		t.Fatalf("exit %d: %s", code, &out)
+	}
+}
+
+func TestRunPlanningCloseGiveUpAndExpiryPreservePlan(t *testing.T) {
+	const plan = `[{"title":"Export","repo":"acme/app"}]`
+	for _, test := range []struct {
+		name, plan        string
+		expire, reachable bool
+	}{{"give up", plan, false, false}, {"expire while unreachable", plan, true, false}, {"expired by service", plan, true, true}, {"empty give up", "", false, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newRunClock()
+			e := newEnvWithClock(t, store.NewMemory(), clock)
+			seedPlanning(e)
+			t.Setenv("TMPDIR", e.dir)
+			original := e.http.Transport.(handlerTransport)
+			e.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/runs/R1/propose" || r.URL.Path == "/v1/runs/R1/release" {
+					if test.reachable {
+						clock.advance(flow.DefaultConfig().Lease)
+						original.h.ServeHTTP(w, r)
+						return
+					}
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				original.h.ServeHTTP(w, r)
+			})}
+			deps := e.deps()
+			if !test.expire {
+				deps.Wait = func(context.Context, time.Duration) error { return errors.New("stop retrying") }
+			}
+			var out bytes.Buffer
+			args := append([]string{"--server", "http://example.com", "--as", "planner", "run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "plan", test.plan)...)
+			code := cli.RunWithDeps(context.Background(), args, &out, &out, deps)
+			if code != 1 || strings.Contains(out.String(), "metronome submit") || strings.Contains(out.String(), "claim slice") {
+				t.Fatal(code, out.String())
+			}
+			copies, err := filepath.Glob(filepath.Join(e.dir, "metronome-plan-*.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.plan == "" {
+				if len(copies) != 0 || !strings.Contains(out.String(), "metronome drop R1") {
+					t.Fatal(copies, out.String())
+				}
+				return
+			}
+			if len(copies) != 1 {
+				t.Fatal(copies, out.String())
+			}
+			data, err := os.ReadFile(copies[0])
+			if err != nil || string(data) != test.plan {
+				t.Fatal(string(data), err)
+			}
+			info, err := os.Stat(copies[0])
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatal(info, err)
+			}
+			for _, want := range []string{"metronome next --stage plan --runner laptop --item I1", "metronome plan propose I1 --run NEW --slices " + copies[0]} {
+				if !strings.Contains(out.String(), want) {
+					t.Fatal(want, out.String())
+				}
+			}
+			if !test.expire && !strings.Contains(out.String(), "metronome plan propose I1 --run R1 --slices "+copies[0]) {
+				t.Fatal(out.String())
+			}
+			paths, err := filepath.Glob(filepath.Join(e.dir, "metronome-run-*"))
+			if err != nil || len(paths) != 0 {
+				t.Fatal(paths, err)
+			}
+		})
 	}
 }
 

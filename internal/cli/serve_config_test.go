@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,7 @@ func TestServeConfig(t *testing.T) {
 	writeConfig(`{"version":1,"actor":"pat","workstreams":[{"name":"example","limits":{"execute":3}}]}`)
 	var lastSeq int64
 	identity := "svc-example"
+	var repos []string
 	check := func(ctx context.Context, client *api.Client) {
 		waitFor(ctx, func() bool {
 			var views []flow.WorkstreamView
@@ -113,7 +115,7 @@ func TestServeConfig(t *testing.T) {
 				return false
 			}
 			for _, view := range views {
-				if view.Name == "example" && view.Limits.Execute == 3 && view.Limits.Plan == 7 && view.RunAs == identity && !view.Review.ChangesRequested && view.Review.QuietSeconds == 120 && view.Review.Trust == "logins" && len(view.Review.Logins) == 2 && view.Merge.OnBehind == "ignore" && view.Merge.OnConflict == "rework" && view.Merge.OnRedAfterApproval == "rerun_then_rework" {
+				if view.Name == "example" && slices.Equal(view.Repos, repos) && view.Limits.Execute == 3 && view.Limits.Plan == 7 && view.RunAs == identity && !view.Review.ChangesRequested && view.Review.QuietSeconds == 120 && view.Review.Trust == "logins" && len(view.Review.Logins) == 2 && view.Merge.OnBehind == "ignore" && view.Merge.OnConflict == "rework" && view.Merge.OnRedAfterApproval == "rerun_then_rework" {
 					return true
 				}
 			}
@@ -136,6 +138,22 @@ func TestServeConfig(t *testing.T) {
 	writeConfig(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":""}]}`)
 	out, _ = start(check)
 	if !strings.Contains(out, "config: workstream example run identity set") {
+		t.Fatal(out)
+	}
+	repos, lastSeq = []string{"acme/app", "acme/web"}, 0
+	writeConfig(`{"version":1,"actor":"pat","workstreams":[{"name":"example","repos":["Acme/Web","acme/app"]}]}`)
+	out, _ = start(check)
+	if !strings.Contains(out, "config: workstream example planning repos set") || strings.Contains(out, "run identity set") {
+		t.Fatal(out)
+	}
+	out, _ = start(check)
+	if !strings.Contains(out, "config: workstream example unchanged") || strings.Contains(out, "planning repos set") {
+		t.Fatal(out)
+	}
+	repos, lastSeq = nil, 0
+	writeConfig(`{"version":1,"actor":"pat","workstreams":[{"name":"example","repos":[]}]}`)
+	out, _ = start(check)
+	if !strings.Contains(out, "config: workstream example planning repos set") {
 		t.Fatal(out)
 	}
 }

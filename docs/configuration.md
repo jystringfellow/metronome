@@ -47,6 +47,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
   surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
+- `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
+  Omit to leave unchanged; an empty array clears the restriction.
 - `review`: optional partial settings for review rework. `changes_requested` defaults to true, `fix_command`
   to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on

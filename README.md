@@ -20,6 +20,10 @@ Metronome is a design and an early proof of concept.
 
 ## What runs today
 
+Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
+and propose slices from a plan file. The item owner approves separately; implementers receive item criteria,
+slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
+
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
 replays it. `metronome github poll` reads each submitted slice's PR through `gh` and records what GitHub shows:
@@ -111,6 +115,7 @@ export PATH="$PWD:$PATH"
 
 ./metronome backlog sync backlog.json        # {"items":[{"ref":"ACME-1","title":"…","intent":"…","owner":"pat"}]} (optional labels, predicted_tier and slices; see docs/backlog.md)
 ./metronome plan start
+ # Alternatively: metronome --as planner-laptop run --stage plan --runner laptop -- ./plan-item.sh
 ./metronome plan propose I1 --slices slices.json   # [{"title":"…","repo":"acme/app","criteria":["…"],"approvers":["rev"]},{"title":"…","repo":"acme/app","after":[1]}]
 ./metronome --as pat plan approve I1
 

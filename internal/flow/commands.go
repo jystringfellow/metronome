@@ -9,9 +9,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type BacklogItem struct {
+	Criteria      []string    `json:"criteria,omitempty"`
 	After         []string    `json:"after,omitempty"`
 	PRs           []string    `json:"prs,omitempty"`
 	Ref           string      `json:"ref"`
@@ -128,6 +131,17 @@ func NormaliseLabel(label string) (string, error) {
 func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	items = slices.Clone(items)
 	for i, bi := range items {
+		if len(bi.Criteria) == 0 {
+			items[i].Criteria = nil
+		}
+		if len(bi.Criteria) > 50 {
+			return nil, fail(CodeInvalid, "item %s has too many criteria", bi.Ref)
+		}
+		for _, criterion := range bi.Criteria {
+			if strings.TrimSpace(criterion) == "" {
+				return nil, fail(CodeInvalid, "item %s has an empty criterion", bi.Ref)
+			}
+		}
 		if err := validateItemRefs(bi.Ref, bi.After); err != nil {
 			return nil, err
 		}
@@ -182,6 +196,7 @@ func (d *decider) addBacklogItem(workstream string, bi BacklogItem, rank int) {
 		tier = *bi.PredictedTier
 	}
 	d.emit(EvItemAdded, itemAdded{
+		Criteria:   bi.Criteria,
 		After:      bi.After,
 		Workstream: workstream,
 		ItemID:     d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
@@ -245,8 +260,8 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 					d.note("%s (%s) is claimed by %s in the source; shelved", it.Ref, it.ID, bi.ClaimedBy)
 					ready--
 				default:
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) {
-						d.emit(EvItemUpdated, itemUpdated{ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -298,7 +313,7 @@ func (d *decider) noteBacklogDifferences(it *Item, bi BacklogItem) {
 		tier = *bi.PredictedTier
 	}
 	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, func(left, right SliceSpec) bool {
-		return left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
+		return left.Notes == right.Notes && left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
 	})
 	if it.Owner != bi.Owner || it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
 		d.note("%s (%s): the source changed owner, value, tier or slices; intake updates only rank, title, intent and labels, plus PR references and after", it.Ref, it.ID)
@@ -400,7 +415,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		if len(it.PlannedSlices) > 0 {
-			d.proposePlan(it, it.PlannedSlices, it.Owner, true)
+			d.proposePlan(it, it.PlannedSlices, it.Owner, true, "")
 		}
 		return nil
 	})
@@ -412,33 +427,43 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 		if err != nil {
 			return err
 		}
-		if err := validateSpecs(slices); err != nil {
-			return err
-		}
-		graph := d.s.itemGraph(it.Workstream)
-		for _, spec := range slices {
-			if err := validateItemRefs(it.Ref, spec.AfterItems); err != nil {
-				return err
-			}
-			for _, ref := range spec.AfterItems {
-				if target := d.s.itemByRef(ref); target == nil || target.Workstream != it.Workstream {
-					return fail(CodeInvalid, "item %s lists after %s, which is not in this workstream", it.Ref, ref)
-				}
-			}
-			if len(it.PRs) > 0 && len(spec.AfterItems) > 0 {
-				return fail(CodeInvalid, "item %s names PRs and dependencies", it.Ref)
-			}
-		}
-		graph[it.Ref] = allItemRefs(BacklogItem{After: it.After, Slices: slices})
-		if err := validateItemGraph(graph); err != nil {
+		if err := d.validateProposal(it, slices); err != nil {
 			return err
 		}
 		if approver == "" {
 			approver = it.Owner
 		}
-		d.proposePlan(it, slices, approver, false)
+		if it.PlanRunID != "" {
+			d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
+		}
+		d.proposePlan(it, slices, approver, false, "")
 		return nil
 	})
+}
+
+func (d *decider) validateProposal(it *Item, slices []SliceSpec) error {
+	if err := validateSpecs(slices); err != nil {
+		return err
+	}
+	graph := d.s.itemGraph(it.Workstream)
+	for _, spec := range slices {
+		if err := validateItemRefs(it.Ref, spec.AfterItems); err != nil {
+			return err
+		}
+		for _, ref := range spec.AfterItems {
+			if target := d.s.itemByRef(ref); target == nil || target.Workstream != it.Workstream {
+				return fail(CodeInvalid, "item %s lists after %s, which is not in this workstream", it.Ref, ref)
+			}
+		}
+		if len(it.PRs) > 0 && len(spec.AfterItems) > 0 {
+			return fail(CodeInvalid, "item %s names PRs and dependencies", it.Ref)
+		}
+	}
+	graph[it.Ref] = allItemRefs(BacklogItem{After: it.After, Slices: slices})
+	if err := validateItemGraph(graph); err != nil {
+		return err
+	}
+	return nil
 }
 
 func validateSpecs(slices []SliceSpec) error {
@@ -446,6 +471,9 @@ func validateSpecs(slices []SliceSpec) error {
 		return fail(CodeInvalid, "a plan needs at least one slice")
 	}
 	for i, sl := range slices {
+		if len(sl.Notes) > 8192 || !utf8.ValidString(sl.Notes) || strings.IndexFunc(sl.Notes, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) >= 0 {
+			return fail(CodeInvalid, "slice %d has invalid notes", i+1)
+		}
 		if sl.Title == "" || sl.Repo == "" {
 			return fail(CodeInvalid, "slice %d needs a title and a repo", i+1)
 		}
@@ -453,15 +481,18 @@ func validateSpecs(slices []SliceSpec) error {
 	return validateAfter(slices)
 }
 
-func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver string, fromBacklog bool) {
+func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver string, fromBacklog bool, runID string) {
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by a new proposal")
-	d.emit(EvPlanProposed, planProposed{ItemID: it.ID, Slices: slices, Approver: approver})
+	d.emit(EvPlanProposed, planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Approver: approver})
 	question := fmt.Sprintf("Approve the plan for %s (%d slices) and confirm tier %d?", it.Title, len(slices), it.PredictedTier)
 	if it.TierDefaulted {
 		question += " The backlog gave no tier, so tier 1 is the default."
 	}
 	if fromBacklog {
 		question += " The slices came from the backlog."
+	}
+	if runID != "" {
+		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
 	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)
 }
@@ -533,6 +564,9 @@ func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID strin
 		if len(it.Proposal) == 0 {
 			return fail(CodeConflict, "item %s has no proposed plan", it.ID)
 		}
+		if it.ProposalRun != "" && (actor == it.ProposedBy || actor != it.Owner) {
+			return fail(CodeConflict, "only the owner, as a different actor from the planner, can approve this plan")
+		}
 		tier := it.PredictedTier
 		if confirmedTier != nil {
 			if *confirmedTier < 0 || *confirmedTier > 3 {
@@ -556,6 +590,9 @@ func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) 
 		if err != nil {
 			return err
 		}
+		if it.PlanRunID != "" {
+			d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
+		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan dropped")
 		d.emit(EvPlanDropped, itemRef{ItemID: it.ID})
 		return nil
@@ -578,6 +615,9 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 				return errUnknown("item", subject.ID)
 			}
 			defaultOwner = it.Owner
+			if it.PlanRunID != "" {
+				return fail(CodeConflict, "item %s has a planning run; flag it through run %s", it.ID, it.PlanRunID)
+			}
 		case SubjectSlice:
 			sl := d.s.Slices[subject.ID]
 			if sl == nil {
@@ -745,6 +785,17 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 		if question == "" {
 			return fail(CodeInvalid, "a flag needs a question")
 		}
+		if r.Stage == "plan" {
+			if ask == AskApprove {
+				return fail(CodeInvalid, "planning approval is requested by proposing a plan")
+			}
+			if owner == "" {
+				owner = d.s.Items[r.ItemID].Owner
+			}
+			d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
+			d.raiseFlag(Subject{Kind: SubjectItem, ID: r.ItemID}, ask, owner, question)
+			return nil
+		}
 		sl := d.s.Slices[r.SliceID]
 		if owner == "" {
 			owner = d.s.Items[sl.ItemID].Owner
@@ -760,6 +811,9 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
+		}
+		if r.Stage == "plan" {
+			return fail(CodeConflict, "run %s is a planning run; use plan propose --run %s", r.ID, r.ID)
 		}
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
@@ -1049,6 +1103,13 @@ func (d *decider) approve(sl *Slice, headSHA, by string) {
 
 func (d *decider) tick() {
 	parked := map[string]bool{}
+	parkItem := func(it *Item) {
+		if !parked[it.ID] {
+			parked[it.ID] = true
+			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item parked")
+			d.emit(EvItemParked, itemRef{ItemID: it.ID})
+		}
+	}
 	park := func(sl *Slice) {
 		if !parked[sl.ID] {
 			parked[sl.ID] = true
@@ -1061,6 +1122,12 @@ func (d *decider) tick() {
 			continue
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseLeaseExpired})
+		if r.Stage == "plan" {
+			if !d.now.Before(r.LeaseUntil.Add(d.cfg.StallTimeout)) {
+				parkItem(d.s.Items[r.ItemID])
+			}
+			continue
+		}
 		if !d.now.Before(r.LeaseUntil.Add(d.cfg.StallTimeout)) {
 			park(d.s.Slices[r.SliceID])
 		}
@@ -1069,6 +1136,16 @@ func (d *decider) tick() {
 		if sl.Status == SliceStalled && !d.now.Before(sl.StalledAt.Add(d.cfg.StallTimeout)) {
 			park(sl)
 		}
+	}
+	var stalledItems []*Item
+	for _, it := range d.s.Items {
+		if it.Status == ItemPlanning && it.PlanRunID == "" && len(it.Proposal) == 0 && !it.PlanStalledAt.IsZero() && !d.now.Before(it.PlanStalledAt.Add(d.cfg.StallTimeout)) && len(d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID})) == 0 {
+			stalledItems = append(stalledItems, it)
+		}
+	}
+	sort.Slice(stalledItems, func(i, j int) bool { return stalledItems[i].ID < stalledItems[j].ID })
+	for _, it := range stalledItems {
+		parkItem(it)
 	}
 	for _, f := range sortedFlags(d.s) {
 		if f.Closed || d.closedFlags[f.ID] || d.now.Before(f.TimeoutAt) || f.Ask != AskAnswer {

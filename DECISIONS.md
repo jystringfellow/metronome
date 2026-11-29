@@ -3,6 +3,31 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-29): planners pull planning work
+
+Planning runs share run IDs, reporting, asks and lease semantics with slice runs, but have a distinct
+stage and item subject. Use `--stage plan` and prefer items holding Plan slots; pull eligible Ready items
+when capacity allows, skipping pre-planned and PR-bearing items. Expiry and release retain the Plan slot
+until the stall timeout parks the item. Proposals close the run as `proposed`; a human proposal or drop
+supersedes it. Only the owner's distinct actor can approve a planner proposal. The lease fences proposals;
+workstream repository settings optionally fence repo names. Item criteria and slice notes travel in briefs;
+source text is data and is quoted in planner text output. Planning transitions are distinct from slice
+transitions and built-in publishers ignore them. Existing slice event meanings are unchanged.
+
+Agent decision (2026-11-29): retain a nonempty plan in a private temporary file if a close cannot be
+confirmed, whether the lease expired or retries stopped before expiry. Recovery uses the planning claim
+and proposal commands, never the execute branch command. A timed-out planning ask is recorded as
+`ask_timed_out`; completing or superseding a proposal clears the planning stall timestamp. A new planning
+claim moves the item's resume reason into the run's history. Approval also clears any reason remaining
+on the item, including when the owner proposed a plan without a new claim.
+
+## Open (2026-11-29): planning follow-up
+
+- Should plan rejection return the proposal to a planner with a reason?
+- Should publishers map planning transitions and tag source items, and should adapters populate item criteria?
+- Should planning have a separate lease duration or carry repository guidance in the brief?
+- How should actors be authenticated so owner approval is more than a convention?
+
 ## Agent decision (2026-11-28): run identity per workstream
 
 The maintainer chose team-owned, shareable identities and external platform adapters. Store the opaque

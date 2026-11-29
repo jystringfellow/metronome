@@ -51,6 +51,9 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 	}
 	if p.SliceID == "" && s.Runs[p.RunID] != nil {
 		p.SliceID = s.Runs[p.RunID].SliceID
+		if s.Runs[p.RunID].Stage == "plan" {
+			p.ItemID = s.Runs[p.RunID].ItemID
+		}
 	}
 	if f := s.Flags[p.FlagID]; f != nil {
 		p.Subject = f.Subject
@@ -98,6 +101,27 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		return t
 	}
 	var out []Transition
+	if run := s.Runs[p.RunID]; run != nil && run.Stage == "plan" {
+		t := base
+		switch e.Type {
+		case EvPlanClaimed:
+			t.Transition, t.Runner = "plan_claimed", run.RunnerID
+		case EvPlanProposed:
+			t.Transition = "plan_proposed"
+		case EvRunClosed:
+			switch run.ClosedReason {
+			case CloseLeaseExpired, CloseReleased:
+				t.Transition = "plan_stalled"
+			case CloseSuperseded:
+				t.Transition = "plan_superseded"
+			case CloseFlagged:
+				t.Transition = "plan_flagged"
+			}
+		}
+		if t.Transition != "" {
+			out = append(out, t)
+		}
+	}
 	for _, id := range it.Slices {
 		prior, exists := old[id]
 		sl := s.Slices[id]
