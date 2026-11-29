@@ -60,6 +60,36 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestReviewFooterUTF8(t *testing.T) {
+	storage := store.NewMemory()
+	server := testServer(t, storage)
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	path := "/v1/workstreams/default/review"
+	var seeded flow.Result
+	if err := client.Post(t.Context(), path, "", map[string]string{"reply_footer": "Signed \uFFFD"}, &seeded); err != nil || len(seeded.Events) != 1 {
+		t.Fatal(seeded, err)
+	}
+	req, err := http.NewRequest(http.MethodPost, server.URL+path, strings.NewReader(`{"changes_requested":false,"reply_footer":"x`+"\xff"+`y"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(api.HeaderActor, "pat")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var failure flow.Error
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil || resp.StatusCode != http.StatusBadRequest || failure.Code != flow.CodeInvalid {
+		t.Errorf("invalid footer: HTTP %d, %+v, %v", resp.StatusCode, failure, err)
+	}
+	events, err := storage.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(events, seeded.Events) {
+		t.Fatalf("expected only the seed event, got %d events: %v", len(events), err)
+	}
+}
+
 func TestAdoptionAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}

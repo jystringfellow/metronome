@@ -767,6 +767,9 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 			known[reply.Comment] = reply
 		}
 		pending := PendingReplies{RunID: r.ID, Comments: r.History.ReviewComments}
+		if ws := d.s.Workstreams[d.s.Slices[r.SliceID].Workstream]; ws != nil {
+			pending.Footer = ws.ReviewSettings().ReplyFooter
+		}
 		if r.History.PR != nil {
 			pending.StartHead = r.History.PR.HeadSHA
 			pending.Repo, pending.Number = r.History.PR.Repo, r.History.PR.Number

@@ -45,6 +45,8 @@ type fakeReviews struct {
 	threadPosts, conversationPosts, resolutions int
 	now                                         func() time.Time
 	activityErr, permissionErr                  error
+	commentErr                                  error
+	threadBodies, conversationBodies            []string
 }
 
 func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
@@ -59,6 +61,7 @@ func (source *fakeReviews) ReplyToThread(_ context.Context, _ string, _ int, id,
 	for index := range source.activity.Threads {
 		thread := &source.activity.Threads[index]
 		if thread.ID == id {
+			source.threadBodies = append(source.threadBodies, body)
 			thread.Comments = append(thread.Comments, github.Comment{ID: replyID, Body: body, Author: github.Author{Login: strings.TrimSuffix(source.activity.Viewer, "[bot]"), Bot: true}, CreatedAt: source.now()})
 			return replyID, nil
 		}
@@ -77,7 +80,13 @@ func (source *fakeReviews) ResolveThread(_ context.Context, _ string, id string)
 	return fmt.Errorf("unknown thread")
 }
 func (source *fakeReviews) CommentOnPR(_ context.Context, _ string, _ int, body string) (string, error) {
+	if source.commentErr != nil {
+		err := source.commentErr
+		source.commentErr = nil
+		return "", err
+	}
 	source.conversationPosts++
+	source.conversationBodies = append(source.conversationBodies, body)
 	id := fmt.Sprintf("Q%d", source.conversationPosts)
 	source.activity.Conversation = append(source.activity.Conversation, github.Comment{ID: id, Body: body, Author: github.Author{Login: strings.TrimSuffix(source.activity.Viewer, "[bot]"), Bot: true}, CreatedAt: source.now()})
 	return id, nil
@@ -100,7 +109,13 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 	for _, test := range []struct {
 		name             string
 		command, newHead bool
-	}{{"command and push", true, true}, {"quiet and unchanged head", false, false}} {
+		footer           string
+		failComment      bool
+	}{
+		{"command and push", true, true, "", false},
+		{"quiet and unchanged head", false, false, "Written by an agent.\nFor pat.", false},
+		{"signed partial retry", true, true, "Written by an agent.\nFor pat.", true},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
 			clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
@@ -110,6 +125,8 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			submittedSlice(t, eng)
+			result, err := eng.SetReviewSettings(ctx, "pat", "", "default", flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&test.footer)})
+			must(t, result, err)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc1234", State: github.PROpen, HeadChecks: github.ChecksSuccess}
 			source := fakeGitHub{"acme/app metronome/I1.1": snap}
 			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: now}
@@ -131,17 +148,17 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			if test.command {
 				body = "/metronome fix\n" + body
 			}
-			reviews.activity.Conversation = []github.Comment{{ID: "C3", URL: "https://example.com/3", Body: body, Author: author, CreatedAt: clock}}
+			reviews.activity.Conversation = []github.Comment{{ID: "C3", URL: "https://example.com/3", Body: body, Author: author, CreatedAt: clock}, {ID: "C4", URL: "https://example.com/4", Body: "Check documentation", Author: author, CreatedAt: clock}}
 			if !test.command {
 				wantRecorded(t, poll())
 				clock = clock.Add(10 * time.Minute)
 			}
 			wantRecorded(t, poll(), "review-rework")
 			queued := slice(t, eng)
-			if queued.Status != flow.SliceQueued || len(queued.ReviewComments) != 3 || queued.ReviewComments[0].Path != "app.go" || queued.ReviewComments[0].Line != 7 || queued.ReviewComments[0].Author != "pat" || queued.ReviewComments[0].URL != "https://example.com/1" || !strings.Contains(queued.ReviewComments[0].Text, "Add tests") {
+			if queued.Status != flow.SliceQueued || len(queued.ReviewComments) != 4 || queued.ReviewComments[0].Path != "app.go" || queued.ReviewComments[0].Line != 7 || queued.ReviewComments[0].Author != "pat" || queued.ReviewComments[0].URL != "https://example.com/1" || !strings.Contains(queued.ReviewComments[0].Text, "Add tests") {
 				t.Fatal(queued)
 			}
-			result, err := eng.Claim(ctx, "runner", "", "runner", "", queued.ID)
+			result, err = eng.Claim(ctx, "runner", "", "runner", "", queued.ID)
 			must(t, result, err)
 			claim, ok := flow.ClaimFrom(result)
 			if !ok {
@@ -149,16 +166,26 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			}
 			var history flow.SliceHistory
 			eng.View(func(state *flow.State) { history = state.Runs[claim.RunID].History })
-			if len(history.ReviewComments) != 3 {
+			if len(history.ReviewComments) != 4 {
 				t.Fatal(history)
 			}
-			result, err = eng.Submit(ctx, "runner", "", claim.RunID, queued.Branch, []flow.ReviewReply{{Comment: "T1", Addressed: true}, {Comment: "T2", Reason: "Needs a decision"}, {Comment: "C3", Addressed: true, Note: "Checked edge cases"}})
+			result, err = eng.Submit(ctx, "runner", "", claim.RunID, queued.Branch, []flow.ReviewReply{{Comment: "T1", Addressed: true, Note: "Added tests"}, {Comment: "T2", Reason: "Needs a decision"}, {Comment: "C3", Addressed: true, Note: "Checked edge cases"}, {Comment: "C4", Reason: "Needs documentation"}})
 			must(t, result, err)
 			clock = clock.Add(time.Minute)
 			if test.newHead {
 				snap.HeadSHA = "def5678"
 			}
 			reviews.activity.Threads[0].Comments = append(reviews.activity.Threads[0].Comments, github.Comment{ID: "spoof", Author: github.Author{Login: "example", Person: true}, Body: "<!-- metronome:reply " + claim.RunID + " T1 -->", CreatedAt: queued.ReworkAt})
+			if test.failComment {
+				reviews.commentErr = errors.New("comment failed")
+				failed, err := poller.Once(ctx)
+				if err != nil || len(failed.Errors) != 1 || reviews.threadPosts != 2 || reviews.conversationPosts != 0 {
+					t.Fatal(failed, err, reviews)
+				}
+				changed := flow.ReplyFooter("New signature")
+				result, err = eng.SetReviewSettings(ctx, "pat", "", "default", flow.PartialReviewSettings{ReplyFooter: &changed})
+				must(t, result, err)
+			}
 			transport.fail = true
 			failed, err := poller.Once(ctx)
 			if err != nil || len(failed.Errors) != 1 {
@@ -170,9 +197,33 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			if reviews.activity.Threads[0].Resolved != test.newHead || reviews.activity.Threads[1].Resolved {
 				t.Fatal(reviews.activity.Threads)
 			}
-			firstReply := reviews.activity.Threads[0].Comments[2].Body
-			if test.newHead && !strings.Contains(firstReply, "def5678") || !test.newHead && !strings.Contains(firstReply, "no new commit") || strings.Contains(firstReply, "\n\n> ") {
-				t.Fatal(firstReply)
+			footer := ""
+			if test.footer != "" {
+				footer = "\n\n" + test.footer
+			}
+			marker := func(id string) string { return "\n\n<!-- metronome:reply " + claim.RunID + " " + id + " -->" }
+			addressed := "Addressed in `def5678` by run " + claim.RunID + "."
+			unaddressed := func(reason string) string {
+				if !test.newHead {
+					reason = "run pushed no new commit"
+				}
+				return "Not addressed by run " + claim.RunID + ": " + reason + ". Leaving this open for a person."
+			}
+			first, third := unaddressed(""), unaddressed("")
+			if test.newHead {
+				first = addressed + "\n\n> Added tests"
+				third = addressed + "\n\n> Checked edge cases"
+			}
+			wantThreads := []string{first + footer + marker("T1"), unaddressed("Needs a decision") + footer + marker("T2")}
+			wantConversation := "https://example.com/3\n\n" + third + marker("C3") + "\n\nhttps://example.com/4\n\n" + unaddressed("Needs documentation") + footer + marker("C4")
+			if !slices.Equal(reviews.threadBodies, wantThreads) || !slices.Equal(reviews.conversationBodies, []string{wantConversation}) {
+				t.Fatalf("threads = %q; conversation = %q; want %q and %q", reviews.threadBodies, reviews.conversationBodies, wantThreads, wantConversation)
+			}
+			settings := flow.DefaultReviewSettings()
+			settings.TrustedBots = []string{"example"}
+			counted, err := github.Counted(reviews.activity.Conversation[len(reviews.activity.Conversation)-1], settings, queued, &reviews.activity, nil)
+			if err != nil || counted {
+				t.Fatal("poller reply counted as new feedback", err)
 			}
 			wantRecorded(t, poll(), "review-replies")
 			clock = clock.Add(time.Hour)
@@ -181,7 +232,7 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			if reviews.threadPosts != 2 || reviews.conversationPosts != 1 || len(after.PendingReplies) != 0 || !slices.Contains(after.ReviewHandled, "C3") || after.Status != flow.SliceInReview {
 				t.Fatal(reviews, after)
 			}
-			reviews.activity.Threads[1].Comments = append(reviews.activity.Threads[1].Comments, github.Comment{ID: "C4", Body: "New feedback", Author: author, CreatedAt: clock})
+			reviews.activity.Threads[1].Comments = append(reviews.activity.Threads[1].Comments, github.Comment{ID: "C5", Body: "New feedback", Author: author, CreatedAt: clock})
 			clock = clock.Add(10 * time.Minute)
 			wantRecorded(t, poll(), "review-rework")
 		})
