@@ -59,7 +59,10 @@ In discovery mode each in-process GitHub call selects its repository or Project 
 An intake or publish child receives only one owner's token. Metronome infers that owner from the child's
 `--repo OWNER/NAME` and `--project OWNER/N` arguments (including `--flag=value`). For custom commands,
 or to override inference, set `github_owner` in instance configuration or `--github-owner OWNER` on
-`metronome intake` or `metronome publish`. Without an explicit owner, missing or conflicting owners fail
+`metronome intake` or `metronome publish`. A child that names no owner, such as an intake that reads
+Azure DevOps or another HTTP source, runs without a GitHub token: the App settings and any `GH_TOKEN`,
+`GITHUB_TOKEN` or enterprise token are removed from its environment, so a command that does need GitHub
+fails with its own authentication error. Without an explicit owner, conflicting owners fail
 the round before syncing or advancing the publisher cursor. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
 Limit mode and authentication without an App do not require an owner.

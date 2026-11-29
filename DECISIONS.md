@@ -1302,3 +1302,14 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `run` and `dispatch` return a usage error before claiming if no actor resolves, rather than
   fail with the tracker's `missing X-Metronome-Actor header` error?
+
+## Agent decision (2026-11-29): children that name no GitHub owner
+
+- In discovery mode, an intake or publish child whose arguments name no GitHub owner, and that has no
+  `github_owner`, runs without a GitHub token instead of failing the round. The first hosted instance's
+  intakes read Azure DevOps and an HTTP backlog, touch no GitHub owner, and failed every round with
+  "cannot tell which GitHub owner the command touches".
+- The child still never sees the App settings, and ambient `GH_TOKEN`, `GITHUB_TOKEN` and enterprise tokens
+  are removed too, so an instance signed in as an App never hands a child a person's token. A command that
+  needs GitHub but names no owner fails with its own authentication error; `github_owner` fixes it.
+- Conflicting owners still fail the round.
