@@ -44,6 +44,7 @@ Sign-in:
   login [--server URL]           sign in using the provider's device flow
   logout [--server URL]          remove this server's cached credentials
   METRONOME_TOKEN                use a supplied bearer instead of cached credentials
+  METRONOME_RUN_TOKEN            set by run and dispatch for report, ask --run, submit, drop and plan propose --run
 
 Looking:
   board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs and asks
@@ -239,7 +240,14 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 			a.client.ExplicitActor = true
 		}
 	})
-	a.client.Token = func(ctx context.Context) (string, error) { return a.credentials.token(ctx, *server) }
+	a.client.Token = func(ctx context.Context) (string, error) {
+		if ctx.Value(runTokenKey{}) == true {
+			if token := a.credentials.getenv("METRONOME_RUN_TOKEN"); token != "" {
+				return token, nil
+			}
+		}
+		return a.credentials.token(ctx, *server)
+	}
 	a.adoPublisher = deps.ADOPublisher
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	a.prOpener = deps.PROpener
@@ -752,7 +760,7 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			if len(specs) == 0 {
 				return usagef("a plan needs at least one slice")
 			}
-			return a.post(ctx, "/v1/runs/"+*run+"/propose", api.RunProposeRequest{ItemID: fs.Arg(0), Slices: specs})
+			return a.post(useRunToken(ctx), "/v1/runs/"+*run+"/propose", api.RunProposeRequest{ItemID: fs.Arg(0), Slices: specs})
 		}
 		var slices []flow.SliceSpec
 		if err := readJSON(*file, &slices); err != nil {
@@ -805,6 +813,7 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string) (brie
 	if err := a.client.Post(ctx, "/v1/claims", a.requestID, api.ClaimRequest{RunnerID: runner, SliceID: slice, Workstream: workstream}, &res); err != nil {
 		return brief{}, err
 	}
+	a.credentials.remember(res.RunToken)
 	for _, note := range res.Notes {
 		fmt.Fprintln(a.errOut, note)
 	}
@@ -816,15 +825,17 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string) (brie
 	if err != nil {
 		return brief{Claim: newBriefClaim(c)}, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
 	}
+	b.runToken = res.RunToken
 	return b, nil
 }
 
 type brief struct {
-	Plan    *planningBrief `json:"-"`
-	Claim   briefClaim     `json:"claim"`
-	Slice   briefSlice     `json:"slice"`
-	Item    briefItem      `json:"item"`
-	History briefHistory   `json:"history"`
+	runToken string
+	Plan     *planningBrief `json:"-"`
+	Claim    briefClaim     `json:"claim"`
+	Slice    briefSlice     `json:"slice"`
+	Item     briefItem      `json:"item"`
+	History  briefHistory   `json:"history"`
 }
 
 type briefClaim struct {
@@ -1114,7 +1125,7 @@ func (a *app) report(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 1); err != nil {
 		return err
 	}
-	return a.post(ctx, "/v1/runs/"+fs.Arg(0)+"/heartbeat", api.ReportRequest{Note: *note})
+	return a.post(useRunToken(ctx), "/v1/runs/"+fs.Arg(0)+"/heartbeat", api.ReportRequest{Note: *note})
 }
 
 func (a *app) ask(ctx context.Context, args []string) error {
@@ -1131,7 +1142,7 @@ func (a *app) ask(ctx context.Context, args []string) error {
 	req := api.FlagRequest{Ask: flow.AskType(*ask), Question: *question, Owner: *owner}
 	switch {
 	case *run != "" && *item == "" && *slice == "":
-		return a.post(ctx, "/v1/runs/"+*run+"/flag", req)
+		return a.post(useRunToken(ctx), "/v1/runs/"+*run+"/flag", req)
 	case *item != "" && *run == "" && *slice == "":
 		req.Subject = flow.Subject{Kind: flow.SubjectItem, ID: *item}
 	case *slice != "" && *run == "" && *item == "":
@@ -1149,16 +1160,22 @@ func (a *app) submit(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 1); err != nil {
 		return err
 	}
+	ctx = useRunToken(ctx)
 	replies, err := readReplies(*repliesPath)
 	if err == nil && len(replies) > 0 {
 		var history flow.SliceHistory
 		if readErr := a.client.Get(ctx, "/v1/runs/"+fs.Arg(0)+"/history", &history); readErr != nil {
-			return readErr
+			var status *api.StatusError
+			if a.requestID == "" || a.credentials.getenv("METRONOME_RUN_TOKEN") == "" ||
+				!errors.As(readErr, &status) || status.Code != http.StatusUnauthorized {
+				return readErr
+			}
+		} else {
+			if err := flow.ValidateReplyIDs(replies, history.ReviewComments); err != nil {
+				return err
+			}
+			err = flow.ValidateReplyNotes(replies)
 		}
-		if err := flow.ValidateReplyIDs(replies, history.ReviewComments); err != nil {
-			return err
-		}
-		err = flow.ValidateReplyNotes(replies)
 	}
 	if err != nil {
 		replies = nil
@@ -1184,7 +1201,7 @@ func (a *app) runOnly(ctx context.Context, args []string, name, action string) e
 	if len(args) != 1 {
 		return usagef("usage: %s RUN", name)
 	}
-	return a.post(ctx, "/v1/runs/"+args[0]+"/"+action, nil)
+	return a.post(useRunToken(ctx), "/v1/runs/"+args[0]+"/"+action, nil)
 }
 
 func (a *app) itemOnly(ctx context.Context, args []string, name, suffix string) error {

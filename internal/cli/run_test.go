@@ -46,6 +46,8 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "run-token":
+			return runWithClaimToken(args[1])
 		case "report":
 			return cli.Run(context.Background(), []string{"report", os.Getenv("METRONOME_RUN_ID"), "--note", "started"}, os.Stdout, os.Stderr), nil
 		case "remote-submit":
@@ -327,6 +329,7 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	e.ok("pat", "workstream", "set", "default", "--run-as", identity)
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", "private-fixture")
 	t.Setenv("METRONOME_RUN_ID", "stale")
+	t.Setenv("METRONOME_RUN_TOKEN", "stale")
 	t.Setenv("METRONOME_URL", "http://example.com")
 	t.Setenv("METRONOME_ACTOR", "stale")
 	path := filepath.Join(e.dir, "environment.json")
@@ -341,6 +344,9 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	}
 	if _, exists := seen.Vars["METRONOME_GITHUB_APP_PRIVATE_KEY"]; exists {
 		t.Fatal("runner received the App private key")
+	}
+	if _, exists := seen.Vars["METRONOME_RUN_TOKEN"]; exists {
+		t.Fatal("runner received a token for a non-loopback HTTP URL")
 	}
 	for key, want := range map[string]string{
 		"METRONOME_RUN_AS":      identity,
@@ -360,6 +366,9 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	}
 	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
 	want := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop", "--json")
+	if strings.Contains(want, "run_token") || strings.Contains(seen.Brief, "run_token") {
+		t.Fatal("claim credential must not be written to briefs")
+	}
 	if decodeBrief(t, seen.Brief)["claim"]["run_as"] != identity {
 		t.Fatal(seen.Brief)
 	}

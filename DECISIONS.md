@@ -1123,11 +1123,34 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
   under the writer lock and older binaries cannot use it. Replay does not interpret the new field.
 - Use a private per-server cache and a file lock for refresh, refuse unsafe modes and require TLS
   except on loopback. Only `login` starts a device flow. A bearer supersedes the `$USER` fallback,
-  but must match an explicit actor. Children get neither the bearer nor default cache access until MET-44.
+  but must match an explicit actor. Children get neither the person's bearer nor default cache access.
 
 **Open (2026-11-29):** proxy identity headers, browser PKCE sign-in, per-action roles, provider-specific
 `audience`/`resource` device parameters, additional signing algorithms, logout revocation, GitHub identity
 linking and whether to hide authenticated subjects from anonymous feeds.
+
+## Agent decision (2026-11-29): run tokens
+
+These are implementation decisions beyond the backlog's run-token criteria:
+
+- Issue `mrt_<run-id>_<base64url-secret>` using 32 random bytes. Persist the SHA-256 hash in additive
+  claim data so credentials survive replay with their leases. Legacy events need no migration.
+  Audit scoped actions using the claimant's identity and the first 16 hex characters of the hash.
+- On a duplicate claim for an active run, the same claimant and OIDC identity get a fresh token.
+  A `run_token_issued` event replaces the hash, fencing stale requests without taking another slot.
+- Allow reads of the run and its own history for runner recovery and submit with review replies.
+  Run-token writes cannot reuse another credential's idempotency results.
+- After closure or expiry, let the same run token retrieve its own recorded command result using
+  the original request ID. This is a replay only: reads and new commands remain unavailable, and
+  a replaced token cannot replay results.
+- Return the secret in the API claim response, not in `next` output or the brief. Run and dispatch
+  pass it to local and remote adapters only for HTTPS or loopback URLs. The wrapper keeps using its
+  own credentials. With OIDC off, run tokens still work but are not required.
+
+**Open (2026-11-29):** whether intake and publish need scoped credentials; whether to offer explicit
+revocation or reissue; whether wrappers should use the run token; whether to hide token hashes from
+anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
+credentials for cloud runners.
 
 ## Review comments become rework (2026-11-29)
 

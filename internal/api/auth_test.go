@@ -1,15 +1,224 @@
 package api_test
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestRunTokenScopeAndAttribution(t *testing.T) {
+	st := store.NewMemory()
+	now := time.Now()
+	cfg := flow.DefaultConfig()
+	eng, err := flow.NewEngine(t.Context(), cfg, st, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Example", Owner: "pat"},
+		{Ref: "ACME-2", Title: "Other", Owner: "pat"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	issuer := oidctest.New(t)
+	userToken := oidctest.Sign(t, "RS256", "first", map[string]any{
+		"iss": issuer.URL, "aud": "metronome", "exp": now.Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+	})
+	s := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+		Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+	}}, AnonymousReads: true})
+	open := api.NewService()
+	request := func(s *api.Service, method, path, token, body, actor, requestID string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if actor != "" {
+			req.Header.Set(api.HeaderActor, actor)
+		}
+		req.Header.Set(api.HeaderRequestID, requestID)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%s %s: got %d, want %d", method, path, rec.Code, want)
+		}
+		if want == 401 && !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_token") {
+			t.Error("missing invalid_token challenge")
+		}
+		if want != 200 && token != "" && strings.Contains(rec.Body.String(), token) {
+			t.Fatal("response contains bearer")
+		}
+		return rec
+	}
+	request(open, "GET", "/v1/runs/R1", "mrt_invalid", "", "", "", 503)
+	s.Ready(eng, st)
+	open.Ready(eng, st)
+	claim := func(item, key string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"runner_id":"example","item_id":%q}`, item)
+		rec := request(s, "POST", "/v1/plan/claims", userToken, body, "", key, 200)
+		var result flow.Result
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.RunToken == "" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("claim response is missing an uncached token", err)
+		}
+		return result.RunToken
+	}
+	token, other := claim("I1", "claim-one"), claim("I2", "claim-two")
+	for _, tt := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"GET", "/v1/runs/R1", "", 200},
+		{"HEAD", "/v1/runs/R1", "", 200},
+		{"GET", "/v1/runs/R1/history", "", 404},
+		{"GET", "/v1/runs/R1/plan-history", "", 200},
+		{"POST", "/v1/runs/R1/heartbeat", `{"note":"working"}`, 200},
+		{"POST", "/v1/runs/R1/flag", "{", 400},
+		{"POST", "/v1/runs/R1/submit", "{", 400},
+		{"POST", "/v1/runs/R1/propose", "{", 400},
+		{"POST", "/v1/runs/R1/release", "{", 400},
+		{"GET", "/v1/board", "", 403},
+		{"GET", "/v1/events", "", 403},
+		{"GET", "/v1/whoami", "", 403},
+		{"GET", "/v1/auth/config", "", 403},
+		{"GET", "/healthz", "", 403},
+		{"POST", "/v1/claims", "", 403},
+		{"POST", "/v1/plan/claims", "", 403},
+		{"POST", "/v1/items/I1/plan/approve", "", 403},
+		{"POST", "/v1/items/I1/plan/drop", "", 403},
+		{"POST", "/v1/workstreams/default/limits", "", 403},
+		{"POST", "/v1/backlog/intake", "", 403},
+		{"POST", "/v1/flags/F1/resolve", "", 403},
+		{"POST", "/v1/tick", "", 403},
+		{"POST", "/v1/runs/R2/heartbeat", "", 403},
+		{"POST", "/v1/runs/%521/heartbeat", "", 403},
+		{"GET", "/v1/runs/R1/history/", "", 403},
+		{"DELETE", "/v1/runs/R1", "", 403},
+	} {
+		rec := request(s, tt.method, tt.path, token, tt.body, "", "", tt.want)
+		if strings.Contains(rec.Body.String(), token) || tt.want == 403 && !strings.Contains(rec.Body.String(), "R1") {
+			t.Errorf("%s %s: unsafe or unhelpful response", tt.method, tt.path)
+		}
+	}
+	request(s, "POST", "/v1/runs/R1/heartbeat", token, "", "acme", "", 403)
+	request(s, "POST", "/v1/runs/R1/heartbeat", token, "", "", "claim-two", 409)
+	request(s, "POST", "/v1/runs/R1/heartbeat", token, fmt.Sprintf(`{"note":%q}`, token), "", "", 400)
+	request(open, "GET", "/v1/board", "", "", "", "", 200)
+	request(open, "GET", "/v1/board", token, "", "", "", 403)
+	request(open, "GET", "/v1/runs/R1", "mrt_invalid", "", "", "", 401)
+	request(open, "GET", "/v1/runs/R1", token, "", "", "", 200)
+	request(s, "POST", "/v1/runs/R1/release", token, "", "", "", 200)
+	request(s, "GET", "/v1/runs/R1", token, "", "", "", 401)
+	now = now.Add(cfg.Lease)
+	rec := request(s, "POST", "/v1/runs/R2/heartbeat", other, "", "", "", 401)
+	if !strings.Contains(rec.Body.String(), "lease has expired") {
+		t.Error("expected explicit lease expiry")
+	}
+	events, err := st.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+	found := false
+	for _, ev := range events {
+		if ev.Type == flow.EvHeartbeat {
+			found = true
+			if ev.Actor != "pat" || ev.Auth == nil || ev.Auth.RunToken != hash[:16] || ev.Auth.Issuer != issuer.URL || ev.Auth.Subject != "pat-id" {
+				t.Error("heartbeat did not retain claimant attribution")
+			}
+		}
+	}
+	if !found {
+		t.Error("missing heartbeat")
+	}
+	data, err := json.Marshal(events)
+	feed := request(s, "GET", "/v1/events", userToken, "", "", "", 200)
+	if err != nil || strings.Contains(string(data), token) || strings.Contains(string(data), other) || strings.Contains(feed.Body.String(), token) || strings.Contains(feed.Body.String(), other) {
+		t.Fatal("event store or feed contains a raw token", err)
+	}
+}
+
+func TestRunTokenRetriesAfterCloseOrExpiry(t *testing.T) {
+	for _, action := range []string{"submit", "heartbeat"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			st := store.NewMemory()
+			now := time.Now()
+			cfg := flow.DefaultConfig()
+			eng, err := flow.NewEngine(ctx, cfg, st, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			must := func(res flow.Result, err error) flow.Result {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
+			must(eng.StartPlan(ctx, "pat", "", "", "I1"))
+			must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+			must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+			token := must(eng.Claim(ctx, "pat", "claim", "example", "", "")).RunToken
+			svc := api.NewService()
+			svc.Ready(eng, st)
+			send := func(method, path, key, body string, want int) flow.Result {
+				t.Helper()
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				r.Header.Set("Authorization", "Bearer "+token)
+				r.Header.Set(api.HeaderRequestID, key)
+				w := httptest.NewRecorder()
+				svc.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Fatalf("%s %s with request ID %q got %d, want %d", method, path, key, w.Code, want)
+				}
+				var res flow.Result
+				if want == http.StatusOK {
+					if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return res
+			}
+			path, body := "/v1/runs/R1/"+action, `{"branch":"example/work"}`
+			if action == "heartbeat" {
+				body = `{"note":"working"}`
+			}
+			first := send("POST", path, "work", body, 200)
+			if first.Duplicate || len(first.Events) != 1 {
+				t.Fatal("expected a newly recorded command")
+			}
+			if action == "heartbeat" {
+				now = now.Add(cfg.Lease)
+			}
+			before := eng.LastSeq()
+			retry := send("POST", path, "work", body, 200)
+			if !retry.Duplicate || len(retry.Events) != 1 || retry.Events[0].Seq != first.Events[0].Seq {
+				t.Fatal("retry did not return the original command result")
+			}
+			send("POST", path, "new", body, 401)
+			send("POST", path, "claim", body, 401)
+			send("POST", "/v1/runs/R2/"+action, "work", body, 401)
+			send("GET", "/v1/runs/R1", "work", "", 401)
+			if eng.LastSeq() != before {
+				t.Fatal("retry or rejected request wrote events")
+			}
+		})
+	}
+}
 
 func TestAnonymousBoardAndLocalCalls(t *testing.T) {
 	st := store.NewMemory()

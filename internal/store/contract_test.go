@@ -83,7 +83,7 @@ func contractAppend(t *testing.T, factory storeFactory) {
 	at := time.Date(2026, 11, 26, 9, 0, 0, 123, time.FixedZone("example", 3600))
 	input := []flow.Event{
 		{ID: "a/0", Type: "example", At: at, Actor: "pat", Data: json.RawMessage(`{"text": "é\u0000", "value": 1}`)},
-		{ID: "a/1", Type: "example", At: at, Actor: "pat", Data: json.RawMessage(`{"item_id":"I1"}`), Auth: &flow.EventAuth{Issuer: "https://issuer.example", Subject: "pat-id"}},
+		{ID: "a/1", Type: "example", At: at, Actor: "pat", Data: json.RawMessage(`{"item_id":"I1"}`), Auth: &flow.EventAuth{Issuer: "https://issuer.example", Subject: "pat-id", RunToken: "0123456789abcdef"}},
 	}
 	out, err := s.Append(ctx, input)
 	if err != nil {

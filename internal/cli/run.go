@@ -22,6 +22,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/oidc"
 )
 
 type exitStatus int
@@ -177,6 +178,10 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		"METRONOME_URL="+a.runnerURL(),
 		"METRONOME_ACTOR="+a.client.Actor,
 	)
+	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
+	if passRunToken {
+		cmd.Env = append(cmd.Env, "METRONOME_RUN_TOKEN="+b.runToken)
+	}
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
 		return strings.HasPrefix(entry, "METRONOME_SUMMARY_FILE=") || strings.HasPrefix(entry, "METRONOME_STAGE=") || strings.HasPrefix(entry, "METRONOME_ITEM_ID=") || strings.HasPrefix(entry, "METRONOME_PLAN_FILE=") || (b.Plan != nil && (strings.HasPrefix(entry, "METRONOME_BRANCH_FILE=") || strings.HasPrefix(entry, "METRONOME_REPLIES_FILE=") || strings.HasPrefix(entry, "METRONOME_TASK=")))
 	})
@@ -202,6 +207,16 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	var outputMu sync.Mutex
 	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.out, a.errOut
+	if passRunToken {
+		stdout := &runTokenOutput{out: a.out, token: b.runToken}
+		stderr := &runTokenOutput{out: a.errOut, token: b.runToken}
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+		defer func() {
+			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil && runErr == nil {
+				runErr = err
+			}
+		}()
+	}
 	var submitOutput remoteOutput
 	if poll > 0 {
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
@@ -228,7 +243,9 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		code = 128 + int(syscall.SIGTERM)
 	}
 	if poll > 0 {
-		return a.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
+		remote := *a
+		remote.errOut = cmd.Stderr
+		return remote.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
 	lease := monitor.stop()
 	if !lease.closed {

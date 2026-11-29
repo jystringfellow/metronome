@@ -27,15 +27,36 @@ type AuthOptions struct {
 
 type localRequest struct{}
 
-func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) *http.Request {
-	if s.auth.Authenticator == nil || r.Context().Value(localRequest{}) == true {
+const bearerChallenge = `Bearer realm="metronome"`
+
+func invalidRunToken(w http.ResponseWriter, err error) {
+	w.Header().Set("WWW-Authenticate", bearerChallenge+`, error="invalid_token"`)
+	writeError(w, err)
+}
+
+func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow.Engine) *http.Request {
+	if r.Context().Value(localRequest{}) == true {
+		return r
+	}
+	auth := r.Header.Values("Authorization")
+	for _, header := range auth {
+		fields := strings.Fields(header)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") && strings.HasPrefix(fields[1], flow.RunTokenPrefix) {
+			w.Header().Set("Cache-Control", "no-store")
+			if len(fields) != 2 || len(auth) != 1 {
+				invalidRunToken(w, &flow.Error{Code: flow.CodeUnauthenticated, Message: "invalid run token"})
+				return nil
+			}
+			return authenticateRun(w, r, eng, fields[1])
+		}
+	}
+	if s.auth.Authenticator == nil {
 		return r
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	auth := r.Header.Values("Authorization")
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {
-		case "/", "/board.js", "/board.css", "/v1/auth/config":
+		case "/", "/board.js", "/board.css", "/v1/auth/config", "/healthz", "/readyz":
 			return r
 		case "/v1/board", "/v1/events", "/v1/workstreams":
 			if s.auth.AnonymousReads && len(auth) == 0 {
@@ -47,9 +68,8 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) *http.Req
 	if len(auth) == 1 {
 		fields = strings.Fields(auth[0])
 	}
-	const challenge = `Bearer realm="metronome"`
 	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
-		w.Header().Set("WWW-Authenticate", challenge)
+		w.Header().Set("WWW-Authenticate", bearerChallenge)
 		writeError(w, &flow.Error{Code: "unauthenticated", Message: "sign-in required"})
 		return nil
 	}
@@ -59,7 +79,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) *http.Req
 		return nil
 	}
 	if err != nil {
-		w.Header().Set("WWW-Authenticate", challenge+`, error="invalid_token"`)
+		w.Header().Set("WWW-Authenticate", bearerChallenge+`, error="invalid_token"`)
 		writeError(w, &flow.Error{Code: "unauthenticated", Message: "invalid token: " + err.Error()})
 		return nil
 	}
@@ -73,6 +93,63 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) *http.Req
 	r = r.Clone(flow.WithAuth(r.Context(), id.Issuer, id.Subject))
 	r.Header.Set(HeaderActor, id.Actor)
 	return r
+}
+
+func authenticateRun(w http.ResponseWriter, r *http.Request, eng *flow.Engine, token string) *http.Request {
+	if eng == nil {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, &flow.Error{Code: "unavailable", Message: "metronome is starting"})
+		return nil
+	}
+	id := runTokenRoute(r)
+	var grant flow.RunGrant
+	var err error
+	if r.Method == http.MethodPost && id != "" {
+		grant, err = eng.RunGrantForCommand(token, id, r.Header.Get(HeaderRequestID))
+	} else {
+		grant, err = eng.RunGrant(token)
+	}
+	if err != nil {
+		invalidRunToken(w, err)
+		return nil
+	}
+	if id != grant.RunID {
+		message := fmt.Sprintf("a run token can only report, ask, submit, propose, drop or read its own run (%s)", grant.RunID)
+		if id != "" {
+			message = fmt.Sprintf("run token for run %s cannot act on another run", grant.RunID)
+		}
+		writeError(w, &flow.Error{Code: "forbidden", Message: message})
+		return nil
+	}
+	for _, actor := range r.Header.Values(HeaderActor) {
+		if actor != grant.Actor {
+			writeError(w, &flow.Error{Code: "forbidden", Message: HeaderActor + " does not match the run's claimant"})
+			return nil
+		}
+	}
+	r = r.Clone(flow.WithRunGrant(r.Context(), grant))
+	r.Header.Set(HeaderActor, grant.Actor)
+	return r
+}
+
+func runTokenRoute(r *http.Request) string {
+	path, ok := strings.CutPrefix(r.URL.Path, "/v1/runs/")
+	if !ok || r.URL.RawPath != "" {
+		return ""
+	}
+	id, action, subpath := strings.Cut(path, "/")
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		if !subpath || action == "history" || action == "plan-history" {
+			return id
+		}
+	case http.MethodPost:
+		switch action {
+		case "heartbeat", "flag", "submit", "propose", "release":
+			return id
+		}
+	}
+	return ""
 }
 
 func trustLocal(r *http.Request) *http.Request {

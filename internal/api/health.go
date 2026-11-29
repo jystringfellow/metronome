@@ -38,6 +38,14 @@ func (s *Service) Ready(eng *flow.Engine, store Pinger) {
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ready := s.ready.Load()
+	var eng *flow.Engine
+	if ready != nil {
+		eng = ready.eng
+	}
+	r = s.authenticate(w, r, eng)
+	if r == nil {
+		return
+	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {
 		case "/healthz":
@@ -59,10 +67,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "last_seq": ready.eng.LastSeq()})
 			return
 		}
-	}
-	r = s.authenticate(w, r)
-	if r == nil {
-		return
 	}
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/v1/auth/config" {
 		if s.auth.Authenticator == nil {

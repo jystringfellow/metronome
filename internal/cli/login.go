@@ -41,6 +41,9 @@ type cachedToken struct {
 }
 
 func (c *credentials) remember(values ...string) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, value := range values {
@@ -59,7 +62,7 @@ func (c *credentials) redact(value string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	secrets := slices.Clone(c.secrets)
-	secrets = append(secrets, c.getenv("METRONOME_TOKEN"))
+	secrets = append(secrets, c.getenv("METRONOME_TOKEN"), c.getenv("METRONOME_RUN_TOKEN"))
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	var pairs []string
 	for _, secret := range secrets {
@@ -393,6 +396,12 @@ func (a *app) resolveRunnerActor(ctx context.Context) error {
 func withoutMetronomeCredentials(env []string) []string {
 	return append(slices.DeleteFunc(env, func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return key == "METRONOME_TOKEN" || key == "METRONOME_CREDENTIALS"
+		return key == "METRONOME_TOKEN" || key == "METRONOME_CREDENTIALS" || key == "METRONOME_RUN_TOKEN"
 	}), "METRONOME_CREDENTIALS=none")
+}
+
+type runTokenKey struct{}
+
+func useRunToken(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runTokenKey{}, true)
 }

@@ -19,11 +19,12 @@ type Store interface {
 type ErrorCode string
 
 const (
-	CodeInvalid    ErrorCode = "invalid"
-	CodeNotFound   ErrorCode = "not_found"
-	CodeConflict   ErrorCode = "conflict"
-	CodeNoCapacity ErrorCode = "no_capacity"
-	CodeNoWork     ErrorCode = "no_work"
+	CodeUnauthenticated ErrorCode = "unauthenticated"
+	CodeInvalid         ErrorCode = "invalid"
+	CodeNotFound        ErrorCode = "not_found"
+	CodeConflict        ErrorCode = "conflict"
+	CodeNoCapacity      ErrorCode = "no_capacity"
+	CodeNoWork          ErrorCode = "no_work"
 )
 
 type Error struct {
@@ -53,6 +54,7 @@ type Result struct {
 	Events    []Event  `json:"events"`
 	Duplicate bool     `json:"duplicate,omitempty"`
 	Notes     []string `json:"notes,omitempty"`
+	RunToken  string   `json:"run_token,omitempty"`
 }
 
 type Engine struct {
@@ -139,16 +141,37 @@ func (e *Engine) tickLocked(ctx context.Context, now time.Time) (Result, error) 
 func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if requestID != "" {
-		if i, ok := e.byID[eventID(requestID, 0)]; ok {
-			var prior []Event
-			for j := i; j < len(e.events) && isOfRequest(e.events[j].ID, requestID); j++ {
-				prior = append(prior, e.events[j])
-			}
-			return Result{Events: prior, Duplicate: true}, nil
-		}
-	}
+	return e.executeLocked(ctx, actor, requestID, fn)
+}
+
+func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
 	now := e.clock()
+	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
+	var lifetimeErr error
+	if scoped {
+		run := e.state.Runs[grant.RunID]
+		if !matchesRunToken(run, grant.hash) {
+			return Result{}, fail(CodeUnauthenticated, "invalid run token")
+		}
+		lifetimeErr = runTokenLifetimeError(run, now)
+		actor = grant.Actor
+	}
+	if i, ok := e.requestStart(requestID); ok {
+		if scoped && !grant.ownsEvent(e.events[i]) {
+			if lifetimeErr != nil {
+				return Result{}, lifetimeErr
+			}
+			return Result{}, fail(CodeConflict, "request ID was already used outside this run credential")
+		}
+		var prior []Event
+		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			prior = append(prior, e.events[j])
+		}
+		return Result{Events: prior, Duplicate: true}, nil
+	}
+	if lifetimeErr != nil {
+		return Result{}, lifetimeErr
+	}
 	tickCtx := ctx
 	if AuthFrom(ctx) != nil {
 		tickCtx = context.WithValue(ctx, authContextKey{}, (*EventAuth)(nil))
@@ -157,10 +180,19 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 		return Result{}, err
 	}
 	d := e.newDecider(now, actor, requestID)
+	d.runGrant = grant
 	if err := fn(d); err != nil {
 		return Result{}, err
 	}
 	return e.commit(ctx, d)
+}
+
+func (e *Engine) requestStart(requestID string) (int, bool) {
+	if requestID == "" {
+		return 0, false
+	}
+	i, ok := e.byID[eventID(requestID, 0)]
+	return i, ok
 }
 
 type authContextKey struct{}
@@ -195,7 +227,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 		e.transitions = append(e.transitions, transitions...)
 		e.record(ev)
 	}
-	return Result{Events: stored, Notes: d.notes}, nil
+	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken}, nil
 }
 
 func (e *Engine) newDecider(now time.Time, actor, requestID string) *decider {
@@ -204,10 +236,6 @@ func (e *Engine) newDecider(now time.Time, actor, requestID string) *decider {
 
 func eventID(requestID string, i int) string {
 	return fmt.Sprintf("%s/%d", requestID, i)
-}
-
-func isOfRequest(id, requestID string) bool {
-	return len(id) > len(requestID) && id[:len(requestID)+1] == requestID+"/"
 }
 
 func randomID() string {
@@ -229,6 +257,8 @@ type decider struct {
 	newItems  int
 	newRuns   int
 	newFlags  int
+	runToken  string
+	runGrant  RunGrant
 
 	closedFlags map[string]bool
 }

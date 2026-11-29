@@ -173,6 +173,12 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 	if code == 0 {
 		var err error
 		task, err = parseRemoteTask(output)
+		if err == nil && b.runToken != "" && (strings.Contains(task.Task, b.runToken) || slices.ContainsFunc(task.Status, func(arg string) bool {
+			return strings.Contains(arg, b.runToken)
+		})) {
+			task = remoteTask{}
+			err = fmt.Errorf("adapter response must not contain the run token")
+		}
 		if err != nil {
 			outcome = remoteOutcome{code: 1, reason: "remote submit printed no valid task: " + err.Error()}
 		}
@@ -211,7 +217,10 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 		return err
 	}
 	if outcome.report {
-		note := outcome.reason
+		note := a.redact(outcome.reason)
+		if b.runToken != "" {
+			note = strings.ReplaceAll(note, b.runToken, "[REDACTED]")
+		}
 		if len(note) > 500 {
 			note = strings.ToValidUTF8(note[:500], "")
 		}

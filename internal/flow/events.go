@@ -18,8 +18,9 @@ type Event struct {
 }
 
 type EventAuth struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
+	Issuer   string `json:"issuer"`
+	Subject  string `json:"subject"`
+	RunToken string `json:"run_token,omitempty"`
 }
 
 const (
@@ -44,6 +45,7 @@ const (
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
 	EvSliceClaimed            = "slice_claimed"
+	EvRunTokenIssued          = "run_token_issued"
 	EvHeartbeat               = "heartbeat"
 	EvRunClosed               = "run_closed"
 	EvSliceParked             = "slice_parked"
@@ -141,6 +143,7 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
+	TokenHash    string    `json:"token_hash,omitempty"`
 	RunAs        string    `json:"run_as,omitempty"`
 	Workstream   string    `json:"workstream,omitempty"`
 	RunID        string    `json:"run_id"`
@@ -508,7 +511,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, Stage: "plan", ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, PlanHistory: s.planHistory(it)}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, Stage: "plan", ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, PlanHistory: s.planHistory(it), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
 		it.PlanRunID, it.LastPlanRunID = p.RunID, p.RunID
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 	case EvSliceClaimed:
@@ -520,12 +523,22 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl)}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
 		sl.LastRunID = p.RunID
 		sl.Status, sl.RunID, sl.Front, sl.StalledAt = SliceRunning, p.RunID, false, time.Time{}
 		sl.Version++
 		sl.HoldsExecute = sl.HoldsExecute || p.TakesExecute
 		sl.HoldsReview = sl.HoldsReview || p.TakesReview
+	case EvRunTokenIssued:
+		var p runTokenIssued
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		r := s.Runs[p.RunID]
+		if r == nil {
+			return errUnknown("run", p.RunID)
+		}
+		r.TokenHash = p.TokenHash
 	case EvHeartbeat:
 		var p heartbeat
 		if err := json.Unmarshal(e.Data, &p); err != nil {

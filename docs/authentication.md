@@ -39,5 +39,22 @@ device sign-in. Metronome validates bearers itself and does not trust proxy iden
 The browser board has no built-in sign-in flow; a proxy must forward a compatible bearer on its data
 requests, or protect anonymous board reads itself. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
 
-The runner wrapper keeps its authentication, but child commands do not inherit the person's bearer
-or use the cache by default. See [runner credentials](runners.md#sign-in-and-child-credentials).
+## Run tokens
+
+A successful slice or planning claim returns `run_token` in the API response. It is an opaque bearer
+of the form `mrt_<run-id>_<random-secret>`. Treat the entire value as a secret. The event log contains
+only its hash at issuance and a short token ID on authenticated actions, not the bearer. Run-token
+requests are attributed to the claimant, including their OIDC issuer and subject when available.
+
+The token can report, ask, submit, propose or drop on its own run, and read that run and its history.
+It cannot claim work, approve plans, change settings, use intake or act on another run. A valid token
+used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
+token gets 401 for reads and new commands. After closure or expiry, the same token and request ID
+can still retrieve that token's previously recorded command result without changing state.
+Renewing a lease extends the token's lifetime.
+An active token survives a service restart. Retrying an open claim with its original request ID and
+claimant identity issues a replacement and invalidates the previous token.
+
+Run tokens work even with OIDC off, where they are optional and clients without them retain their
+existing access. Run and dispatch pass the bearer to children over HTTPS or loopback configurations,
+not the person's credentials. See [runner credentials](runners.md#sign-in-and-child-credentials).
