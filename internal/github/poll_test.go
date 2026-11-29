@@ -40,6 +40,260 @@ func (ct *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 
 type fakeGitHub map[string]*github.Snapshot
 
+type fakeReviews struct {
+	activity                                    github.Activity
+	threadPosts, conversationPosts, resolutions int
+	now                                         func() time.Time
+	activityErr, permissionErr                  error
+}
+
+func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
+	return &source.activity, source.activityErr
+}
+func (source *fakeReviews) CanWrite(context.Context, string, string) (bool, error) {
+	return true, source.permissionErr
+}
+func (source *fakeReviews) ReplyToThread(_ context.Context, _ string, _ int, id, body string) (string, error) {
+	source.threadPosts++
+	replyID := fmt.Sprintf("P%d", source.threadPosts)
+	for index := range source.activity.Threads {
+		thread := &source.activity.Threads[index]
+		if thread.ID == id {
+			thread.Comments = append(thread.Comments, github.Comment{ID: replyID, Body: body, Author: github.Author{Login: strings.TrimSuffix(source.activity.Viewer, "[bot]"), Bot: true}, CreatedAt: source.now()})
+			return replyID, nil
+		}
+	}
+	return "", fmt.Errorf("unknown thread")
+}
+func (source *fakeReviews) ResolveThread(_ context.Context, _ string, id string) error {
+	for index := range source.activity.Threads {
+		thread := &source.activity.Threads[index]
+		if thread.ID == id {
+			thread.Resolved = true
+			source.resolutions++
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown thread")
+}
+func (source *fakeReviews) CommentOnPR(_ context.Context, _ string, _ int, body string) (string, error) {
+	source.conversationPosts++
+	id := fmt.Sprintf("Q%d", source.conversationPosts)
+	source.activity.Conversation = append(source.activity.Conversation, github.Comment{ID: id, Body: body, Author: github.Author{Login: strings.TrimSuffix(source.activity.Viewer, "[bot]"), Bot: true}, CreatedAt: source.now()})
+	return id, nil
+}
+
+type reviewRecordTransport struct {
+	handlerTransport
+	fail bool
+}
+
+func (transport *reviewRecordTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if transport.fail && request.URL.Path == "/v1/github/review-replies" {
+		transport.fail = false
+		return nil, errors.New("record lost")
+	}
+	return transport.handlerTransport.RoundTrip(request)
+}
+
+func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		command, newHead bool
+	}{{"command and push", true, true}, {"quiet and unchanged head", false, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+			now := func() time.Time { return clock }
+			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			submittedSlice(t, eng)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc1234", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+			source := fakeGitHub{"acme/app metronome/I1.1": snap}
+			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: now}
+			transport := &reviewRecordTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Source: source, Reviews: reviews, Now: now}
+			poll := func() github.PollResult {
+				t.Helper()
+				result, err := poller.Once(ctx)
+				if err != nil || len(result.Errors) > 0 {
+					t.Fatal(result, err)
+				}
+				return result
+			}
+			wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review")
+			clock = clock.Add(time.Minute)
+			author := github.Author{Login: "pat", Person: true}
+			reviews.activity.Threads = []github.Thread{{ID: "T1", Path: "app.go", Line: 7, Comments: []github.Comment{{ID: "C1", URL: "https://example.com/1", Body: "Add tests", Author: author, CreatedAt: clock}}}, {ID: "T2", Path: "app.go", Line: 8, Comments: []github.Comment{{ID: "C2", Body: "Check limits", Author: author, CreatedAt: clock}}}}
+			body := "Check edge cases"
+			if test.command {
+				body = "/metronome fix\n" + body
+			}
+			reviews.activity.Conversation = []github.Comment{{ID: "C3", URL: "https://example.com/3", Body: body, Author: author, CreatedAt: clock}}
+			if !test.command {
+				wantRecorded(t, poll())
+				clock = clock.Add(10 * time.Minute)
+			}
+			wantRecorded(t, poll(), "review-rework")
+			queued := slice(t, eng)
+			if queued.Status != flow.SliceQueued || len(queued.ReviewComments) != 3 || queued.ReviewComments[0].Path != "app.go" || queued.ReviewComments[0].Line != 7 || queued.ReviewComments[0].Author != "pat" || queued.ReviewComments[0].URL != "https://example.com/1" || !strings.Contains(queued.ReviewComments[0].Text, "Add tests") {
+				t.Fatal(queued)
+			}
+			result, err := eng.Claim(ctx, "runner", "", "runner", "", queued.ID)
+			must(t, result, err)
+			claim, ok := flow.ClaimFrom(result)
+			if !ok {
+				t.Fatal(result)
+			}
+			var history flow.SliceHistory
+			eng.View(func(state *flow.State) { history = state.Runs[claim.RunID].History })
+			if len(history.ReviewComments) != 3 {
+				t.Fatal(history)
+			}
+			result, err = eng.Submit(ctx, "runner", "", claim.RunID, queued.Branch, []flow.ReviewReply{{Comment: "T1", Addressed: true}, {Comment: "T2", Reason: "Needs a decision"}, {Comment: "C3", Addressed: true, Note: "Checked edge cases"}})
+			must(t, result, err)
+			clock = clock.Add(time.Minute)
+			if test.newHead {
+				snap.HeadSHA = "def5678"
+			}
+			reviews.activity.Threads[0].Comments = append(reviews.activity.Threads[0].Comments, github.Comment{ID: "spoof", Author: github.Author{Login: "example", Person: true}, Body: "<!-- metronome:reply " + claim.RunID + " T1 -->", CreatedAt: queued.ReworkAt})
+			transport.fail = true
+			failed, err := poller.Once(ctx)
+			if err != nil || len(failed.Errors) != 1 {
+				t.Fatal(failed, err)
+			}
+			if reviews.threadPosts != 2 || reviews.conversationPosts != 1 || len(slice(t, eng).PendingReplies) != 1 {
+				t.Fatal(reviews, slice(t, eng))
+			}
+			if reviews.activity.Threads[0].Resolved != test.newHead || reviews.activity.Threads[1].Resolved {
+				t.Fatal(reviews.activity.Threads)
+			}
+			firstReply := reviews.activity.Threads[0].Comments[2].Body
+			if test.newHead && !strings.Contains(firstReply, "def5678") || !test.newHead && !strings.Contains(firstReply, "no new commit") || strings.Contains(firstReply, "\n\n> ") {
+				t.Fatal(firstReply)
+			}
+			wantRecorded(t, poll(), "review-replies")
+			clock = clock.Add(time.Hour)
+			wantRecorded(t, poll())
+			after := slice(t, eng)
+			if reviews.threadPosts != 2 || reviews.conversationPosts != 1 || len(after.PendingReplies) != 0 || !slices.Contains(after.ReviewHandled, "C3") || after.Status != flow.SliceInReview {
+				t.Fatal(reviews, after)
+			}
+			reviews.activity.Threads[1].Comments = append(reviews.activity.Threads[1].Comments, github.Comment{ID: "C4", Body: "New feedback", Author: author, CreatedAt: clock})
+			clock = clock.Add(10 * time.Minute)
+			wantRecorded(t, poll(), "review-rework")
+		})
+	}
+}
+
+func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
+	for _, mode := range []string{"reviewThreads", "comments", "reviews", "graphql", "permission", "bot request"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			author, verdict := "rev", github.ReviewApproved
+			if mode == "bot request" {
+				author, verdict = "example[bot]", github.ReviewChangesRequested
+			}
+			submittedSliceWithApprover(t, eng, author)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+			reviews := &fakeReviews{activity: github.Activity{Visibility: "PUBLIC"}, now: time.Now}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			res, err := poller.Once(ctx)
+			if err != nil || len(res.Errors) != 0 {
+				t.Fatal(res, err)
+			}
+			snap.Reviews = []github.Review{{ID: "R1", Author: author, State: verdict, CommitSHA: "abc", SubmittedAt: time.Now()}}
+			switch mode {
+			case "graphql", "bot request":
+				_, reviews.activityErr = github.ParseActivity([]byte(`{"errors":[{"message":"activity unavailable"}]}`))
+			case "permission":
+				reviews.permissionErr = errors.New("permission unavailable")
+			default:
+				data := fmt.Sprintf(`{"data":{"repository":{"visibility":"PUBLIC","pullRequest":{%q:{"totalCount":1,"nodes":[]}}}}}`, mode)
+				activity, err := github.ParseActivity([]byte(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				reviews.activity = *activity
+			}
+			if mode != "bot request" {
+				reviews.activity.Conversation = []github.Comment{{ID: "C1", Author: github.Author{Login: "pat", Person: true}, Body: "/metronome fix", CreatedAt: time.Now()}}
+			} else {
+				reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "R1", Author: github.Author{Login: author, Bot: true}}, State: verdict, CommitSHA: "abc"}}
+			}
+			res, err = poller.Once(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRecorded(t, res)
+			if len(res.Errors) == 0 || slice(t, eng).Status != flow.SliceInReview {
+				t.Fatal(res, slice(t, eng))
+			}
+			reviews.activity.Truncated, reviews.activityErr, reviews.permissionErr = false, nil, nil
+			res, err = poller.Once(ctx)
+			if err != nil || len(res.Errors) != 0 {
+				t.Fatal(res, err)
+			}
+			if mode == "bot request" {
+				wantRecorded(t, res)
+			} else {
+				wantRecorded(t, res, "review-rework")
+			}
+		})
+	}
+}
+
+func TestPollMissingReviewThread(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(fmt.Sprint(mixed), func(t *testing.T) {
+			ctx := t.Context()
+			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			submittedSlice(t, eng)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: time.Now}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			poll := func() github.PollResult {
+				t.Helper()
+				res, err := poller.Once(ctx)
+				if err != nil || len(res.Errors) != 0 {
+					t.Fatal(res, err)
+				}
+				return res
+			}
+			poll()
+			comments := []flow.ReviewComment{{ID: "T1", Kind: "thread"}}
+			if mixed {
+				comments = append(comments, flow.ReviewComment{ID: "C1", Kind: "conversation"})
+			}
+			result, err := eng.ReviewRework(ctx, "github", "", "I1.1", "abc", "comments", "pat", comments)
+			must(t, result, err)
+			result, err = eng.Claim(ctx, "runner", "", "runner", "", "I1.1")
+			must(t, result, err)
+			claim, ok := flow.ClaimFrom(result)
+			if !ok {
+				t.Fatal(result)
+			}
+			result, err = eng.Submit(ctx, "runner", "", claim.RunID, "metronome/I1.1")
+			must(t, result, err)
+			snap.HeadSHA = "def"
+			res := poll()
+			if !strings.Contains(strings.Join(res.Notes, "\n"), "review thread no longer available") || len(slice(t, eng).PendingReplies) != 0 || (reviews.conversationPosts == 1) != mixed {
+				t.Fatal(res, reviews, slice(t, eng))
+			}
+			wantRecorded(t, poll())
+		})
+	}
+}
+
 func (f fakeGitHub) PRForBranch(_ context.Context, repo, branch string) (*github.Snapshot, error) {
 	if strings.EqualFold(repo, "nobody/app") {
 		return nil, &githubapp.NotInstalledError{Owner: "nobody"}
@@ -306,12 +560,17 @@ func must(t *testing.T, _ flow.Result, err error) {
 func intp(tier int) *int { return &tier }
 
 func submittedSlice(t *testing.T, eng *flow.Engine) {
+	t.Helper()
+	submittedSliceWithApprover(t, eng, "rev")
+}
+
+func submittedSliceWithApprover(t *testing.T, eng *flow.Engine, approver string) {
 	ctx := context.Background()
 	r, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Add export", Owner: "pat", PredictedTier: intp(2)}})
 	must(t, r, err)
 	r, err = eng.StartPlan(ctx, "agent", "", "", "")
 	must(t, r, err)
-	r, err = eng.ProposePlan(ctx, "agent", "", "I1", []flow.SliceSpec{{Title: "API endpoint", Repo: "acme/app", Approvers: []string{"rev"}}}, "")
+	r, err = eng.ProposePlan(ctx, "agent", "", "I1", []flow.SliceSpec{{Title: "API endpoint", Repo: "acme/app", Approvers: []string{approver}}}, "")
 	must(t, r, err)
 	r, err = eng.ApprovePlan(ctx, "pat", "", "I1", nil)
 	must(t, r, err)

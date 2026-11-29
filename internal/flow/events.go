@@ -172,8 +172,9 @@ type prApproved struct {
 }
 
 type prChangesRequested struct {
-	SliceID string `json:"slice_id"`
-	By      string `json:"by"`
+	Comments []ReviewComment `json:"comments,omitempty"`
+	SliceID  string          `json:"slice_id"`
+	By       string          `json:"by"`
 }
 
 type reworkFixed struct {
@@ -239,7 +240,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is not ready", it.ID)
 		}
 		it.Status, it.ConfirmedTier, it.PredictedTier, it.Front = ItemExecuting, p.ConfirmedTier, p.ConfirmedTier, false
-		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
+		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
 	case EvPublisherAdvanced:
 		var p publisherAdvanced
@@ -253,6 +254,15 @@ func (s *State) apply(e Event) error {
 			cursor.State = p.State
 		}
 		s.Publishers[key] = cursor
+	case EvWorkstreamReviewSet:
+		var p reviewSettingsSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		if s.Workstreams[p.Workstream] == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		s.Workstreams[p.Workstream].Review = &p.Settings
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
 		var p workstreamLimits
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -461,6 +471,7 @@ func (s *State) apply(e Event) error {
 		case CloseFlagged:
 			sl.Status = SliceFlagged
 		case CloseSubmitted:
+			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
 			sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		case CloseReleased:
@@ -491,7 +502,19 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
-		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA}
+		first, head := e.At, e.At
+		if sl.PR != nil && sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
+			first = sl.PR.FirstSeenAt
+			if sl.PR.HeadSHA == p.HeadSHA {
+				head = sl.PR.HeadSeenAt
+			}
+		}
+		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head}
+		for index := range sl.PendingReplies {
+			if sl.PendingReplies[index].Head == "" && sl.PendingReplies[index].Repo == p.Repo && sl.PendingReplies[index].Number == p.Number {
+				sl.PendingReplies[index].Head = p.HeadSHA
+			}
+		}
 		sl.Version++
 		if sl.Status == SliceSubmitted {
 			sl.Status = SlicePROpen
@@ -508,6 +531,7 @@ func (s *State) apply(e Event) error {
 		sl.PR.HeadSHA, sl.PR.ChecksGreen, sl.PR.ChecksRecorded = p.HeadSHA, p.Success, true
 		sl.Version++
 		if !p.Success && (sl.Status == SlicePROpen || sl.Status == SliceSubmitted || sl.Status == SliceInReview) {
+			sl.ReworkAt = e.At
 			sl.Status, sl.Rework, sl.StalledAt = SliceStalled, true, e.At
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
@@ -523,6 +547,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
+		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
 		sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		sl.Version++
 	case EvPRReadyForReview:
@@ -575,7 +600,60 @@ func (s *State) apply(e Event) error {
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeChangesRequested, ResumeChangesRequested
 		sl.ChangesRequestedBy, sl.FailedHead = p.By, ""
+		sl.ReworkAt = e.At
+		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, "changes_requested", p.By
+		sl.ReviewRequestIDs = append(sl.ReviewRequestIDs, e.ID)
 		sl.Version++
+	case EvReviewReworkRequested:
+		var p ReviewReworkRequest
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		sl.Status, sl.Rework = SliceQueued, true
+		sl.Resume, sl.ReworkReason = ResumeReviewComments, ResumeReviewComments
+		if p.Trigger == "command" {
+			sl.Resume, sl.ReworkReason = ResumeReviewCommand, ResumeReviewCommand
+		}
+		sl.FailedHead, sl.ChangesRequestedBy = "", ""
+		sl.ReworkAt = e.At
+		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, p.Trigger, p.By
+		sl.Version++
+	case EvReviewRepliesSubmitted:
+		var p reviewRepliesSubmitted
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		sl.PendingReplies = append(sl.PendingReplies, p.PendingReplies)
+	case EvReviewRepliesPosted:
+		var p ReviewRepliesRequest
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		for index, pending := range sl.PendingReplies {
+			if pending.RunID != p.RunID {
+				continue
+			}
+			for _, comment := range pending.Comments {
+				if comment.Kind != "thread" {
+					sl.ReviewHandled = append(sl.ReviewHandled, comment.ID)
+				}
+			}
+			sl.ReviewReplies = append(sl.ReviewReplies, p.Posted...)
+			sl.PendingReplies = slices.Delete(sl.PendingReplies, index, index+1)
+			break
+		}
 	case EvItemAwaitsRelease:
 		it, err := s.itemFor(e.Data)
 		if err != nil {

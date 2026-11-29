@@ -11,6 +11,19 @@ import (
 
 var t0 = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
+func TestMergedSlicePendingRepliesHasNoWarning(t *testing.T) {
+	sl := inReview("abc")
+	sl.Status = flow.SliceMerged
+	sl.PendingReplies = []flow.PendingReplies{{RunID: "R1"}}
+	if !Tracked(sl) {
+		t.Fatal("pending replies must remain tracked")
+	}
+	actions, notes := Reconcile(sl, &Snapshot{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PRMerged})
+	if len(actions) != 0 || len(notes) != 0 {
+		t.Fatal(actions, notes)
+	}
+}
+
 func submitted() flow.Slice {
 	return flow.Slice{ID: "I1.1", Repo: "acme/app", Branch: "metronome/I1.1", Status: flow.SliceSubmitted, Version: 3, Approvers: []string{"rev"}}
 }

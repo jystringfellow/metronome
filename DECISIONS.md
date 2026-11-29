@@ -1050,3 +1050,43 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
 - When a workstream's own backlog and its subscriptions compete for one free slot, which goes first.
 - Which other kinds of identity link to support, such as agent attribution tools.
 - How the OIDC provider is configured for a self-hosted install.
+
+## Review comments become rework (2026-11-29)
+
+- Maintainer, 2026-11-27: per-workstream Request changes (on), command (`/metronome fix`, empty disables),
+  and quiet period (10m, zero disables) triggers. Trust defaults to `auto`, counting people on private
+  and internal repositories and writers on public repositories; alternatives are `all`, `write`,
+  `approvers` and named logins. Bots require explicit `trusted_bots` on every repository because they can
+  quote third-party text.
+- Agent, 2026-11-29: trust also filters Request changes. Trusted bots bypass
+  the people trust setting; ghosts and mannequins do not count. Unknown visibility uses the write rule;
+  `approvers` without named approvers falls back to write access.
+- Agent, 2026-11-29: triggers run only in review, in Request changes, command, quiet-period order. The
+  anchor is the later of recording the head and the last rework. Commands match the trimmed first nonblank
+  line, case-insensitively. Conversation comments and review bodies count after first recording the PR,
+  once each. If a bare command is the only feedback, it carries an empty comment entry so a command-only
+  run can reply as well. Previously acted-on formal review IDs are derived from the existing event IDs to
+  avoid suppressing other new triggers while a standing change request remains.
+- Agent, 2026-11-29: cap briefs at 100 entries and 8 KiB per entry; reply notes/reasons at 500 bytes.
+  Incomplete activity (including truncation) or a failed permission lookup makes the poll round report an
+  error. Defer both approval and review rework for that slice until a complete read; a formal verdict is
+  not a substitute for the missing evidence. Missing settings use the defaults.
+- Agent, 2026-11-29: poller posts replies rather than the sandboxed runner; one PR comment covers
+  conversation/review replies, with markers for retry idempotence. Unreported entries are not addressed;
+  a run without a new head addresses nothing. Malformed files and invalid notes/reasons still submit
+  without replies and exit 1. Missing, duplicate or out-of-brief reply IDs instead reject the submission
+  atomically so the runner can correct them under the same claim.
+- Agent, 2026-11-29: additive events `workstream_review_set`, `review_rework_requested`,
+  `review_replies_submitted`, `review_replies_posted`; additive comments on `pr_changes_requested`.
+  Existing events retain their meaning.
+- Agent, 2026-11-29: review rework submits must use the recorded PR branch, including Request changes
+  rework replayed from legacy logs and runs open before upgrade. Unavailable threads are recorded as
+  handled without a posted ID so other replies can finish. Explicit missing replies files are errors;
+  the wrapper's optional missing file is still allowed.
+- Agent, 2026-11-29: review bodies of every state, including approvals, are eligible feedback under the
+  same trust rules as conversation comments; a formal approval still applies under the reconciliation rules.
+- Open, 2026-11-29: comments arriving during a running rework are older than its push and do not trigger
+  again by themselves; whether they should is undecided. Whether commands should trigger in `pr_open`
+  or `approved`, the fallback for unnamed approvers, pagination beyond 100, and whether an untrusted
+  change request should raise an ask remain open. The GitHub App viewer identity and required reply
+  permissions are Unverified.

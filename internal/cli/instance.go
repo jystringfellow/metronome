@@ -68,6 +68,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			labelChanged = len(result.Events) > 0
 		}
 		identityChanged := false
+		reviewChanged := false
+		if ws.Review != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/review", "", ws.Review.PartialReviewSettings, &result); err != nil {
+				return err
+			}
+			reviewChanged = len(result.Events) > 0
+		}
 		if ws.RunAs != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/run-as", "", api.RunAsRequest{RunAs: *ws.RunAs}, &result); err != nil {
@@ -82,11 +90,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged:
+		case !identityChanged && !reviewChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
 			fmt.Fprintf(a.out, "config: workstream %s run identity set\n", ws.Name)
+		}
+		if reviewChanged {
+			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)
 		}
 	}
 	return nil
@@ -167,7 +178,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	}
 	if poll := cfg.GitHubPoll; poll != nil {
 		add("github poll", poll.Schedule, func(ctx context.Context, local *app) error {
-			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos})
+			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now})
 		})
 	}
 	return loops

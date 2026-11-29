@@ -77,6 +77,7 @@ are still unverified.
 | Feature | Repository permissions | Organisation permissions |
 | --- | --- | --- |
 | PR poll and adoption | Pull requests, Checks, Commit statuses, Contents, Metadata: read | None |
+| Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
 

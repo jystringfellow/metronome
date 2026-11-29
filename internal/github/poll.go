@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -13,6 +14,8 @@ import (
 )
 
 type Poller struct {
+	Reviews    ReviewSource
+	Now        func() time.Time
 	Client     *api.Client
 	Source     Source
 	Adopt      PRSource
@@ -20,10 +23,20 @@ type Poller struct {
 }
 
 type PollResult struct {
-	Recorded []Action
-	Notes    []string
-	Errors   []string
-	missing  map[string]bool
+	Recorded    []Action
+	Notes       []string
+	Errors      []string
+	missing     map[string]bool
+	settings    map[string]flow.ReviewSettings
+	permissions map[string]bool
+}
+
+func (res *PollResult) reviewSettings(board api.Board) {
+	res.settings = map[string]flow.ReviewSettings{}
+	res.permissions = map[string]bool{}
+	for _, ws := range board.Workstreams {
+		res.settings[ws.Name] = ws.Review
+	}
 }
 
 func (res *PollResult) repoError(repo, context string, err error) {
@@ -47,6 +60,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
 	}
+	res.reviewSettings(b)
 	if p.Adopt != nil {
 		p.adoptAll(ctx, b, &res)
 		if len(res.Recorded) > 0 {
@@ -76,6 +90,7 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
 	}
+	res.reviewSettings(b)
 	for _, sl := range b.Slices {
 		if sl.ID == sliceID && Tracked(sl) {
 			p.follow(ctx, sl, nil, &res)
@@ -107,21 +122,45 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	}
 	actions, notes := Reconcile(sl, snap)
 	res.Notes = append(res.Notes, notes...)
-	merged := false
-	for _, a := range actions {
-		var out flow.Result
-		if err := p.Client.Post(ctx, "/v1/github/"+a.Event, a.RequestID, a.Request, &out); err != nil {
-			res.Errors = append(res.Errors, a.String()+": "+err.Error())
-			break
+	if p.Reviews != nil && snap != nil && snap.State == PROpen {
+		normal := actions[:0]
+		for _, action := range actions {
+			if action.Event != "approved" && action.Event != "changes-requested" {
+				normal = append(normal, action)
+			}
 		}
-		if out.Duplicate && a.Event == "changes-requested" {
-			res.Notes = append(res.Notes, a.Request.SliceID+": the change request from "+a.Request.By+" on this head was already acted on; waiting for them to review again")
-		}
-		if !out.Duplicate && len(out.Events) > 0 {
-			res.Recorded = append(res.Recorded, a)
-		}
-		if a.Event == "merged" {
-			merged = true
+		actions = normal
+	}
+	merged, ok := p.recordActions(ctx, actions, res)
+	if ok && p.Reviews != nil {
+		if snap == nil {
+			if len(sl.PendingReplies) > 0 {
+				res.Notes = append(res.Notes, sl.ID+": PR unavailable; review replies deferred")
+			}
+		} else {
+			if len(actions) > 0 || len(sl.PendingReplies) > 0 {
+				current, err := p.currentSlice(ctx, sl.ID)
+				if err != nil {
+					res.Errors = append(res.Errors, err.Error())
+					return
+				}
+				sl = current
+			}
+			if len(sl.PendingReplies) > 0 {
+				before := len(res.Recorded)
+				p.postReplies(ctx, sl, snap, res)
+				if len(res.Recorded) > before {
+					current, err := p.currentSlice(ctx, sl.ID)
+					if err != nil {
+						res.Errors = append(res.Errors, err.Error())
+						return
+					}
+					sl = current
+				}
+			}
+			if snap.State == PROpen && sl.Status == flow.SliceInReview && sl.PR != nil && sl.PR.HeadSHA == snap.HeadSHA && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number {
+				p.recordActions(ctx, p.reviewActions(ctx, sl, snap, res), res)
+			}
 		}
 	}
 	if snap != nil && snap.State != PROpen && !merged {
@@ -129,6 +168,85 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			res.Notes = append(res.Notes, fmt.Sprintf("%s cannot be claimed: it waits on %s, whose PR %s#%d is %s on GitHub but not merged in Metronome; a person must decide", id, sl.ID, snap.Repo, snap.Number, strings.ToLower(string(snap.State))))
 		}
 	}
+}
+
+func (p Poller) currentSlice(ctx context.Context, id string) (flow.Slice, error) {
+	var board api.Board
+	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
+		return flow.Slice{}, err
+	}
+	for _, sl := range board.Slices {
+		if sl.ID == id {
+			return sl, nil
+		}
+	}
+	return flow.Slice{}, fmt.Errorf("slice %s no longer available", id)
+}
+
+func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollResult) (merged, ok bool) {
+	for _, action := range actions {
+		var out flow.Result
+		if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
+			res.Errors = append(res.Errors, action.String()+": "+err.Error())
+			return merged, false
+		}
+		if out.Duplicate && action.Event == "changes-requested" {
+			res.Notes = append(res.Notes, action.Request.SliceID+": the change request from "+action.Request.By+" on this head was already acted on; waiting for them to review again")
+		}
+		if !out.Duplicate && len(out.Events) > 0 {
+			res.Recorded = append(res.Recorded, action)
+		}
+		if action.Event == "merged" {
+			merged = true
+		}
+	}
+	return merged, true
+}
+
+func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) []Action {
+	settings, ok := res.settings[sl.Workstream]
+	if !ok {
+		settings = flow.DefaultReviewSettings()
+	}
+	now := time.Now()
+	if p.Now != nil {
+		now = p.Now()
+	}
+	activity, err := p.Reviews.Activity(ctx, snap.Repo, snap.Number)
+	if err == nil && (activity == nil || activity.Truncated) {
+		err = errors.New("incomplete GitHub review activity")
+	}
+	if err != nil {
+		res.repoError(snap.Repo, sl.ID, err)
+		return nil
+	}
+	canWrite := func(login string) (bool, error) {
+		key := strings.ToLower(snap.Repo + "/" + login)
+		if value, ok := res.permissions[key]; ok {
+			return value, nil
+		}
+		value, err := p.Reviews.CanWrite(ctx, snap.Repo, login)
+		if err == nil {
+			res.permissions[key] = value
+		}
+		return value, err
+	}
+	action, reviewNotes, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
+	res.Notes = append(res.Notes, reviewNotes...)
+	if err != nil {
+		res.repoError(snap.Repo, sl.ID, err)
+		return nil
+	}
+	if action != nil {
+		return []Action{*action}
+	}
+	actions, _ := Reconcile(sl, snap)
+	for _, action := range actions {
+		if action.Event == "approved" {
+			return []Action{action}
+		}
+	}
+	return nil
 }
 
 func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {

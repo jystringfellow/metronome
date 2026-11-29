@@ -734,7 +734,7 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 	})
 }
 
-func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch string) (Result, error) {
+func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch string, replyLists ...[]ReviewReply) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
@@ -746,7 +746,41 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		if adopted := d.s.Slices[r.SliceID].Adopted; adopted != nil && branch != adopted.Branch {
 			return fail(CodeConflict, "slice %s follows adopted PR %s#%d; push to and submit branch %s", r.SliceID, adopted.Repo, adopted.Number, adopted.Branch)
 		}
+		var replies []ReviewReply
+		if len(replyLists) > 0 {
+			replies = replyLists[0]
+		}
+		if err := ValidateReplyIDs(replies, r.History.ReviewComments); err != nil {
+			return err
+		}
+		if err := ValidateReplyNotes(replies); err != nil {
+			return err
+		}
+		known := map[string]ReviewReply{}
+		for _, comment := range r.History.ReviewComments {
+			known[comment.ID] = ReviewReply{Comment: comment.ID, Reason: "the run did not report on this comment"}
+		}
+		for _, reply := range replies {
+			if !reply.Addressed && reply.Reason == "" {
+				reply.Reason = "the run did not give a reason"
+			}
+			known[reply.Comment] = reply
+		}
+		pending := PendingReplies{RunID: r.ID, Comments: r.History.ReviewComments}
+		if r.History.PR != nil {
+			pending.StartHead = r.History.PR.HeadSHA
+			pending.Repo, pending.Number = r.History.PR.Repo, r.History.PR.Number
+		}
+		for _, comment := range pending.Comments {
+			pending.Replies = append(pending.Replies, known[comment.ID])
+		}
+		if r.History.ReviewTrigger != "" && r.History.Branch != "" && branch != r.History.Branch {
+			return fail(CodeConflict, "review rework must be submitted on the recorded PR branch")
+		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch})
+		if len(pending.Comments) > 0 {
+			d.emit(EvReviewRepliesSubmitted, reviewRepliesSubmitted{r.SliceID, pending})
+		}
 		return nil
 	})
 }
@@ -864,7 +898,7 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 	})
 }
 
-func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, sliceID, by string) (Result, error) {
+func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, sliceID, by string, commentLists ...[]ReviewComment) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -873,7 +907,14 @@ func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, slice
 		if sl.Status != SliceInReview {
 			return fail(CodeConflict, "slice %s is %s, not in review", sl.ID, sl.Status)
 		}
-		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by})
+		var comments []ReviewComment
+		if len(commentLists) > 0 {
+			comments = commentLists[0]
+		}
+		if err := validateComments(comments); err != nil {
+			return err
+		}
+		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments})
 		return nil
 	})
 }

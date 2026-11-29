@@ -16,6 +16,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": []},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -45,6 +46,12 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
   surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
+- `review`: optional partial settings for review rework. `changes_requested` defaults to true, `fix_command`
+  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
+  days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
+  private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
+  empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
+  Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

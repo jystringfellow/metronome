@@ -46,6 +46,24 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestReviewConfig(t *testing.T) {
+	for _, trust := range []string{`"auto"`, `["Pat","Sam"]`} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"changes_requested":false,"fix_command":"","quiet_period":"0","trust":` + trust + `,"trusted_bots":["example[bot]"]}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		review := cfg.Workstreams[0].Review
+		if review == nil || *review.ChangesRequested || *review.Command != "" || *review.QuietSeconds != 0 || len(*review.TrustedBots) != 1 {
+			t.Fatal(review)
+		}
+	}
+	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	for _, test := range []struct{ input, message string }{
 		{`{"version":1,"workstreams":[{"name":"example","run_as":"a\nb"}]}`, "run_as"},

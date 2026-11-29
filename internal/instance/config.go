@@ -1,6 +1,7 @@
 package instance
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,12 +24,59 @@ type Config struct {
 }
 
 type Workstream struct {
+	Review     *ReviewConfig      `json:"review"`
 	RunAs      *string            `json:"run_as"`
 	Name       string             `json:"name"`
 	Limits     flow.PartialLimits `json:"limits"`
 	AdoptLabel *string            `json:"adopt_label"`
 	Intake     *Command           `json:"intake"`
 	Publish    []Publisher        `json:"publish"`
+}
+
+type ReviewConfig struct{ flow.PartialReviewSettings }
+
+func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		ChangesRequested *bool           `json:"changes_requested"`
+		Command          *string         `json:"fix_command"`
+		Quiet            *string         `json:"quiet_period"`
+		Trust            json.RawMessage `json:"trust"`
+		TrustedBots      *[]string       `json:"trusted_bots"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	partial := flow.PartialReviewSettings{ChangesRequested: wire.ChangesRequested, Command: wire.Command, TrustedBots: wire.TrustedBots}
+	if wire.Quiet != nil {
+		duration, err := time.ParseDuration(*wire.Quiet)
+		if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
+			return fmt.Errorf("invalid review quiet_period")
+		}
+		seconds := int(duration / time.Second)
+		partial.QuietSeconds = &seconds
+	}
+	if len(wire.Trust) > 0 {
+		var trust string
+		if err := json.Unmarshal(wire.Trust, &trust); err != nil {
+			var logins []string
+			if err := json.Unmarshal(wire.Trust, &logins); err != nil {
+				return err
+			}
+			if len(logins) == 0 {
+				return fmt.Errorf("empty review trust list")
+			}
+			partial.Logins = &logins
+			trust = "logins"
+		}
+		partial.Trust = &trust
+	}
+	if _, err := partial.Merge(flow.DefaultReviewSettings()); err != nil {
+		return err
+	}
+	config.PartialReviewSettings = partial
+	return nil
 }
 
 type Schedule struct {

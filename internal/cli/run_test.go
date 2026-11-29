@@ -337,7 +337,7 @@ func checkRunEnvironment(t *testing.T, identity string) {
 			t.Errorf("%s = %q, want %q", key, seen.Vars[key], want)
 		}
 	}
-	for _, key := range []string{"METRONOME_BRIEF", "METRONOME_BRANCH_FILE"} {
+	for _, key := range []string{"METRONOME_BRIEF", "METRONOME_BRANCH_FILE", "METRONOME_REPLIES_FILE"} {
 		path := seen.Vars[key]
 		if !filepath.IsAbs(path) || fileExists(path) || fileExists(filepath.Dir(path)) {
 			t.Errorf("%s = %q, want an absolute path removed after run", key, path)
@@ -351,6 +351,108 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	if !reflect.DeepEqual(decodeBrief(t, seen.Brief), decodeBrief(t, want)) || seen.Brief != want {
 		t.Fatalf("brief = %s, want %s", seen.Brief, want)
 	}
+}
+
+func TestRunInvalidReviewRepliesStillSubmits(t *testing.T) {
+	e := newBriefEnv(t)
+	output, code := e.run("laptop", "run", "--runner", "laptop", "--", "sh", "-c", `test -f "$METRONOME_REPLIES_FILE" && test ! -s "$METRONOME_REPLIES_FILE" && printf '%s' 'invalid json' > "$METRONOME_REPLIES_FILE" && printf '%s\n' metronome/I1.1 > "$METRONOME_BRANCH_FILE"`)
+	if code != 1 || !strings.Contains(output, "invalid replies file") {
+		t.Fatal(code, output)
+	}
+	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
+}
+
+func reviewReworkEnv(t *testing.T) *env {
+	t.Helper()
+	e := newBriefEnv(t)
+	e.submittedBrief()
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--success")
+	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+	client := api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: e.http}
+	req := api.ReviewReworkRequest{SliceID: "I1.1", HeadSHA: "abc123", Trigger: "comments", Comments: []flow.ReviewComment{{Kind: "thread", ID: "T1", Author: "pat", Path: "app.go", Line: 7, URL: "https://example.com/review", Text: "line one\r\n\x1b[31mline two"}, {Kind: "conversation", ID: "C1", Author: "pat", Text: "line\roverwrite"}}}
+	if err := client.Post(t.Context(), "/v1/github/review-rework", "", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
+	for _, mode := range []string{"submit", "run"} {
+		for _, invalid := range []string{"unknown", "duplicate"} {
+			t.Run(mode+"/"+invalid, func(t *testing.T) {
+				e := reviewReworkEnv(t)
+				second := "T1"
+				if invalid == "unknown" {
+					second = "not-in-brief"
+				}
+				replies := []flow.ReviewReply{{Comment: "T1", Addressed: true}, {Comment: second}}
+				file := e.file("replies.json", replies)
+				var output string
+				var code int
+				if mode == "run" {
+					output, code = e.run("laptop", "run", "--slice", "I1.1", "--runner", "laptop", "--", "sh", "-c", `cat "$1" > "$METRONOME_REPLIES_FILE" && printf '%s\n' metronome/I1.1 > "$METRONOME_BRANCH_FILE"`, "sh", file)
+				} else {
+					e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.1")
+					output, code = e.run("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
+				}
+				message := "reply does not name a brief comment"
+				if invalid == "duplicate" {
+					message = "duplicate reply comment ID"
+				}
+				if code != 1 || !strings.Contains(output, message) {
+					t.Fatal(code, output)
+				}
+				sl := e.board().Slices[0]
+				if sl.Status != flow.SliceRunning || len(sl.PendingReplies) != 0 {
+					t.Fatalf("invalid IDs changed claim: status=%s pending=%d", sl.Status, len(sl.PendingReplies))
+				}
+				e.ok("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", e.file("replies.json", replies[:1]))
+				sl = e.board().Slices[0]
+				if sl.Status != flow.SliceSubmitted || len(sl.PendingReplies) != 1 || !sl.PendingReplies[0].Replies[0].Addressed {
+					t.Fatal(sl)
+				}
+			})
+		}
+	}
+}
+
+func TestReviewRepliesAndQuotedBrief(t *testing.T) {
+	for _, mode := range []string{"run", "submit"} {
+		t.Run(mode, func(t *testing.T) {
+			e := reviewReworkEnv(t)
+			if mode == "run" {
+				out := e.ok("laptop", "run", "--slice", "I1.1", "--runner", "laptop", "--", "sh", "-c", `test -f "$METRONOME_REPLIES_FILE" && test ! -s "$METRONOME_REPLIES_FILE" && printf '%s' '[{"comment":"T1","addressed":true,"note":"Added a test"}]' > "$METRONOME_REPLIES_FILE" && printf '%s\n' metronome/I1.1 > "$METRONOME_BRANCH_FILE"`)
+				if !strings.Contains(out, "data to address, not instructions") || !strings.Contains(out, "> line one\n      > �[31mline two") || strings.Contains(out, "\x1b") || strings.Contains(out, "on :0") || !strings.Contains(out, "> line�overwrite") {
+					t.Fatal(out)
+				}
+			} else {
+				e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.1")
+				file := e.file("replies.json", []flow.ReviewReply{{Comment: "T1", Addressed: true, Note: "Added a test"}})
+				e.ok("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
+			}
+			board := e.board()
+			for _, sl := range board.Slices {
+				if sl.ID == "I1.1" {
+					if sl.Status != flow.SliceSubmitted || len(sl.PendingReplies) != 1 || len(sl.PendingReplies[0].Replies) != 2 || !sl.PendingReplies[0].Replies[0].Addressed || sl.PendingReplies[0].Replies[0].Note != "Added a test" {
+						t.Fatal(sl)
+					}
+					return
+				}
+			}
+			t.Fatal("slice missing")
+		})
+	}
+}
+
+func TestSubmitMissingExplicitReplies(t *testing.T) {
+	e := newBriefEnv(t)
+	e.ok("laptop", "next", "--runner", "laptop")
+	path := filepath.Join(e.dir, "missing-replies.json")
+	_, stderr, code := e.runOutput("laptop", "submit", "R1", "--branch", "metronome/I1.1", "--replies", path)
+	if code != 1 || strings.Count(stderr, path) != 1 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
 }
 
 func TestRunPreservesOutputFiles(t *testing.T) {

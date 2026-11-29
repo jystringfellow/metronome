@@ -96,6 +96,10 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll 
 		return err
 	}
 	briefPath, branchPath := filepath.Join(dir, "brief.json"), filepath.Join(dir, "branch")
+	repliesPath := filepath.Join(dir, "replies.json")
+	if err := os.WriteFile(repliesPath, nil, 0600); err != nil {
+		return err
+	}
 	var data bytes.Buffer
 	if err := writeJSON(&data, b); err != nil {
 		return err
@@ -114,6 +118,7 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll 
 		"METRONOME_RUNNER="+runner,
 		"METRONOME_BRIEF="+briefPath,
 		"METRONOME_BRANCH_FILE="+branchPath,
+		"METRONOME_REPLIES_FILE="+repliesPath,
 		"METRONOME_URL="+a.client.BaseURL,
 		"METRONOME_ACTOR="+a.client.Actor,
 	)
@@ -147,7 +152,7 @@ func (a *app) runClaim(ctx context.Context, b brief, runner string, every, poll 
 		} else {
 			reason = exitStatus(code).Error()
 		}
-		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals); err != nil && code == 0 {
+		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, repliesPath); err != nil && code == 0 {
 			code = 1
 		}
 	}
@@ -367,7 +372,30 @@ func (a *app) closeRun(ctx context.Context, runID, branch, reason string) error 
 	return a.reportCloseError(close, a.closeAttempt(context.WithoutCancel(ctx), close, ""))
 }
 
-func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal) error {
+func readReplies(path string) ([]flow.ReviewReply, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	var replies []flow.ReviewReply
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&replies); err != nil {
+		return nil, fmt.Errorf("invalid replies file: %w", err)
+	}
+	if replies == nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, fmt.Errorf("replies file must contain one JSON array")
+	}
+	return replies, nil
+}
+
+func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, replyPaths ...string) error {
 	select {
 	case <-signals:
 	default:
@@ -387,6 +415,25 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		<-watching
 	}()
 	operation := newRunClose(b.Claim.RunID, branch, reason)
+	var replyErr error
+	if branch != "" && len(replyPaths) > 0 {
+		var replies []flow.ReviewReply
+		replies, replyErr = readReplies(replyPaths[0])
+		if os.IsNotExist(replyErr) {
+			replyErr = nil
+		}
+		if replyErr == nil {
+			if err := flow.ValidateReplyIDs(replies, b.History.ReviewComments); err != nil {
+				return a.reportCloseError(operation, err)
+			}
+			replyErr = flow.ValidateReplyNotes(replies)
+		}
+		if replyErr != nil {
+			replies = nil
+			fmt.Fprintln(a.errOut, replyErr)
+		}
+		operation.body = api.SubmitRequest{Branch: branch, Replies: replies}
+	}
 	requestID := "metronome-run-" + b.Claim.RunID + "-close"
 	started := a.now()
 	leaseStop := leaseUntil.Add(closeLeaseGrace)
@@ -402,7 +449,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		err = a.closeAttempt(ctx, operation, requestID)
 		if err == nil {
-			return nil
+			return replyErr
 		}
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code < http.StatusInternalServerError {

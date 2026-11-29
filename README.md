@@ -23,7 +23,11 @@ Metronome is a design and an early proof of concept.
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
 replays it. `metronome github poll` reads each submitted slice's PR through `gh` and records what GitHub shows:
-the PR opening, checks on its head, review and merge. It also returns a slice waiting for rework to review
+the PR opening, checks on its head, review and merge. Request changes, a `/metronome fix` command and
+new unresolved review comments after a quiet period can queue rework. The brief carries quoted feedback;
+after the runner submits, the poller replies with the recorded commit and resolves addressed threads.
+If review activity or required permissions cannot be read in full, the poller defers both approval and review rework.
+It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. The same events can still be entered by hand
 (`metronome github …`, including `metronome github rework-fixed`).
 
@@ -44,6 +48,10 @@ The approver cap remains global per person. Existing logs and backlog syncs with
 `default`. A zero stage limit prevents new slot allocations in that stage; existing slots stay held.
 Ranks are local to each workstream. Without a filter, planning and claims choose eligible work across
 workstreams, and the board shows a section for each workstream.
+Each workstream can configure review triggers and trust with `workstream set`: Request changes is on,
+the command is `/metronome fix`, and the quiet period is `10m` by default. Automatic trust counts people on
+private and internal repositories, and only people with write access on public repositories. Bots require an
+explicit allowlist because they can quote text they did not write. See [review comments](docs/runners.md#review-comments).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.

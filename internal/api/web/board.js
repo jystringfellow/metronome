@@ -374,11 +374,15 @@ function eventSentence(event, lookup) {
       case 'pr_approved': if (data.by && data.head_sha) text = `${data.by} approved ${slice} at ${data.head_sha.slice(0, 7)}`; break;
       case 'approval_withdrawn': text = `Approval was withdrawn for ${slice}`; break;
       case 'pr_changes_requested': if (data.by) text = `${data.by} requested changes on ${slice}`; break;
+      case 'review_rework_requested': text = `${slice} needs review rework (${data.trigger})`; break;
+      case 'review_replies_submitted': text = `Review replies submitted for ${slice}`; break;
+      case 'review_replies_posted': text = `Review replies posted for ${slice}`; break;
       case 'pr_merged': text = `${slice} was merged`; break;
     }
   }
   switch (event.type) {
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
+    case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits[stage.toLowerCase()]}`).join(', ')}`; break;
     case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
     case 'flag_resolved': if (flag && data.answer !== undefined) text = `${actor} answered ${flag}: “${data.answer}”`; break;
