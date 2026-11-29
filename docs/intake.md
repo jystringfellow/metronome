@@ -49,6 +49,7 @@ round exits nonzero; periodic intake continues after errors. Interrupting period
 ## Shared sources and claims
 
 The publisher command uses its own credentials to mark claims and clear its own markers when work finishes.
+For Azure Boards, use the same `--instance` with `ado items` and `ado publish` to distinguish local and foreign claims.
 Metronome's core never writes to the source itself. When reading the source, set `claimed_by` to a nonempty claimant name for items claimed
 by somebody else, and leave it empty or absent for unclaimed items and this instance's own markers.
 
@@ -158,7 +159,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `slices` | One slice if Description or Acceptance Criteria has a standalone `Repo: OWNER/NAME` or `PR:` line; otherwise no pre-planned slices. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria. |
 | `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
-| `claimed_by` | Assignee, or `state STATE` for non-ready, unfinished `System.State`. |
+| `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless this instance's tag is present. |
 
 PR lines are excluded from intent and criteria. If an Azure DevOps artifact link names a pull request but
 does not identify its repository, intake reports it and asks for a `PR: OWNER/NAME#N` line; resolving that
@@ -175,6 +176,9 @@ By default only unassigned items in `New`, `Approved`, `To Do` or `Proposed` are
 ready-state list with `--ready-states 'New,Ready'` (case-insensitive). Assigned and other unfinished
 items, including `Committed`, remain in the result with claims so intake skips them. `Done`, `Closed`
 and `Removed` are always omitted and noted on stderr, even if named in the ready-state list.
+Use `--instance NAME` with the same name as `ado publish` to ignore this instance's own claim tag.
+Without it, every claim tag with a nonempty instance is foreign. Empty claim-tag suffixes are ignored;
+claim tags never become backlog labels.
 
 Predecessor relations (`System.LinkTypes.Dependency-Reverse`) are reported on stderr whether inside or
 outside the query result; finished predecessors in the result need no note. Cross-item dependencies
@@ -183,7 +187,8 @@ whose prerequisites are met.
 
 Failed reads, link queries, missing or duplicate IDs, invalid fields, missing owners, conflicting tier
 or repo markers fail without printing backlog JSON. A complete empty flat result prints `{"items":[]}`.
-The source is read-only, publishes no claims, and does not contact the Metronome service. The az invoke
+The source is read-only and does not contact the Metronome service; use `ado publish` to publish claims.
+Failures report the operation and exit status without including az output. The az invoke
 resource names and response shapes have been tested against fixtures, not a live Azure DevOps organisation.
 
 ## Example: writing another source command
@@ -330,3 +335,48 @@ On `done` the issue is closed as completed; `done` and `dropped` clear this inst
 transition keys are kept in publisher state to avoid replaying successful operations in a partially failed batch.
 Running `github publish` directly without the state file is supported but warns that last-written values will
 not persist; use `metronome publish` for normal operation.
+
+## Built in: Azure DevOps publisher
+
+```sh
+metronome publish --workstream example --name board --every 1m -- metronome ado publish --org https://dev.azure.com/example --project acme --instance laptop-a --assignee pat@example.com
+```
+
+Give the intake and publisher the same `--instance` name. Credentials stay with `az` (an az login or
+`AZURE_DEVOPS_EXT_PAT`); the publisher needs permission to edit work items. `--assignee` is required and
+normally contains the identity's unique name or sign-in email. Only `AB#ID` references from ADO intake
+in the selected project are addressed; other refs and project mismatches are noted and skipped. No work
+items are created.
+
+| `--process` | `claimed`, `adopted` | `done` |
+| --- | --- | --- |
+| scrum (default) | Committed | Done |
+| agile | Active | Closed |
+| basic | Doing | Done |
+| cmmi | Active | Closed |
+
+Other transitions leave state alone. Repeatable `--map TRANSITION=STATE` overrides the preset regardless
+of flag order; `--map TRANSITION=` unmaps a transition. State names must be valid for the work item type.
+The latest mapped transition wins. As with GitHub, the last state written or already equal to the target
+is kept with the cursor. If the current state differs from that value, even if equal to the next target,
+the publisher leaves it alone.
+
+`claimed` adds `metronome:claimed:INSTANCE` to the semicolon-separated tags and assigns only an unassigned
+item whose assignment has not been changed since the publisher last set it. `adopted` tags without assigning.
+`done` and `dropped` remove only this instance's tag and clear only an assignee the publisher added and
+which remains unchanged. Each distinct PR is linked once using a Hyperlink to its GitHub URL; this is not
+an ArtifactLink and does not require a GitHub connection ID or count as an intake PR claim.
+
+The publisher batch-reads work items with relations, then applies at most one JSON Patch per transition:
+
+```sh
+az devops invoke --org ORG --area wit --resource workitems --route-parameters project=P id=N --http-method PATCH --in-file TMP --media-type application/json-patch+json --api-version 7.1 --detect false --output json
+```
+
+Each patch begins with a `test /rev` operation to reject intervening edits. When a PATCH response omits
+relations, the publisher retains previously read hyperlinks and successful additions for the rest of the round.
+The private request file is
+removed after the call. Failed reads or writes fail the round; errors omit az stdout and stderr. Completed
+transition keys and last-written fields are saved in publisher state for retries. Without the state file,
+the command warns that these values will not persist. The PATCH resource, revision test and empty-string
+unassignment have been tested against recorded-shape fixtures, not a live Azure DevOps organisation.

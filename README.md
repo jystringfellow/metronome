@@ -75,11 +75,12 @@ Plans still need their owner's approval. See [intake](docs/intake.md) for the ma
 
 `metronome ado items` reads flat Azure Boards queries through `az`, ranks work items, and maps their
 owners, HTML descriptions, acceptance criteria, tags and repository markers. Assigned and non-ready
-work is skipped by intake. See [Azure DevOps intake](docs/intake.md#built-in-azure-devops).
+work is skipped by intake unless it carries this instance's claim tag. See [Azure DevOps intake](docs/intake.md#built-in-azure-devops).
 
 `metronome publish` mirrors workstream transitions back to a source command with a durable cursor.
 `metronome github publish` updates a GitHub Project Status without replacing a value changed by a person
-between runs, comments with PR links, marks claims and closes done issues. See the
+between runs, comments with PR links, marks claims and closes done issues. `metronome ado publish` updates
+Azure Boards state, assignment, claim tags and PR hyperlinks through revision-guarded patches. See the
 [publish contract](docs/intake.md#publishing-back-to-the-source).
 
 For one shared source, run the two commands (in separate terminals) with the same instance name:
@@ -89,6 +90,15 @@ metronome workstream create example
 metronome intake --workstream example --every 10m -- metronome github issues --repo acme/app --project acme/3 --instance laptop-a --owner pat
 metronome publish --workstream example --name board --every 1m -- metronome github publish --project acme/3 --instance laptop-a
 ```
+
+For a shared Azure Boards source, use the same instance name on both commands:
+
+```sh
+metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a
+metronome publish --workstream example --name board --every 1m -- metronome ado publish --org https://dev.azure.com/example --project acme --instance laptop-a --assignee pat@example.com
+```
+
+See [Azure DevOps publisher](docs/intake.md#built-in-azure-devops-publisher) for process presets and overrides.
 
 ```sh
 go build -o metronome ./cmd/metronome

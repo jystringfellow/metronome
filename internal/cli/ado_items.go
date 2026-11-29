@@ -11,13 +11,17 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 )
 
 var queryID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func (a *app) ado(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "publish" {
+		return a.adoPublish(ctx, args[1:])
+	}
 	if len(args) == 0 || args[0] != "items" {
-		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...]")
+		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE]")
 	}
 	fs := newFlags("ado items")
 	org := fs.String("org", "", "")
@@ -26,15 +30,16 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	query := fs.String("query", "", "")
 	owner := fs.String("owner", "", "")
 	states := fs.String("ready-states", ado.DefaultReadyStates, "")
+	instance := fs.String("instance", "", "")
 	if err := parse(fs, args[1:], 0); err != nil {
 		return err
 	}
-	parsed, err := url.Parse(strings.TrimSpace(*org))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(*org, "#") {
-		return usagef("--org must be an absolute HTTP(S) URL without query or fragment")
+	orgURL, projectName, err := adoTarget(*org, *project)
+	if err != nil {
+		return err
 	}
-	if strings.TrimSpace(*project) == "" {
-		return usagef("--project must be nonempty")
+	if *instance != "" && !github.InstanceName.MatchString(*instance) {
+		return usagef("--instance must be a lowercase instance name of 1 to 32 characters")
 	}
 	var fileSet, querySet bool
 	fs.Visit(func(flagValue *flag.Flag) {
@@ -44,7 +49,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if fileSet == querySet {
 		return usagef("specify exactly one of --wiql or --query")
 	}
-	target := ado.Target{Org: strings.TrimRight(parsed.String(), "/"), Project: strings.TrimSpace(*project), QueryID: *query}
+	target := ado.Target{Org: orgURL, Project: projectName, QueryID: *query}
 	if fileSet {
 		data, err := os.ReadFile(*wiql)
 		if err != nil {
@@ -72,7 +77,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready)
+	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance)
 	if err != nil {
 		return err
 	}
@@ -82,4 +87,15 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	return writeJSON(a.out, struct {
 		Items []flow.BacklogItem `json:"items"`
 	}{result.Items})
+}
+
+func adoTarget(org, project string) (string, string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(org))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(org, "#") {
+		return "", "", usagef("--org must be an absolute HTTP(S) URL without query or fragment")
+	}
+	if strings.TrimSpace(project) == "" {
+		return "", "", usagef("--project must be nonempty")
+	}
+	return strings.TrimRight(parsed.String(), "/"), strings.TrimSpace(project), nil
 }

@@ -766,7 +766,7 @@ core still never writes to a source or holds its credentials. The GitHub publish
 ## Open (2026-11-27): Azure DevOps intake follow-up
 
 - Should Business Value supply value, or a migration marker preserve existing refs?
-- How should the adapter publish claims, and should ready-state categories replace process state names?
+- How should the adapter publish claims, and should ready-state categories replace process state names? (publishing: see 2026-11-29)
 - Carry predecessor dependencies once cross-item dependencies (#46) are supported.
 - Verify the az invoke call and response shapes against a live organisation.
 
@@ -1132,3 +1132,36 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
   be re-requested; how to handle busy repositories where repeated updates withdraw approval.
 - Unverified: GitHub reporting `BLOCKED` instead of `BEHIND` before reviews are satisfied, empty
   `workflowName` for non-Actions check runs, update and rerun permissions, and GHES `mergeStateStatus` support.
+
+## Agent decision (2026-11-29): implementing the Azure DevOps publisher
+
+There are no maintainer decisions beyond the backlog criteria; the following choices are the agent's.
+
+- Use the intake's `AB#ID` reference, skip other refs and project mismatches, and never create work items.
+  Persist last-written state, assignment, links and completed transition keys like the GitHub publisher.
+- Mark claims with `metronome:claimed:INSTANCE` among semicolon-separated tags. Intake gains `--instance`:
+  foreign tags take precedence over assignment and state, while only one's own marker suppresses those
+  claim signals. Neither becomes a backlog label.
+- Require `--assignee` instead of guessing the az identity. Assign on claimed only if unassigned and not
+  changed since a previous write; clear only a still-matching publisher-added assignment on done/dropped.
+- Default to Scrum (Committed/Done); Agile and CMMI use Active/Closed, Basic Doing/Done. Map claimed,
+  adopted and done only by default; repeatable `--map` overrides after the preset, including unmapping.
+  Protect changed state before checking whether it matches the next target.
+- Batch-read revisions and fields, use one JSON Patch per record with `test /rev`, and advance publisher
+  state only after success. The revision guard protects edits between read and write.
+- Link GitHub PRs with Hyperlink relations, not ArtifactLinks (the Boards connection ID is not known).
+  Deduplicate against both current hyperlinks and publisher state.
+- Agent review correction (2026-11-29): retain batch-read hyperlinks and successful hyperlink additions
+  when a PATCH response omits relations. Ignore empty claim-tag suffixes so they cannot erase an existing
+  intake claim, and preserve a human unassignment on later claims without sending a redundant release write.
+- Suppress az stderr and omit raw az output and error text in both intake and publishing. Credentials
+  remain with az. The PATCH resource `workitems`, response shape and empty-string unassignment are
+  Unverified live; fixture tests cover the planned contract.
+
+## Open (2026-11-29): Azure DevOps publisher follow-up
+
+- Per-work-item-type mappings: a Scrum Task has no Committed state; failed writes retry until the mapping is fixed.
+- Real GitHub ArtifactLinks through the Boards connection and live verification of the az PATCH contract.
+- Handling deleted work items that currently fail the batch and wedge the round.
+- Whether to retain the assignee on done instead of clearing it.
+- Recovery after a crash between the external write and the publisher state commit, shared with GitHub.
