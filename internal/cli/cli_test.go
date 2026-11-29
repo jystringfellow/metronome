@@ -520,6 +520,18 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 	}
 }
 
+func TestWorkstreamPRFooterFlag(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--pr-footer", "For example")
+	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": "For example"`) {
+		t.Fatal(out)
+	}
+	e.ok("pat", "workstream", "set", "default", "--pr-footer", "")
+	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": ""`) {
+		t.Fatal(out)
+	}
+}
+
 func TestWorkstreamMergeFlags(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework")

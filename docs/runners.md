@@ -232,6 +232,10 @@ fence can expose the hidden marker. An `@mention` can notify its recipient on ev
 is captured at submission: changing it does not edit posted replies or change retries, and replies
 submitted before it was set still post unsigned.
 
+Workstreams can also store an optional PR attribution footer with
+`metronome workstream set example --pr-footer TEXT`. The same validation as for reply footers applies;
+an empty string clears it. See [Open the PR](#open-the-pr).
+
 ## While working
 
 ### Report and renew
@@ -351,6 +355,7 @@ overrides:
 | `METRONOME_TASK` | In a remote status command, the task reference printed by the submit command. |
 | `METRONOME_BRIEF` | Absolute path to a file containing the same JSON as `next --json`. |
 | `METRONOME_BRANCH_FILE` | Execute only: absolute path to an initially empty file for the branch name. |
+| `METRONOME_SUMMARY_FILE` | Execute only: write optional plain text into this initially empty file for the PR body. Write in place, rather than replacing the file. |
 | `METRONOME_REPLIES_FILE` | Execute only: absolute path to an initially empty file for the JSON review replies. |
 | `METRONOME_URL` | Service URL in effect. |
 | `METRONOME_ACTOR` | Actor in effect. |
@@ -421,6 +426,49 @@ $METRONOME_BRANCH_FILE when the checked work is pushed or ready to ship to that 
 The person starting the agent must ensure the claim matches the workspace, for example by using `--slice`
 when targeting a known slice. They must also arrange how the work reaches the branch. The wrapper does not
 check out a repository or ship code.
+
+### Open the PR
+
+Add `--open-pr` to `run` or `dispatch` for execute work. Push the branch before reporting it. After the
+tracker accepts the submit, the host uses `gh` with its configured GitHub App installation or usual `gh`
+credentials; it does not give the child an App token for PR creation. No PR is opened on an ask, drop,
+expired lease, or planning run. A remote status command can write the same branch and summary files.
+
+An open PR for the branch is reused without edits, including if another opener wins the creation race.
+If the branch has only closed or merged PRs, no new one is created. A new PR targets the repository's
+default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
+flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
+Source text is length-limited and quoted. The host reads `review.pr_footer` at opening time and appends
+it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
+the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.
+
+## Dispatch
+
+```sh
+metronome dispatch --workstream example --runner builder --concurrency 2 --open-pr -- ./run-agent
+metronome dispatch --workstream example --stage plan --runner planner -- ./plan-item
+```
+
+One dispatcher claims for one runner and stage (`execute` by default). `--concurrency` (1–64, default 1)
+limits simultaneous runs in this process, not tracker-wide capacity. The tracker still decides every
+claim. There are no `--slice`, `--item` or global `--request-id` overrides. Each run has its own brief and
+files but **not its own checkout**: allocate a separate workspace per run ID before editing concurrently.
+Children have null stdin, separate process groups and output prefixed by run ID; dispatch status is on stderr.
+The usual lease (`--every 5m`), remote (`--remote --poll 30s`), PR and close semantics apply.
+
+On no work, no capacity, a conflict or a transient error, wait between half and all of `--idle` (30s),
+doubling the window up to `--max-idle` (5m). Completing a child can wake the wait; a claim resets the window.
+Transient retries use the same claim request ID. A failed child delays replacement; if its close cannot be
+confirmed, its slot remains reserved until the tracker confirms closure. Only a successful command
+whose tracker run was submitted, proposed or flagged (asked) resets the failure count. Drops, including exit
+zero without a branch, count as failures. After `--max-failures` consecutive failures (default 3), stop taking
+work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
+that dispatcher stays stopped until service restart; other loops continue.
+
+SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
+SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
+signal stops close retries. Service shutdown skips draining and requests child termination immediately.
+A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 ## Run the agent somewhere else
 

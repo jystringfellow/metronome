@@ -33,6 +33,7 @@ type Workstream struct {
 	AdoptLabel *string                    `json:"adopt_label"`
 	Intake     *Command                   `json:"intake"`
 	Publish    []Publisher                `json:"publish"`
+	Dispatch   []Dispatcher               `json:"dispatch"`
 }
 
 type ReviewConfig struct{ flow.PartialReviewSettings }
@@ -45,13 +46,14 @@ func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 		Trust            json.RawMessage   `json:"trust"`
 		TrustedBots      *[]string         `json:"trusted_bots"`
 		ReplyFooter      *flow.ReplyFooter `json:"reply_footer"`
+		PRFooter         *flow.ReplyFooter `json:"pr_footer"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		return err
 	}
-	partial := flow.PartialReviewSettings{ChangesRequested: wire.ChangesRequested, Command: wire.Command, TrustedBots: wire.TrustedBots, ReplyFooter: wire.ReplyFooter}
+	partial := flow.PartialReviewSettings{ChangesRequested: wire.ChangesRequested, Command: wire.Command, TrustedBots: wire.TrustedBots, ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter}
 	if wire.Quiet != nil {
 		duration, err := time.ParseDuration(*wire.Quiet)
 		if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
@@ -190,6 +192,16 @@ func (cfg Config) validate() error {
 			}
 		}
 		publishers := map[string]bool{}
+		dispatchers := map[string]bool{}
+		for _, dispatcher := range ws.Dispatch {
+			if !flow.ValidWorkstreamName(dispatcher.Name) || dispatchers[dispatcher.Name] {
+				return fmt.Errorf("workstream %s: invalid or duplicate dispatcher name %q", ws.Name, dispatcher.Name)
+			}
+			dispatchers[dispatcher.Name] = true
+			if err := dispatcher.Validate(); err != nil {
+				return fmt.Errorf("dispatch %s/%s: %w", ws.Name, dispatcher.Name, err)
+			}
+		}
 		for _, pub := range ws.Publish {
 			if !flow.ValidWorkstreamName(pub.Name) || publishers[pub.Name] {
 				return fmt.Errorf("workstream %s: invalid or duplicate publisher name %q", ws.Name, pub.Name)
@@ -255,6 +267,9 @@ func (cfg *Config) ResolveActors(fallback string) error {
 		}
 		for idx := range ws.Publish {
 			resolve(&ws.Publish[idx].Schedule)
+		}
+		for idx := range ws.Dispatch {
+			resolve(&ws.Dispatch[idx].Schedule)
 		}
 	}
 	if cfg.GitHubPoll != nil {

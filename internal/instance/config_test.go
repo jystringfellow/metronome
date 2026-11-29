@@ -47,6 +47,34 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestDispatcherConfig(t *testing.T) {
+	parse := func(dispatch string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","dispatch":[` + dispatch + `]}]}`))
+	}
+	base := `{"name":"build","runner":"example","command":["example"]`
+	cfg, err := parse(base + `}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveActors("pat"); err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Workstreams[0].Dispatch[0]
+	if got.Actor != "pat" || got.Concurrency != 1 || got.MaxFailures != 3 || got.Stage != "execute" || got.Interval() != 5*time.Minute || got.Idle != "30s" || got.MaxIdle != "5m" {
+		t.Fatal(got)
+	}
+	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
+		if _, err := parse(base + "," + extra + "}"); err == nil {
+			t.Fatal(extra)
+		}
+	}
+	for _, invalid := range []string{base + "}," + base + "}", `{"name":"bad/name","runner":"example","command":["ok"]}`, `{"name":"build","runner":"bad\n","command":["ok"]}`, `{"name":"build","runner":"example"}`} {
+		if _, err := parse(invalid); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+}
+
 func TestPlanningReposConfig(t *testing.T) {
 	for _, test := range []struct {
 		json  string
@@ -87,6 +115,20 @@ func TestReviewConfig(t *testing.T) {
 	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
 		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
 			t.Fatalf("accepted %s", invalid)
+		}
+	}
+}
+
+func TestPRFooterConfig(t *testing.T) {
+	for _, footer := range []string{"Attribution", ""} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"pr_footer":"` + footer + `"}}]}`))
+		if err != nil || cfg.Workstreams[0].Review.PRFooter == nil || string(*cfg.Workstreams[0].Review.PRFooter) != footer {
+			t.Fatal(cfg, err)
+		}
+	}
+	for _, invalid := range []string{"<!--", string([]byte{0xff})} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"pr_footer":"` + invalid + `"}}]}`)); err == nil {
+			t.Fatal("accepted invalid footer")
 		}
 	}
 }

@@ -1,6 +1,6 @@
 # Running an instance from one file
 
-Declare the workstreams and their intake, publish and GitHub polling schedules in a JSON file. Start the
+Declare the workstreams, dispatchers and intake, publish and GitHub polling schedules in a JSON file. Start the
 service with `metronome serve --db metronome.db --config instance.json`.
 
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
@@ -16,7 +16,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
-      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "reply_footer": "Written by an automated agent."},
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework"},
       "intake": {
         "every": "10m",
@@ -25,6 +25,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "publish": [
         {"name": "board", "every": "1m", "batch": 100,
          "command": ["metronome", "github", "publish", "--project", "acme/3", "--instance", "hosted"]}
+      ],
+      "dispatch": [
+        {"name": "build", "runner": "builder", "concurrency": 2, "open_pr": true, "command": ["./run-agent"]}
       ]
     }
   ],
@@ -55,7 +58,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
   `reply_footer` lets a project identify automated replies when the poller uses a person's GitHub token.
-  The operator supplies the text, captured on submission; it defaults to empty and `""` clears it.
+  `pr_footer` is optional PR attribution with the same validation. `run --open-pr` reads it at PR opening
+  time and appends it verbatim; the reply footer is captured on submission instead. Both are supplied by
+  the operator, default to empty, and can be cleared with `""`.
   Use valid UTF-8 up to 1000 bytes, no surrounding whitespace,
   no controls except newline, no Unicode format characters, and no HTML comment delimiters (`<!--`, `-->`).
   Lines starting with three backticks or three tildes after up to three spaces are also refused to keep
@@ -71,12 +76,20 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty).
+- `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
+  `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan`);
+  `concurrency` defaults to 1 (maximum 64). `every` is the lease renewal interval (5m), not a dispatch schedule.
+  Set `remote: true` to enable polling (`poll` defaults to 30s). `idle`, `max_idle` and `max_failures` default
+  to `30s`, `5m` and 3. `open_pr: true` enables execute PRs; `pr_base` and `draft` override their defaults.
+  Dispatchers run continuously and stay stopped after the failure limit until restart. Children receive the
+  real listening URL and the dispatcher's actor. See [Dispatch](runners.md#dispatch) for workspace and signal rules.
 
 ## Secrets and commands
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
-Alternatively configure a [GitHub App](github-app.md): commands receive refreshed installation tokens
-through `GH_TOKEN`, without inheriting the App private key settings.
+Alternatively configure a [GitHub App](github-app.md): intake and publish commands receive refreshed installation
+tokens through `GH_TOKEN`. Dispatch runner commands do not receive App private key settings or minted App tokens;
+the host uses the installation for `open_pr`.
 Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
 the service environment and the existing [intake and publish](intake.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts

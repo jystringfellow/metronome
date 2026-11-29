@@ -119,6 +119,7 @@ type ReviewSettings struct {
 	Logins           []string `json:"logins,omitempty"`
 	TrustedBots      []string `json:"trusted_bots"`
 	ReplyFooter      string   `json:"reply_footer"`
+	PRFooter         string   `json:"pr_footer"`
 }
 
 func DefaultReviewSettings() ReviewSettings {
@@ -149,6 +150,23 @@ type PartialReviewSettings struct {
 	Logins           *[]string    `json:"logins,omitempty"`
 	TrustedBots      *[]string    `json:"trusted_bots,omitempty"`
 	ReplyFooter      *ReplyFooter `json:"reply_footer,omitempty"`
+	PRFooter         *ReplyFooter `json:"pr_footer,omitempty"`
+}
+
+func validFooter(footer string) bool {
+	invalidFooterCharacter := func(char rune) bool {
+		return (unicode.IsControl(char) && char != '\n') || unicode.Is(unicode.Cf, char)
+	}
+	if len(footer) > 1000 || !utf8.ValidString(footer) || strings.TrimSpace(footer) != footer || strings.ContainsFunc(footer, invalidFooterCharacter) || strings.Contains(footer, "<!--") || strings.Contains(footer, "-->") {
+		return false
+	}
+	for _, line := range strings.Split(footer, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) <= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
+			return false
+		}
+	}
+	return true
 }
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
@@ -220,18 +238,14 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 	if p.ReplyFooter != nil {
 		settings.ReplyFooter = string(*p.ReplyFooter)
 	}
-	footer := settings.ReplyFooter
-	invalidFooterCharacter := func(char rune) bool {
-		return (unicode.IsControl(char) && char != '\n') || unicode.Is(unicode.Cf, char)
-	}
-	if len(footer) > 1000 || !utf8.ValidString(footer) || strings.TrimSpace(footer) != footer || strings.ContainsFunc(footer, invalidFooterCharacter) || strings.Contains(footer, "<!--") || strings.Contains(footer, "-->") {
+	if !validFooter(settings.ReplyFooter) {
 		return settings, fail(CodeInvalid, "invalid reply footer")
 	}
-	for _, line := range strings.Split(footer, "\n") {
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) <= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
-			return settings, fail(CodeInvalid, "invalid reply footer")
-		}
+	if p.PRFooter != nil {
+		settings.PRFooter = string(*p.PRFooter)
+	}
+	if !validFooter(settings.PRFooter) {
+		return settings, fail(CodeInvalid, "invalid PR footer")
 	}
 	if settings.QuietSeconds < 0 || settings.QuietSeconds > 7*24*3600 {
 		return settings, fail(CodeInvalid, "quiet period must be between zero and seven days")

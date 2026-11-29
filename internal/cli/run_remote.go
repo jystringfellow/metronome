@@ -62,7 +62,10 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string) (
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, task.Status[0], task.Status[1:]...)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	if a.group {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	cmd.Cancel = func() error { return a.signalCommand(cmd, syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	var out remoteOutput
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, &out, a.errOut
@@ -164,7 +167,7 @@ func (a *app) waitRemote(ctx context.Context, task remoteTask, env []string, pol
 	return outcome
 }
 
-func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath string, env []string, poll time.Duration, signals <-chan os.Signal, code int, output *remoteOutput, monitor *leaseMonitor) error {
+func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath string, env []string, poll time.Duration, signals <-chan os.Signal, code int, output *remoteOutput, monitor *leaseMonitor, result *runResult) error {
 	outcome := remoteOutcome{code: code, reason: exitStatus(code).Error()}
 	var task remoteTask
 	if code == 0 {
@@ -225,7 +228,7 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			lease.until = heartbeatDeadline(result, lease.until)
 		}
 	}
-	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals, filepath.Join(filepath.Dir(branchPath), "replies.json")); err != nil && outcome.code == 0 {
+	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals, result, filepath.Join(filepath.Dir(branchPath), "replies.json")); err != nil && outcome.code == 0 {
 		return exitStatus(1)
 	}
 	if outcome.code != 0 {

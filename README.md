@@ -167,6 +167,11 @@ renews the lease every five minutes (`--every` overrides this), submits on succe
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
 its run is left alone. Metronome prints its own messages to stderr.
 
+Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent` to keep two execute
+workers busy. The command must isolate their checkouts and push each branch before returning it. After an
+accepted submit, Metronome opens or reuses a PR; `--stage plan` dispatches planners instead, without PRs.
+See [dispatch and PR opening](docs/runners.md#dispatch) for backoff, failure limits, attribution and shutdown.
+
 ## Container image
 
 The multi-architecture image packages the same binary and `gh` for single-instance hosted shadow mode.

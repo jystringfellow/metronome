@@ -15,6 +15,42 @@ import (
 	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
+func TestGHOpenPR(t *testing.T) {
+	repo := "acme/app"
+	ctx := t.Context()
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if slices.Equal(args, []string{"api", "repos/acme/app"}) {
+			return []byte(`{"default_branch":"trunk"}`), nil
+		}
+		want := []string{"api", "-X", "POST", "repos/acme/app/pulls", "-f", "title=t", "-f", "head=example", "-f", "base=trunk", "-f", "body=@example", "-F", "draft=true"}
+		if !slices.Equal(args, want) {
+			t.Fatal(args)
+		}
+		return []byte(`{"number":1,"html_url":"https://example.com/1"}`), nil
+	}}
+	base, err := gh.DefaultBranch(ctx, repo)
+	if base != "trunk" || err != nil {
+		t.Fatal(base, err)
+	}
+	number, url, err := gh.CreatePR(ctx, repo, NewPR{Title: "t", Head: "example", Base: base, Body: "@example", Draft: true})
+	if err != nil || number != 1 || url != "https://example.com/1" {
+		t.Fatal(number, url, err)
+	}
+	gh.Run = func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("HTTP 422: A pull request already exists")
+	}
+	if _, _, err := gh.CreatePR(ctx, repo, NewPR{}); !errors.Is(err, ErrPRRejected) {
+		t.Fatal(err)
+	}
+	gh.Run = func(context.Context, ...string) ([]byte, error) { return []byte(`{}`), nil }
+	if _, err := gh.DefaultBranch(ctx, repo); err == nil {
+		t.Fatal("accepted missing default branch")
+	}
+	if _, _, err := gh.CreatePR(ctx, repo, NewPR{}); err == nil {
+		t.Fatal("accepted missing PR number")
+	}
+}
+
 func TestGHInstallationEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
