@@ -50,30 +50,32 @@ func (a AskType) Valid() bool {
 }
 
 type Item struct {
-	PRs           []string    `json:"prs,omitempty"`
-	Workstream    string      `json:"workstream"`
-	ID            string      `json:"id"`
-	Ref           string      `json:"ref"`
-	Title         string      `json:"title"`
-	Intent        string      `json:"intent"`
-	Labels        []string    `json:"labels"`
-	Owner         string      `json:"owner"`
-	Value         float64     `json:"value"`
-	PredictedTier int         `json:"predicted_tier"`
-	TierDefaulted bool        `json:"tier_defaulted,omitempty"`
-	PlannedSlices []SliceSpec `json:"planned_slices,omitempty"`
-	ConfirmedTier int         `json:"confirmed_tier"`
-	Rank          int         `json:"rank"`
-	Status        ItemStatus  `json:"status"`
-	ShelvedReason string      `json:"shelved_reason,omitempty"`
-	ClaimedBy     string      `json:"claimed_by,omitempty"`
-	HoldsPlan     bool        `json:"holds_plan"`
-	HoldsRelease  bool        `json:"holds_release"`
-	Front         bool        `json:"front"`
-	Proposal      []SliceSpec `json:"proposal,omitempty"`
-	Approver      string      `json:"approver,omitempty"`
-	Slices        []string    `json:"slices"`
-	AddedAt       time.Time   `json:"added_at"`
+	After         []string         `json:"after,omitempty"`
+	Dependencies  []ItemDependency `json:"dependencies,omitempty"`
+	PRs           []string         `json:"prs,omitempty"`
+	Workstream    string           `json:"workstream"`
+	ID            string           `json:"id"`
+	Ref           string           `json:"ref"`
+	Title         string           `json:"title"`
+	Intent        string           `json:"intent"`
+	Labels        []string         `json:"labels"`
+	Owner         string           `json:"owner"`
+	Value         float64          `json:"value"`
+	PredictedTier int              `json:"predicted_tier"`
+	TierDefaulted bool             `json:"tier_defaulted,omitempty"`
+	PlannedSlices []SliceSpec      `json:"planned_slices,omitempty"`
+	ConfirmedTier int              `json:"confirmed_tier"`
+	Rank          int              `json:"rank"`
+	Status        ItemStatus       `json:"status"`
+	ShelvedReason string           `json:"shelved_reason,omitempty"`
+	ClaimedBy     string           `json:"claimed_by,omitempty"`
+	HoldsPlan     bool             `json:"holds_plan"`
+	HoldsRelease  bool             `json:"holds_release"`
+	Front         bool             `json:"front"`
+	Proposal      []SliceSpec      `json:"proposal,omitempty"`
+	Approver      string           `json:"approver,omitempty"`
+	Slices        []string         `json:"slices"`
+	AddedAt       time.Time        `json:"added_at"`
 }
 
 func (it *Item) needsRelease() bool {
@@ -81,11 +83,12 @@ func (it *Item) needsRelease() bool {
 }
 
 type SliceSpec struct {
-	Title     string   `json:"title"`
-	Repo      string   `json:"repo"`
-	Criteria  []string `json:"criteria"`
-	Approvers []string `json:"approvers"`
-	After     []int    `json:"after,omitempty"`
+	AfterItems []string `json:"after_items,omitempty"`
+	Title      string   `json:"title"`
+	Repo       string   `json:"repo"`
+	Criteria   []string `json:"criteria"`
+	Approvers  []string `json:"approvers"`
+	After      []int    `json:"after,omitempty"`
 }
 
 type PR struct {
@@ -100,6 +103,9 @@ type PR struct {
 }
 
 type Slice struct {
+	AfterItems         []string         `json:"after_items,omitempty"`
+	WaitsOnItems       []string         `json:"waits_on_items,omitempty"`
+	ItemDependencies   []ItemDependency `json:"item_dependencies,omitempty"`
 	BranchUpdate       *HeadAttempt     `json:"branch_update,omitempty"`
 	ChecksRerun        *HeadAttempt     `json:"checks_rerun,omitempty"`
 	ReviewRequestIDs   []string         `json:"review_request_ids,omitempty"`
@@ -247,6 +253,7 @@ type Flag struct {
 }
 
 type State struct {
+	byRef       map[string]string
 	Publishers  map[string]PublisherCursor `json:"-"`
 	Workstreams map[string]*Workstream     `json:"workstreams"`
 	Items       map[string]*Item           `json:"items"`
@@ -261,6 +268,7 @@ type State struct {
 
 func NewState() *State {
 	return &State{
+		byRef:       map[string]string{},
 		Publishers:  map[string]PublisherCursor{},
 		Workstreams: map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, Limits: DefaultConfig().Limits.Stages()}},
 		Items:       map[string]*Item{},
@@ -429,7 +437,7 @@ func (s *State) readyItemsByPriority() []*Item {
 func (s *State) claimableByPriority() []*Slice {
 	var out []*Slice
 	for _, sl := range s.Slices {
-		if sl.claimable() {
+		if sl.claimable() && len(s.waitsOnItems(sl)) == 0 {
 			out = append(out, sl)
 		}
 	}

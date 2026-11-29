@@ -73,10 +73,10 @@ or local and hosted instances sharing one source; it does not eliminate the race
 
 | Local item status | Intake behaviour |
 | --- | --- |
-| Unknown | Add unclaimed items in source order when Ready has room. |
-| Ready | Update rank, title, intent, labels and PR references; shelve items missing from the list or claimed elsewhere. |
-| Shelved | Restore the same item ID when listed unclaimed and Ready has room. |
-| Planning, executing, awaiting release, releasing | Keep unchanged; report a disappearance, foreign claim or changed PR references. |
+| Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
+| Ready | Update rank, title, intent, labels, PR references and `after`; shelve items missing from the list or claimed elsewhere. |
+| Shelved | Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
+| Planning, executing, awaiting release, releasing | Keep unchanged; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
 
@@ -84,7 +84,8 @@ Rank is the item's 1-based position in the full source list, including skipped i
 items retain their front-of-queue priority. Shelving frees Ready room before refill. Adds and restores
 occur only when Ready is below the refill threshold, up to the workstream's Ready limit. New items never
 displace existing Ready items. Changes to owner, value, tier or slices on existing Ready or restored items
-are reported rather than applied. Shelved items retain the reason and claimant recorded when shelved;
+are reported rather than applied. Shelved items retain the reason and claimant recorded when shelved,
+unless `item_unlisted` changes a claim to missing and clears the claimant;
 they are visible through `board --json`, but not the text board or planning queue.
 
 Items created directly by PR adoption do not disappear from a source they never belonged to. A newly
@@ -93,6 +94,17 @@ named PR already followed by the same item is not a PR-reference change requirin
 Running the same complete source output twice against unchanged tracker state emits no new events on the
 second round. Notes may repeat. `POST /v1/backlog/intake` offers the same mirror rules to API callers and
 requires both `workstream` and `items`. The older `backlog sync` remains add-only, skipping foreign claims.
+Both commands carry item dependencies and defer new items whose predecessors have not entered Metronome.
+Intake also defers new or restored successors until a returning, unclaimed, previously missing predecessor
+has itself been restored. Cycle checks ignore edits to held items and unapplied pre-planned slices.
+On a Ready or restored item, removing a link to a still-listed predecessor clears that `after` ref.
+If the predecessor itself disappears, intake keeps the stored ref while the predecessor is held in Plan,
+Execute or Release, unless the successor now names PRs for adoption, in which case the ref is omitted
+with a note. An omitted ref to an absent Ready or claimed-shelved predecessor is cleared in the same
+round. Cycle checks ignore the old item-level `after` of Ready items being shelved in that round.
+On held items, neither an omitted link to an absent predecessor nor a ref
+intake could not store is reported as a dependency edit.
+See [backlog dependencies](backlog.md#dependencies-between-items) for validation and release rules.
 
 ## Built in: GitHub Issues
 
@@ -118,6 +130,7 @@ a person's login. Projects must be organisation-owned.
 | `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
+| `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. Unresolved local issue numbers use `OWNER/NAME#N`; self-references are skipped. |
 | `slices` | One slice with the same title and repository, no dependencies or named approvers. |
 | `criteria` | List items in an Acceptance criteria heading's section, otherwise markdown task-list items. Wrapped text is joined, including checked tasks. |
 
@@ -125,6 +138,16 @@ Pull requests, non-issue or unreadable project items, and project items from oth
 Missing owners, invalid or conflicting tier labels, duplicate refs, missing or nonnumeric project fields,
 and failed reads exit nonzero without printing backlog JSON. With no matching issues, `items` is empty.
 The built-in intake command is read-only, reads claims written by `github publish`, and does not contact the Metronome service.
+Only an `After:` line with exactly one token declares a dependency and is excluded from intent and criteria;
+empty or multi-token lines remain ordinary prose. Issue numbers
+resolve to the ref of the target issue, including any `Metronome:` override. Duplicate targets are carried
+once. Local issue numbers outside the open labelled result are carried by their default `OWNER/NAME#N`
+ref, so a closed predecessor still releasing in Metronome blocks even successors entering later.
+Metronome reports and drops unknown refs. A closed issue whose ref came from a `Metronome:` line cannot
+be resolved by issue number. Other unresolved tokens and self-references are reported on stderr and not
+carried. If an issue names an explicit or linked PR for adoption, its predecessors are reported and
+not carried. Native GitHub issue dependencies are not read; the body convention does not require additional
+API calls or permissions.
 
 ## Built in: Azure DevOps
 
@@ -158,6 +181,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
 | `slices` | One slice if Description or Acceptance Criteria has a standalone `Repo: OWNER/NAME` or `PR:` line; otherwise no pre-planned slices. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria. |
+| `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
 | `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
 | `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless this instance's tag is present. |
 
@@ -180,10 +204,13 @@ Use `--instance NAME` with the same name as `ado publish` to ignore this instanc
 Without it, every claim tag with a nonempty instance is foreign. Empty claim-tag suffixes are ignored;
 claim tags never become backlog labels.
 
-Predecessor relations (`System.LinkTypes.Dependency-Reverse`) are reported on stderr whether inside or
-outside the query result; finished predecessors in the result need no note. Cross-item dependencies
-are not yet supported (#46), so these links do not gate claims. Choose a query that offers only work
-whose prerequisites are met.
+Predecessor relations (`System.LinkTypes.Dependency-Reverse`) to work items in the query result,
+including finished predecessors, are carried as `after` refs. Metronome waits on known predecessors
+until done, subject to its dependency release rules, and reports and drops unknown refs outside the
+offered items. Predecessors outside the query result are reported on stderr and not
+carried. Predecessors of items naming PRs for adoption are also reported rather than carried so the
+whole query can still be imported. Successor links are ignored since Azure DevOps records the reciprocal
+predecessor link.
 
 Failed reads, link queries, missing or duplicate IDs, invalid fields, missing owners, conflicting tier
 or repo markers fail without printing backlog JSON. A complete empty flat result prints `{"items":[]}`.

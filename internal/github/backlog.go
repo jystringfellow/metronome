@@ -17,6 +17,11 @@ var InstanceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 const claimPrefix = "metronome:claimed:"
 
 func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, error) {
+	items, _, err := IssueBacklogWithNotes(repo, fallbackOwner, issues, ranks, instance, linked)
+	return items, err
+}
+
+func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, []string, error) {
 	issues = slices.Clone(issues)
 	slices.SortStableFunc(issues, func(left, right Issue) int {
 		leftRank, leftRanked := ranks[left.Number]
@@ -83,10 +88,54 @@ func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]floa
 		}
 		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: bodyIntent(issue.Body), Owner: owner, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(issue.Body), Approvers: []string{}}}})
 	}
-	if err := errors.Join(problems...); err != nil {
-		return nil, err
+	var notes []string
+	refs := map[string]string{}
+	issueRefs := map[string]string{}
+	for index, issue := range issues {
+		ref := items[index].Ref
+		issueRefs[fmt.Sprintf("#%d", issue.Number)] = ref
+		issueRefs[fmt.Sprintf("%s#%d", strings.ToLower(repo), issue.Number)] = ref
+		refs[ref] = ref
 	}
-	return items, nil
+	for index, issue := range issues {
+		after := bodyAfter(issue.Body)
+		id := fmt.Sprintf("%s#%d", repo, issue.Number)
+		seenAfter := map[string]bool{}
+		for _, token := range after {
+			ref, ok := issueRefs[strings.ToLower(token)]
+			if !ok {
+				ref, ok = refs[token]
+			}
+			if !ok {
+				if hash := strings.LastIndex(token, "#"); hash >= 0 && (hash == 0 || strings.EqualFold(token[:hash], repo)) {
+					if number, err := strconv.Atoi(token[hash+1:]); err == nil && number > 0 {
+						ref, ok = fmt.Sprintf("%s#%d", repo, number), true
+					}
+				}
+			}
+			if ok {
+				if ref == items[index].Ref {
+					notes = append(notes, fmt.Sprintf("%s: After: %s names this issue; not carried", id, token))
+					continue
+				}
+				if seenAfter[ref] {
+					continue
+				}
+				seenAfter[ref] = true
+				if len(items[index].PRs) > 0 {
+					notes = append(notes, fmt.Sprintf("%s names PRs for adoption; after %s is not carried", items[index].Ref, ref))
+				} else {
+					items[index].After = append(items[index].After, ref)
+				}
+			} else {
+				notes = append(notes, fmt.Sprintf("%s: After: %s is not an open labelled issue here; not carried", id, token))
+			}
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		return nil, nil, err
+	}
+	return items, notes, nil
 }
 
 func TierLabel(labels []string) (*int, error) {

@@ -317,14 +317,14 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			keptItems[it.ID] = true
-			b.Items = append(b.Items, *it)
+			b.Items = append(b.Items, st.ItemView(it.ID))
 		}
 		for _, sl := range st.Slices {
 			if !keptItems[sl.ItemID] {
 				continue
 			}
 			keptSlices[sl.ID] = true
-			b.Slices = append(b.Slices, *sl)
+			b.Slices = append(b.Slices, st.SliceView(sl.ID))
 		}
 		for _, r := range st.Runs {
 			if !keptSlices[r.SliceID] {

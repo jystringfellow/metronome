@@ -607,8 +607,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Should a re-sync update slices or tier of a known item that is still Ready?
 - Should a source be able to name the plan approver?
 - Should the text board show that a tier was defaulted?
-- Should slices be able to depend on another item's slices, as in a migration plan? Cross-item dependencies
-  remain open.
+- Resolved 2026-11-29: slices can depend on whole items via `after_items`; see the item dependencies decision.
 
 ## Decided by the maintainer (2026-11-27): intake runs a source command
 
@@ -767,7 +766,7 @@ core still never writes to a source or holds its credentials. The GitHub publish
 
 - Should Business Value supply value, or a migration marker preserve existing refs?
 - How should the adapter publish claims, and should ready-state categories replace process state names? (publishing: see 2026-11-29)
-- Carry predecessor dependencies once cross-item dependencies (#46) are supported.
+- Resolved 2026-11-29: carry Predecessor links as `after` refs; see the item dependencies decision.
 - Verify the az invoke call and response shapes against a live organisation.
 
 ## Decided by the maintainer (2026-11-27): slices can depend on other slices
@@ -800,7 +799,7 @@ core still never writes to a source or holds its credentials. The GitHub publish
   require an earlier PR to merge before the dependent slice can be claimed. The engine already accepts
   a merge of an approved slice before its siblings are approved, so ordered slices of a tier 2 or 3 item
   merge one by one ahead of Release. Is that intended, or should dependent tiers be separate items?
-- Should dependencies be allowed across items, such as migration tiers planned as separate items?
+- Resolved 2026-11-29: allow dependencies across items in the same workstream; see the item dependencies decision.
 - Should there be a recorded slice drop or PR abandonment event? Should dependent slices be dropped,
   released from the dependency, or raise an ask for the item owner?
 
@@ -1165,3 +1164,66 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Handling deleted work items that currently fail the batch and wedge the round.
 - Whether to retain the assignee on done instead of clearing it.
 - Recovery after a crash between the external write and the publisher state commit, shared with GitHub.
+
+## Agent decision (2026-11-29): items can depend on other items
+
+- Maintainer criteria: carry item dependencies from intake, gate slice claims until prerequisites are done,
+  report blockers and unavailable refs, preserve replay and test the behaviour.
+- Agent: add optional item `after` and slice `after_items` ref lists, limited to 20 distinct, nonempty refs
+  each, without surrounding whitespace. Refuse self-dependencies, cycles over item and slice prerequisites,
+  and dependencies on the dependent item's adopted PR plan. Hand-written proposals require known refs in
+  the same workstream. Existing slice `after` positions are unchanged.
+- Agent: done is the existing `done` item status, after all slices merge at tiers 0–1 and after release at
+  tiers 2–3. Resolve refs against state at claim and display time. Ready, planning, executing, awaiting
+  release, releasing and shelved/claimed prerequisites wait; done does not. Unknown, dropped, shelved/missing
+  and other-workstream refs do not wait and have a reported reason. Do not mark them done.
+- Agent: carry only refs known locally or in the source and in the workstream. Defer adding/restoring a
+  successor until its carried refs are known, including when its predecessor is claimed in the source.
+  Refill with repeated source-order passes, preserving rank. Intake mirrors `after` on Ready and restored
+  items, omitting unknown refs until known; it reports changes to held items rather than rewriting them.
+  Record `item_unlisted` when a shelved/claimed item vanishes from the source, clearing the claimant and
+  changing the reason to missing. Items already held in Plan or later stay held. New event payload fields
+  are optional and omitted when empty; legacy logs retain their meaning.
+- Agent: add derived item dependencies and slice waits to board views; explicit claims conflict naming the
+  blockers and `no_work` lists waiting slices. Claims and intake note released dependencies, and briefs
+  include `slice.item_dependencies` (empty list when none). Polling reports a waiting item ref alongside
+  a predecessor's closed or unrecorded merged PR without treating that PR as merged.
+- Agent: Azure DevOps carries unfinished `System.LinkTypes.Dependency-Reverse` targets in the query result
+  and reports targets outside it. GitHub uses repeatable standalone `After: TOKEN` body lines outside
+  fences, resolving local issue numbers and refs within the open labelled result. Report and omit targets
+  not in that result. This works with existing issue reads and needs no extra permissions or per-issue
+  requests, including on hosts without a native dependency API.
+- Agent review follow-up (2026-11-29): cycle checks use only the active slice plan or proposal (falling
+  back to pre-planned slices) and source dependencies that intake or sync may store, not ignored edits.
+  Refill restores a returning, unclaimed, previously missing predecessor before admitting a new or
+  restored successor. Only queued or stalled slices show claim waits in board views; a returning
+  prerequisite does not retroactively unclaim an active slice.
+- Agent review follow-up (2026-11-29): the built-in adapters omit and report dependencies declared by
+  items with PR references, including a linked GitHub PR, rather than refuse the entire source round.
+  Hand-written backlog items with both PRs and dependencies remain invalid. GitHub `After:` lines with
+  zero or multiple tokens are treated as prose, not errors, to preserve ordinary issue descriptions.
+- Agent review follow-up (2026-11-29): exclude shelved items' old item-level edges from cycle checks;
+  keep their pre-planned slice edges and check the effective `after` on restoration. On Ready and restored
+  items, retain a stored ref omitted by intake if its target is absent from the source but still blocks
+  in this workstream. Source closure cannot stand in for release completion. Removing a link to a target
+  still in the source is an edit. For held items report actual changes to known, same-workstream refs,
+  not the omission of absent predecessors or refs intake would not carry.
+- Agent review follow-up (2026-11-29): retain omitted, absent predecessor refs on Ready or restored
+  items only while the predecessor is held in Plan, Execute or Release, and not when the successor names
+  PRs for adoption (report the omitted wait). Exclude old item-level edges from cycle checks for Ready
+  items being shelved in the same round. Superseding the earlier source mapping rules, Azure DevOps
+  carries finished predecessors in the query result, and GitHub carries unresolved local issue numbers
+  as default `OWNER/NAME#N` refs. Known releasing predecessors thus block successors that enter later;
+  unknown refs are reported and omitted by Metronome. Closed issues with `Metronome:` ref overrides
+  cannot be resolved by issue number without further reads. GitHub reports and skips self-references
+  instead of refusing the source round; hand-written self-dependencies remain invalid.
+
+## Open (2026-11-29): item dependencies follow-up
+
+- Whether to allow cross-workstream dependencies.
+- Whether to read GitHub's native blocked-by dependencies; API availability on GHES is Unverified.
+- Whether intake should update `after` on items in Plan or later, or raise an ask when a prerequisite is released.
+- Whether to defer planning a Ready item whose edited `after` ref is not yet known locally: intake reports
+  and omits the ref until it arrives, but the item may enter Plan before the next source round.
+- Whether the brief should also include slice-level dependencies and whether deferred successors should
+  be visible on the board before entry.

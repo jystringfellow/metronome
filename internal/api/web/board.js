@@ -169,6 +169,7 @@ function itemMeta(item, key) {
 function itemCard(item, compact = false) {
   const node = card('item', item.id, item.title, compact ? 'ready-row' : '');
   node.append(itemMeta(item, `item:${item.id}`));
+  if (item.dependencies?.length) node.append(element('p', `after ${item.dependencies.map(dep => `${dep.ref} (${[dep.status, dep.reason !== dep.status && dep.reason, !dep.waiting && dep.reason && 'not waited on'].filter(Boolean).join(', ')})`).join(', ')}`, item.dependencies.some(dep => dep.waiting || dep.reason) ? 'warning' : 'muted'));
   if (item.status === 'planning') node.append(element('p', item.proposal ? `${item.proposal.length} proposed slices · ${item.approver || 'awaiting approval'}` : 'Planning'));
   if (item.status === 'shelved') node.append(element('p', [item.shelved_reason?.replaceAll('_', ' '), item.claimed_by].filter(Boolean).join(' · '), 'muted'));
   return node;
@@ -211,6 +212,10 @@ function sliceCard(slice, lookup, runs) {
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   node.append(element('p', `${slice.status.replaceAll('_', ' ')}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`, 'muted'));
   if (slice.waits_on?.length) node.append(element('p', `waits on ${slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status || 'unknown'})`).join(', ')}`, 'warning'));
+  for (const dep of slice.item_dependencies || []) {
+    if (slice.waits_on_items?.includes(dep.ref)) node.append(element('p', `waits on item ${dep.ref} (${dep.status}${dep.reason ? ': ' + dep.reason : ''})`, 'warning'));
+    else if (!dep.waiting && dep.reason) node.append(element('p', `not waiting on item ${dep.ref}: ${dep.reason}`, 'warning'));
+  }
   if (slice.status === 'stalled') node.append(element('p', `Stalled since ${relative(slice.stalled_at)}`, 'warning'));
   if (slice.rework) node.append(element('p', `Rework · ${(slice.rework_reason || '').replaceAll('_', ' ')}`, 'warning'));
   if (slice.pr) {

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"flag"
+	"fmt"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -62,9 +63,12 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	items, err := github.IssueBacklog(*repo, strings.TrimSpace(*owner), issues, ranks, *instance, linked)
+	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, *instance, linked)
 	if err != nil {
 		return err
+	}
+	for _, note := range notes {
+		fmt.Fprintln(a.errOut, note)
 	}
 	return writeJSON(a.out, struct {
 		Items []flow.BacklogItem `json:"items"`

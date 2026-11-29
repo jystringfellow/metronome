@@ -60,6 +60,9 @@ workstream settings.
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.
+Items may also list `after` refs, and slices `after_items` refs, of other items in the same workstream
+that must be done first (including release at tiers 2 and 3). See [backlog](docs/backlog.md) and
+[intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
 owner to approve. If the backlog supplies no predicted tier, tier 1 is proposed for confirmation.
@@ -67,7 +70,8 @@ owner to approve. If the backlog supplies no predicted tier, tier 1 is proposed 
 `metronome intake` runs a source command once or on a schedule and mirrors its ranked backlog into a
 workstream's Ready queue. The command owns source access and reports claims held by other instances.
 Unlike add-only `backlog sync`, intake updates Ready items and shelves those missing or claimed elsewhere;
-it never discards work in Plan or later.
+it never discards work in Plan or later. Closing a source item does not clear a successor's wait for
+a release still in progress in Metronome.
 
 `metronome github issues` is a read-only intake source for open labelled GitHub issues. It uses `gh`,
 optionally ranks issues by a GitHub Project's numeric field, and supplies one pre-planned slice per issue.

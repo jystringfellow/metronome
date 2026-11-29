@@ -23,6 +23,11 @@ metronome next --runner laptop
 ```
 
 `--runner ID` is required. To request a particular slice, add `--slice I1.1`. It must be queued or stalled.
+Slices whose slice dependencies have not merged or whose item dependencies are not done are not offered.
+A predecessor still in release blocks a claim even after its source issue closes.
+An explicit `--slice` request conflicts and names the blockers. A `no_work` result lists waiting slices.
+If a previously missing prerequisite returns after a successful claim, an active slice does not become
+queued again; dependency gating applies to subsequent claims of queued or stalled slices.
 The tracker claims rework first, then slices already holding slots, then parked slices returned to the front,
 then new slices by backlog rank. A claim needs an Execute slot and a Review reservation. It reuses any slots
 the slice already holds. If nothing fits, the command fails with a no-work or capacity error. Do not start
@@ -62,7 +67,8 @@ metronome next --runner laptop --json
     "title": "Export records",
     "criteria": ["Records can be saved as a file"],
     "approvers": [],
-    "adopted": null
+    "adopted": null,
+    "item_dependencies": []
   },
   "item": {
     "id": "I1",
@@ -94,6 +100,9 @@ metronome next --runner laptop --json
   by default. Changing the identity does not affect an existing claim or a retry of that claim.
 - `slice`: the work to deliver, its repository, title, acceptance criteria and named approvers.
   `adopted` is `null` for fresh work, or an object with `repo`, `number`, `branch` and `author` for an adopted PR.
+  `item_dependencies` lists the item-level and slice-specific prerequisites with `ref`, `item_id`, `status`
+  and optional `reason` when a prerequisite is no longer waited on. A successful claim has no waiting
+  prerequisites. Text briefs give them on an `after:` line, for example `ACME-1 (done)`.
 - `item`: the parent item's ID, backlog reference, title, intent and labels.
 - `history`: a snapshot of why the slice is claimable, its rework status, previous run and recorded branch
   and PR, and answered asks. It is fixed at claim time, including when a claim is repeated with the same request ID.

@@ -26,6 +26,7 @@ an [intake command](intake.md).
 | `labels` | array of strings | No | empty | Source labels saved with the item and shown in board JSON; each must be nonempty. |
 | `claimed_by` | string | No | `""` | Nonempty when the source reports a claim held by someone other than this Metronome instance. The source command recognises its own claims. |
 | `prs` | array of strings | No | empty | Existing GitHub PR references, `OWNER/NAME#N`, for adoption instead of planning. |
+| `after` | array of strings | No | empty | Refs of items in the same workstream that must be done before any slice of this item is claimed. |
 
 **PR references:** repository names are lowercased; references are de-duplicated and sorted. At most ten
 distinct references are allowed. Invalid references refuse the whole sync or intake. Items naming PRs may
@@ -50,10 +51,62 @@ These are the same fields as each slice in the array accepted by `plan propose I
 | `criteria` | array of strings | No | empty | Slice acceptance criteria. |
 | `approvers` | array of strings | No | empty | GitHub logins whose reviews count; when empty, anyone's review counts. |
 | `after` | array of integers | No | empty | 1-based positions of other slices in this item's array that must merge first. |
+| `after_items` | array of strings | No | empty | Refs of items that must be done before this slice is claimed. |
 
 Required strings must be nonempty. Dependency positions must be in range, distinct, not refer to the
 slice itself and not form a cycle. Unknown JSON fields are refused. All items are validated before refill,
 even known refs; an invalid slice refuses the entire sync and names its item by ref.
+
+## Dependencies between items
+
+Use `after` on an item for all its slices, or `after_items` on a slice for an additional prerequisite.
+For example, a library release and its adoption can be ranked independently:
+
+```json
+{"items":[
+  {"ref":"ACME-1","title":"Release library","owner":"pat","predicted_tier":2},
+  {"ref":"ACME-2","title":"Adopt library","owner":"pat","after":["ACME-1"],
+   "slices":[{"title":"Update dependency","repo":"acme/app"}]}
+]}
+```
+
+Each list accepts at most 20 distinct, nonempty refs without surrounding whitespace. Self-dependencies,
+cycles across items (including slice-level item dependencies), and dependencies declared by items naming
+PRs for adoption are refused. The built-in source adapters instead report and omit predecessors on
+items with PR references so adoption and the rest of the intake remain possible. The GitHub adapter also
+reports and skips self-referencing `After:` lines. A hand-written plan
+must name known refs in its workstream. Backlog sync and intake
+report and omit refs outside the source and Metronome, or in another workstream. A new or restored item
+whose predecessor is in the source but not yet in Metronome waits to enter Ready until the predecessor is
+added. A returning unclaimed predecessor previously shelved as missing must be restored before admitting
+a new or restored successor. Refill makes repeated passes in source order, retaining the original ranks; a predecessor claimed
+elsewhere may defer a successor until a later round. Intake applies new `after` refs to Ready items only
+once their targets are known locally. Ready and restored items keep a stored `after` ref if its target
+disappears from the source but is held in Plan, Execute or Release, unless the successor now names PRs
+for adoption. For example, closing a source issue during release does not clear the wait, even for a new
+successor naming that predecessor. Removing the link while the target is still listed does
+clear it. Intake does not rewrite pre-planned slices or items in Plan or later. Cycle checks count the
+slice dependencies of the approved plan, current proposal, or pre-planned slices (in that order). A
+shelved item's old item-level `after` is inactive, including an item shelved in the same round;
+restoring it checks the refs that would be stored.
+
+Done means all slices have merged at tiers 0 and 1, and release has completed at tiers 2 and 3. The tracker
+resolves prerequisites by ref, so no new event is needed when an item becomes done. The board, claim
+conflicts and no-work messages show waiting dependencies; the brief and intake notes report released ones.
+
+| Predecessor | Wait? | Reason when reported |
+| --- | --- | --- |
+| Done | No | — |
+| Ready, planning, executing, awaiting release or releasing | Yes | — |
+| Shelved because claimed elsewhere | Yes | Claimed by the source owner |
+| Shelved because missing | No | Left the source |
+| Dropped | No | Dropped |
+| In another workstream | No | Names that workstream |
+| Unknown | No | Not in Metronome |
+
+If an item held elsewhere disappears from the source, intake records `item_unlisted` for the shelved
+item, releasing its dependants without marking the predecessor done. Items already in Plan or later
+remain held locally even when the source omits them; a person must decide.
 
 Refill adds items only when Ready is below the refill threshold, up to the workstream's Ready limit.
 Known references are skipped in their entirety, including any new slices or tier in the request.
