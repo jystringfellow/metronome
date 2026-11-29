@@ -181,6 +181,22 @@ IDs and retry `metronome submit RUN --branch BRANCH --replies FILE` before the l
 Malformed JSON or an invalid note or reason still submits the branch without replies and exits 1.
 The remote status script can write the same file before returning success.
 
+Projects may require automated text to identify its author, particularly when the instance uses a person's
+GitHub token rather than a GitHub App. Set an optional per-workstream reply footer:
+
+```sh
+metronome workstream set example --reply-footer 'Written by an automated agent for pat.'
+```
+
+Metronome adds the operator's text verbatim after the reply text and before the hidden marker, separated
+by a blank line. It appears on every thread reply and once per conversation comment. The default is empty;
+`--reply-footer ''` clears it. Use valid UTF-8, at most 1000 bytes, without surrounding whitespace, control
+characters other than newline, Unicode format characters, or `<!--` and `-->`. A line starting with
+three backticks or three tildes, optionally preceded by up to three spaces, is refused because a code
+fence can expose the hidden marker. An `@mention` can notify its recipient on every reply. The footer
+is captured at submission: changing it does not edit posted replies or change retries, and replies
+submitted before it was set still post unsigned.
+
 ## While working
 
 ### Report and renew

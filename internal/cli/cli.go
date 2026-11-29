@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/api"
@@ -47,6 +48,7 @@ Workstreams:
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
+  workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream list [--json]        limits and usage per workstream
 
 Backlog and plan:
@@ -1165,7 +1167,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var p flow.PartialLimits
 	var adoptLabel, runAs *string
 	var settings flow.PartialReviewSettings
-	var changes, command, quiet, trust, bots *string
+	var changes, command, quiet, trust, bots, footer *string
 	if sub == "set" {
 		adoptLabel = fs.String("adopt-label", "", "")
 		runAs = fs.String("run-as", "", "")
@@ -1174,6 +1176,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		quiet = fs.String("quiet-period", "", "")
 		trust = fs.String("trust", "", "")
 		bots = fs.String("trusted-bots", "", "")
+		footer = fs.String("reply-footer", "", "")
 	}
 	values := map[string]**int{"ready": &p.Ready, "plan": &p.Plan, "execute": &p.Execute, "review": &p.Review, "release": &p.Release}
 	flags := map[string]*int{}
@@ -1213,6 +1216,11 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				values = strings.Split(*bots, ",")
 			}
 			settings.TrustedBots = &values
+		} else if f.Name == "reply-footer" {
+			if !utf8.ValidString(*footer) {
+				reviewErr = usagef("invalid reply footer")
+			}
+			settings.ReplyFooter = (*flow.ReplyFooter)(footer)
 		} else {
 			*values[f.Name] = flags[f.Name]
 		}

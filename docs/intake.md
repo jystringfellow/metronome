@@ -271,7 +271,7 @@ same event; ask changes follow them.
 | `stalled`, `parked`, `flagged` | Slice waiting, returned to queue, or flagged. |
 | `asked`, `answered`, `ask_timed_out` | Human ask raised, resolved or timed out. |
 
-See [review comments](runners.md#review-comments) for per-workstream trigger and trust settings, including
+See [review comments](runners.md#review-comments) for per-workstream trigger, trust and reply footer settings, including
 the visibility-based `auto` default and explicit bot allowlist. If review activity is incomplete or a
 required permission lookup fails, the poller reports the error rather than publishing an approval or
 review-driven rework transition for that slice.

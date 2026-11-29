@@ -51,7 +51,8 @@ workstreams, and the board shows a section for each workstream.
 Each workstream can configure review triggers and trust with `workstream set`: Request changes is on,
 the command is `/metronome fix`, and the quiet period is `10m` by default. Automatic trust counts people on
 private and internal repositories, and only people with write access on public repositories. Bots require an
-explicit allowlist because they can quote text they did not write. See [review comments](docs/runners.md#review-comments).
+explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
+automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.

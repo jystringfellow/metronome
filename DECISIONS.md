@@ -1090,3 +1090,24 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
   or `approved`, the fallback for unnamed approvers, pagination beyond 100, and whether an untrusted
   change request should raise an ask remain open. The GitHub App viewer identity and required reply
   permissions are Unverified.
+
+## Review reply footer (2026-11-29)
+
+- Reviewer proposal, not yet decided by the maintainer: a per-workstream review setting, empty by default,
+  containing plain operator text with no attribution added by Metronome.
+- Agent, 2026-11-29: capture the footer at submission in the additive `review_replies_submitted.footer`
+  field, so retries are consistent and changing the setting never alters earlier replies. Legacy events
+  have no footer. Old workstream settings also replay with an empty footer.
+- Agent, 2026-11-29: place the footer after the reply text with a blank line, before the hidden marker;
+  once per conversation comment, before its final marker. Empty footers leave reply bodies unchanged.
+- Agent, 2026-11-29: require valid UTF-8, at most 1000 bytes, no controls except newline, no Unicode
+  format characters, no surrounding whitespace and no `<!--` or `-->`. Pass the footer through the
+  existing marker escape as well.
+- Agent, 2026-11-29: validate the raw JSON footer bytes in both API updates and instance configuration
+  before decoding can replace malformed UTF-8. An explicitly encoded replacement character is valid text.
+- Agent, 2026-11-29: reject footer lines starting with a Markdown code fence (three backticks or three
+  tildes, preceded by zero to three spaces) so an unclosed fence cannot expose the hidden reply marker.
+- Open, 2026-11-29: whether replies submitted before a footer was set should pick it up; whether to
+  provide default attribution; whether to restrict Markdown or mentions; whether to show the footer in
+  the `workstream list` table.
+- Open, 2026-11-29: whether to restrict raw HTML block starts in footers to further protect marker rendering.

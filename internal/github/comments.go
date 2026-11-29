@@ -262,15 +262,14 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 					body += "\n\n> " + reply.Note
 				}
 			}
-			body = strings.ReplaceAll(body, replyMarker, "&lt;!-- metronome:reply")
 			marker := fmt.Sprintf("%s %s %s -->", replyMarker, pending.RunID, comment.ID)
-			body += "\n\n" + marker
 			if comment.Kind != "thread" {
-				conversation = append(conversation, strings.ReplaceAll(comment.URL, replyMarker, "&lt;!-- metronome:reply")+"\n\n"+body)
+				conversation = append(conversation, comment.URL+"\n\n"+body)
 				conversationMarkers = append(conversationMarkers, marker)
 				req.Replied = append(req.Replied, comment.ID)
 				continue
 			}
+			body = signedReply(body, pending.Footer, marker)
 			var thread *Thread
 			for index := range activity.Threads {
 				if activity.Threads[index].ID == comment.ID {
@@ -307,17 +306,25 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			return
 		}
 		if len(conversation) > 0 {
-			var remaining []string
+			var remaining []int
 			for index, marker := range conversationMarkers {
 				id := find(activity.Conversation, marker)
 				if id == "" {
-					remaining = append(remaining, conversation[index])
+					remaining = append(remaining, index)
 				} else if !slices.Contains(req.Posted, id) {
 					req.Posted = append(req.Posted, id)
 				}
 			}
 			if len(remaining) > 0 {
-				id, err := p.Reviews.CommentOnPR(ctx, snap.Repo, snap.Number, strings.Join(remaining, "\n\n"))
+				var bodies []string
+				for position, index := range remaining {
+					footer := ""
+					if position == len(remaining)-1 {
+						footer = pending.Footer
+					}
+					bodies = append(bodies, signedReply(conversation[index], footer, conversationMarkers[index]))
+				}
+				id, err := p.Reviews.CommentOnPR(ctx, snap.Repo, snap.Number, strings.Join(bodies, "\n\n"))
 				if err != nil {
 					res.repoError(snap.Repo, sl.ID, err)
 					return
@@ -335,6 +342,13 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			res.Recorded = append(res.Recorded, Action{Event: "review-replies", Request: api.GitHubRequest{SliceID: sl.ID}, ReplyText: fmt.Sprintf("%s replied to %d comments for run %s (%d resolved)", sl.ID, len(req.Replied), pending.RunID, resolved)})
 		}
 	}
+}
+
+func signedReply(body, footer, marker string) string {
+	if footer != "" {
+		body += "\n\n" + footer
+	}
+	return strings.ReplaceAll(body, replyMarker, "&lt;!-- metronome:reply") + "\n\n" + marker
 }
 
 func isViewer(author Author, viewer string) bool {
