@@ -24,7 +24,8 @@ Assigning an item records the signed-in actor as the assigner, with their verifi
 Metronome checks the signature (RS256 or ES256), issuer, audience and expiry, allowing 60 seconds of
 clock skew. It refreshes signing keys after an hour and rate-limits refreshes on an unknown key to one
 per 30 seconds. A missing or invalid token gets 401, an actor mismatch gets 403, and unavailable signing
-keys get 503. Probes and static board assets stay open. `anonymous_reads` also makes board, events and
+keys get 503. Probes and static board assets, including configured `/brand/*` files, stay open.
+`anonymous_reads` also makes board, events and
 workstream reads public to anyone who can reach the API, including audit subjects in the events feed.
 A supplied bearer must still be valid. Leave anonymous reads disabled unless that data should be
 visible or an authenticating proxy and network controls restrict all access to those routes.

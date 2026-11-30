@@ -11,6 +11,8 @@
   --focus: #7c47b0;
   --brand-ink: #202822;
   --brand-pendulum: #915ac3;
+  --brand-logo-height: 2rem;
+  --font: system-ui, sans-serif;
   --ok: #126344;
   --ok-bg: #def6eb;
   --warn: #794400;
@@ -58,7 +60,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 0.9375rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 0.9375rem/1.5 var(--font); overflow-wrap: anywhere; }
 h1, h2, h3, p, ul, ol, pre { margin: 0; }
 h1, h2, h3 { line-height: 1.25; }
 h1 { font-size: clamp(1.6rem, 3vw, 2.4rem); letter-spacing: -.035em; margin-bottom: var(--s4); }
@@ -79,6 +81,9 @@ button:hover { background: var(--surface-2); }
 .brand .mark { width: 2rem; height: auto; flex: none; }
 .mark-ink { fill: var(--brand-ink); }
 .mark-pendulum { fill: var(--brand-pendulum); }
+.brand-logo { display: block; height: var(--brand-logo-height); width: auto; max-width: 12rem; object-fit: contain; }
+.powered { display: inline-flex; align-items: center; gap: var(--s1); font-size: .75rem; }
+.powered .mark { width: 1rem; height: auto; }
 .brand a { display: inline-flex; align-items: center; gap: var(--s2); color: var(--text); font-weight: 850; font-size: 1.25rem; letter-spacing: -.05em; text-decoration: none; }
 .connection { justify-content: flex-end; font-size: .8125rem; font-variant-numeric: tabular-nums; }
 #live { color: var(--ok); font-weight: 650; }

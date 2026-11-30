@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,10 @@ func TestServeConfig(t *testing.T) {
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")
 	counter, published := filepath.Join(dir, "counter"), filepath.Join(dir, "published")
+	const logo = `<svg xmlns="http://www.w3.org/2000/svg"/>`
+	if err := os.WriteFile(filepath.Join(dir, "logo.svg"), []byte(logo), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("METRONOME_TEST_SECRET", "s3cret")
 	t.Setenv("METRONOME_TOKEN", "example-personal-bearer")
 	t.Setenv("METRONOME_RUN_TOKEN", "example-run-bearer")
@@ -144,7 +149,7 @@ func TestServeConfig(t *testing.T) {
 	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})
-	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
+	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -188,6 +193,19 @@ func TestServeConfig(t *testing.T) {
 			var board api.Board
 			return client.Get(ctx, "/v1/board?workstream=example", &board) == nil && len(board.Items) == 1
 		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, client.BaseURL+"/brand/logo", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != http.StatusOK || string(data) != logo {
+			t.Fatalf("relative logo: %d %q %v", res.StatusCode, data, err)
+		}
 		if err := client.Post(ctx, "/v1/plan/start", "", api.PlanStartRequest{Workstream: "example"}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -347,6 +365,22 @@ func TestServeInvalidConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(db); !os.IsNotExist(err) {
 		t.Fatalf("database must not exist: %v", err)
+	}
+}
+
+func TestServeInvalidBranding(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","branding":{"logo":"missing.svg"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"serve", "--config", config, "--db", db, "--addr", "invalid"}, &out, &errOut); code != 2 ||
+		!strings.Contains(errOut.String(), `branding logo "missing.svg"`) {
+		t.Fatalf("serve: %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) || out.Len() != 0 {
+		t.Fatalf("invalid branding must be rejected before opening the database or serving: %v, %q", err, out.String())
 	}
 }
 

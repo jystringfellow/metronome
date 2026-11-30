@@ -78,4 +78,25 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and .Values.ingress.enabled (not .Values.authProxy.enabled) (not .Values.ingress.allowWithoutProxy) -}}
 {{- fail "the board and API are unauthenticated: enable authProxy, or set ingress.allowWithoutProxy=true if the ingress controller authenticates" -}}
 {{- end -}}
+{{- $files := .Values.branding.files -}}
+{{- $hasFiles := or $files.logo $files.logoDark $files.favicon $files.theme -}}
+{{- range $field, $key := $files -}}
+{{- if not (has $field (list "logo" "logoDark" "favicon" "theme")) -}}
+{{- fail (printf "unknown branding.files key %s" $field) -}}
+{{- end -}}
+{{- if and $key (or (not (regexMatch `^[A-Za-z0-9._-]+$` (toString $key))) (hasPrefix ".." (toString $key)) (eq (toString $key) ".")) -}}
+{{- fail (printf "branding.files.%s must be a ConfigMap file key" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.branding.existingConfigMap -}}
+{{- if not $hasFiles -}}
+{{- fail "branding.existingConfigMap requires at least one branding.files key" -}}
+{{- end -}}
+{{- $brand := .Values.config.branding | default dict -}}
+{{- if or $brand.logo $brand.logo_dark $brand.favicon $brand.theme -}}
+{{- fail "set branding files under branding.files, not config.branding, when using branding.existingConfigMap" -}}
+{{- end -}}
+{{- else if $hasFiles -}}
+{{- fail "branding.files requires branding.existingConfigMap" -}}
+{{- end -}}
 {{- end -}}

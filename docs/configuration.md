@@ -41,6 +41,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies workstream settings.
+- `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`
+  (defaults to true). Omitted assets use the built-in appearance; `logo_dark` requires `logo`. Relative
+  paths resolve against the instance file's directory. Files are read and validated once before
+  startup; invalid files prevent the instance from starting. See [theming](theming.md).
 - `auth`: optional OIDC authentication. Set `issuer` (HTTPS, or loopback HTTP), `audience`, and `actor_claim`.
   Optional fields are `actor_domain`, `client_id` (required for CLI sign-in), `cli_token` (`access_token`
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),

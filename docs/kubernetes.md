@@ -124,6 +124,7 @@ environment-based Secrets.
 | `database.type`, `database.postgres.existingSecret`, `database.postgres.key` | Store choice and existing PostgreSQL Secret reference. |
 | `database.sqlite.persistence` | PVC size, storage class, access modes, annotations or existing claim. |
 | `actor`, `config` | Default actor (`METRONOME_ACTOR`) and versioned instance configuration. |
+| `branding.existingConfigMap`, `branding.files` | Existing ConfigMap and file keys for the board's branding assets. |
 | `secretEnv`, `envFromSecrets`, `extraEnv` | Individual secret key references, whole existing Secrets, and non-secret environment entries. |
 | `resources`, `probes` | Container resources and startup, liveness, readiness settings. |
 | `service`, `ingress`, `authProxy` | Service port/type, ingress hosts/TLS/class, and optional proxy sidecar. |
@@ -198,3 +199,34 @@ public LoadBalancer or NodePort Service without authentication. Apply network co
 direct in-cluster access to the pod's port 7340; a proxy is not a network policy.
 For private diagnostics with the proxy enabled, forward the Deployment's port 7340 locally rather
 than the Service port. Only trusted operators should have permission to do this.
+
+## Branding
+
+Create a ConfigMap in the release namespace using the files from the [theming example](theming.md):
+
+```sh
+kubectl create configmap acme-brand --from-file=brand/logo.svg \
+  --from-file=brand/logo-dark.svg --from-file=brand/icon.png --from-file=brand/theme.css
+```
+
+Merge these values into your store and image values:
+
+```yaml
+branding:
+  existingConfigMap: acme-brand
+  files:
+    logo: logo.svg
+    logoDark: logo-dark.svg
+    favicon: icon.png
+    theme: theme.css
+config:
+  branding:
+    name: Acme Delivery
+    show_metronome_mark: true
+```
+
+The chart mounts the ConfigMap read-only at `/etc/metronome-brand` and sets the instance paths for
+the configured keys. Use `data` for SVG and CSS and `binaryData` for PNG and WebP when writing the
+ConfigMap as YAML. Don't also set file paths under `config.branding` when using this mount.
+Changing only the contents of the existing ConfigMap requires restarting the pod (for example,
+by bumping a value in `podAnnotations`); Metronome reads the files only at startup.

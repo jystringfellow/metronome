@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -393,6 +397,87 @@ func TestBoardPage(t *testing.T) {
 		after[len(before)+2].Type != flow.EvItemAssigned {
 		t.Fatal("unexpected events during page refresh")
 	}
+}
+
+func TestBoardPageThemed(t *testing.T) {
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	dir := t.TempDir()
+	const logo = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>`
+	const theme = `:root { --accent-text: #005648; --font: monospace; }
+@media (prefers-color-scheme: dark) { :root { --accent-text: #adf6e5; } }`
+	for file, data := range map[string]string{"logo.svg": logo, "dark.svg": logo, "theme.css": theme} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	icon, err := os.Create(filepath.Join(dir, "icon.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodeErr := png.Encode(icon, image.NewRGBA(image.Rect(0, 0, 16, 16)))
+	if err := icon.Close(); encodeErr != nil || err != nil {
+		t.Fatal(encodeErr, err)
+	}
+	name := "Acme Delivery"
+	assets, err := brand.Load(&brand.Config{Name: &name, Logo: "logo.svg", LogoDark: "dark.svg", Favicon: "icon.png", Theme: "theme.css"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Brand(assets)
+	svc.Ready(eng, st)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, query := r.URL.Path, r.URL.Query()
+		allowed := false
+		switch path {
+		case "/", "/board.css", "/board.js", "/brand/logo", "/brand/logo-dark", "/brand/favicon", "/brand/theme.css", "/v1/board":
+			allowed = r.URL.RawQuery == "" || path == "/" && r.URL.RawQuery == "workstream=default"
+		case "/v1/events":
+			allowed = len(query) == 2 && query.Has("after") && query.Has("limit")
+		}
+		if r.Method != http.MethodGet || !allowed {
+			t.Errorf("unexpected themed board request: %s %s", r.Method, r.URL)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		svc.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	page := newBoardBrowser(t, browser, server.URL)
+	page.media("light")
+	page.open("/?workstream=default")
+	page.check(`document.title === 'default · Acme Delivery' &&
+		document.querySelector('.brand a').textContent === 'Acme Delivery' &&
+		document.querySelector('.powered').textContent === 'Powered by Metronome' &&
+		document.querySelector('link[rel=icon]').getAttribute('href') === '/brand/favicon' &&
+		getComputedStyle(document.body).fontFamily === 'monospace'`)
+	page.waitFor(`(() => {
+		const logo = document.querySelector('.brand-logo');
+		return logo.complete && logo.naturalWidth > 0 && logo.currentSrc.endsWith('/brand/logo');
+	})()`)
+	page.check(`getComputedStyle(document.querySelector('#workstreams a')).color === 'rgb(0, 86, 72)'`)
+	page.media("dark")
+	page.waitFor(`(() => {
+		const logo = document.querySelector('.brand-logo');
+		return logo.complete && logo.naturalWidth > 0 && logo.currentSrc.endsWith('/brand/logo-dark') &&
+			getComputedStyle(document.querySelector('#workstreams a')).color === 'rgb(173, 246, 229)';
+	})()`)
+	page.check(`(async () => {
+		const icon = new Image();
+		icon.src = document.querySelector('link[rel=icon]').href;
+		await icon.decode();
+		return icon.naturalWidth === 16 && icon.naturalHeight === 16;
+	})()`)
+	page.check(`performance.getEntriesByType('resource').every(entry => new URL(entry.name).origin === location.origin) &&
+		performance.getEntriesByName(location.origin + '/brand/theme.css').length > 0`)
 }
 
 func TestBoardPageLoopHealthRefresh(t *testing.T) {

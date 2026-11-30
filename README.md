@@ -171,6 +171,7 @@ when hidden. Press `/` to search, use the arrow keys to move between search resu
 Escape to close item details. It ships inside the binary and works with anonymous reads where enabled.
 Keep an unauthenticated service on loopback or behind an authenticating proxy.
 
+Hosted instances can set their own [board name, logos, favicon and theme](docs/theming.md).
 For a hosted service, enable [OIDC](docs/authentication.md) or keep the board and API behind an authenticating proxy. See
 [running as a service](docs/operations.md) for probes and online backups.
 

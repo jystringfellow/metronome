@@ -86,6 +86,11 @@ spec:
             - name: config
               mountPath: /etc/metronome
               readOnly: true
+            {{- if .Values.branding.existingConfigMap }}
+            - name: brand
+              mountPath: /etc/metronome-brand
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             - name: home
@@ -124,6 +129,11 @@ spec:
         - name: config
           configMap:
             name: {{ include "metronome.fullname" . }}-config
+        {{- if .Values.branding.existingConfigMap }}
+        - name: brand
+          configMap:
+            name: {{ .Values.branding.existingConfigMap | quote }}
+        {{- end }}
         - name: tmp
           emptyDir: {}
         - name: home

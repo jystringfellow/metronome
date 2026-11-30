@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
@@ -321,7 +323,7 @@ func TestBoardAssets(t *testing.T) {
 			t.Errorf("page missing %q", text)
 		}
 	}
-	for _, text := range []string{"<form", "<select", "<textarea", "://", "<style"} {
+	for _, text := range []string{"<form", "<select", "<textarea", "://", "<style", "/brand/"} {
 		if strings.Contains(strings.ToLower(html), text) {
 			t.Errorf("page contains %q", text)
 		}
@@ -369,6 +371,118 @@ func TestBoardAssets(t *testing.T) {
 	resp, body := request(t, server, http.MethodHead, "/")
 	if resp.StatusCode != 200 || len(body) != 0 {
 		t.Fatalf("HEAD /: %d, %d bytes", resp.StatusCode, len(body))
+	}
+	for _, path := range []string{"/brand/logo", "/brand/logo-dark", "/brand/favicon", "/brand/theme.css"} {
+		if resp, _ := request(t, server, http.MethodGet, path); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", path, resp.StatusCode)
+		}
+	}
+}
+
+func TestBranding(t *testing.T) {
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := func(assets *brand.Assets) *httptest.Server {
+		svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}})
+		svc.Brand(assets)
+		svc.Ready(eng, st)
+		server := httptest.NewServer(svc)
+		t.Cleanup(server.Close)
+		return server
+	}
+	const name = `Acme <Delivery> & "Co"`
+	const logo = `<svg xmlns="http://www.w3.org/2000/svg"><script>document.title = 'not allowed'</script></svg>`
+	svg := &brand.Image{Type: "image/svg+xml", Data: []byte(logo)}
+	dark := &brand.Image{Type: "image/svg+xml", Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)}
+	icon := &brand.Image{Type: "image/png", Data: []byte("\x89PNG\r\n\x1a\n")}
+	theme := []byte(":root { --accent: red; }")
+	server := serve(&brand.Assets{Name: name, Logo: svg, LogoDark: dark, Favicon: icon, Theme: theme, ShowMark: true})
+	for _, tt := range []struct {
+		path, media string
+		data        []byte
+	}{
+		{"/brand/logo", svg.Type, svg.Data}, {"/brand/logo-dark", dark.Type, dark.Data},
+		{"/brand/favicon", icon.Type, icon.Data}, {"/brand/theme.css", "text/css; charset=utf-8", theme},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			res, body := request(t, server, method, tt.path)
+			want := tt.data
+			if method == http.MethodHead {
+				want = nil
+			}
+			if res.StatusCode != 200 || !bytes.Equal(body, want) ||
+				res.Header.Get("Content-Type") != tt.media || res.Header.Get("Cache-Control") != "no-cache" ||
+				res.Header.Get("X-Content-Type-Options") != "nosniff" ||
+				res.Header.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'; sandbox" {
+				t.Errorf("%s %s: %d %v %q", method, tt.path, res.StatusCode, res.Header, body)
+			}
+		}
+	}
+	if res, _ := request(t, server, http.MethodGet, "/v1/board"); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("branding must not open board data: %d", res.StatusCode)
+	}
+	res, body := request(t, server, http.MethodGet, "/")
+	defaultPage, _ := request(t, serve(nil), http.MethodGet, "/")
+	if res.StatusCode != 200 || res.Header.Get("Content-Security-Policy") != defaultPage.Header.Get("Content-Security-Policy") {
+		t.Fatalf("board response changed: %d %v", res.StatusCode, res.Header)
+	}
+	rendered, escaped := string(body), html.EscapeString(name)
+	for _, want := range []string{
+		"<title>" + escaped + "</title>", `content="` + escaped + `"`, escaped + `</a>`,
+		`href="/brand/favicon" type="image/png"`, `<picture><source srcset="/brand/logo-dark"`,
+		`<img class="brand-logo" src="/brand/logo"`, "Powered by ",
+	} {
+		if !strings.Contains(rendered, want) || strings.Contains(rendered, name) {
+			t.Errorf("page lacks %q or contains the unescaped name", want)
+		}
+	}
+	base, custom := strings.Index(rendered, `href="/board.css"`), strings.Index(rendered, `href="/brand/theme.css"`)
+	if base < 0 || custom <= base {
+		t.Error("theme must load after the built-in stylesheet")
+	}
+	for _, tt := range []struct {
+		logo               *brand.Image
+		showMark, wantMark bool
+	}{{nil, true, true}, {nil, false, false}, {svg, false, false}} {
+		variant := serve(&brand.Assets{Name: "Acme", Logo: tt.logo, ShowMark: tt.showMark})
+		_, body := request(t, variant, http.MethodGet, "/")
+		page := string(body)
+		if strings.Contains(page, `class="mark"`) != tt.wantMark || strings.Contains(page, "Powered by ") ||
+			strings.Contains(page, "<source") || strings.Contains(page, `src="/brand/logo"`) != (tt.logo != nil) ||
+			!strings.Contains(page, `href="/favicon.svg"`) || !strings.Contains(page, "<title>Acme</title>") {
+			t.Errorf("unexpected fallback with logo=%t, show_mark=%t", tt.logo != nil, tt.showMark)
+		}
+		if res, _ := request(t, variant, http.MethodGet, "/brand/logo-dark"); res.StatusCode != http.StatusNotFound {
+			t.Errorf("unconfigured dark logo: %d", res.StatusCode)
+		}
+	}
+}
+
+func TestThemeContract(t *testing.T) {
+	css, err := os.ReadFile("web/board.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, err := os.ReadFile("../../docs/theming.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	light, dark, _ := strings.Cut(string(css), "@media (prefers-color-scheme: dark)")
+	dark, _, _ = strings.Cut(dark, "\n}")
+	colors := strings.Fields("--bg --surface --surface-2 --text --muted --border --focus --ok --ok-bg --warn --warn-bg --danger --danger-bg --accent --accent-text --brand-ink --brand-pendulum")
+	other := strings.Fields("--info --info-bg --radius-s --radius-m --radius-l --font --brand-logo-height")
+	for _, property := range append(colors, other...) {
+		if !strings.Contains(light, property+":") || !strings.Contains(string(docs), "`"+property+"`") {
+			t.Errorf("theme property %s must have a default and be documented", property)
+		}
+	}
+	for _, property := range colors {
+		if !strings.Contains(dark, property+":") {
+			t.Errorf("theme property %s must have a dark default", property)
+		}
 	}
 }
 
