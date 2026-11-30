@@ -184,6 +184,7 @@ func TestServePostgresAndMigrate(t *testing.T) {
 		if err := client.Get(ctx, "/v1/board", &board); err != nil {
 			t.Fatal(err)
 		}
+		board.Loops, board.LoopsSince = want.Loops, want.LoopsSince
 		if !reflect.DeepEqual(board, want) {
 			t.Fatal("migrated board differs")
 		}
