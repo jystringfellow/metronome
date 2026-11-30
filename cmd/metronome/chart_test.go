@@ -136,10 +136,11 @@ func TestHelmChart(t *testing.T) {
 		t.Skip("helm not installed; set METRONOME_TEST_HELM=1 to require it")
 	}
 	const chart = "../../deploy/helm/metronome"
-	examples := chartExamples(t, "../../docs/kubernetes.md", "yaml", 3)
+	examples := chartExamples(t, "../../docs/kubernetes.md", "yaml", 4)
 	postgres := chartValues(t, examples[0])
 	sqlite := chartValues(t, examples[1])
 	proxy := chartValues(t, examples[2])
+	branding := chartValues(t, examples[3])
 	render := func(args ...string) (string, error) {
 		output, err := exec.Command(helm, append([]string{"template", "test", chart}, args...)...).CombinedOutput()
 		return string(output), err
@@ -165,6 +166,9 @@ func TestHelmChart(t *testing.T) {
 			if output, err := exec.Command(helm, "lint", "--strict", chart, "-f", values).CombinedOutput(); err != nil {
 				t.Fatalf("helm lint: %v\n%s", err, output)
 			}
+			if output, err := exec.Command(helm, "lint", "--strict", chart, "-f", sqlite, "-f", branding).CombinedOutput(); err != nil {
+				t.Fatalf("helm lint with branding: %v\n%s", err, output)
+			}
 		}
 	})
 	t.Run("defaults refuse", func(t *testing.T) {
@@ -183,7 +187,7 @@ func TestHelmChart(t *testing.T) {
 			`image: "ghcr.io/jystringfellow/metronome:1.4.2"`, "name: METRONOME_ACTOR", `value: "metronome"`,
 			"readOnlyRootFilesystem: true", "runAsUser: 65532", "automountServiceAccountToken: false",
 			"mountPath: /etc/metronome", "readOnly: true", "mountPath: /tmp", "mountPath: /home/metronome")
-		chartOmits(t, deployment, "- --db\n", "name: data\n", "mountPath: /data", "persistentVolumeClaim:", "command:")
+		chartOmits(t, deployment, "- --db\n", "name: data\n", "mountPath: /data", "persistentVolumeClaim:", "command:", "name: brand\n")
 		chartContains(t, documents["Service"], "type: ClusterIP", "targetPort: http")
 	})
 	t.Run("sqlite", func(t *testing.T) {
@@ -237,6 +241,22 @@ func TestHelmChart(t *testing.T) {
 		documents := mustRender(t, "-f", postgres, "--set", "envFromSecrets[0]=example-secrets", "--set", "database.postgres.key=connection")
 		chartContains(t, documents["Deployment"], `name: "GH_TOKEN"`, "secretKeyRef:", `name: "metronome-github"`, `key: "token"`,
 			"secretRef:", `name: "example-secrets"`, `key: "connection"`)
+	})
+	t.Run("branding", func(t *testing.T) {
+		documents := mustRender(t, "-f", sqlite, "-f", branding)
+		chartContains(t, documents["Deployment"], "- name: brand\n              mountPath: /etc/metronome-brand\n              readOnly: true",
+			"- name: brand\n          configMap:\n            name: \"acme-brand\"")
+		cfg, err := instance.Parse(strings.NewReader(chartConfig(t, documents["ConfigMap"])))
+		b := cfg.Branding
+		const dir = "/etc/metronome-brand/"
+		if err != nil || b == nil || b.Name == nil || *b.Name != "Acme Delivery" || b.ShowMetronomeMark == nil || !b.ShowMark() ||
+			b.Logo != dir+"logo.svg" || b.LogoDark != dir+"logo-dark.svg" || b.Favicon != dir+"icon.png" || b.Theme != dir+"theme.css" {
+			t.Fatalf("bad rendered branding: %+v, %v", b, err)
+		}
+		refuse(t, "branding.files requires branding.existingConfigMap", "-f", sqlite, "--set", "branding.files.logo=logo.svg")
+		refuse(t, "requires at least one branding.files key", "-f", sqlite, "--set", "branding.existingConfigMap=acme-brand")
+		refuse(t, "not config.branding", "-f", sqlite, "-f", branding, "--set", "config.branding.logo=logo.svg")
+		refuse(t, "must be a ConfigMap file key", "-f", sqlite, "-f", branding, "--set", "branding.files.logo=../logo.svg")
 	})
 	t.Run("ingress", func(t *testing.T) {
 		refuse(t, "enable authProxy", "-f", postgres, "--set", "ingress.enabled=true")

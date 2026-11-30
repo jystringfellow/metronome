@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
@@ -18,6 +19,7 @@ type Service struct {
 	auth   AuthOptions
 	ready  atomic.Pointer[readyService]
 	health atomic.Pointer[supervise.Health]
+	brand  atomic.Pointer[brand.Assets]
 }
 
 type readyService struct {
@@ -35,7 +37,11 @@ func NewService(options ...AuthOptions) *Service {
 }
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load())})
+	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load())})
+}
+
+func (s *Service) Brand(assets *brand.Assets) {
+	s.brand.Store(assets)
 }
 
 func (s *Service) Health(h *supervise.Health) {

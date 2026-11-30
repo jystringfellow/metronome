@@ -11,17 +11,19 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 type Config struct {
-	Auth        *Auth        `json:"auth,omitempty"`
-	Version     int          `json:"version"`
-	Actor       string       `json:"actor"`
-	Workstreams []Workstream `json:"workstreams"`
-	GitHubPoll  *Poll        `json:"github_poll"`
+	Auth        *Auth         `json:"auth,omitempty"`
+	Branding    *brand.Config `json:"branding,omitempty"`
+	Version     int           `json:"version"`
+	Actor       string        `json:"actor"`
+	Workstreams []Workstream  `json:"workstreams"`
+	GitHubPoll  *Poll         `json:"github_poll"`
 }
 
 type Workstream struct {
@@ -157,6 +159,11 @@ func (cfg Config) validate() error {
 	}
 	if cfg.Auth != nil {
 		if err := cfg.Auth.Validate(); err != nil {
+			return err
+		}
+	}
+	if cfg.Branding != nil {
+		if err := cfg.Branding.Validate(); err != nil {
 			return err
 		}
 	}

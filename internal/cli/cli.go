@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
@@ -39,6 +41,7 @@ Service:
         [--auth-issuer URL --auth-audience AUD --auth-actor-claim CLAIM]
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
+        The instance configuration's branding block customizes the board (docs/theming.md).
 
 Sign-in:
   login [--server URL]           sign in using the provider's device flow
@@ -392,11 +395,15 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	var cfg instance.Config
+	var branding *brand.Assets
 	if *configPath != "" {
 		var err error
 		cfg, err = instance.Load(*configPath, mergeAuth)
 		if err == nil {
 			err = cfg.ResolveActors(a.client.Actor)
+		}
+		if err == nil {
+			branding, err = brand.Load(cfg.Branding, filepath.Dir(*configPath))
 		}
 		if err != nil {
 			return usagef("config %s: %v", *configPath, err)
@@ -422,6 +429,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	svc := api.NewService(a.serviceAuth(ctx, cfg.Auth))
 	svc.Health(health)
+	svc.Brand(branding)
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

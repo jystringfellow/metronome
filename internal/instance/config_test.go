@@ -47,6 +47,48 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestBrandingConfig(t *testing.T) {
+	data, err := os.ReadFile("../../docs/theming.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, _ := strings.Cut(string(data), "```json\n")
+	example, _, _ := strings.Cut(after, "```")
+	cfg, err := Parse(strings.NewReader(example))
+	b := cfg.Branding
+	if err != nil || b == nil || b.Name == nil || *b.Name != "Acme Delivery" || !b.ShowMark() ||
+		b.Logo != "brand/logo.svg" || b.LogoDark != "brand/logo-dark.svg" || b.Favicon != "brand/icon.png" || b.Theme != "brand/theme.css" {
+		t.Fatalf("branding: %+v, %v", b, err)
+	}
+	parse := func(fields string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,"branding":{` + fields + `}}`))
+	}
+	for _, tt := range []struct {
+		fields string
+		show   bool
+	}{{"", true}, {`"show_metronome_mark":false`, false}} {
+		cfg, err := parse(tt.fields)
+		if err != nil || cfg.Branding == nil || cfg.Branding.ShowMark() != tt.show {
+			t.Fatalf("%s: %+v, %v", tt.fields, cfg.Branding, err)
+		}
+	}
+	for _, tt := range []struct{ fields, message string }{
+		{`"name":""`, "1 to 64"},
+		{`"name":"` + strings.Repeat("x", 65) + `"`, "1 to 64"},
+		{`"name":" Acme"`, "trimmed"},
+		{`"name":"Acme\u202e"`, "format"},
+		{`"name":"Acme\n"`, "control"},
+		{`"name":"` + "\xff" + `"`, "UTF-8"},
+		{`"logo_dark":"dark.svg"`, "requires logo"},
+		{`"logo":"bad\u0000.svg"`, "path contains control"},
+		{`"unexpected":true`, "unknown field"},
+	} {
+		if _, err := parse(tt.fields); err == nil || !strings.Contains(err.Error(), tt.message) {
+			t.Errorf("%s: want %q, got %v", tt.fields, tt.message, err)
+		}
+	}
+}
+
 func TestDispatcherConfig(t *testing.T) {
 	parse := func(dispatch string) (Config, error) {
 		return Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","dispatch":[` + dispatch + `]}]}`))

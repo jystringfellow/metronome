@@ -1,3 +1,13 @@
+{{- $config := deepCopy .Values.config -}}
+{{- if .Values.branding.existingConfigMap -}}
+{{- $brand := $config.branding | default dict -}}
+{{- range $field, $key := .Values.branding.files -}}
+  {{- if $key -}}
+    {{- $_ := set $brand (ternary "logo_dark" $field (eq $field "logoDark")) (printf "/etc/metronome-brand/%s" $key) -}}
+  {{- end -}}
+{{- end -}}
+{{- $_ := set $config "branding" $brand -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,4 +16,4 @@ metadata:
     {{- include "metronome.labels" . | nindent 4 }}
 data:
   instance.json: |
-    {{- .Values.config | toPrettyJson | nindent 4 }}
+    {{- $config | toPrettyJson | nindent 4 }}

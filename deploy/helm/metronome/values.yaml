@@ -21,6 +21,13 @@ database:
       annotations: {}
 config:
   version: 1
+branding:
+  existingConfigMap: ""
+  files:
+    logo: ""
+    logoDark: ""
+    favicon: ""
+    theme: ""
 secretEnv: []
 envFromSecrets: []
 extraEnv: []

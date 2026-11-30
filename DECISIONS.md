@@ -3,6 +3,28 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-30): instance branding
+
+- The optional `branding` block supplies the board's display name, light and dark logos, favicon,
+  theme and mark visibility. The name answers the display-name question for the page, not the API;
+  the host remains visible separately. Render the escaped name and asset links at startup instead of
+  adding a JSON endpoint, so branding works without JavaScript and applies before first paint.
+- Use the Metronome mark by default, or show it in a small "Powered by Metronome" label alongside a
+  custom logo. `show_metronome_mark: false` hides either mark treatment.
+- Resolve relative paths against the instance file. Read only once at startup and restart to apply
+  changes. Match SVG, PNG and WebP content to the extension (256 KiB per image); require namespaced
+  SVG XML without directives. Require UTF-8 `.css` (64 KiB), no imports or backslash escapes, and
+  only single-slash same-origin `url()` paths. Serve configured `/brand/*` files anonymously with a
+  sandbox CSP; the board's own CSP is unchanged.
+- Agent additions to the documented theme contract are `--font` and `--brand-logo-height`. Helm
+  mounts an existing ConfigMap at `/etc/metronome-brand`, separate from the read-only instance
+  configuration mount. Branding is configuration only and does not change event replay.
+
+## Open (2026-11-30): branding follow-up
+
+- Should the JSON API or `metronome board` expose the display name?
+- Should we add cache validators, web fonts, a manifest or touch icons, or live reload?
+
 ## Agent decision (2026-11-30): loop health on the board
 
 - Keep health in memory in `serve`, reset it on restart, and show the service start time. No health
@@ -55,7 +77,7 @@ open.
 
 ## Open (2026-11-30): board redesign follow-up
 
-- Should the API expose an instance display name? When browser sign-in exists, should Mine use the signed-in
+- When browser sign-in exists, should Mine use the signed-in
   identity or include the assigner? Should identity or favorites ever be stored server-side?
 - Should item history have its own events query when the 300-event buffer no longer suffices, and should
   search also cover intent and acceptance criteria?

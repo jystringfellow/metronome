@@ -921,7 +921,7 @@ function detailView(selection, lookup) {
     panel.showModal();
     close.focus();
   }
-  document.title = `${item ? `${item.ref} ${item.title}` : selection.item} · Metronome`;
+  document.title = `${item ? `${item.ref} ${item.title}` : selection.item} · ${instanceName}`;
 }
 
 function signatures(board) {
@@ -974,7 +974,7 @@ function render() {
     visibleStream(counts.get(item.workstream)) && (selection.filter !== 'mine' || mine.has(item.id))).slice(0, 8) : [];
   const ws = counts.get(selection.workstream)?.ws;
   title.textContent = ws?.name || 'Workstream overview';
-  document.title = ws ? `${ws.name} · Metronome` : 'Metronome';
+  document.title = ws ? `${ws.name} · ${instanceName}` : instanceName;
   document.querySelector('main').prepend(title);
   countdowns = [];
   let lanes;
@@ -1244,6 +1244,7 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
   if (!document.hidden) for (const entry of countdowns) updateLease(entry);
 }, 1000);
+const instanceName = document.querySelector('meta[name="application-name"]')?.content || 'Metronome';
 document.getElementById('host').textContent = location.host;
 readStorage();
 updateConnection();

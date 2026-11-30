@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/supervise"
@@ -163,13 +164,13 @@ type server struct {
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	return handler(eng, nil)
+	return handler(eng, nil, nil)
 }
 
-func handler(eng *flow.Engine, health *supervise.Health) http.Handler {
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets) http.Handler {
 	s := &server{eng: eng, health: health}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", asset("index.html", "text/html; charset=utf-8"))
+	registerBoard(mux, branding)
 	mux.HandleFunc("GET /board.js", asset("board.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /board.css", asset("board.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
