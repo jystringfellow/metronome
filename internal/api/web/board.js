@@ -11,6 +11,60 @@ let serverOffset = 0;
 let countdowns = [];
 let refreshTimer;
 let refreshing = false;
+let retrying = false;
+let favorites = new Set();
+let identity = '';
+let lastActivity = new Map();
+let eventIndex = {runs: new Map(), planRuns: new Map(), flags: new Map()};
+let pendingEvents = [];
+let returnFocus;
+let detailItem = '';
+const search = document.getElementById('search');
+const me = document.getElementById('me');
+const rail = document.getElementById('rail');
+const railToggle = document.getElementById('rail-toggle');
+const panel = document.getElementById('detail');
+const title = document.getElementById('view-title');
+const minePrompt = 'Set who you are in the Me field to see your work';
+
+function storage(action) {
+  try {
+    action(localStorage);
+  } catch {
+    document.getElementById('storage-note').hidden = false;
+  }
+}
+
+function readStorage() {
+  storage(store => {
+    identity = store.getItem('metronome.me') || '';
+    let names;
+    try { names = JSON.parse(store.getItem('metronome.favorites')); } catch { names = []; }
+    favorites = new Set(Array.isArray(names) ? names.filter(name => typeof name === 'string') : []);
+  });
+  me.value = identity;
+}
+
+function control(text, key, action, className) {
+  const node = keyed(element('button', text, className), key);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+
+function star(name, surface) {
+  const pressed = favorites.has(name);
+  const node = control(undefined, `${surface}:star:${name}`, () => {
+    if (favorites.has(name)) favorites.delete(name);
+    else favorites.add(name);
+    storage(store => store.setItem('metronome.favorites', JSON.stringify([...favorites])));
+    render();
+    if (!document.activeElement?.dataset.key) document.querySelector('#tabs [aria-current]')?.focus();
+  }, 'star');
+  node.setAttribute('aria-label', `Favorite ${name}`);
+  node.setAttribute('aria-pressed', String(pressed));
+  return node;
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -32,18 +86,23 @@ function link(text, href, key, className) {
 
 function scope() {
   const params = new URLSearchParams(location.search);
-  return {workstream: params.get('workstream') || '', label: (params.get('label') || '').trim().replace(/\s+/g, ' ').toLowerCase()};
+  const filter = params.get('filter');
+  return {workstream: params.get('workstream') || '', item: params.get('item') || '',
+    label: (params.get('label') || '').trim().replace(/\s+/g, ' ').toLowerCase(),
+    filter: ['favorites', 'mine'].includes(filter) ? filter : 'all'};
 }
 
-function address(workstream, label) {
+function address({workstream, item, label, filter}) {
   const params = new URLSearchParams();
   if (workstream) params.set('workstream', workstream);
+  if (item) params.set('item', item);
   if (label) params.set('label', label);
+  if (filter && filter !== 'all') params.set('filter', filter);
   return `?${params}`;
 }
 
-function scopeLink(text, workstream, label, key, current = false, className) {
-  const node = link(text, address(workstream, label), key, className);
+function scopeLink(text, selection, key, current = false, className) {
+  const node = link(text, address(selection), key, className);
   node.dataset.scope = '';
   if (current) node.setAttribute('aria-current', 'page');
   return node;
@@ -59,19 +118,24 @@ function indexByID(values) {
   return new Map(values.map(value => [value.id, value]));
 }
 
-function lookupBoard(board) {
+function lookupBoard(board, index = eventIndex) {
   const items = indexByID(board.items);
   const slices = indexByID(board.slices);
-  const runs = new Map(board.runs.map(run => [run.id, run.slice_id]));
-  const planRuns = new Map((board.plan_runs || []).map(run => [run.id, run.item_id]));
-  const flags = new Map(board.flags.map(flag => [flag.id, flag.subject]));
-  for (const event of recent) {
-    const data = event.data || {};
-    if (event.type === 'slice_claimed') runs.set(data.run_id, data.slice_id);
-    if (event.type === 'plan_claimed') planRuns.set(data.run_id, data.item_id);
-    if (event.type === 'flag_raised') flags.set(data.flag_id, data.subject);
-  }
-  return {items, slices, runs, planRuns, flags};
+  const grouped = (values, id) => {
+    const groups = new Map();
+    for (const value of values) {
+      const key = id(value);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(value);
+    }
+    return groups;
+  };
+  const lookup = {items, slices, ...index, workstreams: new Map(board.workstreams.map(ws => [ws.name, ws])),
+    itemSlices: grouped(board.slices, slice => slice.item_id),
+    openRuns: new Map(board.runs.map(run => [run.slice_id, run])),
+    openPlans: new Map((board.plan_runs || []).map(run => [run.item_id, run]))};
+  lookup.itemFlags = grouped(board.flags, flag => subjectItem(flag.subject, lookup)?.id);
+  return lookup;
 }
 
 function subjectItem(subject, lookup) {
@@ -79,8 +143,9 @@ function subjectItem(subject, lookup) {
   return subject.kind === 'item' ? lookup.items.get(subject.id) : lookup.items.get(lookup.slices.get(subject.id)?.item_id);
 }
 
-function scopedBoard(board, workstream, label, lookup) {
-  const items = board.items.filter(item => (!workstream || item.workstream === workstream) && (!label || (item.labels || []).includes(label)));
+function scopedBoard(board, {workstream, label, filter}, lookup, mine) {
+  const items = board.items.filter(item => (!workstream || item.workstream === workstream) &&
+    (!label || item.labels?.includes(label)) && (filter !== 'mine' || mine.has(item.id)));
   const itemIDs = new Set(items.map(item => item.id));
   const slices = board.slices.filter(slice => itemIDs.has(slice.item_id));
   const sliceIDs = new Set(slices.map(slice => slice.id));
@@ -94,12 +159,55 @@ function mark(node, ...keys) {
   return node;
 }
 
-function switcher(board, selection, lookup) {
-  return ['', ...board.workstreams.map(ws => ws.name)].map(name => {
-    const view = scopedBoard(board, name, '', lookup);
-    return scopeLink(`${name || 'All'} · ${view.runs.length} running · ${view.flags.length} asks`, name, selection.label,
-      `ws:${name}`, name === selection.workstream);
+function active(item) {
+  return !['done', 'dropped'].includes(item.status);
+}
+
+function mineItems(lookup) {
+  const names = new Set(identity.toLowerCase().split(',').map(name => name.trim()).filter(Boolean));
+  const matches = name => name && names.has(name.toLowerCase());
+  const result = new Set();
+  if (!names.size) return result;
+  for (const item of lookup.items.values()) {
+    const slices = lookup.itemSlices.get(item.id) || [];
+    if ([item.owner, item.assignment?.runner, item.claimed_by, item.approver, lookup.openPlans.get(item.id)?.runner_id].some(matches) ||
+        slices.some(slice => matches(lookup.openRuns.get(slice.id)?.runner_id) || slice.approvers?.some(matches)) ||
+        lookup.itemFlags.get(item.id)?.some(flag => matches(flag.owner))) result.add(item.id);
+  }
+  return result;
+}
+
+function finderEmpty(selection, query, surface) {
+  if (selection.filter === 'mine' && !identity.split(',').some(name => name.trim())) {
+    return control(minePrompt, `${surface}:set-me`, () => { setRail(true); me.focus(); });
+  }
+  return element('p', query ? `No workstream matches “${search.value.trim()}”` :
+    selection.filter === 'favorites' ? 'No favorites yet. Star a workstream to keep it here.' :
+    selection.filter === 'mine' ? 'No matching work for your identity.' : 'No workstreams', 'muted empty');
+}
+
+function finder(streams, selection, query, items, lookup) {
+  const result = streams.map(({ws, activeCount, mineCount}) => {
+    const row = element('div', undefined, 'finder-row');
+    const name = scopeLink(ws.name, {...selection, workstream: ws.name, item: ''}, `ws:${ws.name}`, ws.name === selection.workstream, 'finder-link');
+    const count = selection.filter === 'mine' ? `${mineCount} mine` : String(activeCount);
+    name.append(element('span', count, 'chip'), element('span', ` · ${stages.map(stage => `${stage} ${capacity(ws, stage)}`).join(', ')}`, 'sr-only'));
+    const summary = element('div', undefined, 'finder-summary');
+    summary.append(name, activityLine(ws, lookup));
+    row.append(star(ws.name, 'rail'), summary);
+    return row;
   });
+  if (!result.length) result.push(finderEmpty(selection, query, 'rail'));
+  if (query && items.length) {
+    const list = element('ul', undefined, 'search-results');
+    for (const item of items) {
+      const row = element('li');
+      row.append(scopeLink(`${item.ref} ${item.title}`, {...selection, workstream: item.workstream, item: item.id}, `search:${item.id}`));
+      list.append(row);
+    }
+    result.push(element('h3', 'Matching items'), list);
+  }
+  return result;
 }
 
 function labelsView(items, selection) {
@@ -110,8 +218,8 @@ function labelsView(items, selection) {
   if (!counts.size && !selection.label) return [];
   const labels = [...counts].sort(([left, count], [right, other]) => other - count || left.localeCompare(right));
   if (selection.label && !counts.has(selection.label)) labels.unshift([selection.label, 0]);
-  const links = labels.map(([label, count]) => scopeLink(`${label} · ${count}`, selection.workstream, label, `label:${label}`, label === selection.label));
-  const result = [scopeLink('Any label', selection.workstream, '', 'label:', !selection.label), ...links.slice(0, 12)];
+  const links = labels.map(([label, count]) => scopeLink(`${label} · ${count}`, {...selection, item: '', label}, `label:${label}`, label === selection.label));
+  const result = [scopeLink('Any label', {...selection, item: '', label: ''}, 'label:', !selection.label), ...links.slice(0, 12)];
   if (links.length > 12) {
     const more = details('more-labels', `${links.length - 12} more labels`, links.slice(12));
     if (links.slice(12).some(node => node.hasAttribute('aria-current'))) more.open = true;
@@ -125,24 +233,32 @@ function capacity(ws, stage) {
   return `${ws.usage[key]}/${ws.limits[key]}`;
 }
 
+function stageFull(ws, stage) {
+  const key = stage.toLowerCase();
+  return ws.usage[key] >= ws.limits[key];
+}
+
 function strip(ws) {
   const view = mark(element('div', undefined, 'strip'), `ws:${ws.name}`);
   for (const stage of stages) {
     const key = stage.toLowerCase();
     const used = ws.usage[key], limit = ws.limits[key];
     const tile = element('div', undefined, 'tile');
+    tile.setAttribute('role', 'group');
     tile.setAttribute('aria-label', `${stage}: ${used} of ${limit} used`);
     if (used >= limit) tile.classList.add(used > limit ? 'over' : 'full');
     tile.append(element('strong', stage), element('span', capacity(ws, stage), 'count'));
-    if (limit === 0) tile.append(element('p', 'No capacity', 'muted'));
-    else if (used > limit) tile.append(element('p', 'Over limit'));
+    if (used > limit) tile.append(element('p', 'Over limit'));
+    else if (limit === 0) tile.append(element('p', 'No capacity', 'muted'));
     else if (used === limit) tile.append(element('p', 'Full'));
-    if (limit > 0 && limit <= 20) {
+    if (limit > 0 || used > 0) {
       const pips = element('div', undefined, 'pips');
       pips.setAttribute('aria-hidden', 'true');
-      for (let slot = 0; slot < Math.min(20, Math.max(limit, used)); slot++) {
-        pips.append(element('span', '', `pip${slot >= limit ? ' extra' : slot < used ? ' used' : ''}`));
+      const slots = Math.min(12, limit), filled = limit ? Math.round(used / limit * slots) : 0;
+      for (let slot = 0; slot < slots; slot++) {
+        pips.append(element('span', '', `pip${slot < filled ? ' used' : ''}`));
       }
+      if (used > limit) pips.append(element('span', '', 'pip extra'));
       tile.append(pips);
     }
     view.append(tile);
@@ -150,41 +266,51 @@ function strip(ws) {
   return view;
 }
 
-function card(kind, id, title, className = '') {
-  const node = mark(element('article', undefined, `card ${className}`.trim()), `${kind}:${id}`);
-  node.setAttribute('id', `card-${kind}-${id}`);
-  node.append(element('p', id, 'muted'), element('strong', title));
-  return node;
-}
-
 function itemMeta(item, key) {
-  const view = element('div', undefined, 'item-meta');
+  const view = element('div', undefined, 'chips');
   const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
-  view.append(element('p', `${item.ref} · ${item.owner} · tier ${tier}`, 'muted'));
-  if (item.assignment) view.append(element('p', `assigned to ${item.assignment.runner} by ${item.assignment.by}`, 'muted'));
-  if (item.labels?.length) {
-    const chips = element('div', undefined, 'chips');
-    for (const label of item.labels) chips.append(scopeLink(label, item.workstream, label, `${key}:label:${label}`, false, 'chip'));
-    view.append(chips);
-  }
+  if (item.owner) view.append(element('span', `Owner: ${item.owner}`, 'chip'));
+  if (tier) view.append(element('span', `Tier ${tier}`, 'chip'));
+  if (item.assignment) view.append(element('span', `assigned to ${item.assignment.runner} by ${item.assignment.by}`, 'chip tone-info'));
+  if (item.claimed_by) view.append(element('span', `claimed by ${item.claimed_by}`, 'chip'));
+  for (const label of item.labels || []) view.append(scopeLink(label, {...scope(), workstream: item.workstream, item: '', label}, `${key}:label:${label}`, false, 'chip'));
   return view;
 }
 
-function itemCard(item, compact = false) {
-  const node = card('item', item.id, item.title, compact ? 'ready-row' : '');
-  node.append(itemMeta(item, `item:${item.id}`));
-  if (item.dependencies?.length) node.append(element('p', `after ${item.dependencies.map(dep => `${dep.ref} (${[dep.status, dep.reason !== dep.status && dep.reason, !dep.waiting && dep.reason && 'not waited on'].filter(Boolean).join(', ')})`).join(', ')}`, item.dependencies.some(dep => dep.waiting || dep.reason) ? 'warning' : 'muted'));
-  if (item.status === 'planning') node.append(element('p', item.proposal ? `${item.proposal.length} proposed slices · ${item.approver || 'awaiting approval'}` : 'Planning'));
-  if (item.status === 'shelved') node.append(element('p', [item.shelved_reason?.replaceAll('_', ' '), item.claimed_by].filter(Boolean).join(' · '), 'muted'));
-  return node;
+function statusText(status) {
+  return status.replaceAll('_', ' ');
+}
+
+function validRepo(repo) {
+  const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)$/.exec(repo);
+  return match && match[0] === repo && !['.', '..'].includes(match[2]);
 }
 
 function prView(pr, key) {
   const label = `${pr.repo}#${pr.number}`;
-  const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)$/.exec(pr.repo);
-  if (!match || match[0] !== pr.repo || ['.', '..'].includes(match[2]) || !Number.isInteger(pr.number) || pr.number <= 0) return label;
-  const node = link(label, `https://github.com/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}/pull/${pr.number}`, key);
+  if (!validRepo(pr.repo) || !Number.isInteger(pr.number) || pr.number <= 0) return label;
+  const node = link(`#${pr.number}`, `https://github.com/${pr.repo}/pull/${pr.number}`, key, 'chip');
+  node.title = label;
+  node.target = '_blank';
   node.setAttribute('rel', 'noopener noreferrer');
+  return node;
+}
+
+function badge(text, tone, icon = '') {
+  const node = element('span', undefined, `chip tone-${tone}`);
+  if (icon) {
+    const symbol = element('span', icon, 'badge-icon');
+    symbol.setAttribute('aria-hidden', 'true');
+    node.append(symbol, ' ');
+  }
+  node.append(text);
+  return node;
+}
+
+function prStatus(pr, key) {
+  const node = element('div', undefined, 'chips');
+  node.append(prView(pr, key), !pr.checks_recorded ? badge('Checks not recorded', 'info') :
+    pr.checks_green ? badge('Checks passed', 'ok') : badge('Checks failed', 'danger', '!'));
   return node;
 }
 
@@ -202,132 +328,204 @@ function leaseState(run) {
   return {left, state: left <= 0 ? 'lease-expired' : left <= Math.max(60, snapshot.lease_seconds * 0.2) ? 'lease-expiring' : ''};
 }
 
-function updateLease({node, parent, run}) {
+function updateLease({node, stale, parent, run}) {
   const {left, state} = leaseState(run);
   node.textContent = left <= 0 ? `expired ${duration(-left)} ago · stale` : `${duration(Math.ceil(left))} left${state ? ' · expiring' : ''}`;
   parent.classList.toggle('lease-expired', state === 'lease-expired');
   parent.classList.toggle('lease-expiring', state === 'lease-expiring');
+  stale.hidden = state !== 'lease-expired';
 }
 
-function sliceCard(slice, lookup, runs) {
-  const node = card('slice', slice.id, slice.title);
-  const item = lookup.items.get(slice.item_id);
-  if (item) node.append(itemMeta(item, `slice:${slice.id}`));
-  const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
-  node.append(element('p', `${slice.status.replaceAll('_', ' ')}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`, 'muted'));
-  if (slice.waits_on?.length) node.append(element('p', `waits on ${slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status || 'unknown'})`).join(', ')}`, 'warning'));
-  for (const dep of slice.item_dependencies || []) {
-    if (slice.waits_on_items?.includes(dep.ref)) node.append(element('p', `waits on item ${dep.ref} (${dep.status}${dep.reason ? ': ' + dep.reason : ''})`, 'warning'));
-    else if (!dep.waiting && dep.reason) node.append(element('p', `not waiting on item ${dep.ref}: ${dep.reason}`, 'warning'));
-  }
-  if (slice.status === 'stalled') node.append(element('p', `Stalled since ${relative(slice.stalled_at)}`, 'warning'));
-  if (slice.rework) node.append(element('p', `Rework · ${(slice.rework_reason || '').replaceAll('_', ' ')}`, 'warning'));
-  if (slice.pr) {
-    const pr = element('p');
-    pr.append(prView(slice.pr, `pr:${slice.id}`));
-    node.append(pr, element('p', !slice.pr.checks_recorded ? 'Checks not recorded' : slice.pr.checks_green ? 'Checks passed' : 'Checks failed', slice.pr.checks_green ? 'ok' : 'warning'));
-  }
-  if (slice.approvers?.length) node.append(element('p', `Approvers: ${slice.approvers.join(', ')}`, 'muted'));
-  const run = runs.get(slice.id);
-  if (run) {
-    mark(node, `run:${run.id}`);
-    node.append(element('p', `${run.runner_id} · ${run.id} · started ${relative(run.started_at)}`, 'muted'));
-    const lease = element('p', '', 'lease');
-    const entry = {node: lease, parent: node, run};
-    updateLease(entry);
-    countdowns.push(entry);
-    node.append(lease);
+function runView(run, parent, state, full = false) {
+  mark(parent, `run:${run.id}`);
+  const node = element('div');
+  const chips = element('div', undefined, 'chips');
+  const lease = element('span');
+  const chip = badge(`${state} · `, 'info');
+  const stale = badge('Stale lease', 'danger', '!');
+  chip.append(lease);
+  chips.append(badge(`claimed by ${run.runner_id} · ${run.id}`, 'info'), chip, stale);
+  const entry = {node: lease, stale, parent, run};
+  updateLease(entry);
+  countdowns.push(entry);
+  node.append(chips);
+  if (full) {
+    node.append(element('p', `Started ${relative(run.started_at)}`, 'muted'));
     if (run.last_note) node.append(element('p', run.last_note));
   }
   return node;
 }
 
-function flagCard(flag) {
-  const node = card('flag', flag.id, flag.question);
-  node.append(element('p', `${flag.owner} · ${flag.ask} · ${flag.subject.id} · waiting ${relative(flag.raised_at)}`, 'muted'));
+function sliceInfo(slice, lookup, key, parent, full) {
+  const node = element('div');
+  const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
+  const run = lookup.openRuns.get(slice.id);
+  if (!run || full) node.append(element('p', `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`, 'muted'));
+  else if (slots.length) node.append(element('p', `Holds ${slots.join(' + ')}`, 'muted'));
+  if (full) node.append(element('p', slice.repo, 'muted'));
+  if (slice.waits_on?.length) node.append(element('p', `waits on ${slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status || 'unknown'})`).join(', ')}`, 'warning'));
+  for (const dep of slice.item_dependencies || []) {
+    if (slice.waits_on_items?.includes(dep.ref)) node.append(element('p', `waits on item ${dep.ref} (${dep.status}${dep.reason ? ': ' + dep.reason : ''})`, 'warning'));
+    else if (!dep.waiting && dep.reason) node.append(element('p', `not waiting on item ${dep.ref}: ${dep.reason}`, 'warning'));
+  }
+  if (slice.status === 'stalled') node.append(badge(`Stalled ${slice.stalled_at ? relative(slice.stalled_at) : ''}`.trim(), 'warn', '!'));
+  if (slice.rework) node.append(badge(`Rework${slice.rework_reason ? `: ${statusText(slice.rework_reason)}` : ''}`, 'warn', '!'));
+  if (slice.pr) node.append(prStatus(slice.pr, `${key}:pr:${slice.id}`));
+  if (slice.approvers?.length) node.append(element('p', `Approvers: ${slice.approvers.join(', ')}`, 'muted'));
+  if (run) node.append(runView(run, parent, statusText(slice.status), full));
+  else if (full && slice.last_run_id) node.append(element('p', `Last run: ${slice.last_run_id}`, 'muted'));
   return node;
 }
 
-function column(ws, stage, cards, waiting = [], waitingTitle = '') {
-  const node = element('div', undefined, 'column');
-  node.append(element('h4', `${stage} · ${capacity(ws, stage)}`));
-  node.append(...(cards.length ? cards : [element('p', `Nothing in ${stage}`, 'muted')]));
-  if (waiting.length) node.append(element('p', waitingTitle, 'divider muted'), ...waiting);
+function itemCard(item, lookup, slice) {
+  const kind = slice ? 'slice' : 'item', id = slice?.id || item.id, key = `${kind}:${id}`;
+  const node = mark(element('article', undefined, 'card'), key, `item:${item.id}`);
+  node.id = `card-${kind}-${id}`;
+  node.dataset.card = item.id;
+  const heading = element('h3');
+  heading.append(element('span', item.ref, 'muted'), ' ',
+    scopeLink(item.title, {...scope(), workstream: item.workstream, item: item.id}, `${key}:title`, false, 'card-title'));
+  node.append(heading);
+  if (slice) node.append(element('p', `${slice.id} · ${slice.title}`));
+  node.append(itemMeta(item, key));
+  const slices = lookup.itemSlices.get(item.id) || [];
+  const flags = lookup.itemFlags.get(item.id) || [];
+  if (slices.length) node.append(badge(`${slices.filter(s => s.status === 'merged').length}/${slices.length} slices merged`, 'info'));
+  if (flags.length) node.append(badge(`${flags.length} ${flags.length === 1 ? 'ask' : 'asks'}`, 'warn', '!'));
+  if (item.dependencies?.length) node.append(element('p', `after ${item.dependencies.map(dep => `${dep.ref} (${[dep.status, dep.reason !== dep.status && dep.reason, !dep.waiting && dep.reason && 'not waited on'].filter(Boolean).join(', ')})`).join(', ')}`, item.dependencies.some(dep => dep.waiting || dep.reason) ? 'warning' : 'muted'));
+  if (slice) {
+    node.append(sliceInfo(slice, lookup, key, node, false));
+  } else {
+    node.append(element('p', statusText(item.status), 'muted'));
+    if (item.status === 'planning') {
+      const run = lookup.openPlans.get(item.id);
+      if (run) node.append(runView(run, node, 'planning'));
+      else if (item.proposal) node.append(element('p', `${item.proposal.length} proposed slices · awaiting ${item.approver || 'approval'}`));
+      else if (item.plan_resume) node.append(element('p', statusText(item.plan_resume), 'muted'));
+    } else if (item.status === 'shelved' && item.shelved_reason) {
+      node.append(element('p', statusText(item.shelved_reason), 'muted'));
+    }
+    for (const part of slices) {
+      if (part.pr) node.append(prStatus(part.pr, `${key}:pr:${part.id}`));
+      if (lookup.openRuns.has(part.id)) node.append(runView(lookup.openRuns.get(part.id), node, statusText(part.status)));
+    }
+  }
   return node;
 }
 
-function lane(ws, view, selection, lookup) {
-  const node = element('section', undefined, 'lane');
-  node.dataset.workstream = ws.name;
-  const heading = element('h2');
-  heading.append(selection.workstream ? ws.name : scopeLink(ws.name, ws.name, selection.label, `lane:${ws.name}`));
-  node.append(heading, strip(ws));
-  if (view.flags.length) node.append(element('h3', 'Waiting on people'), ...view.flags.map(flagCard));
-  const runs = new Map(view.runs.map(run => [run.slice_id, run]));
-  const cards = slices => slices.map(slice => sliceCard(slice, lookup, runs));
-  const plan = view.items.filter(item => item.status === 'planning').map(item => {
-    const card = itemCard(item);
-    const run = view.planRuns.find(run => run.item_id === item.id);
-    if (run) {
-      mark(card, `run:${run.id}`);
-      card.append(element('p', `Planner ${run.runner_id} · ${run.id}`, 'muted'));
-      const lease = element('p', '', 'lease');
-      const entry = {node: lease, parent: card, run};
-      updateLease(entry);
-      countdowns.push(entry);
-      card.append(lease);
-      if (run.last_note) card.append(element('p', run.last_note));
-    } else if (item.plan_resume && !item.proposal) card.append(element('p', item.plan_resume.replaceAll('_', ' '), 'muted'));
-    return card;
-  });
-  const execute = cards(view.slices.filter(slice => ['running', 'flagged', 'stalled'].includes(slice.status) || slice.status === 'queued' && slice.holds_execute));
-  const next = cards(view.slices.filter(slice => slice.status === 'queued' && !slice.holds_execute));
-  const review = cards(view.slices.filter(slice => ['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)));
-  const release = view.items.filter(item => item.holds_release).map(item => itemCard(item));
-  const waiting = view.items.filter(item => item.status === 'awaiting_release' && !item.holds_release).map(item => itemCard(item));
-  if (plan.length || execute.length || next.length || review.length || release.length || waiting.length) {
-    const columns = element('div', undefined, 'columns');
-    columns.append(column(ws, 'Plan', plan), column(ws, 'Execute', execute, next, 'Up next (not counted)'),
-      column(ws, 'Review', review), column(ws, 'Release', release, waiting, 'Awaiting release (not counted)'));
-    node.append(element('h3', 'In flight'), columns);
-  } else node.append(element('p', 'Nothing in flight', 'muted'));
-  if (selection.workstream) node.append(...backlog(ws, view, selection));
-  const done = view.items.filter(item => item.status === 'done').length;
-  const dropped = view.items.filter(item => item.status === 'dropped').length;
-  const merged = view.slices.filter(slice => slice.status === 'merged').length;
-  if (done || dropped || merged) node.append(element('p', `${done} done, ${dropped} dropped items and ${merged} merged slices not shown`, 'muted'));
-  return node;
-}
-
-function backlog(ws, view, selection) {
-  const ready = view.items.filter(item => item.status === 'ready').sort((left, right) => Number(right.front) - Number(left.front) || left.rank - right.rank || left.id.localeCompare(right.id, undefined, {numeric: true}));
-  const shelved = view.items.filter(item => item.status === 'shelved');
-  if (!ready.length && !shelved.length) return [];
-  const node = element(selection.workstream ? 'div' : 'section', undefined, 'backlog');
-  node.dataset.workstream = ws.name;
-  const heading = element(selection.workstream ? 'h3' : 'h2', 'Backlog');
-  if (!selection.workstream) heading.append(' · ', scopeLink(ws.name, ws.name, selection.label, `backlog:${ws.name}`));
-  node.append(heading, element('p', `${ready.length} Ready`, 'muted'), ...ready.slice(0, 5).map(item => itemCard(item, true)));
-  if (ready.length > 5) node.append(details(`ready:${ws.name}`, `${ready.length - 5} more in Ready`, ready.slice(5).map(item => itemCard(item, true))));
-  if (shelved.length) node.append(details(`shelved:${ws.name}`, `${shelved.length} shelved`, shelved.map(item => itemCard(item, true))));
-  return [node];
-}
-
-function attentionView(view, board) {
-  const list = element('ul');
-  function add(kind, id, text, category = kind) {
+function cardList(cards) {
+  const list = element('ul', undefined, 'card-list');
+  for (const node of cards) {
     const row = element('li');
-    row.append(link(text, `#card-${kind}-${id}`, `attention:${category}:${id}`));
+    row.append(node);
     list.append(row);
   }
-  for (const flag of view.flags) add('flag', flag.id, `${flag.owner} · ${flag.id} needs an answer`);
-  for (const run of view.runs) {
+  return list;
+}
+
+function activityLine(ws, lookup) {
+  const line = element('p', undefined, 'last-activity muted');
+  const event = lastActivity.get(ws.name);
+  if (event) line.append(eventTime(event), ' · ', eventSentence(event, lookup));
+  else line.append('No activity recorded');
+  return line;
+}
+
+function overview(streams, selection, lookup, mine, query) {
+  const grid = element('div', undefined, 'overview');
+  for (const {ws, mineCount, runs, asks} of streams) {
+    const node = element('section', undefined, 'overview-card');
+    node.dataset.workstream = ws.name;
+    const header = element('div', undefined, 'stream-name');
+    const heading = element('h2');
+    heading.append(scopeLink(ws.name, {...selection, workstream: ws.name, item: ''}, `overview:${ws.name}`));
+    header.append(heading, star(ws.name, 'overview'));
+    node.append(header, strip(ws),
+      element('p', `${ws.usage.ready} ready · ${runs} running · ${asks} ${asks === 1 ? 'ask' : 'asks'}${identity ? ` · ${mineCount} mine` : ''}`, 'muted'),
+      activityLine(ws, lookup));
+    grid.append(node);
+  }
+  const nodes = [grid.childElementCount ? grid : finderEmpty(selection, query, 'overview')];
+  if (selection.filter === 'mine' && mine.length) {
+    const work = element('section', undefined, 'my-work');
+    work.append(element('h2', 'My work'), cardList(mine.map(item => itemCard(item, lookup))));
+    nodes.unshift(work);
+  }
+  return nodes;
+}
+
+const emptyStage = {
+  Ready: 'Nothing Ready. Items arrive from backlog sync or intake.',
+  Plan: 'Nothing in Plan. metronome plan start pulls the top Ready item.',
+  Execute: 'No slices running. Runners claim approved slices with metronome next or metronome run.',
+  Review: 'Nothing in review. Slices enter Review after submission; green checks make the PR ready for review.',
+  Release: 'Nothing releasing. Tier 2 and 3 items arrive here when all their PRs merge.',
+};
+
+function stageGroups(view) {
+  const ready = view.items.filter(item => item.status === 'ready')
+    .sort((left, right) => Number(Boolean(right.front)) - Number(Boolean(left.front)) || left.rank - right.rank ||
+      left.id.localeCompare(right.id, undefined, {numeric: true}));
+  return [
+    [ready, view.items.filter(item => item.status === 'shelved')],
+    [view.items.filter(item => item.status === 'planning'), []],
+    [view.slices.filter(slice => ['running', 'flagged', 'stalled'].includes(slice.status) || slice.status === 'queued' && slice.holds_execute),
+      view.slices.filter(slice => slice.status === 'queued' && !slice.holds_execute)],
+    [view.slices.filter(slice => ['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)), []],
+    [view.items.filter(item => item.holds_release), view.items.filter(item => item.status === 'awaiting_release' && !item.holds_release)],
+  ];
+}
+
+function workstreamView(ws, full, view, selection, lookup) {
+  const header = element('section', undefined, 'stream-header');
+  const name = element('div', undefined, 'stream-name');
+  name.append(title, star(ws.name, 'header'));
+  header.append(name, strip(ws), element('p',
+    `${full.items.filter(item => item.status === 'done').length} done · ${full.items.filter(item => item.status === 'dropped').length} dropped · ${full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown`, 'muted'),
+    activityLine(ws, lookup));
+  const columns = element('div', undefined, 'columns');
+  const totals = stageGroups(full);
+  stageGroups(view).forEach(([primary, secondary], index) => {
+    const stage = stages[index], heading = element('h2', `${stage} · ${capacity(ws, stage)}`);
+    const column = element('section', undefined, 'column');
+    heading.id = `stage-${stage.toLowerCase()}`;
+    column.setAttribute('aria-labelledby', heading.id);
+    column.append(heading);
+    if (selection.label || selection.filter === 'mine') column.append(element('p',
+      `Showing ${primary.length + secondary.length} of ${totals[index][0].length + totals[index][1].length}`, 'muted empty'));
+    const cards = values => cardList(values.map(value => value.item_id
+      ? itemCard(lookup.items.get(value.item_id), lookup, value) : itemCard(value, lookup)));
+    const visible = stage === 'Ready' ? primary.slice(0, 20) : primary;
+    column.append(visible.length ? cards(visible) : element('p', primary.length < totals[index][0].length ?
+      `No matching cards in ${stage}.` : emptyStage[stage], 'empty muted'));
+    if (primary.length > visible.length) column.append(details(`ready:${ws.name}`, `${primary.length - visible.length} more in Ready`, [cards(primary.slice(20))]));
+    if (secondary.length) {
+      if (stage === 'Ready') column.append(details(`shelved:${ws.name}`, `${secondary.length} shelved`, [cards(secondary)]));
+      else column.append(element('h3', stage === 'Execute' ? 'Up next (not counted)' : 'Awaiting release (not counted)', 'divider muted'), cards(secondary));
+    }
+    columns.append(column);
+  });
+  return [header, columns];
+}
+
+function attentionView(view, board, lookup, selection) {
+  const list = element('ul');
+  function add(item, id, text, category) {
+    if (!item) return;
+    const row = element('li');
+    row.append(scopeLink(text, {...selection, workstream: item.workstream, item: item.id}, `attention:${category}:${id}`));
+    list.append(row);
+  }
+  for (const flag of view.flags) add(subjectItem(flag.subject, lookup), flag.id,
+    `${flag.owner} · ${flag.id} needs ${flag.ask === 'approve' ? 'approval' : 'an answer'}`, 'flag');
+  for (const run of [...view.runs, ...view.planRuns]) {
     const {state} = leaseState(run);
-    if (state) add('slice', run.slice_id, `${run.id} · ${state === 'lease-expired' ? 'stale lease' : 'lease expiring soon'}`, 'lease');
+    if (state) add(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id), run.id,
+      `${run.id} · ${state === 'lease-expired' ? 'stale lease' : 'lease expiring soon'}`, 'lease');
   }
   for (const slice of view.slices.filter(slice => slice.status !== 'merged')) {
     if (slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
-      add('slice', slice.id, `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
+      add(lookup.items.get(slice.item_id), slice.id, `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`, 'slice');
     }
   }
   for (const [name, used] of Object.entries(board.usage.per_approver)) {
@@ -424,28 +622,204 @@ function eventSentence(event, lookup) {
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
 
-function eventsView(selection, lookup) {
+function eventTime(event) {
+  const time = element('time', relative(event.at), 'muted');
+  time.dateTime = event.at;
+  time.title = new Date(event.at).toLocaleString();
+  return time;
+}
+
+function eventRow(event, lookup, prefix = '') {
+  const row = mark(element('li'), `event:${event.id}`);
+  row.append(eventTime(event), ` · ${prefix}${eventSentence(event, lookup)}`);
+  return row;
+}
+
+function eventsView(selection, lookup, mine) {
   const list = element('ol', undefined, 'activity');
   let unplaced = 0;
   for (const event of [...recent].reverse()) {
     const {workstream, item} = eventPlacement(event, lookup);
     if (selection.workstream && workstream && workstream !== selection.workstream) continue;
-    if ((selection.workstream && !workstream) || (selection.label && !item)) {
+    if ((selection.workstream && !workstream) || ((selection.label || selection.filter === 'mine') && !item)) {
       unplaced++;
       continue;
     }
     if (selection.label && !(item.labels || []).includes(selection.label)) continue;
+    if (selection.filter === 'mine' && !mine.has(item.id)) continue;
+    if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream)) continue;
     if (list.childElementCount >= 30) continue;
-    const row = mark(element('li'), `event:${event.id}`);
-    const time = element('time', relative(event.at), 'muted');
-    time.setAttribute('datetime', event.at);
-    time.setAttribute('title', new Date(event.at).toLocaleString());
-    row.append(time, element('span', ` · ${!selection.workstream && workstream ? `${workstream} · ` : ''}${eventSentence(event, lookup)}`));
-    list.append(row);
+    list.append(eventRow(event, lookup, !selection.workstream && workstream ? `${workstream} · ` : ''));
   }
   const nodes = [list.childElementCount ? list : element('p', 'No matching events', 'muted')];
   if (unplaced) nodes.push(element('p', `${unplaced} recent events could not be placed in this view`, 'muted'));
   return nodes;
+}
+
+function shellArg(value) {
+  return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function nextStep(item, slices, flags, lookup) {
+  const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
+  const workstream = lookup.workstreams.get(item.workstream);
+  const planRun = lookup.openPlans.get(item.id);
+  const answerable = flags.find(flag => flag.ask !== 'approve' || flag.subject.kind !== 'item');
+  if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
+  if (item.status === 'ready') {
+    if (item.prs?.length) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];
+    if (stageFull(workstream, 'Plan')) return ['', `Waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];
+    return [`metronome plan start --workstream ${ws} ${id}`, 'Start planning this item.',
+      !item.assignment && `metronome assign ${id} --runner NAME`];
+  }
+  if (item.status === 'planning' && item.proposal?.length) return [`metronome plan approve ${id}`, `Plan awaiting ${item.approver || 'its approver'}.`];
+  if (item.status === 'planning' && !planRun) return [`metronome next --stage plan --runner ${runner} --item ${id}`, 'Claim the item for planning.'];
+  const blockedStages = new Set();
+  const claimable = slices.find(slice => {
+    if (!['queued', 'stalled'].includes(slice.status) || slice.waits_on?.length ||
+        slice.waits_on_items?.length || lookup.openRuns.has(slice.id)) return false;
+    const executeFull = !slice.holds_execute && stageFull(workstream, 'Execute');
+    const reviewFull = !slice.holds_review && stageFull(workstream, 'Review');
+    if (executeFull) blockedStages.add('Execute');
+    if (reviewFull) blockedStages.add('Review');
+    return !executeFull && !reviewFull;
+  });
+  if (claimable) return [`metronome next --runner ${runner} --slice ${shellArg(claimable.id)}`, 'Claim the next available slice.'];
+  const submitted = slices.find(slice => slice.status === 'submitted' && !slice.pr);
+  if (submitted) return [`metronome github pr-opened --slice ${shellArg(submitted.id)} --repo ${validRepo(submitted.repo) ? submitted.repo : 'OWNER/NAME'} --number N --head SHA`, 'Record the opened pull request.'];
+  if (blockedStages.size) return ['', `Waiting for capacity: ${[...blockedStages].map(stage => `${stage} (${capacity(workstream, stage)})`).join(', ')}.`];
+  const review = slices.find(slice => ['pr_open', 'in_review', 'approved'].includes(slice.status));
+  if (review) {
+    const reviewers = review.approvers?.join(', ');
+    return ['', !review.pr?.checks_green ? 'Waiting on green checks.' : review.status === 'approved' ? 'Waiting for the PR to merge.' :
+      `Waiting on review${reviewers ? ` by ${reviewers}` : ''}.`, '', review.pr];
+  }
+  if (item.holds_release) return [`metronome release-done ${id}`, 'Record the release once it is complete.'];
+  if (item.status === 'awaiting_release') return ['', 'Waiting for a Release slot.'];
+  const run = planRun || slices.map(slice => lookup.openRuns.get(slice.id)).find(Boolean);
+  if (run) {
+    const {left} = leaseState(run);
+    return [`metronome board --workstream ${ws}`, left <= 0 ? `${run.runner_id}'s lease has expired.` :
+      `${run.runner_id} is working on it (lease: ${duration(Math.ceil(left))} left).`];
+  }
+  if (!active(item) || item.status === 'shelved') return ['', `This item is ${item.status}.`];
+  return ['', 'Waiting for the remaining dependencies or stage capacity.'];
+}
+
+function detailSection(heading, ...children) {
+  const section = element('section', undefined, 'detail-section');
+  section.append(element('h3', heading), ...children);
+  return section;
+}
+
+function closePanel() {
+  navigate({...scope(), item: ''});
+}
+
+function detailView(selection, lookup) {
+  if (!selection.item) {
+    if (panel.open) {
+      panel.close();
+      panel.replaceChildren();
+      const links = [...document.querySelectorAll('#lanes .card-title')];
+      const previous = keyedNode(returnFocus);
+      (previous?.getClientRects().length ? previous :
+        links.find(node => node.closest('[data-card]').dataset.card === detailItem && node.getClientRects().length) || title).focus();
+      returnFocus = undefined;
+      detailItem = '';
+    }
+    return;
+  }
+  const candidate = lookup.items.get(selection.item);
+  const item = candidate && (!selection.workstream || candidate.workstream === selection.workstream) ? candidate : undefined;
+  const close = control('Close', 'detail:close', closePanel);
+  const header = element('div', undefined, 'detail-header');
+  const heading = element('h2', item ? `${item.ref} ${item.title}` : `No item ${selection.item} on this board`);
+  heading.id = 'detail-title';
+  header.append(heading, close);
+  const nodes = [header];
+  if (item) {
+    const slices = lookup.itemSlices.get(item.id) || [];
+    const flags = lookup.itemFlags.get(item.id) || [];
+    const meta = element('p', `${statusText(item.status)} · `, 'muted');
+    meta.append(scopeLink(item.workstream, {...selection, workstream: item.workstream, item: ''}, 'detail:workstream'));
+    nodes.push(meta, itemMeta(item, 'detail:item'));
+    if (item.intent) nodes.push(detailSection('Intent', element('p', item.intent)));
+    if (item.criteria?.length) {
+      const criteria = element('ul');
+      criteria.append(...item.criteria.map(text => element('li', text)));
+      nodes.push(detailSection('Acceptance criteria', criteria));
+    }
+    if (item.proposal?.length) nodes.push(detailSection('Proposed plan',
+      element('p', `${item.proposal.length} proposed slices · awaiting ${item.approver || 'approval'}`)));
+    const planRun = lookup.openPlans.get(item.id);
+    if (planRun) {
+      const planning = detailSection('Planning run');
+      planning.append(runView(planRun, planning, 'planning', true));
+      nodes.push(planning);
+    } else if (item.last_plan_run_id) nodes.push(detailSection('Planning run', element('p', `Last run: ${item.last_plan_run_id}`)));
+    const parts = element('ul', undefined, 'detail-slices');
+    for (const slice of slices) {
+      const row = element('li');
+      row.append(element('strong', `${slice.id} · ${slice.title}`), sliceInfo(slice, lookup, 'detail', row, true));
+      parts.append(row);
+    }
+    nodes.push(detailSection('Slices', slices.length ? parts : element('p', 'No slices yet.', 'muted')));
+    const assignment = item.assignment;
+    nodes.push(detailSection('Assignment', element('p', assignment ?
+      `Assigned to ${assignment.runner} by ${assignment.by} · ${new Date(assignment.at).toLocaleString()}` : 'Not assigned')));
+    const asks = element('ul');
+    for (const flag of flags) {
+      const row = element('li');
+      row.append(element('strong', `${flag.id} · ${flag.owner} · ${flag.ask} · ${flag.subject.id}`), element('p', flag.question),
+        element('p', `Waiting since ${relative(flag.raised_at)}`, 'muted'));
+      asks.append(row);
+    }
+    nodes.push(detailSection('Asks', flags.length ? asks : element('p', 'No open asks.', 'muted')));
+    const historyList = element('ol', undefined, 'activity');
+    for (const event of recent.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50)) {
+      historyList.append(eventRow(event, lookup));
+    }
+    const historySection = detailSection('History', historyList.childElementCount ? historyList : element('p', 'No recent events.', 'muted'));
+    if (recent.length === eventLimit && Date.parse(recent[0].at) > Date.parse(item.added_at)) {
+      historySection.append(element('p', 'Older events are not loaded. Run metronome events for the full log.', 'muted'));
+    }
+    nodes.push(historySection);
+    const [command, explanation, alternative, pr] = nextStep(item, slices, flags, lookup);
+    const next = detailSection('Next step', element('p', explanation));
+    if (pr) next.append(prView(pr, 'detail:next:pr'));
+    if (command) {
+      const pre = element('pre'), code = element('code', command), announcement = element('p', '', 'muted');
+      pre.append(code);
+      announcement.setAttribute('aria-live', 'polite');
+      const copy = control('Copy command', 'detail:copy', async () => {
+        try {
+          await navigator.clipboard.writeText(command);
+          announcement.textContent = 'Copied';
+        } catch {
+          const selection = window.getSelection(), range = document.createRange();
+          range.selectNodeContents(code);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          announcement.textContent = 'Press Ctrl+C to copy';
+        }
+      });
+      next.append(pre, copy, announcement);
+      if (alternative) {
+        const other = element('pre');
+        other.append(element('code', alternative));
+        next.append(element('p', 'Or assign it to a runner:'), other);
+      }
+    }
+    nodes.push(next);
+  }
+  panel.replaceChildren(...nodes);
+  detailItem = selection.item;
+  if (!panel.open) {
+    panel.showModal();
+    close.focus();
+  }
+  document.title = `${item ? `${item.ref} ${item.title}` : selection.item} · Metronome`;
 }
 
 function signatures(board) {
@@ -469,63 +843,207 @@ function changes(board, events) {
 
 function render() {
   if (!snapshot) return;
+  const headingFocused = document.activeElement === title;
   const focusKey = document.activeElement?.dataset.key;
   const expanded = new Map([...document.querySelectorAll('details')].map(node => [node.dataset.key, node.open]));
   const selection = scope();
   const lookup = lookupBoard(snapshot);
-  const scoped = scopedBoard(snapshot, selection.workstream, selection.label, lookup);
-  const unlabelled = scopedBoard(snapshot, selection.workstream, '', lookup);
-  const streams = snapshot.workstreams.filter(ws => !selection.workstream || ws.name === selection.workstream);
+  const mine = mineItems(lookup);
+  const query = search.value.trim().toLowerCase();
+  const matches = item => `${item.ref} ${item.title}`.toLowerCase().includes(query);
+  const scoped = scopedBoard(snapshot, selection, lookup, mine);
+  const full = scopedBoard(snapshot, {workstream: selection.workstream}, lookup, mine);
+  const counts = new Map(snapshot.workstreams.map(ws => [ws.name, {ws, activeCount: 0, mineCount: 0, runs: 0, asks: 0}]));
+  for (const item of snapshot.items.filter(active)) {
+    const stream = counts.get(item.workstream);
+    if (!stream) continue;
+    stream.activeCount++;
+    if (mine.has(item.id)) stream.mineCount++;
+    stream.asks += lookup.itemFlags.get(item.id)?.length || 0;
+  }
+  for (const run of [...snapshot.runs, ...(snapshot.plan_runs || [])]) {
+    const stream = counts.get(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id)?.workstream);
+    if (stream) stream.runs++;
+  }
+  const visibleStream = stream => stream && (selection.filter === 'all' ||
+    (selection.filter === 'favorites' ? favorites.has(stream.ws.name) : stream.mineCount > 0));
+  const streams = [...counts.values()].filter(stream => visibleStream(stream) && stream.ws.name.toLowerCase().includes(query));
+  const matchesInFinder = query ? snapshot.items.filter(item => active(item) && matches(item) &&
+    visibleStream(counts.get(item.workstream)) && (selection.filter !== 'mine' || mine.has(item.id))).slice(0, 8) : [];
+  const ws = counts.get(selection.workstream)?.ws;
+  title.textContent = ws?.name || 'Workstream overview';
+  document.title = ws ? `${ws.name} · Metronome` : 'Metronome';
+  document.querySelector('main').prepend(title);
   countdowns = [];
-  const groups = streams.map(ws => ({ws, view: scopedBoard(snapshot, ws.name, selection.label, lookup)}));
-  const lanes = groups.map(({ws, view}) => lane(ws, view, selection, lookup));
-  if (!selection.workstream) lanes.push(...groups.flatMap(({ws, view}) => backlog(ws, view, selection)));
-  if (!streams.length) {
+  let lanes;
+  if (ws) {
+    lanes = workstreamView(ws, full, scoped, selection, lookup);
+    if (selection.filter === 'mine' && !identity.split(',').some(name => name.trim())) lanes.unshift(finderEmpty(selection, '', 'board'));
+  } else if (selection.workstream) {
     const notice = element('p', `No workstream named ${selection.workstream}. `, 'warning');
-    notice.append(scopeLink('Show All', '', selection.label, 'unknown-workstream'));
-    lanes.push(notice);
-  } else if (selection.label && !scoped.items.length) {
+    notice.append(scopeLink('Show All', {...selection, workstream: '', item: ''}, 'unknown-workstream'));
+    lanes = [notice];
+  } else {
+    lanes = overview(streams, selection, lookup, scoped.items.filter(item => active(item) && (!query || matches(item) ||
+      item.workstream.toLowerCase().includes(query))), query);
+  }
+  if (selection.label && !full.items.some(item => item.labels?.includes(selection.label))) {
     const notice = element('p', `No items labelled ${selection.label}. `, 'warning');
-    notice.append(scopeLink('Clear label', selection.workstream, '', 'unknown-label'));
+    notice.append(scopeLink('Clear label', {...selection, item: '', label: ''}, 'unknown-label'));
     lanes.unshift(notice);
   }
-  const views = {workstreams: switcher(snapshot, selection, lookup), labels: labelsView(unlabelled.items, selection),
-    attention: attentionView(scoped, snapshot), lanes, reviewers: [reviewersView(snapshot)], events: eventsView(selection, lookup)};
+  const attention = selection.filter === 'favorites' && !selection.workstream ? {
+    ...scoped,
+    runs: scoped.runs.filter(run => favorites.has(lookup.items.get(lookup.slices.get(run.slice_id)?.item_id)?.workstream)),
+    planRuns: scoped.planRuns.filter(run => favorites.has(lookup.items.get(run.item_id)?.workstream)),
+    slices: scoped.slices.filter(slice => favorites.has(slice.workstream)),
+    flags: scoped.flags.filter(flag => favorites.has(subjectItem(flag.subject, lookup)?.workstream)),
+  } : scoped;
+  const views = {
+    tabs: ['all', 'favorites', 'mine'].map(filter => scopeLink(filter[0].toUpperCase() + filter.slice(1),
+      {...selection, filter, item: ''}, `tab:${filter}`, filter === selection.filter)),
+    workstreams: finder(streams, selection, query, matchesInFinder, lookup), labels: labelsView(full.items, selection),
+    attention: attentionView(attention, snapshot, lookup, selection), lanes, reviewers: [reviewersView(snapshot)], events: eventsView(selection, lookup, mine),
+  };
   for (const [id, nodes] of Object.entries(views)) document.getElementById(id).replaceChildren(...nodes);
   for (const node of document.querySelectorAll('details')) if (expanded.has(node.dataset.key)) node.open = expanded.get(node.dataset.key);
+  detailView(selection, lookup);
+  if (headingFocused && !panel.open) title.focus({preventScroll: true});
   if (focusKey) {
-    const focused = [...document.querySelectorAll('[data-key]')].find(node => node.dataset.key === focusKey);
+    const focused = keyedNode(focusKey, panel.open ? panel : document);
     if (focused) {
       const container = focused.closest('details');
       if (container && focused.tagName !== 'SUMMARY') container.open = true;
       focused.focus({preventScroll: true});
-    }
+    } else if (panel.open && !panel.contains(document.activeElement)) panel.querySelector('button').focus();
   }
+}
+
+function keyedNode(key, root = document) {
+  return key && [...root.querySelectorAll('[data-key]')].find(node => node.dataset.key === key);
 }
 
 function setStatus(text, warning = false) {
   const status = document.getElementById('status');
   if (status.textContent !== text) status.textContent = text;
+  status.hidden = !text;
   status.classList.toggle('warning', warning);
 }
 
-function changeScope() {
-  changed = new Set();
-  if (!document.getElementById('status').classList.contains('warning')) setStatus('');
+function setRail(open) {
+  rail.classList.toggle('is-open', open);
+  railToggle.setAttribute('aria-expanded', String(open));
+}
+
+function navigate(selection) {
+  if (address(selection) !== address(scope())) history.pushState(null, '', address(selection));
   render();
 }
 
 document.addEventListener('click', event => {
-  const anchor = event.target.closest('a[data-scope]');
-  if (!anchor || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const anchor = event.target.closest('a[data-scope]') ||
+    (!event.target.closest('a, button') && !window.getSelection().toString() && event.target.closest('[data-card]')?.querySelector('.card-title'));
+  if (!anchor) return;
   event.preventDefault();
+  const target = new URL(anchor.href);
+  const item = target.searchParams.get('item');
+  if (item && !panel.open) returnFocus = anchor.dataset.key;
+  if (anchor.matches('.finder-link, .search-results a')) {
+    setRail(false);
+    search.value = '';
+  }
   history.pushState(null, '', anchor.getAttribute('href'));
-  changeScope();
+  render();
+  if (!item && anchor.matches('.finder-link, .search-results a, .overview-card h2 a, .brand a')) title.focus();
 });
-window.addEventListener('popstate', changeScope);
+window.addEventListener('popstate', render);
+window.addEventListener('storage', event => {
+  if (event.key === null || ['metronome.me', 'metronome.favorites'].includes(event.key)) {
+    readStorage();
+    render();
+  }
+});
+panel.addEventListener('cancel', event => {
+  event.preventDefault();
+  closePanel();
+});
+railToggle.addEventListener('click', () => setRail(!rail.classList.contains('is-open')));
+search.addEventListener('input', () => {
+  if (search.value.trim()) setRail(true);
+  render();
+});
+function saveIdentity() {
+  identity = me.value.trim();
+  me.value = identity;
+  storage(store => identity ? store.setItem('metronome.me', identity) : store.removeItem('metronome.me'));
+  render();
+}
+me.addEventListener('change', saveIdentity);
+
+function visibleLinks(root, selector) {
+  return [...root.querySelectorAll(selector)].filter(node => node.getClientRects().length);
+}
+
+document.addEventListener('keydown', event => {
+  const {key, target} = event;
+  if (panel.open) {
+    if (key === 'Tab') {
+      const links = visibleLinks(panel, 'a[href], button');
+      const edge = event.shiftKey ? links.at(0) : links.at(-1);
+      if (target === edge) {
+        event.preventDefault();
+        (event.shiftKey ? links.at(-1) : links.at(0)).focus();
+      }
+    }
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  let destination;
+  if (key === 'Escape' && rail.classList.contains('is-open') && railToggle.getClientRects().length) {
+    setRail(false);
+    railToggle.focus();
+  } else if (key === '/' && !target.matches('input, textarea, [contenteditable]')) {
+    destination = search;
+  } else if (target === me && key === 'Enter') {
+    event.preventDefault();
+    saveIdentity();
+  } else if (target === search && ['ArrowDown', 'Enter'].includes(key)) {
+    if (key === 'ArrowDown') {
+      setRail(true);
+      destination = rail.querySelector('#workstreams a');
+    } else {
+      const links = rail.querySelectorAll('.finder-link');
+      if (links.length === 1) links[0].click();
+    }
+  } else if (target.matches('#workstreams a') && ['ArrowDown', 'ArrowUp'].includes(key)) {
+    const links = visibleLinks(rail, '#workstreams a');
+    destination = links[links.indexOf(target) + (key === 'ArrowDown' ? 1 : -1)];
+  } else if (target.matches('.column .card-title')) {
+    const column = target.closest('.column'), links = visibleLinks(column, '.card-title'), index = links.indexOf(target);
+    if (key === 'Home') destination = links[0];
+    if (key === 'End') destination = links.at(-1);
+    if (key === 'ArrowDown') destination = links[index + 1];
+    if (key === 'ArrowUp') destination = index > 0 && links[index - 1];
+    if (key === 'ArrowRight' || key === 'ArrowLeft') {
+      const step = key === 'ArrowRight' ? 'nextElementSibling' : 'previousElementSibling';
+      for (let neighbor = column[step]; neighbor; neighbor = neighbor[step]) {
+        const cards = visibleLinks(neighbor, '.card-title');
+        if (cards.length) {
+          destination = cards[Math.min(index, cards.length - 1)];
+          break;
+        }
+      }
+    }
+  }
+  if (destination) {
+    event.preventDefault();
+    destination.focus();
+  }
+});
 
 async function getJSON(path) {
-  const response = await fetch(path, {cache: 'no-store'});
+  const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   return {data: await response.json(), date: response.headers.get('Date')};
 }
@@ -534,24 +1052,55 @@ async function eventPage(after, limit) {
   return (await getJSON(`/v1/events?after=${after}&limit=${limit}`)).data;
 }
 
-async function readEvents() {
+async function readEvents(board) {
   let events = recent.slice();
   let last = events[events.length - 1];
+  let reset = false;
   if (last) {
     const anchor = (await eventPage(last.seq - 1, 1))[0];
     if (!anchor || anchor.seq !== last.seq || anchor.id !== last.id) {
       events = [];
       last = undefined;
+      reset = true;
     }
   }
+  const index = {runs: new Map(reset ? [] : eventIndex.runs), planRuns: new Map(reset ? [] : eventIndex.planRuns),
+    flags: new Map(reset ? [] : eventIndex.flags)};
+  for (const run of board.runs) index.runs.set(run.id, run.slice_id);
+  for (const run of board.plan_runs || []) index.planRuns.set(run.id, run.item_id);
+  for (const flag of board.flags) index.flags.set(flag.id, flag.subject);
+  const lookup = lookupBoard(board, index);
+  const activity = new Map(reset ? [] : lastActivity);
+  let pending = [];
+  function place(page) {
+    for (const event of page) {
+      const data = event.data || {};
+      if (event.type === 'slice_claimed') index.runs.set(data.run_id, data.slice_id);
+      if (event.type === 'plan_claimed') index.planRuns.set(data.run_id, data.item_id);
+      if (event.type === 'flag_raised') index.flags.set(data.flag_id, data.subject);
+      const {workstream} = eventPlacement(event, lookup);
+      if (workstream) {
+        if (!activity.has(workstream) || event.seq > activity.get(workstream).seq) activity.set(workstream, event);
+      } else if (data.item_id || data.slice_id || data.run_id || data.subject || data.flag_id) pending.push(event);
+    }
+    pending = pending.slice(-eventLimit);
+  }
+  if (!reset) place(pendingEvents);
   let after = last ? last.seq : 0;
   while (true) {
     const page = await eventPage(after, pageSize);
     if (page.some((event, index) => event.seq <= (index ? page[index - 1].seq : after))) throw new Error('Event sequence changed; retrying');
+    place(page);
     events = events.concat(page).slice(-eventLimit);
-    if (page.length < pageSize) return events;
+    if (page.length < pageSize) return {events, index, activity, pending};
     after = page[page.length - 1].seq;
   }
+}
+
+function updateConnection() {
+  const live = document.getElementById('live');
+  live.textContent = document.hidden ? 'Paused' : retrying ? 'Retrying' : 'Live';
+  live.toggleAttribute('data-live', !document.hidden && !retrying);
 }
 
 async function refresh() {
@@ -562,28 +1111,38 @@ async function refresh() {
     const {data: board, date} = await getJSON('/v1/board');
     const serverTime = date ? Date.parse(date) : NaN;
     const offset = Number.isFinite(serverTime) ? serverTime - Date.now() : 0;
-    const events = await readEvents();
+    const {events, index, activity, pending} = await readEvents(board);
     changed = changes(board, events);
     snapshot = board;
     recent = events;
+    eventIndex = index;
+    lastActivity = activity;
+    pendingEvents = pending;
     serverOffset = offset;
     render();
     setStatus(changed.size && lastUpdated ? `${changed.size} changes since ${lastUpdated.toLocaleTimeString()}` : '');
     lastUpdated = new Date();
     document.getElementById('updated').textContent = `Last updated ${lastUpdated.toLocaleTimeString()}`;
+    retrying = false;
   } catch (error) {
+    retrying = true;
     setStatus(lastUpdated ? `Not updated since ${lastUpdated.toLocaleTimeString()}: ${error.message}` : `Not yet updated: ${error.message}`, true);
   } finally {
     refreshing = false;
+    updateConnection();
     if (!document.hidden) refreshTimer = setTimeout(refresh, 5000);
   }
 }
 
 document.addEventListener('visibilitychange', () => {
   clearTimeout(refreshTimer);
+  updateConnection();
   if (!document.hidden) refresh();
 });
 setInterval(() => {
   if (!document.hidden) for (const entry of countdowns) updateLease(entry);
 }, 1000);
+document.getElementById('host').textContent = location.host;
+readStorage();
+updateConnection();
 refresh();

@@ -3,6 +3,34 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-30): board redesign
+
+- Keep the page read-only and use the existing board and event feeds, with no API or replay change. Index
+  run and ask placement over the full log the page already reads to show each workstream's latest activity.
+  Show the host where an instance display name would go.
+- Drive the view with `workstream`, `item`, `label` and `filter` in the URL. Keep favorites and the Me
+  identity in `metronome.favorites` and `metronome.me` in local storage, never transmitted. Me accepts
+  comma-separated, case-insensitive identities and matches owners, assignees, claimants and approvers.
+  As agent extensions, count open ask owners as Mine and let search match item refs and titles as well.
+- Use item cards in Ready, Plan and Release and slice cards in Execute and Review. Show twenty Ready cards
+  before collapsing the rest. The detail panel picks a CLI next step in this order: answer an open ask, start
+  or approve planning, claim planning or a claimable slice, record a PR or wait on checks/review, finish an
+  active release, or inspect a live run. Show why there is no command when waiting for a Release slot or
+  when work is terminal. Ready items naming source PRs show that they await adoption instead of offering
+  `plan start`, which the tracker rejects for those items. Use current workstream capacity for `plan start`
+  and slice claims. Count Review reservations, and do not require new slots for stages a slice already holds.
+  Commands are previews only; the tracker still decides.
+- Local buttons and inputs supersede the 2026-11-28 links-and-details-only decision. Nothing submits;
+  `form-action 'none'` and the existing CSP remain. Drive Chromium interaction tests through the DevTools pipe
+  with the Go standard library.
+
+## Open (2026-11-30): board redesign follow-up
+
+- Should the API expose an instance display name? When browser sign-in exists, should Mine use the signed-in
+  identity or include the assigner? Should identity or favorites ever be stored server-side?
+- Should item history have its own events query when the 300-event buffer no longer suffices, and should
+  search also cover intent and acceptance criteria?
+
 ## Agent decision (2026-11-30): assigning items to runners
 
 - `item_assigned` records the runner on the item and takes the assigner from the event actor, with issuer
@@ -341,7 +369,8 @@ the close diagnostic. No event or replay changes.
 - Buffer the latest 300 events and show up to 30 matching sentences; explicitly count recent events that
   could not be placed in the filtered view. Highlight new or changed entities and events until the next
   successful refresh; preserve keyboard focus and expanded details across refreshes.
-- Keep links and details as the only controls, and keep the original read-only CSP and embedded assets.
+- Keep links and details as the only controls (superseded on 2026-11-30), and keep the original read-only CSP
+  and embedded assets.
 
 ## Decided (2026-11-27): runner instructions
 
@@ -903,9 +932,9 @@ core still never writes to a source or holds its credentials. The GitHub publish
   - Intake, where the same signals rank the backlog.
 - **A read-only web view served by the Metronome binary,** built on the same HTTP API and event feed: the
   first version (one board, open runs, open asks and recent events) was built on 2026-11-27 at the maintainer's
-  request. Per-workstream boards with stage columns and WIP counts, each person's inbox, an item page with
-  its evidence timeline and panels for signal adapters stay proposed. Writes such as approving or answering
-  an ask stay in the CLI and MCP server.
+  request. Per-workstream boards with stage columns and WIP counts and an item panel with recent history
+  were added on 2026-11-30. A personal inbox and panels for signal adapters stay proposed. Writes such as
+  approving or answering an ask stay in the CLI and MCP server.
 
 ## Decided from the SPEC review (2026-11-26), now in SPEC.md
 

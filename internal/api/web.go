@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed web/index.html web/board.js web/board.css
+//go:embed web/index.html web/board.js web/board.css web/favicon.svg
 var webAssets embed.FS
 
 func asset(name, contentType string) http.HandlerFunc {

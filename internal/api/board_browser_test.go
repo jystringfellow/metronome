@@ -1,14 +1,16 @@
 package api_test
 
 import (
-	"bytes"
+	"bufio"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"reflect"
-	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,13 +18,15 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func TestBoardPage(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), func() time.Time { return now })
+	log := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), log, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +48,7 @@ func TestBoardPage(t *testing.T) {
 		items = append(items, flow.BacklogItem{Ref: fmt.Sprintf("ACME-%d", number), Title: fmt.Sprintf("Ready item %d", number), Owner: "pat", Labels: []string{longLabel}})
 	}
 	items[2].Labels = []string{"business"}
+	items[3].Title = "Update the documentation and onboarding guide for the workstream status reporting tool"
 	ok(eng.SyncBacklog(ctx, "pat", "", "example", items))
 	for _, id := range []string{"I1", "I2"} {
 		ok(eng.StartPlan(ctx, "pat", "", "example", id))
@@ -58,37 +63,81 @@ func TestBoardPage(t *testing.T) {
 	ok(eng.PROpened(ctx, "pat", "", "I2.1", "acme/app", 7, "abcdef0"))
 	ok(eng.ChecksCompleted(ctx, "pat", "", "I2.1", "abcdef0", true))
 	ok(eng.ReadyForReview(ctx, "pat", "", "I2.1"))
-	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
-	ok(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{{Ref: "TEAM-1", Title: "Team-only work", Owner: "sam", Slices: []flow.SliceSpec{{Title: "Team-only slice", Repo: "acme/app"}}}}))
+	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "lee"))
+	ok(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{
+		{Ref: "TEAM-1", Title: "Team-only work", Owner: "sam", Slices: []flow.SliceSpec{{Title: "Team-only slice", Repo: "acme/app"}}},
+		{Ref: "TEAM-2", Title: "Proposed <example>", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}},
+	}))
 	ok(eng.StartPlan(ctx, "sam", "", "team", "I36"))
 	ok(eng.ApprovePlan(ctx, "sam", "", "I36", nil))
+	ok(eng.StartPlan(ctx, "pat", "", "team", "I37"))
 	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
 		{Ref: "DEFAULT-1", Title: "Default Ready one", Owner: "pat"},
 		{Ref: "DEFAULT-2", Title: "Default Ready two", Owner: "pat"},
-		{Ref: "DEFAULT-3", Title: "Default Ready three", Owner: "pat"},
+		{Ref: "DEFAULT-3", Title: "Adopt existing report", Owner: "pat", PRs: []string{"acme/app#33"}},
 	}))
+	zero, one := 0, 1
+	ok(eng.CreateWorkstream(ctx, "pat", "", "saturated", flow.PartialLimits{Execute: &zero}))
+	ok(eng.SyncBacklog(ctx, "pat", "", "saturated", []flow.BacklogItem{
+		{Ref: "SAT-1", Title: "Queued", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Queued slice", Repo: "acme/app"}}},
+		{Ref: "SAT-2", Title: "Ready", Owner: "pat"},
+	}))
+	ok(eng.StartPlan(ctx, "pat", "", "saturated", "I41"))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I41", nil))
+	ok(eng.SetWorkstreamLimits(ctx, "pat", "", "saturated", flow.PartialLimits{Plan: &zero}))
+	ok(eng.CreateWorkstream(ctx, "pat", "", "capacity", flow.PartialLimits{Review: &one}))
+	ok(eng.SyncBacklog(ctx, "pat", "", "capacity", []flow.BacklogItem{
+		{Ref: "CAP-1", Title: "Mixed slice capacity", Owner: "pat", Slices: []flow.SliceSpec{
+			{Title: "Unreserved sibling", Repo: "acme/app"}, {Title: "Reserved sibling", Repo: "acme/app"},
+		}},
+		{Ref: "CAP-2", Title: "Needs a reservation", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Needs Review", Repo: "acme/app"}}},
+	}))
+	for _, id := range []string{"I43", "I44"} {
+		ok(eng.StartPlan(ctx, "pat", "", "capacity", id))
+		ok(eng.ApprovePlan(ctx, "pat", "", id, nil))
+	}
+	reservation, err := eng.Claim(ctx, "pat", "", "worker", "capacity", "I43.2")
+	ok(reservation, err)
+	claim, found := flow.ClaimFrom(reservation)
+	if !found {
+		t.Fatal("fixture is missing a Review reservation")
+	}
+	ok(eng.ReleaseRun(ctx, "pat", "", claim.RunID))
 	now = now.Add(-20 * time.Minute)
 	ok(eng.Claim(ctx, "sam", "", "team-runner", "team", "I36.1"))
+	var answerFlag string
 	eng.View(func(state *flow.State) {
-		if state.StageUsage("default").Ready != 3 || state.StageUsage("example").Ready != 30 || state.StageUsage("example").Execute != 1 || state.StageUsage("team").Execute != 1 {
+		if state.StageUsage("default").Ready != 3 || state.StageUsage("example").Ready != 30 || state.StageUsage("example").Execute != 1 || state.StageUsage("team").Execute != 1 || state.StageUsage("team").Plan != 1 {
 			t.Fatalf("unexpected fixture usage: %+v", state.WorkstreamViews())
 		}
+		for _, flag := range state.Inbox("lee") {
+			if flag.Question == "Which format?" {
+				answerFlag = flag.ID
+			}
+		}
 	})
+	if answerFlag == "" {
+		t.Fatal("fixture is missing its answer flag")
+	}
 	browser := os.Getenv("METRONOME_BROWSER")
 	if browser == "" {
 		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
 	}
 	before := eng.EventsAfter(0, 0)
-	handler := api.Handler(eng)
+	handler := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	handler.Ready(eng, log)
 	var mu sync.Mutex
 	var change bool
 	var pages, reads int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.Method != http.MethodGet {
-			t.Errorf("board made a %s request to %s", r.Method, r.URL.Path)
-			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+		allowed := r.URL.Path == "/" || r.URL.Path == "/board.css" || r.URL.Path == "/board.js" || r.URL.Path == "/favicon.svg" ||
+			r.URL.Path == "/v1/board" && r.URL.RawQuery == "" ||
+			r.URL.Path == "/v1/events" && len(r.URL.Query()) == 2 && r.URL.Query().Has("after") && r.URL.Query().Has("limit")
+		if r.Method != http.MethodGet || !allowed {
+			t.Errorf("unexpected board request: %s %s", r.Method, r.URL)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -112,108 +161,191 @@ func TestBoardPage(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	render := func(path, size string) string {
-		t.Helper()
-		var stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-background-networking",
-			"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost", "--user-data-dir="+t.TempDir(),
-			"--window-size="+size, "--enable-logging=stderr", "--dump-dom", "--timeout=15000", "--virtual-time-budget=8000", server.URL+path)
-		cmd.Stderr = &stderr
-		body, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("browser: %v\n%s", err, stderr.String())
+	page := newBoardBrowser(t, browser, server.URL)
+	page.viewport(1440, 900)
+	page.media("light")
+	page.open("/")
+	page.check(`document.querySelectorAll('#workstreams .finder-link').length === 5 &&
+		document.querySelectorAll('.overview-card .last-activity time').length === 5 &&
+		document.querySelector('[aria-label="Execute: 1 of 5 used"]') && document.body.innerText.includes('30/35') &&
+		!document.querySelector('form, select, textarea, button:not([type=button]), input[name], example') &&
+		!document.body.innerText.includes('item_added')`)
+	page.key("/")
+	page.typeText("TeA")
+	page.check(`document.querySelectorAll('.overview-card').length === 1 && document.querySelector('.overview-card').dataset.workstream === 'team'`)
+	page.key("ArrowDown")
+	page.check(`document.activeElement.dataset.key === 'ws:team'`)
+	page.key("/")
+	page.key("Enter")
+	page.check(`location.search === '?workstream=team' && document.querySelector('#view-title').textContent === 'team' &&
+		document.getElementById('card-slice-I36.1').classList.contains('lease-expired') &&
+		document.getElementById('card-slice-I36.1').innerText.includes('Stale lease')`)
+	page.key("/")
+	page.typeText("nonsense")
+	page.check(`document.querySelector('#workstreams').innerText.includes('No workstream matches')`)
+	page.open("/?workstream=example")
+	page.check(`Array.from(document.querySelectorAll('.column h2')).map(x => x.innerText.split(' · ')[0]).join(',') === 'Ready,Plan,Execute,Review,Release' &&
+		document.querySelector('#stage-ready').innerText.includes('30/35') && document.querySelector('#stage-execute').innerText.includes('1/5') &&
+		document.querySelector('#stage-ready + ul').children.length === 20 && document.querySelector('[data-key="ready:example"]').innerText.includes('10 more in Ready') &&
+		document.querySelector('[data-key="shelved:example"]').innerText.includes('3 shelved') &&
+		document.querySelector('#stage-plan').parentElement.innerText.includes('plan start') &&
+		document.querySelector('#stage-release').parentElement.innerText.includes('PRs merge') && !document.querySelector('#lanes').innerText.includes('Team-only')`)
+	page.check(`['ACME-1', 'Report', 'Owner: pat', 'assigned to platform<example> by pat@example.com', 'claimed by laptop', 'left', '0/1 slices merged']
+		.every(text => document.getElementById('card-slice-I1.1').innerText.includes(text)) &&
+		document.getElementById('card-slice-I2.1').querySelector('a[title="acme/app#7"][target="_blank"][rel~="noopener"]').href === 'https://github.com/acme/app/pull/7'`)
+	page.focus(`#card-item-I3 .card-title`)
+	page.key("ArrowRight")
+	page.check(`document.activeElement.closest('article').id === 'card-slice-I1.1'`)
+	page.key("ArrowLeft")
+	page.key("ArrowDown")
+	page.check(`document.activeElement.closest('article').id === 'card-item-I4'`)
+	page.click(`[id="card-slice-I2.1"] .card-title`)
+	page.check(`location.search === '?workstream=example&item=I2' && document.querySelector('#detail').open &&
+		document.activeElement.textContent === 'Close' && document.title.includes('ACME-2') &&
+		['I2.1', 'in review', 'acme/app', 'Checks passed', 'Waiting on review by sam'].every(text => document.querySelector('#detail').innerText.includes(text)) &&
+		Array.from(document.querySelectorAll('#detail .activity li')).findIndex(x => x.innerText.includes('pat recorded PR acme/app#7 for I2.1')) <
+		Array.from(document.querySelectorAll('#detail .activity li')).findIndex(x => x.innerText.includes('pat added ACME-2'))`)
+	page.key("Shift+Tab")
+	page.check(`document.activeElement.dataset.key === 'detail:next:pr'`)
+	page.key("Tab")
+	page.check(`document.activeElement.dataset.key === 'detail:close'`)
+	page.key("Escape")
+	page.check(`!document.querySelector('#detail').open && location.search === '?workstream=example' &&
+		document.activeElement.dataset.key === 'slice:I2.1:title'`)
+	page.open("/?workstream=example&item=I2")
+	page.check(`document.querySelector('#detail').open && document.querySelector('#detail-title').textContent.includes('ACME-2')`)
+	page.open("/?workstream=team&item=I2")
+	page.check(`document.querySelector('#detail-title').textContent === 'No item I2 on this board'`)
+	page.open("/?workstream=example&item=I999")
+	page.check(`document.querySelector('#detail-title').textContent === 'No item I999 on this board'`)
+	page.open("/?workstream=example&item=I1")
+	page.check(`document.querySelector('#detail').innerText.includes('Which format?') &&
+		document.querySelector('#detail code').textContent === ` + strconv.Quote(`metronome answer `+answerFlag+` "ANSWER"`))
+	page.open("/?workstream=team&item=I37")
+	page.check(`document.querySelector('#detail code').textContent === 'metronome plan approve I37' &&
+		document.querySelector('#detail-title').textContent.includes('Proposed <example>') && !document.querySelector('example')`)
+	page.open("/?workstream=example&item=I4")
+	page.check(`document.querySelector('#detail code').textContent === 'metronome plan start --workstream example I4'`)
+	for _, width := range []int{390, 430, 768, 1440} {
+		page.viewport(width, 900)
+		if lines := string(page.eval(`(() => {
+			const range = document.createRange();
+			range.selectNodeContents(document.querySelector('[data-key="detail:close"]'));
+			return range.getClientRects().length;
+		})()`)); lines != "1" {
+			t.Errorf("Close spans %s lines at %dpx with a long item title, want one", lines, width)
 		}
-		if strings.Contains(stderr.String(), "ERROR:CONSOLE") {
-			t.Fatal(stderr.String())
-		}
-		dom := string(body)
-		if !strings.Contains(dom, "Last updated") || strings.Contains(dom, "Not updated since") {
-			t.Fatal(dom)
-		}
-		if regexp.MustCompile(`(?i)<(form|button|input|select|textarea)\b`).MatchString(dom) {
-			t.Fatal("rendered board has mutation controls")
-		}
-		return dom
 	}
-	assertContains := func(dom string, texts ...string) {
-		t.Helper()
-		for _, text := range texts {
-			if !strings.Contains(dom, text) {
-				t.Errorf("rendered board missing %q", text)
-			}
-		}
+	page.call("Browser.grantPermissions", map[string]any{"origin": server.URL, "permissions": []string{"clipboardReadWrite", "clipboardSanitizedWrite"}}, false)
+	page.click(`[data-key="detail:copy"]`)
+	page.waitFor(`document.querySelector('#detail [aria-live]').textContent === 'Copied'`)
+	page.check(`navigator.clipboard.readText().then(text => text === 'metronome plan start --workstream example I4')`)
+	page.open("/?workstream=default&item=I40")
+	if got := string(page.eval(`(() => {
+		const step = Array.from(document.querySelectorAll('#detail section')).find(section => section.querySelector('h3')?.textContent === 'Next step');
+		return {text: step.innerText, command: step.querySelector('code')?.textContent ?? null};
+	})()`)); !strings.Contains(got, "adoption") || !strings.Contains(got, "acme/app#33") || !strings.Contains(got, `"command":null`) {
+		t.Errorf("Ready item with a source PR should explain adoption instead of giving a command; got %s", got)
 	}
-	assertCurrent := func(dom, href string) {
-		t.Helper()
-		if !regexp.MustCompile(`<a[^>]*href="` + regexp.QuoteMeta(href) + `"[^>]*aria-current="page"`).MatchString(dom) {
-			t.Errorf("no current link for %q", href)
-		}
-	}
-	initial := render("/", "1200,900")
-	assertContains(initial, `href="?workstream=example"`, `href="?workstream=team"`, `data-workstream="default"`, `data-workstream="example"`, `data-workstream="team"`,
-		"Execute: 1 of 5 used", "1/5", "30/35", "Running report slice", "Review export slice", "Which format?", "25 more in Ready", "3 shelved", "lease-expired", "stale", longLabel, "claimed", "added", "Per approver (cap",
-		"assigned to platform&lt;example&gt; by pat@example.com", "pat@example.com assigned ACME-1 “Report” to runner platform&lt;example&gt;")
-	assertCurrent(initial, "?")
-	if !regexp.MustCompile(`(?s)<article class="card lease-expired" id="card-slice-I36\.1">.*?stale.*?</article>`).MatchString(initial) {
-		t.Fatal("expired team run not marked stale")
-	}
-	assertLiveFirst := func(dom string, visibleRows int, liveCards ...string) {
-		t.Helper()
-		withoutDetails := regexp.MustCompile(`(?s)<details\b.*?</details>`).ReplaceAllString(dom, "")
-		if count := strings.Count(withoutDetails, `class="card ready-row"`); count != visibleRows {
-			t.Fatalf("expected %d visible Ready rows, got %d", visibleRows, count)
-		}
-		firstReady := strings.Index(withoutDetails, `class="card ready-row"`)
-		firstSummary := strings.Index(dom, "more in Ready")
-		for _, live := range liveCards {
-			if index := strings.Index(withoutDetails, live); index < 0 || index >= firstReady {
-				t.Errorf("live card %q did not appear before visible Ready rows", live)
-			}
-			if index := strings.Index(dom, live); firstSummary < 0 || index < 0 || index >= firstSummary {
-				t.Errorf("live card %q did not appear before the Ready summary", live)
-			}
+	for _, tt := range []struct {
+		path, stage, capacity string
+	}{
+		{"/?workstream=saturated&item=I41", "Execute", "0/0"},
+		{"/?workstream=capacity&item=I44", "Review", "1/1"},
+		{"/?workstream=saturated&item=I42", "Plan", "0/0"},
+	} {
+		page.open(tt.path)
+		page.check(`document.querySelector('#stage-` + strings.ToLower(tt.stage) + `').textContent.includes('` + tt.capacity + `')`)
+		if got := string(page.eval(`(() => {
+			const step = Array.from(document.querySelectorAll('#detail section')).find(section => section.querySelector('h3')?.textContent === 'Next step');
+			return {text: step.innerText, command: step.querySelector('code')?.textContent ?? null};
+		})()`)); !strings.Contains(got, "Waiting") || !strings.Contains(got, tt.stage) || !strings.Contains(got, `"command":null`) {
+			t.Errorf("%s should explain the %s capacity wait without a command; got %s", tt.path, tt.stage, got)
 		}
 	}
-	assertContains(initial, `class="backlog" data-workstream="default"`, `class="backlog" data-workstream="example"`, "Default Ready one")
-	assertLiveFirst(initial, 8, `id="card-slice-I1.1"`, `id="card-slice-I2.1"`, `id="card-slice-I36.1"`)
-	if strings.Contains(initial, ">item_added<") || strings.Contains(initial, `{"`) {
-		t.Fatal("raw event data in rendered board")
+	page.open("/?workstream=capacity&item=I43")
+	if got := string(page.eval(`document.querySelector('#detail code')?.textContent ?? null`)); got != `"metronome next --runner NAME --slice I43.2"` {
+		t.Errorf("expected a claim for the sibling that already holds its slots; got %s", got)
 	}
-	scoped := render("/?workstream=example", "1200,900")
-	assertCurrent(scoped, "?workstream=example")
-	assertContains(scoped, `data-workstream="example"`, "Running report slice")
-	assertLiveFirst(scoped, 5, `id="card-slice-I1.1"`, `id="card-slice-I2.1"`)
-	if strings.Count(scoped, `class="lane"`) != 1 || strings.Contains(scoped, "Team-only") || strings.Contains(scoped, "Default Ready one") {
-		t.Fatal("workstream filter leaked other lanes or activity")
+	page.open("/?workstream=example&label=business")
+	page.check(`document.querySelector('#stage-ready').textContent.includes('30/35') &&
+		document.querySelector('#stage-ready').parentElement.innerText.includes('Showing 1 of 33') && !document.getElementById('card-item-I4')`)
+	page.open("/?workstream=nope")
+	page.check(`document.querySelector('#lanes').textContent.includes('No workstream named nope')`)
+	page.open("/")
+	page.click(`#workstreams button[aria-label="Favorite team"]`)
+	page.check(`document.querySelector('#workstreams button[aria-label="Favorite team"]').getAttribute('aria-pressed') === 'true' &&
+		localStorage.getItem('metronome.favorites') === '["team"]'`)
+	page.click(`[data-key="tab:favorites"]`)
+	page.check(`location.search === '?filter=favorites'`)
+	page.open("/?filter=favorites")
+	page.check(`document.querySelectorAll('#workstreams .finder-link').length === 1 && document.querySelectorAll('.overview-card').length === 1 &&
+		document.querySelector('.overview-card').dataset.workstream === 'team'`)
+	page.click(`#workstreams button[aria-label="Favorite team"]`)
+	page.check(`document.querySelector('#lanes').textContent.includes('No favorites yet')`)
+	page.open("/?filter=mine")
+	page.check(`document.querySelector('#lanes').textContent.includes('Set who you are') && document.activeElement.id !== 'me'`)
+	page.click(`#lanes [data-key="overview:set-me"]`)
+	page.check(`document.activeElement.id === 'me'`)
+	for _, identity := range []string{"sam", "platform<example>", "laptop", "lee", "SAM", "sam, Lee"} {
+		page.eval(`document.getElementById('me').select()`)
+		page.typeText(identity)
+		page.key("Enter")
+		page.check(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity))
+		want := map[string]string{"sam": "I2,I36", "SAM": "I2,I36", "sam, Lee": "I1,I2,I36"}[identity]
+		if want == "" {
+			want = "I1"
+		}
+		page.check(`Array.from(document.querySelectorAll('.my-work article')).map(x => x.dataset.card).join(',') === ` + strconv.Quote(want))
 	}
-	labelled := render("/?label=business", "1200,900")
-	assertCurrent(labelled, "?label=business")
-	assertContains(labelled, `id="card-item-I3"`, "Running report slice", "Review export slice", "30/35", "1/5")
-	if strings.Contains(labelled, `id="card-item-I4"`) || strings.Contains(labelled, "Team-only") {
-		t.Fatal("label filter leaked other items or activity")
+	page.open("/?workstream=example&filter=mine")
+	page.check(`document.querySelector('#stage-execute').textContent.includes('1/5') && document.getElementById('card-slice-I1.1') &&
+		document.getElementById('card-slice-I2.1') && !document.getElementById('card-item-I3')`)
+	page.viewport(390, 844)
+	page.check(`getComputedStyle(document.getElementById('rail')).display === 'none'`)
+	page.click(`#rail-toggle`)
+	page.check(`document.getElementById('rail-toggle').getAttribute('aria-expanded') === 'true'`)
+	page.key("Escape")
+	page.check(`document.getElementById('rail-toggle').getAttribute('aria-expanded') === 'false' &&
+		Array.from(document.querySelectorAll('.column')).every((node, i, cols) => !i || node.offsetTop > cols[i-1].offsetTop) &&
+		document.documentElement.scrollWidth <= innerWidth`)
+	page.open("/?filter=mine")
+	for _, color := range []string{"light", "dark"} {
+		page.media(color)
+		page.check(`(() => {
+			const luminance = color => {
+				const parts = color.match(/[\d.]+/g).slice(0, 3).map(x => Number(x) / 255);
+				return parts.map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
+					.reduce((sum, x, i) => sum + x * [.2126, .7152, .0722][i], 0);
+			};
+			const selector = '.muted, .tone-info, .tone-ok, .tone-warn, .tone-danger, a[href]';
+			const nodes = Array.from(document.querySelectorAll(selector)).filter(node => node.getClientRects().length);
+			return ['info', 'ok', 'warn', 'danger'].every(tone => nodes.some(node => node.classList.contains('tone-' + tone))) &&
+				(luminance(getComputedStyle(document.body).backgroundColor) < .2) === ` + strconv.FormatBool(color == "dark") + ` &&
+				nodes.every(node => {
+					let bg = node;
+					while (getComputedStyle(bg).backgroundColor === 'rgba(0, 0, 0, 0)') bg = bg.parentElement;
+					const a = luminance(getComputedStyle(node).color), b = luminance(getComputedStyle(bg).backgroundColor);
+					return (Math.max(a,b) + .05) / (Math.min(a,b) + .05) >= 4.5;
+				});
+		})()`)
 	}
-	phone := render("/", "390,844")
-	assertContains(phone, "Running report slice", "Recent activity", "30/35")
-	assertLiveFirst(phone, 8, `id="card-slice-I1.1"`, `id="card-slice-I2.1"`, `id="card-slice-I36.1"`)
+	page.open("/?workstream=example&item=I1")
+	page.check(`getComputedStyle(document.getElementById('detail')).transitionDuration === '0s'`)
 	if !reflect.DeepEqual(before, eng.EventsAfter(0, 0)) {
 		t.Fatal("page reads changed log")
 	}
 	mu.Lock()
 	change, pages, reads = true, 0, 0
 	mu.Unlock()
-	updated := render("/", "1200,900")
-	assertContains(updated, `class="card ready-row changed" id="card-item-I3"`, `label=report`, "changes since",
-		"sam@example.com unassigned ACME-1 “Report”", "pat@example.com assigned ACME-3 “Ready item 3” to runner platform&lt;example&gt;")
-	card := func(id string) string {
-		return regexp.MustCompile(`(?s)<article\b[^>]*id="` + regexp.QuoteMeta(id) + `"[^>]*>.*?</article>`).FindString(updated)
-	}
-	if run := card("card-slice-I1.1"); run == "" || strings.Contains(run, "assigned to") {
-		t.Errorf("running slice still shows the cleared assignment: %s", run)
-	}
-	assertContains(card("card-item-I3"), "assigned to platform&lt;example&gt; by pat@example.com")
-	if strings.Contains(initial, "<example>") || strings.Contains(updated, "<example>") {
-		t.Error("runner name was interpreted as markup")
-	}
+	page.open("/?workstream=example")
+	page.waitFor(`document.querySelector('#card-item-I3.changed') &&
+		document.querySelector('#status').textContent.includes('changes since') &&
+		document.querySelector('[href*="label=report"]')`)
+	page.check(`!document.getElementById('card-slice-I1.1').innerText.includes('assigned to') &&
+		document.getElementById('card-item-I3').innerText.includes('assigned to platform<example> by pat@example.com') &&
+		document.querySelector('#events').innerText.includes('sam@example.com unassigned ACME-1') &&
+		document.querySelector('#events').innerText.includes('pat@example.com assigned ACME-3') && !document.querySelector('example')`)
 	mu.Lock()
 	if pages != 1 || reads < 2 {
 		t.Errorf("expected a refresh without navigation: %d page loads, %d board reads", pages, reads)
@@ -225,4 +357,280 @@ func TestBoardPage(t *testing.T) {
 		after[len(before)+2].Type != flow.EvItemAssigned {
 		t.Fatal("unexpected events during page refresh")
 	}
+}
+
+type boardCDPMessage struct {
+	ID     int             `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+}
+
+type boardBrowser struct {
+	t       *testing.T
+	origin  string
+	session string
+	id      int
+	input   *os.File
+	output  <-chan boardCDPMessage
+}
+
+func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
+	t.Helper()
+	readCommands, sendCommands, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sendCommands.Close(); readCommands.Close() })
+	readMessages, sendMessages, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { readMessages.Close(); sendMessages.Close() })
+	args := []string{"--headless", "--remote-debugging-pipe", "--no-first-run", "--disable-background-networking",
+		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost", "--user-data-dir=" + t.TempDir()}
+	if os.Geteuid() == 0 {
+		args = append(args, "--no-sandbox")
+	}
+	cmd := exec.Command(browser, append(args, "about:blank")...)
+	cmd.ExtraFiles = []*os.File{readCommands, sendMessages}
+	browserLog, err := os.CreateTemp(t.TempDir(), "chromium-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browserLog.Close()
+	cmd.Stderr = browserLog
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	readCommands.Close()
+	sendMessages.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	messages := make(chan boardCDPMessage, 32)
+	done := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		defer close(messages)
+		reader := bufio.NewReader(readMessages)
+		for {
+			raw, err := reader.ReadBytes(0)
+			if err != nil {
+				return
+			}
+			var message boardCDPMessage
+			if err := json.Unmarshal(raw[:len(raw)-1], &message); err != nil {
+				t.Errorf("Chromium message: %v", err)
+				return
+			}
+			select {
+			case messages <- message:
+			case <-done:
+				return
+			}
+		}
+	}()
+	b := &boardBrowser{t: t, origin: origin, input: sendCommands, output: messages}
+	t.Cleanup(func() {
+		b.send("Browser.close", nil, false)
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Errorf("Chromium exit: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+			t.Error("Chromium did not exit after Browser.close")
+		}
+		close(done)
+		readMessages.Close()
+		<-readerDone
+		for message := range messages {
+			b.checkEvent(message)
+		}
+		if t.Failed() {
+			if log, err := os.ReadFile(browserLog.Name()); err == nil {
+				t.Logf("Chromium stderr:\n%s", log)
+			}
+		}
+	})
+	target := b.call("Target.createTarget", map[string]string{"url": "about:blank"}, false)
+	var created struct{ TargetID string }
+	b.decode(target, &created)
+	var attached struct{ SessionID string }
+	b.decode(b.call("Target.attachToTarget", map[string]any{"targetId": created.TargetID, "flatten": true}, false), &attached)
+	b.session = attached.SessionID
+	for _, method := range []string{"Runtime.enable", "Page.enable", "Log.enable"} {
+		b.call(method, nil, true)
+	}
+	return b
+}
+
+func (b *boardBrowser) decode(raw json.RawMessage, dst any) {
+	b.t.Helper()
+	if err := json.Unmarshal(raw, dst); err != nil {
+		b.t.Fatalf("decode Chromium response %s: %v", raw, err)
+	}
+}
+
+func (b *boardBrowser) send(method string, params any, session bool) error {
+	b.id++
+	msg := map[string]any{"id": b.id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	if session {
+		msg["sessionId"] = b.session
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	_, err = b.input.Write(append(raw, 0))
+	return err
+}
+
+func (b *boardBrowser) checkEvent(message boardCDPMessage) {
+	switch message.Method {
+	case "Runtime.exceptionThrown":
+		b.t.Errorf("Chromium exception: %s", message.Params)
+	case "Runtime.consoleAPICalled", "Log.entryAdded":
+		var details struct {
+			Type  string
+			Entry struct{ Level string }
+		}
+		b.decode(message.Params, &details)
+		if details.Type == "error" || details.Entry.Level == "error" {
+			b.t.Errorf("Chromium %s: %s", message.Method, message.Params)
+		}
+	}
+}
+
+func (b *boardBrowser) call(method string, params any, session bool) json.RawMessage {
+	b.t.Helper()
+	if err := b.send(method, params, session); err != nil {
+		b.t.Fatalf("Chromium %s: %v", method, err)
+	}
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case message, open := <-b.output:
+			if !open {
+				b.t.Fatalf("Chromium %s: %v", method, io.EOF)
+			}
+			b.checkEvent(message)
+			if message.ID == b.id {
+				if message.Error != nil {
+					b.t.Fatalf("Chromium %s: %s", method, message.Error)
+				}
+				return message.Result
+			}
+		case <-deadline.C:
+			b.t.Fatalf("Chromium %s timed out", method)
+		}
+	}
+}
+
+func (b *boardBrowser) eval(expression string) json.RawMessage {
+	b.t.Helper()
+	var result struct {
+		Result           struct{ Value json.RawMessage }
+		ExceptionDetails json.RawMessage
+	}
+	b.decode(b.call("Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true}, true), &result)
+	if result.ExceptionDetails != nil {
+		b.t.Fatalf("Chromium evaluate %s: %s", expression, result.ExceptionDetails)
+	}
+	return result.Result.Value
+}
+
+func (b *boardBrowser) dom() string {
+	var dom string
+	b.decode(b.eval("document.documentElement.outerHTML"), &dom)
+	return dom
+}
+
+func (b *boardBrowser) check(expression string) {
+	b.t.Helper()
+	if string(b.eval("Promise.resolve("+expression+").then(Boolean)")) != "true" {
+		b.t.Fatalf("browser check failed: %s\n%s", expression, b.dom())
+	}
+}
+
+func (b *boardBrowser) waitFor(expression string) {
+	b.t.Helper()
+	for until := time.Now().Add(10 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		if string(b.eval("Boolean("+expression+")")) == "true" {
+			return
+		}
+	}
+	b.t.Fatalf("browser timed out waiting for %s\n%s", expression, b.dom())
+}
+
+func (b *boardBrowser) open(path string) {
+	b.t.Helper()
+	previous := b.eval(`performance.timeOrigin`)
+	b.call("Page.navigate", map[string]string{"url": b.origin + path}, true)
+	b.waitFor(`performance.timeOrigin !== ` + string(previous) + ` && location.href === ` + strconv.Quote(b.origin+path) + ` &&
+		document.getElementById('updated')?.textContent.startsWith('Last updated')`)
+}
+
+func (b *boardBrowser) focus(selector string) {
+	b.t.Helper()
+	b.eval(`document.querySelector(` + strconv.Quote(selector) + `).focus()`)
+}
+
+func (b *boardBrowser) key(key string) {
+	b.t.Helper()
+	shift := key == "Shift+Tab"
+	key = strings.TrimPrefix(key, "Shift+")
+	code := key
+	if key == "/" {
+		code = "Slash"
+	}
+	keys := map[string]int{"Tab": 9, "Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "/": 191}
+	params := map[string]any{"key": key, "code": code, "windowsVirtualKeyCode": keys[key], "type": "keyDown"}
+	if shift {
+		params["modifiers"] = 8
+	}
+	b.call("Input.dispatchKeyEvent", params, true)
+	params["type"] = "keyUp"
+	b.call("Input.dispatchKeyEvent", params, true)
+}
+
+func (b *boardBrowser) typeText(text string) {
+	b.t.Helper()
+	b.call("Input.insertText", map[string]string{"text": text}, true)
+}
+
+func (b *boardBrowser) click(selector string) {
+	b.t.Helper()
+	var point struct{ X, Y float64 }
+	b.decode(b.eval(`(() => {
+		const node = document.querySelector(`+strconv.Quote(selector)+`);
+		node.scrollIntoView({block:'center'});
+		const rect = node.getBoundingClientRect();
+		return {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
+	})()`), &point)
+	params := map[string]any{"x": point.X, "y": point.Y, "button": "left", "clickCount": 1, "type": "mousePressed"}
+	b.call("Input.dispatchMouseEvent", params, true)
+	params["type"] = "mouseReleased"
+	b.call("Input.dispatchMouseEvent", params, true)
+}
+
+func (b *boardBrowser) viewport(width, height int) {
+	b.t.Helper()
+	b.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}, true)
+}
+
+func (b *boardBrowser) media(scheme string) {
+	b.t.Helper()
+	b.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{
+		{"name": "prefers-color-scheme", "value": scheme},
+		{"name": "prefers-reduced-motion", "value": "reduce"},
+	}}, true)
 }

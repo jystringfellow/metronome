@@ -5,23 +5,44 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Metronome</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/board.css">
   <script src="/board.js" defer></script>
 </head>
 <body>
-  <header>
-    <h1>Metronome <span>Read-only board</span></h1>
-    <p id="updated">Loading…</p>
-    <p id="status" role="status"></p>
-    <noscript>The board needs JavaScript to read the local API.</noscript>
+  <header class="topbar">
+    <div class="brand"><a href="?" data-scope>Metronome</a><span id="host" class="muted"></span></div>
+    <button id="rail-toggle" type="button" aria-expanded="false" aria-controls="rail">Workstreams</button>
+    <input id="search" type="search" aria-label="Find a workstream or item" placeholder="Find a workstream or item" autocomplete="off">
+    <div class="connection"><p id="updated" class="muted">Loading…</p><p id="live">Live</p></div>
   </header>
-  <nav id="workstreams" aria-label="Workstreams"></nav>
-  <nav id="labels" aria-label="Labels"></nav>
-  <main>
-    <div id="attention" aria-label="Needs attention"></div>
-    <div id="lanes"></div>
-    <div id="reviewers"></div>
-    <section><h2>Recent activity</h2><div id="events">Loading…</div></section>
-  </main>
+  <p id="status" role="status" hidden></p>
+  <noscript>The board needs JavaScript to read the local API.</noscript>
+  <div class="layout">
+    <aside id="rail">
+      <nav aria-label="Workstreams">
+        <h2>Workstreams</h2>
+        <div id="tabs"></div>
+        <div id="workstreams"></div>
+      </nav>
+      <div class="identity">
+        <label for="me">Me</label>
+        <input id="me" type="text" autocomplete="off" spellcheck="false" aria-describedby="me-help">
+        <p id="me-help" class="muted">Your names: login, email or runner names, separated by commas. Kept in this browser.</p>
+        <p id="storage-note" class="muted" role="status" hidden>Favorites and identity are not saved in this browser.</p>
+      </div>
+      <nav aria-label="Labels"><h2>Labels</h2><div id="labels"></div></nav>
+    </aside>
+    <main>
+      <h1 id="view-title" tabindex="-1">Workstream overview</h1>
+      <div id="lanes"></div>
+      <div class="support">
+        <div id="attention" aria-label="Needs attention"></div>
+        <div id="reviewers"></div>
+        <section><h2>Recent activity</h2><div id="events">Loading…</div></section>
+      </div>
+    </main>
+  </div>
+  <dialog id="detail" aria-labelledby="detail-title"></dialog>
 </body>
 </html>
