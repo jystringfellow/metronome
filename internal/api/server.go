@@ -14,6 +14,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 const (
@@ -22,15 +23,17 @@ const (
 )
 
 type Board struct {
-	PlanRuns     []flow.Run            `json:"plan_runs,omitempty"`
-	LeaseSeconds int64                 `json:"lease_seconds"`
-	Workstreams  []flow.WorkstreamView `json:"workstreams"`
-	Limits       flow.Limits           `json:"limits"`
-	Usage        flow.Usage            `json:"usage"`
-	Items        []flow.Item           `json:"items"`
-	Slices       []flow.Slice          `json:"slices"`
-	Runs         []flow.Run            `json:"runs"`
-	Flags        []flow.Flag           `json:"flags"`
+	PlanRuns     []flow.Run             `json:"plan_runs,omitempty"`
+	LeaseSeconds int64                  `json:"lease_seconds"`
+	Workstreams  []flow.WorkstreamView  `json:"workstreams"`
+	Limits       flow.Limits            `json:"limits"`
+	Usage        flow.Usage             `json:"usage"`
+	Items        []flow.Item            `json:"items"`
+	Slices       []flow.Slice           `json:"slices"`
+	Runs         []flow.Run             `json:"runs"`
+	Flags        []flow.Flag            `json:"flags"`
+	Loops        []supervise.LoopStatus `json:"loops"`
+	LoopsSince   *time.Time             `json:"loops_since,omitempty"`
 }
 
 type BacklogRequest struct {
@@ -155,11 +158,16 @@ type RunAsRequest struct {
 }
 
 type server struct {
-	eng *flow.Engine
+	eng    *flow.Engine
+	health *supervise.Health
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	s := &server{eng: eng}
+	return handler(eng, nil)
+}
+
+func handler(eng *flow.Engine, health *supervise.Health) http.Handler {
+	s := &server{eng: eng, health: health}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", asset("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /board.js", asset("board.js", "text/javascript; charset=utf-8"))
@@ -446,6 +454,16 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws})
 		return
+	}
+	b.Loops = []supervise.LoopStatus{}
+	if s.health != nil {
+		report := s.health.Snapshot()
+		b.LoopsSince = &report.Since
+		for _, loop := range report.Loops {
+			if ws == "" || loop.Workstream == "" || loop.Workstream == ws {
+				b.Loops = append(b.Loops, loop)
+			}
+		}
 	}
 	sort.Slice(b.Items, func(i, j int) bool { return idLess(b.Items[i].ID, b.Items[j].ID) })
 	sort.Slice(b.Slices, func(i, j int) bool { return idLess(b.Slices[i].ID, b.Slices[j].ID) })

@@ -19,6 +19,10 @@ var runTokenPattern = regexp.MustCompile(regexp.QuoteMeta(RunTokenPrefix) + `[A-
 
 func HoldsRunToken(value string) bool { return runTokenPattern.MatchString(value) }
 
+func RedactRunTokens(value string) string {
+	return runTokenPattern.ReplaceAllString(value, "[redacted]")
+}
+
 type runTokenIssued struct {
 	RunID     string `json:"run_id"`
 	TokenHash string `json:"token_hash"`

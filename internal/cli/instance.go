@@ -167,26 +167,28 @@ func (w *prefixedOutput) flush() {
 
 func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	var loops []supervise.Loop
-	add := func(name string, schedule instance.Schedule, round func(context.Context, *app) error) {
+	add := func(loop supervise.Loop, schedule instance.Schedule, round func(context.Context, *app) error) {
 		local := *a
 		client := *a.client
 		client.Actor = schedule.Actor
 		local.client = &client
-		out := &prefixedOutput{writer: a.out, prefix: name, redact: a.redact}
-		errOut := &prefixedOutput{writer: a.errOut, prefix: name, redact: a.redact}
+		out := &prefixedOutput{writer: a.out, prefix: loop.Name, redact: a.redact}
+		errOut := &prefixedOutput{writer: a.errOut, prefix: loop.Name, redact: a.redact}
 		local.out, local.errOut = out, errOut
-		loops = append(loops, supervise.Loop{Name: name, Every: schedule.Interval(), Round: func(ctx context.Context) error {
+		loop.Every = schedule.Interval()
+		loop.Round = func(ctx context.Context) error {
 			defer out.flush()
 			defer errOut.flush()
 			if err := round(ctx, &local); err != nil {
 				return fmt.Errorf("%s", a.redact(err.Error()))
 			}
 			return nil
-		}})
+		}
+		loops = append(loops, loop)
 	}
 	for _, ws := range cfg.Workstreams {
 		if ws.Intake != nil {
-			add("intake "+ws.Name, ws.Intake.Schedule, func(ctx context.Context, local *app) error {
+			add(supervise.Loop{Name: "intake " + ws.Name, Kind: "intake", Workstream: ws.Name}, ws.Intake.Schedule, func(ctx context.Context, local *app) error {
 				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.Command); err != nil {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
@@ -194,7 +196,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 			})
 		}
 		for _, dispatcher := range ws.Dispatch {
-			add("dispatch "+ws.Name+"/"+dispatcher.Name, dispatcher.Schedule, func(ctx context.Context, local *app) error {
+			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, func(ctx context.Context, local *app) error {
 				options := runOptions{args: dispatcher.Command, runner: dispatcher.Runner, assigned: dispatcher.Assigned, workstream: ws.Name, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}
 				if dispatcher.Remote {
 					options.poll = 30 * time.Second
@@ -211,13 +213,13 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 			})
 		}
 		for _, pub := range ws.Publish {
-			add("publish "+ws.Name+"/"+pub.Name, pub.Schedule, func(ctx context.Context, local *app) error {
+			add(supervise.Loop{Name: "publish " + ws.Name + "/" + pub.Name, Kind: "publish", Workstream: ws.Name, Target: pub.Name}, pub.Schedule, func(ctx context.Context, local *app) error {
 				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.BatchSize(), pub.Command.Command)
 			})
 		}
 	}
 	if poll := cfg.GitHubPoll; poll != nil {
-		add("github poll", poll.Schedule, func(ctx context.Context, local *app) error {
+		add(supervise.Loop{Name: "github poll", Kind: "github_poll"}, poll.Schedule, func(ctx context.Context, local *app) error {
 			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now, Merges: mergeSource(local.prs)})
 		})
 	}

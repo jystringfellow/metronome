@@ -3,6 +3,35 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-30): loop health on the board
+
+- Keep health in memory in `serve`, reset it on restart, and show the service start time. No health
+  events are written. Standalone intake, publish, GitHub polling and dispatch do not report health.
+- A supervised loop is not run yet, healthy, failing or stopped. Dispatch reports claims and child
+  outcomes during its long-running round. Claims do not clear a failed-child streak, and reaching its
+  failure limit stops dispatch until restart. A shutdown cancellation is not a failure.
+- `GET /v1/board` exposes this runtime data, including to anonymous readers when enabled. Sanitize
+  errors and summaries with the application's redactor (issued App tokens, cached OIDC credentials and
+  token environment variables), the GitHub App secret patterns, then the run-token pattern. Replace
+  controls with spaces, trim and render as text. The agent chose a 300-rune cap before the ellipsis,
+  a next-retry timestamp, and the first problem as context when a poll reports multiple errors.
+- Show instance-wide GitHub polling in every workstream (agent decision). For empty stages use intake
+  for Ready, the corresponding dispatcher for Plan and Execute, and a failing GitHub poll for Review;
+  leave Release and stages with no matching loop unchanged. The agent chose to rank finder badges
+  failing, stopped, not run yet, then healthy. Show a healthy dispatch outcome after its last-run
+  time as a separate phrase, since outcomes such as "no work to claim" are not verbs.
+
+- Review decision (2026-11-30): because loop health reaches anonymous readers, the shared redactor also masks
+  the values of environment variables whose names look secret (TOKEN, SECRET, PASSWORD, PRIVATE_KEY, API_KEY,
+  CREDENTIAL, PAT) when at least 8 characters long, each long line of a multi-line value, and passwords in
+  URLs. Logs get the same masking.
+
+## Open (2026-11-30): loop health follow-up
+
+- Should separate `--every` processes report health through an additive authenticated API?
+- Should readiness or alerts use loop health, alongside the open tick-freshness question?
+- Should health be persisted or exposed as metrics? Should there be a separate `/v1/loops` endpoint?
+
 ## Agent decision (2026-11-30): board redesign
 
 - Keep the page read-only and use the existing board and event feeds, with no API or replay change. Index

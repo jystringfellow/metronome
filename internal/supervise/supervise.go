@@ -9,12 +9,13 @@ import (
 )
 
 type Loop struct {
-	Name  string
-	Every time.Duration
-	Round func(context.Context) error
+	Name, Kind, Workstream, Target, Stage string
+	Every                                 time.Duration
+	Round                                 func(context.Context) error
 }
 
 type Options struct {
+	Health   *Health
 	Wait     func(context.Context, time.Duration) error
 	Now      func() time.Time
 	Out, Err io.Writer
@@ -35,6 +36,9 @@ func Run(ctx context.Context, loops []Loop, options Options) {
 	}
 	var group sync.WaitGroup
 	var mutex sync.Mutex
+	if options.Health != nil {
+		options.Health.Register(loops)
+	}
 	for _, loop := range loops {
 		group.Go(func() { run(ctx, loop, options, &mutex) })
 	}
@@ -45,9 +49,23 @@ func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex) {
 	var backoff time.Duration
 	for round := 1; ctx.Err() == nil; round++ {
 		start := options.Now()
-		err := invoke(ctx, loop.Round)
-		elapsed := options.Now().Sub(start)
+		roundCtx := ctx
+		var reporter *Reporter
+		if options.Health != nil {
+			reporter = &Reporter{health: options.Health, name: loop.Name, ctx: ctx, now: options.Now}
+			reporter.update(func(s *LoopStatus) {
+				s.Running = true
+				s.NextRunAt = time.Time{}
+			})
+			roundCtx = context.WithValue(ctx, reporterKey{}, reporter)
+		}
+		err := invoke(roundCtx, loop.Round)
+		now := options.Now()
+		elapsed := now.Sub(start)
 		if ctx.Err() != nil {
+			if reporter != nil {
+				reporter.finish(now, 0, nil)
+			}
 			return
 		}
 		delay := max(0, loop.Every-elapsed)
@@ -67,6 +85,9 @@ func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex) {
 			fmt.Fprintf(options.Err, "%s: round %d failed in %s: %v; retrying in %s\n", loop.Name, round, elapsed, err, delay)
 		}
 		mutex.Unlock()
+		if reporter != nil && reporter.finish(now, delay, err) {
+			return
+		}
 		if options.Wait(ctx, delay) != nil {
 			return
 		}

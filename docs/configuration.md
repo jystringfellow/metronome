@@ -117,6 +117,13 @@ retry after one second, doubling on consecutive failures and capped at the confi
 resets the backoff. Logs include the loop name, round number, elapsed time, status and retry delay on failure;
 command output is prefixed with its loop name. Metronome does not log the command arguments or environment.
 
+**Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show
+whether supervised loops are not run yet, healthy, failing or stopped. They show the last round,
+success or redacted failure since this service started, with no history across restarts. GitHub polling
+is instance-wide; it appears with every workstream on the web board. Standalone intake, publish,
+GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
+is visible to those readers too.
+
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
 the database. Changes to the file take effect on restart; there is no live reload. Removing a loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.

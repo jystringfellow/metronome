@@ -160,6 +160,8 @@ Run `metronome help` for every command.
 While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
 check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,
 Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
+The finder and workstream view show supervised loop health, so an empty column can distinguish missing
+work from a failing loop.
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
 Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs
 you. Stars and identity stay in your browser and do not authenticate you.
@@ -173,7 +175,8 @@ For a hosted service, enable [OIDC](docs/authentication.md) or keep the board an
 [running as a service](docs/operations.md) for probes and online backups.
 
 Run an instance from one file with `metronome serve --config instance.json`. It applies workstream settings
-and supervises intake, publish and GitHub polling. See [configuration](docs/configuration.md).
+and supervises intake, publish, GitHub polling and dispatch. The board and `metronome board` show their
+health since the service started. See [configuration](docs/configuration.md).
 
 To wrap a coding agent and keep its lease alive until it finishes:
 

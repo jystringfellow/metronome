@@ -16,7 +16,8 @@ The workstream must already exist. With a positive `--every`, intake runs immedi
 one round at a time, until interrupted (Ctrl-C or SIGTERM). Without it, or with `--every 0`, it runs once.
 Do not use `--request-id`: each round is idempotent by content rather than by reusing a request ID.
 
-To run these loops under `serve`, see [instance configuration](configuration.md).
+To run these loops under `serve`, see [instance configuration](configuration.md). Standalone
+`intake --every` and `publish --every` processes do not appear in the board's loop health.
 
 ## Command contract
 

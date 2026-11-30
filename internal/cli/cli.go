@@ -47,7 +47,7 @@ Sign-in:
   METRONOME_RUN_TOKEN            set by run and dispatch for report, ask --run, submit, drop and plan propose --run
 
 Looking:
-  board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs and asks
+  board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
   inbox OWNER                     open asks for one person, oldest first
   events [--after SEQ]            the event log
 
@@ -159,6 +159,7 @@ type app struct {
 	terminal     func() bool
 	now          func() time.Time
 	wait         func(context.Context, time.Duration) error
+	envSecrets   []string
 }
 
 type Deps struct {
@@ -231,7 +232,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
+	a := &app{envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
@@ -382,6 +383,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
+	health := supervise.NewHealth(a.now, a.redact)
 	if a.auth != nil && a.auth.source != nil {
 		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
 	}
@@ -419,6 +421,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	svc := api.NewService(a.serviceAuth(ctx, cfg.Auth))
+	svc.Health(health)
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -465,6 +468,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		<-served
 		return err
 	}
+	health.Register(loops)
 	svc.Ready(eng, st)
 	if *configPath != "" {
 		if err := a.applyInstance(ctx, cfg); err != nil {
@@ -476,7 +480,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	loopsDone := make(chan struct{})
 	go func() {
 		defer close(loopsDone)
-		supervise.Run(ctx, loops, supervise.Options{Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait})
+		supervise.Run(ctx, loops, supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait})
 	}()
 	tickDone := make(chan struct{})
 	go func() {
@@ -556,6 +560,15 @@ func (a *app) board(ctx context.Context, args []string) error {
 	if *asJSON {
 		return writeJSON(a.out, b)
 	}
+	now := a.now()
+	if len(b.Loops) > 0 && b.LoopsSince != nil {
+		fmt.Fprintf(a.out, "loop health since %s (service start; not kept across restarts)\n", b.LoopsSince.Local().Format("15:04:05"))
+	}
+	for _, loop := range b.Loops {
+		if loop.Workstream == "" {
+			fmt.Fprintln(a.out, loopHealthLine(loop, now))
+		}
+	}
 	l, u := b.Limits, b.Usage
 	for who, n := range u.PerApprover {
 		if n > l.PerApprover {
@@ -565,6 +578,11 @@ func (a *app) board(ctx context.Context, args []string) error {
 	for _, ws := range b.Workstreams {
 		l, u := ws.Limits, ws.Usage
 		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release)
+		for _, loop := range b.Loops {
+			if loop.Workstream == ws.Name {
+				fmt.Fprintln(a.out, "  "+loopHealthLine(loop, now))
+			}
+		}
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "\nITEM\tSTATUS\tTIER\tOWNER\tLABELS\tASSIGNED\tTITLE")
 		for _, it := range b.Items {
@@ -606,6 +624,42 @@ func (a *app) board(ctx context.Context, args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+func loopHealthLine(loop supervise.LoopStatus, now time.Time) string {
+	age := func(t time.Time) string {
+		d := max(0, now.Sub(t))
+		if d >= time.Hour {
+			return fmt.Sprintf("%dh", d/time.Hour)
+		}
+		if d >= time.Minute {
+			return fmt.Sprintf("%dm", d/time.Minute)
+		}
+		return fmt.Sprintf("%ds", d/time.Second)
+	}
+	var status string
+	switch loop.State {
+	case "healthy":
+		status = fmt.Sprintf("healthy, ran %s ago, %s", age(loop.LastRunAt), loop.Summary)
+	case "failing":
+		retry := ""
+		if !loop.NextRunAt.IsZero() {
+			retry = ", next try in " + max(0, loop.NextRunAt.Sub(now)).Round(time.Second).String()
+		}
+		failures := "failures"
+		if loop.Failures == 1 {
+			failures = "failure"
+		}
+		status = fmt.Sprintf("failing for %s (%d %s%s): %s", age(loop.FailingSince), loop.Failures, failures, retry, loop.LastError)
+	case "stopped":
+		status = fmt.Sprintf("stopped %s ago: %s", age(loop.StoppedAt), loop.LastError)
+	default:
+		status = "never run yet"
+		if loop.Running {
+			status = "running its first round"
+		}
+	}
+	return loop.Name + ": " + status
 }
 
 func sliceStatus(sl flow.Slice) string {
@@ -1327,7 +1381,18 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 	if err != nil {
 		return err
 	}
-	return a.printPoll(res)
+	err = a.printPoll(res)
+	if reporter := supervise.ReporterFrom(ctx); reporter != nil {
+		if err != nil {
+			return fmt.Errorf("%w; first: %s", err, res.Errors[0])
+		}
+		summary := "nothing new"
+		if len(res.Recorded)+len(res.Notes) > 0 {
+			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
+		}
+		reporter.Summarize(summary)
+	}
+	return err
 }
 
 func (a *app) printPoll(res github.PollResult) error {
@@ -1347,9 +1412,14 @@ func (a *app) printPoll(res github.PollResult) error {
 }
 
 func (a *app) post(ctx context.Context, path string, body any) error {
+	_, err := a.postResult(ctx, path, body)
+	return err
+}
+
+func (a *app) postResult(ctx context.Context, path string, body any) (flow.Result, error) {
 	var res flow.Result
 	if err := a.client.Post(ctx, path, a.requestID, body, &res); err != nil {
-		return err
+		return res, err
 	}
 	if res.Duplicate {
 		fmt.Fprintln(a.out, "already recorded; nothing changed")
@@ -1363,7 +1433,7 @@ func (a *app) post(ctx context.Context, path string, body any) error {
 	if len(res.Events) == 0 {
 		fmt.Fprintln(a.out, "no change")
 	}
-	return nil
+	return res, nil
 }
 
 func reviewSource(source github.Source) github.ReviewSource {

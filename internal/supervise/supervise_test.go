@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestSuperviseBackoff(t *testing.T) {
@@ -40,6 +41,111 @@ func TestSuperviseBackoff(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "round 5 ok in 1s") || !strings.Contains(errOut.String(), "round 1 failed in 1s: panic: example panic; retrying in 1s") || strings.Count(errOut.String(), "failed") != 5 {
 		t.Fatal(out.String(), errOut.String())
+	}
+}
+
+func TestLoopHealthTransitions(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	now := time.Date(2026, 11, 30, 9, 14, 0, 0, time.FixedZone("example", 3600))
+	clock := func() time.Time { return now }
+	health := NewHealth(clock, func(s string) string { return strings.ReplaceAll(s, "custom-secret", "[redacted]") })
+	loop := Loop{Name: "intake example", Kind: "intake", Workstream: "example", Every: 10 * time.Second}
+	health.Register([]Loop{loop})
+	first := health.Snapshot()
+	first.Loops[0].Name = "changed"
+	if got := health.Snapshot(); len(got.Loops) != 1 || got.Loops[0].Name != loop.Name || got.Loops[0].State != "never_run" ||
+		got.Loops[0].Running || !got.Loops[0].LastRunAt.IsZero() || got.Since != now.UTC() {
+		t.Fatal(got)
+	}
+	round := 0
+	var firstFailure time.Time
+	loop.Round = func(ctx context.Context) error {
+		round++
+		status := health.Snapshot().Loops[0]
+		if !status.Running || !status.NextRunAt.IsZero() || round == 1 && status.State != "never_run" {
+			t.Errorf("round %d start: %+v", round, status)
+		}
+		now = now.Add(time.Second)
+		switch round {
+		case 1:
+			firstFailure = now.UTC()
+			panic("custom-secret\nghs_" + strings.Repeat("x", 24) + " mrt_R1_" + strings.Repeat("y", 43) + " " + strings.Repeat("界", 400))
+		case 2:
+			return errors.New("command exited 1")
+		case 3:
+			ReporterFrom(ctx).Summarize("added 2 items")
+			return nil
+		default:
+			cancel()
+			return ctx.Err()
+		}
+	}
+	Run(ctx, []Loop{loop}, Options{Health: health, Now: clock, Wait: func(_ context.Context, delay time.Duration) error {
+		got := health.Snapshot().Loops[0]
+		if got.Running || got.LastRunAt != now.UTC() || got.NextRunAt != now.Add(delay).UTC() {
+			t.Errorf("round %d finish: %+v", round, got)
+		}
+		switch round {
+		case 1:
+			if got.State != "failing" || got.Failures != 1 || got.FailingSince != firstFailure || got.LastErrorAt != firstFailure ||
+				!strings.HasPrefix(got.LastError, "panic: [redacted] [redacted] [redacted] ") ||
+				!strings.HasSuffix(got.LastError, "…") || utf8.RuneCountInString(got.LastError) != 301 || delay != time.Second {
+				t.Error(got)
+			}
+		case 2:
+			if got.State != "failing" || got.Failures != 2 || got.FailingSince != firstFailure || delay != 2*time.Second {
+				t.Error(got)
+			}
+		case 3:
+			if got.State != "healthy" || got.Failures != 0 || !got.FailingSince.IsZero() || got.LastSuccessAt != now.UTC() ||
+				got.Summary != "added 2 items" || got.LastError != "command exited 1" || delay != 9*time.Second {
+				t.Error(got)
+			}
+		}
+		now = now.Add(delay)
+		return nil
+	}})
+	if got := health.Snapshot().Loops[0]; round != 4 || got.Running || got.State != "healthy" || got.LastRunAt != got.LastSuccessAt {
+		t.Fatal(round, got)
+	}
+}
+
+func TestLoopHealthReporter(t *testing.T) {
+	r := ReporterFrom(context.Background())
+	if r != nil {
+		t.Fatal("unexpected reporter outside supervision")
+	}
+	r.Summarize("ignored")
+	r.Succeeded("ignored")
+	r.Failed(errors.New("ignored"))
+	r.Ran("ignored")
+	r.Stopped(errors.New("ignored"))
+	now := time.Now()
+	clock := func() time.Time { return now }
+	health := NewHealth(clock, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	Run(ctx, []Loop{{Name: "dispatch example/planner", Round: func(ctx context.Context) error {
+		r := ReporterFrom(ctx)
+		r.Succeeded("no work to claim")
+		now = now.Add(time.Second)
+		r.Failed(errors.New("example run failed"))
+		now = now.Add(time.Second)
+		r.Ran("no work to claim")
+		if got := health.Snapshot().Loops[0]; got.State != "failing" || got.Failures != 1 || got.LastRunAt != now.UTC() ||
+			got.LastErrorAt != now.Add(-time.Second).UTC() || got.LastSuccessAt != now.Add(-2*time.Second).UTC() {
+			t.Error(got)
+		}
+		r.Stopped(errors.New("failure limit reached"))
+		r.Succeeded("another child drained")
+		cancel()
+		<-ctx.Done()
+		return ctx.Err()
+	}}}, Options{Health: health, Now: clock})
+	if got := health.Snapshot().Loops[0]; got.State != "stopped" || got.LastError != "failure limit reached" ||
+		got.StoppedAt != now.UTC() || got.Running || !got.NextRunAt.IsZero() {
+		t.Fatal(got)
 	}
 }
 

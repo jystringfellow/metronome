@@ -20,7 +20,9 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 func testServer(t *testing.T, storage flow.Store) *httptest.Server {
@@ -411,6 +413,71 @@ func TestBoardRoutesDoNotShadowAPI(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBoardLoopHealth(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"example", "team"} {
+		if _, err := eng.CreateWorkstream(ctx, "pat", "", name, flow.PartialLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 11, 30, 9, 14, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	health := supervise.NewHealth(clock, nil)
+	intake := supervise.Loop{Name: "intake example", Kind: "intake", Workstream: "example", Every: time.Minute}
+	token := "ghs_" + strings.Repeat("x", 24)
+	intake.Round = func(context.Context) error { return errors.New("failed " + token) }
+	health.Register([]supervise.Loop{intake,
+		{Name: "publish team/board", Kind: "publish", Workstream: "team", Target: "board"},
+		{Name: "github poll", Kind: "github_poll"},
+	})
+	supervise.Run(ctx, []supervise.Loop{intake}, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Health(health)
+	svc.Ready(eng, st)
+	read := func(h http.Handler, query string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/board"+query, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("board: %d %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	for _, tt := range []struct {
+		query string
+		names []string
+	}{
+		{"", []string{"intake example", "publish team/board", "github poll"}},
+		{"?workstream=example&label=slow", []string{"intake example", "github poll"}},
+	} {
+		raw := read(svc, tt.query)
+		var board api.Board
+		if err := json.Unmarshal([]byte(raw), &board); err != nil {
+			t.Fatal(err)
+		}
+		if board.LoopsSince == nil || *board.LoopsSince != now || len(board.Loops) != len(tt.names) ||
+			strings.Contains(raw, token) || board.Loops[0].LastError != "failed [redacted]" ||
+			strings.Contains(raw, "last_success_at") || strings.Contains(raw, "stopped_at") {
+			t.Fatal(raw)
+		}
+		for i, name := range tt.names {
+			if board.Loops[i].Name != name {
+				t.Fatal(board.Loops)
+			}
+		}
+	}
+	if raw := read(api.Handler(eng), ""); !strings.Contains(raw, `"loops":[]`) || strings.Contains(raw, "loops_since") {
+		t.Fatal(raw)
 	}
 }
 

@@ -69,6 +69,8 @@ curl -i http://127.0.0.1:7340/readyz
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
 - Other routes return 503 with `Retry-After: 1` until replay completes.
 
+Supervised loop health is on the board, not in the probes.
+
 ## SQLite backup
 
 Run the backup command where the database is mounted, even while `serve` runs:

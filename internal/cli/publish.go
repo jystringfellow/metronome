@@ -18,6 +18,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 func (a *app) publish(ctx context.Context, args []string) error {
@@ -68,21 +69,31 @@ func (a *app) publish(ctx context.Context, args []string) error {
 
 func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int, args []string) error {
 	path := "/v1/workstreams/" + url.PathEscape(ws) + "/publishers/" + url.PathEscape(name)
+	published := 0
 	for {
 		var batch api.PublishBatch
 		if err := a.client.Get(ctx, fmt.Sprintf("%s/batch?limit=%d", path, limit), &batch); err != nil {
 			return err
 		}
 		if len(batch.Transitions) == 0 {
-			return nil
+			break
 		}
 		if err := a.publishBatch(ctx, path, batch, owner, args); err != nil {
 			return err
 		}
+		published += len(batch.Transitions)
 		if !batch.More {
-			return nil
+			break
 		}
 	}
+	summary := "nothing to publish"
+	if published == 1 {
+		summary = "published 1 transition"
+	} else if published > 1 {
+		summary = fmt.Sprintf("published %d transitions", published)
+	}
+	supervise.ReporterFrom(ctx).Summarize(summary)
+	return nil
 }
 
 func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner string, args []string) error {
