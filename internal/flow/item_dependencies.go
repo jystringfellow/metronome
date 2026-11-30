@@ -78,6 +78,10 @@ func (s *State) waitsOnItems(sl *Slice) []string {
 
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	if it.Assignment != nil {
+		assignment := *it.Assignment
+		it.Assignment = &assignment
+	}
 	it.Dependencies = s.ItemDependenciesOf(id)
 	return it
 }

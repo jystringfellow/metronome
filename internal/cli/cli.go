@@ -79,16 +79,17 @@ Backlog and plan:
   plan drop ITEM
 
 Runners (the connector operations):
-  next --runner ID [--workstream NAME] [--slice S] [--json]  claim the next slice whose dependencies have merged and whose item dependencies are done; print its brief (next_work)
-  next --stage plan --runner ID [--item I] [--workstream NAME] [--json]  claim planning work
+  next --runner ID [--assigned] [--workstream NAME] [--slice S] [--json]  claim the next slice whose dependencies have merged and whose item dependencies are done; print its brief (next_work)
+  next --stage plan --runner ID [--assigned] [--item I] [--workstream NAME] [--json]  claim planning work
   plan propose ITEM --run RUN --slices FILE  propose under a planning claim
-  run --stage plan --runner ID [--item I] -- CMD [ARGS...]  propose from METRONOME_PLAN_FILE
-  run --runner ID [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
+  run --stage plan --runner ID [--assigned] [--item I] -- CMD [ARGS...]  propose from METRONOME_PLAN_FILE
+  run --runner ID [--assigned] [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
   run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
   run --runner ID --open-pr [--pr-base BRANCH] [--draft] -- CMD [ARGS...]  open or reuse a PR after submit
       METRONOME_BRANCH_FILE: one branch name; a value holding a credential drops the run
-  dispatch --runner ID [--stage execute|plan] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
+  dispatch --runner ID [--assigned] [--stage execute|plan] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
            [--every 5m] [--remote [--poll 30s]] [--open-pr [--pr-base BRANCH] [--draft]] -- CMD [ARGS...]
+      --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
@@ -97,6 +98,8 @@ Runners (the connector operations):
   drop RUN                        give the run up; the slice keeps its slots
 
 People:
+  assign ITEM --runner NAME       run planning and every slice of ITEM on NAME, as you
+  unassign ITEM                   clear the runner assignment
   answer FLAG TEXT
   release-done ITEM               finish the release of a tier 2 or 3 item
 
@@ -321,6 +324,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.migrateStore(ctx, args)
 	case "board":
 		return a.board(ctx, args)
+	case "assign", "unassign":
+		return a.assign(ctx, cmd, args)
 	case "inbox":
 		return a.inbox(ctx, args)
 	case "events":
@@ -561,7 +566,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 		l, u := ws.Limits, ws.Usage
 		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release)
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "\nITEM\tSTATUS\tTIER\tOWNER\tLABELS\tTITLE")
+		fmt.Fprintln(tw, "\nITEM\tSTATUS\tTIER\tOWNER\tLABELS\tASSIGNED\tTITLE")
 		for _, it := range b.Items {
 			if it.Workstream != ws.Name {
 				continue
@@ -569,7 +574,11 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if it.Status == flow.ItemDone || it.Status == flow.ItemDropped || it.Status == flow.ItemShelved {
 				continue
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", it.ID, itemStatus(it), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), it.Title)
+			assigned := "-"
+			if it.Assignment != nil {
+				assigned = fmt.Sprintf("%s (by %s)", it.Assignment.Runner, it.Assignment.By)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
 		for _, sl := range b.Slices {
@@ -785,9 +794,32 @@ func (a *app) plan(ctx context.Context, args []string) error {
 	return usagef("usage: plan start|propose|approve|drop")
 }
 
+func (a *app) assign(ctx context.Context, cmd string, args []string) error {
+	fs := newFlags(cmd)
+	var runner string
+	if cmd == "assign" {
+		fs.StringVar(&runner, "runner", "", "")
+	}
+	if err := parse(fs, args, 1); err != nil {
+		return err
+	}
+	path := "/v1/items/" + url.PathEscape(fs.Arg(0)) + "/" + cmd
+	if cmd == "unassign" {
+		return a.post(ctx, path, nil)
+	}
+	if runner == "" {
+		return usagef("--runner NAME is required")
+	}
+	if !utf8.ValidString(runner) {
+		return usagef("--runner must be valid UTF-8")
+	}
+	return a.post(ctx, path, api.AssignRequest{Runner: runner})
+}
+
 func (a *app) next(ctx context.Context, args []string) error {
 	fs := newFlags("next")
 	runner := fs.String("runner", "", "")
+	assigned := fs.Bool("assigned", false, "")
 	slice := fs.String("slice", "", "")
 	stage := fs.String("stage", "execute", "")
 	item := fs.String("item", "", "")
@@ -799,7 +831,7 @@ func (a *app) next(ctx context.Context, args []string) error {
 	if *runner == "" {
 		return usagef("--runner ID is required")
 	}
-	b, err := a.claimWork(ctx, *stage, *runner, *slice, *ws, *item)
+	b, err := a.claimWork(ctx, *stage, *runner, *slice, *ws, *item, *assigned)
 	if err != nil {
 		return err
 	}
@@ -809,9 +841,9 @@ func (a *app) next(ctx context.Context, args []string) error {
 	return b.writeText(a.out)
 }
 
-func (a *app) claim(ctx context.Context, runner, slice, workstream string) (brief, error) {
+func (a *app) claim(ctx context.Context, runner, slice, workstream string, assigned bool) (brief, error) {
 	var res flow.Result
-	if err := a.client.Post(ctx, "/v1/claims", a.requestID, api.ClaimRequest{RunnerID: runner, SliceID: slice, Workstream: workstream}, &res); err != nil {
+	if err := a.client.Post(ctx, "/v1/claims", a.requestID, api.ClaimRequest{RunnerID: runner, SliceID: slice, Workstream: workstream, Assigned: assigned}, &res); err != nil {
 		return brief{}, err
 	}
 	a.credentials.remember(res.RunToken)
@@ -843,6 +875,8 @@ type briefClaim struct {
 	Stage      string    `json:"stage,omitempty"`
 	ItemID     string    `json:"item_id,omitempty"`
 	RunAs      string    `json:"run_as"`
+	AssignedTo string    `json:"assigned_to"`
+	AssignedBy string    `json:"assigned_by"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
@@ -850,7 +884,7 @@ type briefClaim struct {
 }
 
 func newBriefClaim(c flow.Claim) briefClaim {
-	return briefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs}
+	return briefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy}
 }
 
 type briefSlice struct {
@@ -981,6 +1015,9 @@ func (b brief) writeText(w io.Writer) error {
 	fmt.Fprintf(&text, "workstream: %s\n", b.Claim.Workstream)
 	if b.Claim.RunAs != "" {
 		fmt.Fprintf(&text, "run as:    %s\n", b.Claim.RunAs)
+	}
+	if b.Claim.AssignedTo != "" {
+		fmt.Fprintf(&text, "assigned:  %s by %s\n", b.Claim.AssignedTo, b.Claim.AssignedBy)
 	}
 	fmt.Fprintf(&text, "slice:     %s %s\nrepo:      %s\n", b.Slice.ID, b.Slice.Title, b.Slice.Repo)
 	if len(b.Slice.ItemDependencies) > 0 {

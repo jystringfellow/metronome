@@ -44,6 +44,35 @@ func TestDispatchUsage(t *testing.T) {
 	}
 }
 
+func TestDispatchAssignmentRouting(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Assigned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Assigned slice", Repo: "acme/app"}}},
+		{Ref: "ACME-2", Title: "Unassigned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Unassigned slice", Repo: "acme/app"}}},
+	}}))
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("pat", "plan", "approve", "I1")
+	e.ok("pat@example.com", "assign", "I1", "--runner", "platform")
+	deps := e.deps()
+	deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+	var output bytes.Buffer
+	if code := cli.RunWithDeps(t.Context(), as("sam", "dispatch", "--runner", "laptop", "--", "false"), &output, &output, deps); code != 0 ||
+		!strings.Contains(output.String(), "I1.1 is assigned to runner platform") {
+		t.Fatal(code, output.String())
+	}
+	e.ok("pat", "plan", "start", "I2")
+	e.ok("pat", "plan", "approve", "I2")
+	output.Reset()
+	if code := cli.RunWithDeps(t.Context(), as("sam", "dispatch", "--runner", "platform", "--assigned", "--",
+		"sh", "-ec", `test "$METRONOME_RUN_AS" = pat@example.com; printf '%s\n' assigned > "$METRONOME_BRANCH_FILE"`), &output, &output, deps); code != 0 {
+		t.Fatal(code, output.String())
+	}
+	after := e.board().Slices
+	if len(after) != 2 || after[0].Status != flow.SliceSubmitted || after[1].Status != flow.SliceQueued {
+		t.Fatal(after, output.String())
+	}
+}
+
 func TestDispatchBacksOffWithJitter(t *testing.T) {
 	e := newEnv(t)
 	deps := e.deps()

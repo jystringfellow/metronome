@@ -657,6 +657,8 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 
 type Claim struct {
 	RunAs      string    `json:"run_as"`
+	AssignedTo string    `json:"assigned_to"`
+	AssignedBy string    `json:"assigned_by"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
@@ -671,7 +673,7 @@ func ClaimFrom(r Result) (Claim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs}, true
+				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy}, true
 			}
 		}
 	}
@@ -679,6 +681,14 @@ func ClaimFrom(r Result) (Claim, bool) {
 }
 
 func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string) (Result, error) {
+	return e.claimSlice(ctx, actor, requestID, runnerID, workstream, sliceID, false)
+}
+
+func (e *Engine) ClaimAssigned(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string) (Result, error) {
+	return e.claimSlice(ctx, actor, requestID, runnerID, workstream, sliceID, true)
+}
+
+func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, assigned bool) (Result, error) {
 	return e.executeClaim(ctx, actor, requestID, EvSliceClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "a claim needs a runner id")
@@ -706,6 +716,9 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 			if workstream != "" && chosen.Workstream != workstream {
 				return fail(CodeConflict, "slice %s is in workstream %s, not %s", chosen.ID, chosen.Workstream, workstream)
 			}
+			if message := assignmentBlock(d.s.Items[chosen.ItemID], runnerID, assigned); message != "" {
+				return fail(CodeConflict, "slice %s: %s", chosen.ID, message)
+			}
 			if chosen.Status != SliceQueued && chosen.Status != SliceStalled {
 				return fail(CodeConflict, "slice %s is %s, not claimable", chosen.ID, chosen.Status)
 			}
@@ -716,7 +729,7 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 				return err
 			}
 		} else {
-			candidates := d.s.claimableByPriority()
+			candidates := d.s.claimableByPriority(runnerID, assigned)
 			var firstErr error
 			for _, sl := range candidates {
 				if workstream != "" && sl.Workstream != workstream {
@@ -736,13 +749,22 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 					var waiting []string
 					for _, sl := range d.s.Slices {
 						if (sl.Status == SliceQueued || sl.Status == SliceStalled) && (workstream == "" || sl.Workstream == workstream) {
-							if message := d.s.waitMessage(sl, false); message != "" {
+							it := d.s.Items[sl.ItemID]
+							if assignmentBlock(it, runnerID, assigned) != "" {
+								if !assigned {
+									waiting = append(waiting, fmt.Sprintf("%s is assigned to runner %s", sl.ID, it.Assignment.Runner))
+								}
+							} else if message := d.s.waitMessage(sl, false); message != "" {
 								waiting = append(waiting, sl.ID+" "+message)
 							}
 						}
 					}
 					sort.Strings(waiting)
-					return fail(CodeNoWork, "%s", strings.Join(append([]string{"no claimable slices"}, waiting...), "; "))
+					message := "no claimable slices"
+					if assigned {
+						message += " assigned to runner " + runnerID
+					}
+					return fail(CodeNoWork, "%s", strings.Join(append([]string{message}, waiting...), "; "))
 				}
 				return firstErr
 			}
@@ -753,9 +775,12 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 			}
 		}
 		runID := d.nextRunID()
+		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
 		d.emit(EvSliceClaimed, sliceClaimed{
 			TokenHash:  d.issueRunToken(runID),
-			RunAs:      d.s.Workstreams[chosen.Workstream].RunAs,
+			RunAs:      runAs,
+			AssignedTo: assignedTo,
+			AssignedBy: assignedBy,
 			Workstream: chosen.Workstream,
 			RunID:      runID, SliceID: chosen.ID, RunnerID: runnerID,
 			LeaseUntil: d.now.Add(d.cfg.Lease), TakesExecute: !chosen.HoldsExecute, TakesReview: !chosen.HoldsReview,

@@ -13,6 +13,7 @@ type Dispatcher struct {
 	Schedule
 	Name        string   `json:"name"`
 	Runner      string   `json:"runner"`
+	Assigned    bool     `json:"assigned"`
 	Stage       string   `json:"stage"`
 	Command     []string `json:"command"`
 	Concurrency int      `json:"concurrency"`

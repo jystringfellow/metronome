@@ -355,6 +355,37 @@ func TestRunEnvironment(t *testing.T) {
 	}
 }
 
+func TestRunAssignedUsesCapturedAssigner(t *testing.T) {
+	for _, stage := range []string{"execute", "plan"} {
+		t.Run(stage, func(t *testing.T) {
+			var e *env
+			output := `printf '%s\n' example > "$METRONOME_BRANCH_FILE"`
+			if stage == "plan" {
+				e = newEnv(t)
+				seedPlanning(e)
+				output = `printf '%s\n' '[{"title":"Export","repo":"acme/app"}]' > "$METRONOME_PLAN_FILE"`
+			} else {
+				e = newBriefEnv(t)
+			}
+			e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("pat@example.com", "assign", "I1", "--runner", "platform")
+			stdout, stderr, code := e.runOutput("sam", "run", "--stage", stage, "--runner", "platform", "--assigned", "--", "sh", "-ec",
+				`printf '%s\n' "$METRONOME_RUN_AS"; cat "$METRONOME_BRIEF"; `+output)
+			identity, payload, _ := strings.Cut(stdout, "\n")
+			if code != 0 || identity != "pat@example.com" {
+				t.Fatal(code, stdout, stderr)
+			}
+			var b struct{ Claim map[string]string }
+			if err := json.NewDecoder(strings.NewReader(payload)).Decode(&b); err != nil {
+				t.Fatal(stdout, err)
+			}
+			if b.Claim["run_as"] != identity || b.Claim["assigned_by"] != identity || b.Claim["assigned_to"] != "platform" {
+				t.Fatal(b)
+			}
+		})
+	}
+}
+
 func checkRunEnvironment(t *testing.T, identity string) {
 	e := newBriefEnv(t)
 	t.Setenv("METRONOME_RUN_AS", "stale")

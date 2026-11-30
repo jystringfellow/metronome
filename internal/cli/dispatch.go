@@ -33,6 +33,7 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	config.Stage, config.Runner, config.Command = options.stage, options.runner, options.args
+	config.Assigned = options.assigned
 	if err := config.Validate(); err != nil {
 		return usagef("%v", err)
 	}
@@ -214,7 +215,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		a.requestID = requestID
 		claimCtx, end := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "")
+		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "", options.assigned)
 		end()
 		if err != nil {
 			label := "claim error"

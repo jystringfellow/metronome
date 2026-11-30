@@ -42,7 +42,7 @@ const (
 type runOptions struct {
 	runner, stage, workstream, prBase string
 	every, poll                       time.Duration
-	openPR, draft, remote             bool
+	openPR, draft, remote, assigned   bool
 	args                              []string
 }
 
@@ -52,6 +52,7 @@ type runResult struct {
 
 func (options *runOptions) flags(fs *flag.FlagSet) {
 	fs.StringVar(&options.runner, "runner", "", "")
+	fs.BoolVar(&options.assigned, "assigned", false, "")
 	fs.StringVar(&options.stage, "stage", "execute", "")
 	fs.StringVar(&options.workstream, "workstream", "", "")
 	fs.DurationVar(&options.every, "every", 5*time.Minute, "")
@@ -112,7 +113,7 @@ func (a *app) run(ctx context.Context, args []string) error {
 	if err := a.resolveRunnerActor(ctx); err != nil {
 		return err
 	}
-	b, err := a.claimWork(ctx, options.stage, options.runner, *slice, options.workstream, *item)
+	b, err := a.claimWork(ctx, options.stage, options.runner, *slice, options.workstream, *item, options.assigned)
 	if err != nil {
 		if b.Claim.RunID != "" {
 			a.closeRun(ctx, b.Claim.RunID, "", "brief could not be read")

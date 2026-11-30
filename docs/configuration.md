@@ -83,6 +83,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   (an array of repositories in `OWNER/NAME` form, default empty).
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
   `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan`);
+  `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
+  also claim unassigned items, but never another runner's assignments.
   `concurrency` defaults to 1 (maximum 64). `every` is the lease renewal interval (5m), not a dispatch schedule.
   Set `remote: true` to enable polling (`poll` defaults to 30s). `idle`, `max_idle` and `max_failures` default
   to `30s`, `5m` and 3. `open_pr: true` enables execute PRs; `pr_base` and `draft` override their defaults.

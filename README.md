@@ -25,6 +25,10 @@ Planning runners can claim items with `next --stage plan`, or use `run --stage p
 and propose slices from a plan file. The item owner approves separately; implementers receive item criteria,
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
 
+Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
+`metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
+assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
+
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
 replays it. `metronome github poll` reads each submitted slice's PR through `gh` and records what GitHub shows:

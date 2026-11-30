@@ -52,7 +52,7 @@ func TestDispatcherConfig(t *testing.T) {
 		return Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","dispatch":[` + dispatch + `]}]}`))
 	}
 	base := `{"name":"build","runner":"example","command":["example"]`
-	cfg, err := parse(base + `}`)
+	cfg, err := parse(base + `,"assigned":true}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestDispatcherConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := cfg.Workstreams[0].Dispatch[0]
-	if got.Actor != "pat" || got.Concurrency != 1 || got.MaxFailures != 3 || got.Stage != "execute" || got.Interval() != 5*time.Minute || got.Idle != "30s" || got.MaxIdle != "5m" {
+	if got.Actor != "pat" || !got.Assigned || got.Concurrency != 1 || got.MaxFailures != 3 || got.Stage != "execute" || got.Interval() != 5*time.Minute || got.Idle != "30s" || got.MaxIdle != "5m" {
 		t.Fatal(got)
 	}
 	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {

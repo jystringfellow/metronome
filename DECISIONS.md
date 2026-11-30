@@ -3,6 +3,32 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-30): assigning items to runners
+
+- `item_assigned` records the runner on the item and takes the assigner from the event actor, with issuer
+  and subject from authenticated events. `item_unassigned` clears it. Neither publishes a status transition.
+- The assignment covers planning and all the item's slices, including future slices and rework. It is
+  captured at claim time and the assigner takes precedence over workstream `run_as`. Assignment changes
+  do not interrupt a claim, change its captured identity or move its slots.
+- A plain runner can take unassigned work and its own assignments, not another runner's assignments.
+  `--assigned` takes only its assignments. Names match exactly and are case-sensitive. Both runner and
+  assigner must be nonempty UTF-8 of at most 256 bytes without controls or surrounding whitespace.
+- Plain planning claims report otherwise plannable Ready items routed to other runners in `no_work`;
+  those items never count toward the claim's capacity refusal.
+- Repeating the same runner and assigner, or clearing an already unassigned item, emits no event.
+  Assignment is refused for done and dropped items, but clearing is allowed.
+- New event and run-state fields omit empty values, so legacy events still replay as before. Briefs
+  always include `assigned_to` and `assigned_by`; they are empty for unassigned claims.
+
+## Open (2026-11-30): assignment follow-up
+
+- Who may assign and unassign beyond the current write access check?
+- Should reassignment ever cancel or release an active claim?
+- Should intake sources or publishers be able to set assignments?
+- Should anonymous reads hide the assigner's subject?
+- Should platform-issued credentials bind to the assigner?
+- Should a stale assignment raise an ask?
+
 ## Agent decisions (2026-11-29): dispatch and PR opening
 
 - Reuse the claim and run lifecycle in process. This preserves tracker refusals, renewals, drops, remote
