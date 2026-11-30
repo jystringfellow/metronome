@@ -41,9 +41,9 @@ func TestServeConfigDispatcher(t *testing.T) {
 		"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
 	})
 	t.Setenv("METRONOME_TOKEN", userToken)
-	cmd := []string{"sh", "-ec", `test "$METRONOME_ACTOR" = builder; test -z "${METRONOME_TOKEN-}"; test -n "$METRONOME_RUN_TOKEN"; "$1" report; if [ "$METRONOME_RUN_ID" = R1 ]; then printf '%s\n' example > "$METRONOME_BRANCH_FILE"; else exec "$1" trap "$2/ready" "$2/signal"; fi`, "sh", helper(t)[0], dir}
+	cmd := []string{"sh", "-ec", `test "$METRONOME_ACTOR" = builder; test "$METRONOME_RUN_AS" = pat; test -z "${METRONOME_TOKEN-}"; test -n "$METRONOME_RUN_TOKEN"; "$1" report; if [ "$METRONOME_RUN_ID" = R1 ]; then printf '%s\n' example > "$METRONOME_BRANCH_FILE"; else exec "$1" trap "$2/ready" "$2/signal"; fi`, "sh", helper(t)[0], dir}
 	argv, _ := json.Marshal(cmd)
-	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"example","actor":"builder","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
+	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"example","assigned":true,"actor":"builder","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -66,19 +66,30 @@ func TestServeConfigDispatcher(t *testing.T) {
 	}
 	client := api.Client{BaseURL: address, Token: func(context.Context) (string, error) { return userToken, nil }}
 	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
-	item := flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}
+	items := []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Unassigned", Owner: "pat", PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: "Unassigned", Repo: "acme/app"}}},
+		{Ref: "ACME-2", Title: "Assigned", Owner: "pat", PredictedTier: intp(1)},
+	}
 	for _, step := range []struct {
 		path string
 		body any
-	}{{"/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{item}}}, {"/v1/plan/start", api.PlanStartRequest{}}, {"/v1/items/I1/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}}}, {"/v1/items/I1/plan/approve", api.ApproveRequest{}}} {
+	}{
+		{"/v1/backlog/sync", api.BacklogRequest{Items: items}},
+		{"/v1/plan/start", api.PlanStartRequest{ItemID: "I1"}},
+		{"/v1/items/I1/plan/approve", api.ApproveRequest{}},
+		{"/v1/items/I2/assign", api.AssignRequest{Runner: "example"}},
+		{"/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}},
+		{"/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}}},
+		{"/v1/items/I2/plan/approve", api.ApproveRequest{}},
+	} {
 		if err := client.Post(ctx, step.path, "", step.body, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	waitFor(t, func() bool { return fileExists(filepath.Join(dir, "ready")) })
 	var run flow.Run
-	if err := client.Get(ctx, "/v1/runs/R1", &run); err != nil || !run.Closed || run.ClosedReason != flow.CloseSubmitted {
-		t.Fatalf("configured child did not close R1: %v, %v", run.ClosedReason, err)
+	if err := client.Get(ctx, "/v1/runs/R1", &run); err != nil || run.SliceID != "I2.1" || !run.Closed || run.ClosedReason != flow.CloseSubmitted {
+		t.Fatalf("configured child did not submit assigned work: %+v, %v", run, err)
 	}
 	cancel()
 	<-done

@@ -31,6 +31,8 @@ const (
 	EvWorkstreamLimitsSet     = "workstream_limits_set"
 	EvItemAdded               = "item_added"
 	EvItemUpdated             = "item_updated"
+	EvItemAssigned            = "item_assigned"
+	EvItemUnassigned          = "item_unassigned"
 	EvItemShelved             = "item_shelved"
 	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
@@ -94,6 +96,11 @@ type itemRef struct {
 	ItemID string `json:"item_id"`
 }
 
+type itemAssigned struct {
+	ItemID string `json:"item_id"`
+	Runner string `json:"runner"`
+}
+
 type itemUpdated struct {
 	Criteria []string `json:"criteria,omitempty"`
 	After    []string `json:"after,omitempty"`
@@ -145,6 +152,8 @@ type flagRef struct {
 type sliceClaimed struct {
 	TokenHash    string    `json:"token_hash,omitempty"`
 	RunAs        string    `json:"run_as,omitempty"`
+	AssignedTo   string    `json:"assigned_to,omitempty"`
+	AssignedBy   string    `json:"assigned_by,omitempty"`
 	Workstream   string    `json:"workstream,omitempty"`
 	RunID        string    `json:"run_id"`
 	SliceID      string    `json:"slice_id"`
@@ -332,6 +341,26 @@ func (s *State) apply(e Event) error {
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
 		}
 		s.byRef[p.Ref] = p.ItemID
+	case EvItemAssigned:
+		var p itemAssigned
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		a := &Assignment{Runner: p.Runner, By: e.Actor, At: e.At}
+		if e.Auth != nil {
+			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
+		}
+		it.Assignment = a
+	case EvItemUnassigned:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		it.Assignment = nil
 	case EvItemUpdated, EvItemRestored:
 		var p itemUpdated
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -511,7 +540,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, Stage: "plan", ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, PlanHistory: s.planHistory(it), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, Stage: "plan", ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, PlanHistory: s.planHistory(it), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
 		it.PlanRunID, it.LastPlanRunID = p.RunID, p.RunID
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 	case EvSliceClaimed:
@@ -523,7 +552,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
 		sl.LastRunID = p.RunID
 		sl.Status, sl.RunID, sl.Front, sl.StalledAt = SliceRunning, p.RunID, false, time.Time{}
 		sl.Version++

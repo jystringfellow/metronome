@@ -47,6 +47,8 @@ func (s *State) planHistory(it *Item) PlanHistory {
 type planClaimed struct {
 	TokenHash  string    `json:"token_hash,omitempty"`
 	RunAs      string    `json:"run_as,omitempty"`
+	AssignedTo string    `json:"assigned_to,omitempty"`
+	AssignedBy string    `json:"assigned_by,omitempty"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	ItemID     string    `json:"item_id"`
@@ -57,6 +59,8 @@ type planClaimed struct {
 type PlanClaim struct {
 	Stage      string    `json:"stage"`
 	RunAs      string    `json:"run_as"`
+	AssignedTo string    `json:"assigned_to"`
+	AssignedBy string    `json:"assigned_by"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	ItemID     string    `json:"item_id"`
@@ -71,7 +75,7 @@ func PlanClaimFrom(r Result) (PlanClaim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return PlanClaim{Stage: "plan", RunAs: p.RunAs, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
+				return PlanClaim{Stage: "plan", RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
 			}
 		}
 	}
@@ -79,6 +83,14 @@ func PlanClaimFrom(r Result) (PlanClaim, bool) {
 }
 
 func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string) (Result, error) {
+	return e.claimPlan(ctx, actor, requestID, runnerID, workstream, itemID, false)
+}
+
+func (e *Engine) ClaimPlanAssigned(ctx context.Context, actor, requestID, runnerID, workstream, itemID string) (Result, error) {
+	return e.claimPlan(ctx, actor, requestID, runnerID, workstream, itemID, true)
+}
+
+func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string, assigned bool) (Result, error) {
 	return e.executeClaim(ctx, actor, requestID, EvPlanClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "runner ID is required")
@@ -86,7 +98,7 @@ func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, work
 		if workstream != "" && d.s.Workstreams[workstream] == nil {
 			return errUnknown("workstream", workstream)
 		}
-		eligible := func(it *Item) error {
+		prerequisites := func(it *Item) error {
 			if workstream != "" && it.Workstream != workstream {
 				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
 			}
@@ -102,10 +114,22 @@ func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, work
 			if asks := d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}); len(asks) > 0 {
 				return fail(CodeConflict, "item %s waits on ask %s", it.ID, asks[0].ID)
 			}
+			return nil
+		}
+		fits := func(it *Item) error {
 			if it.Status == ItemReady && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan {
 				return fail(CodeNoCapacity, "Plan in workstream %s is at its limit", it.Workstream)
 			}
 			return nil
+		}
+		eligible := func(it *Item) error {
+			if err := prerequisites(it); err != nil {
+				return err
+			}
+			if message := assignmentBlock(it, runnerID, assigned); message != "" {
+				return fail(CodeConflict, "%s", message)
+			}
+			return fits(it)
 		}
 		var it *Item
 		if itemID != "" {
@@ -123,7 +147,7 @@ func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, work
 				if candidate.Status == ItemPlanning && (workstream == "" || candidate.Workstream == workstream) {
 					if err := eligible(candidate); err == nil {
 						candidates = append(candidates, candidate)
-					} else {
+					} else if !assigned || assignmentBlock(candidate, runnerID, true) == "" {
 						waiting = append(waiting, err.Error())
 					}
 				}
@@ -159,22 +183,35 @@ func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, work
 			} else {
 				var capacity error
 				for _, candidate := range d.s.readyItemsByPriority() {
-					if err := eligible(candidate); err == nil {
-						it = candidate
-						break
-					} else if CodeOf(err) == CodeNoCapacity {
-						capacity = err
+					if prerequisites(candidate) != nil {
+						continue
 					}
+					if message := assignmentBlock(candidate, runnerID, assigned); message != "" {
+						if !assigned {
+							waiting = append(waiting, message)
+						}
+						continue
+					}
+					if err := fits(candidate); err != nil {
+						capacity = err
+						continue
+					}
+					it = candidate
+					break
 				}
 				if it == nil {
 					if capacity != nil {
 						return capacity
 					}
+					message := "no claimable planning items"
+					if assigned {
+						message += " assigned to runner " + runnerID
+					}
 					if len(waiting) > 0 {
 						sort.Strings(waiting)
-						return fail(CodeNoWork, "no claimable planning items: %s", strings.Join(waiting, "; "))
+						message += ": " + strings.Join(waiting, "; ")
 					}
-					return fail(CodeNoWork, "no claimable planning items")
+					return fail(CodeNoWork, "%s", message)
 				}
 			}
 		}
@@ -182,7 +219,8 @@ func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, work
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		}
 		runID := d.nextRunID()
-		d.emit(EvPlanClaimed, planClaimed{TokenHash: d.issueRunToken(runID), RunAs: d.s.Workstreams[it.Workstream].RunAs, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
+		d.emit(EvPlanClaimed, planClaimed{TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
 		return nil
 	})
 }

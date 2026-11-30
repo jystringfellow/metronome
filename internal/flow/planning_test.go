@@ -296,7 +296,10 @@ func TestPlanningLegacyLogReplay(t *testing.T) {
 		{ID: "start", Type: flow.EvPlanStarted, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I1"}`)},
 		{ID: "proposal", Type: flow.EvPlanProposed, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I1","slices":[{"title":"Export","repo":"acme/app"}],"approver":"pat"}`)},
 		{ID: "approve", Type: flow.EvPlanApproved, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I1","confirmed_tier":1,"slice_ids":["I1.1"]}`)},
-		{ID: "claim", Type: flow.EvSliceClaimed, At: h.clock.Now(), Actor: "runner", Data: json.RawMessage(`{"run_id":"R1","slice_id":"I1.1","runner_id":"laptop","lease_until":"2026-11-29T12:00:00Z","takes_execute":true,"takes_review":true}`)},
+		{ID: "claim", Type: flow.EvSliceClaimed, At: h.clock.Now(), Actor: "runner", Data: json.RawMessage(`{"run_id":"R1","slice_id":"I1.1","runner_id":"laptop","run_as":"svc-example","lease_until":"2026-11-29T12:00:00Z","takes_execute":true,"takes_review":true}`)},
+		{ID: "add-2", Type: flow.EvItemAdded, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I2","ref":"ACME-2","title":"Import","owner":"pat","predicted_tier":1,"rank":2}`)},
+		{ID: "start-2", Type: flow.EvPlanStarted, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I2"}`)},
+		{ID: "claim-2", Type: flow.EvPlanClaimed, At: h.clock.Now(), Actor: "runner", Data: json.RawMessage(`{"run_id":"R2","item_id":"I2","runner_id":"laptop","workstream":"default","run_as":"svc-example","lease_until":"2026-11-29T12:00:00Z"}`)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -307,6 +310,11 @@ func TestPlanningLegacyLogReplay(t *testing.T) {
 		if it.Status != flow.ItemExecuting || it.ProposalRun != "" || it.LastPlanRunID != "" || len(it.Criteria) != 0 || sl.Status != flow.SliceRunning || sl.Notes != "" || run.Stage != "" || run.ItemID != "" {
 			t.Fatal(it, sl, run)
 		}
+		for _, id := range []string{"R1", "R2"} {
+			if r := s.Runs[id]; r.AssignedBy != "" || r.AssignedTo != "" || r.RunAs != "svc-example" {
+				t.Fatalf("legacy claim identity changed: %+v", r)
+			}
+		}
 	})
 	_, err = h.eng.RunGrant("mrt_R1_" + strings.Repeat("a", 43))
 	wantCode(t, err, flow.CodeUnauthenticated)
@@ -315,7 +323,7 @@ func TestPlanningLegacyLogReplay(t *testing.T) {
 	for _, tr := range trs {
 		names = append(names, tr.Transition)
 	}
-	if !reflect.DeepEqual(names, []string{"planning", "executing", "claimed"}) {
+	if !reflect.DeepEqual(names, []string{"planning", "executing", "claimed", "planning", "plan_claimed"}) {
 		t.Fatal(names)
 	}
 }

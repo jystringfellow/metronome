@@ -66,9 +66,42 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	request(open, "GET", "/v1/runs/R1", "mrt_invalid", "", "", "", 503)
 	s.Ready(eng, st)
 	open.Ready(eng, st)
+	assigner := oidctest.Sign(t, "RS256", "first", map[string]any{
+		"iss": issuer.URL, "aud": "metronome", "exp": now.Add(time.Hour).Unix(), "sub": "assigner-id", "preferred_username": "pat@example.com",
+	})
+	for _, path := range []string{"/v1/claims", "/v1/plan/claims"} {
+		request(s, "POST", path, userToken, `{"runner_id":"example","assigned":true,"unexpected":true}`, "", "", 400)
+	}
+	request(s, "POST", "/v1/plan/claims", userToken, `{"runner_id":"example","assigned":true,"item_id":"I1"}`, "", "", 409)
+	request(s, "POST", "/v1/items/I1/assign", assigner, "{\"runner\":\"\xff\"}", "", "", 400)
+	request(s, "POST", "/v1/items/I1/assign", assigner, `{"runner":"example","unexpected":true}`, "", "", 400)
+	assigned := request(s, "POST", "/v1/items/I1/assign", assigner, `{"runner":"example"}`, "", "", 200)
+	var assignmentResult flow.Result
+	if err := json.Unmarshal(assigned.Body.Bytes(), &assignmentResult); err != nil || len(assignmentResult.Events) != 1 {
+		t.Fatal(assigned.Body.String(), err)
+	}
+	if ev := assignmentResult.Events[0]; ev.Type != flow.EvItemAssigned || ev.Actor != "pat@example.com" ||
+		ev.Auth == nil || ev.Auth.Issuer != issuer.URL || ev.Auth.Subject != "assigner-id" {
+		t.Fatalf("assignment attribution: %+v", ev)
+	}
+	boardResponse := request(s, "GET", "/v1/board", "", "", "", "", 200)
+	var board api.Board
+	if err := json.Unmarshal(boardResponse.Body.Bytes(), &board); err != nil || len(board.Items) != 3 {
+		t.Fatal(boardResponse.Body.String(), err)
+	}
+	foundAssignment := false
+	for _, item := range board.Items {
+		if item.ID == "I1" {
+			a := item.Assignment
+			foundAssignment = a != nil && a.Runner == "example" && a.By == "pat@example.com" && a.Issuer == issuer.URL && a.Subject == "assigner-id"
+		}
+	}
+	if !foundAssignment {
+		t.Fatal("board did not project authenticated assignment")
+	}
 	claim := func(item, key string) string {
 		t.Helper()
-		body := fmt.Sprintf(`{"runner_id":"example","item_id":%q}`, item)
+		body := fmt.Sprintf(`{"runner_id":"example","item_id":%q,"assigned":%t}`, item, item == "I1")
 		rec := request(s, "POST", "/v1/plan/claims", userToken, body, "", key, 200)
 		var result flow.Result
 		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.RunToken == "" || rec.Header().Get("Cache-Control") != "no-store" {
@@ -97,6 +130,8 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"GET", "/healthz", "", 403},
 		{"POST", "/v1/claims", "", 403},
 		{"POST", "/v1/plan/claims", "", 403},
+		{"POST", "/v1/items/I1/assign", `{"runner":"example"}`, 403},
+		{"POST", "/v1/items/I1/unassign", "", 403},
 		{"POST", "/v1/items/I1/plan/approve", "", 403},
 		{"POST", "/v1/items/I1/plan/drop", "", 403},
 		{"POST", "/v1/workstreams/default/limits", "", 403},
@@ -133,13 +168,15 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	must(eng.ProposePlan(t.Context(), "example", "", "I3", []flow.SliceSpec{{Title: "Build", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
 	must(eng.ApprovePlan(t.Context(), "pat", "", "I3", nil))
 	var execution flow.Result
-	claimed := request(s, "POST", "/v1/claims", userToken, `{"runner_id":"example","slice_id":"I3.1"}`, "", "", 200)
+	request(s, "POST", "/v1/claims", userToken, `{"runner_id":"example","slice_id":"I3.1","assigned":true}`, "", "", 409)
+	request(s, "POST", "/v1/items/I3/assign", assigner, `{"runner":"example"}`, "", "", 200)
+	claimed := request(s, "POST", "/v1/claims", userToken, `{"runner_id":"example","slice_id":"I3.1","assigned":true}`, "", "", 200)
 	if err := json.Unmarshal(claimed.Body.Bytes(), &execution); err != nil || execution.RunToken == "" {
 		t.Fatal("execution claim did not issue a run token", err)
 	}
 	executionClaim, ok := flow.ClaimFrom(execution)
-	if !ok {
-		t.Fatal("missing execution claim")
+	if !ok || executionClaim.RunAs != "pat@example.com" || executionClaim.AssignedTo != "example" {
+		t.Fatalf("missing assigned execution claim: %+v", executionClaim)
 	}
 	runPath := "/v1/runs/" + executionClaim.RunID
 	ghToken := "ghp_" + strings.Repeat("x", 36)
@@ -265,6 +302,57 @@ func TestRunTokenRetriesAfterCloseOrExpiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAssignmentActorByteLimitAtAuthAndWrite(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}); err != nil {
+		t.Fatal(err)
+	}
+	issuer := oidctest.New(t)
+	hosted := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+		Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+	}}})
+	hosted.Ready(eng, st)
+	send := func(h http.Handler, method, path, body, header, value string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set(header, value)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	path, body := "/v1/items/I1/assign", `{"runner":"platform"}`
+	actor := strings.Repeat("\u00e9", 128)
+	before := eng.LastSeq()
+	for _, tc := range []struct {
+		actor string
+		want  int
+	}{{actor, 200}, {actor + "x", 401}} {
+		token := "Bearer " + oidctest.Sign(t, "RS256", "first", map[string]any{
+			"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
+			"sub": "pat-id", "preferred_username": tc.actor,
+		})
+		send(hosted, "GET", "/v1/whoami", "", "Authorization", token, tc.want)
+		send(hosted, "POST", path, body, "Authorization", token, tc.want)
+	}
+	refusal := send(api.Handler(eng), "POST", path, body, api.HeaderActor, actor+"x", 400)
+	if !strings.Contains(refusal, "assigner must") || eng.LastSeq() != before+1 {
+		t.Fatal(refusal)
+	}
+	eng.View(func(s *flow.State) {
+		if a := s.Items["I1"].Assignment; a == nil || a.By != actor {
+			t.Fatalf("assignment: %+v", a)
+		}
+	})
 }
 
 func TestAnonymousBoardAndLocalCalls(t *testing.T) {

@@ -52,6 +52,7 @@ func TestBoardPage(t *testing.T) {
 	items = items[:32]
 	ok(eng.IntakeBacklog(ctx, "pat", "", "example", items))
 	ok(eng.Claim(ctx, "pat", "", "laptop", "example", "I1.1"))
+	ok(eng.Assign(ctx, "pat@example.com", "", "I1", "platform<example>"))
 	ok(eng.Claim(ctx, "pat", "", "laptop", "example", "I2.1"))
 	ok(eng.Submit(ctx, "pat", "", "R2", "export"))
 	ok(eng.PROpened(ctx, "pat", "", "I2.1", "acme/app", 7, "abcdef0"))
@@ -101,6 +102,12 @@ func TestBoardPage(t *testing.T) {
 				if result, err := eng.IntakeBacklog(ctx, "pat", "", "example", items); err != nil || len(result.Events) != 1 {
 					t.Errorf("label update: %+v, %v", result, err)
 				}
+				if _, err := eng.Unassign(ctx, "sam@example.com", "", "I1"); err != nil {
+					t.Errorf("unassign: %v", err)
+				}
+				if _, err := eng.Assign(ctx, "pat@example.com", "", "I3", "platform<example>"); err != nil {
+					t.Errorf("assign: %v", err)
+				}
 			}
 		}
 	}))
@@ -144,7 +151,8 @@ func TestBoardPage(t *testing.T) {
 	}
 	initial := render("/", "1200,900")
 	assertContains(initial, `href="?workstream=example"`, `href="?workstream=team"`, `data-workstream="default"`, `data-workstream="example"`, `data-workstream="team"`,
-		"Execute: 1 of 5 used", "1/5", "30/35", "Running report slice", "Review export slice", "Which format?", "25 more in Ready", "3 shelved", "lease-expired", "stale", longLabel, "claimed", "added", "Per approver (cap")
+		"Execute: 1 of 5 used", "1/5", "30/35", "Running report slice", "Review export slice", "Which format?", "25 more in Ready", "3 shelved", "lease-expired", "stale", longLabel, "claimed", "added", "Per approver (cap",
+		"assigned to platform&lt;example&gt; by pat@example.com", "pat@example.com assigned ACME-1 “Report” to runner platform&lt;example&gt;")
 	assertCurrent(initial, "?")
 	if !regexp.MustCompile(`(?s)<article class="card lease-expired" id="card-slice-I36\.1">.*?stale.*?</article>`).MatchString(initial) {
 		t.Fatal("expired team run not marked stale")
@@ -194,14 +202,27 @@ func TestBoardPage(t *testing.T) {
 	change, pages, reads = true, 0, 0
 	mu.Unlock()
 	updated := render("/", "1200,900")
-	assertContains(updated, `class="card ready-row changed" id="card-item-I3"`, `label=report`, "changes since")
+	assertContains(updated, `class="card ready-row changed" id="card-item-I3"`, `label=report`, "changes since",
+		"sam@example.com unassigned ACME-1 “Report”", "pat@example.com assigned ACME-3 “Ready item 3” to runner platform&lt;example&gt;")
+	card := func(id string) string {
+		return regexp.MustCompile(`(?s)<article\b[^>]*id="` + regexp.QuoteMeta(id) + `"[^>]*>.*?</article>`).FindString(updated)
+	}
+	if run := card("card-slice-I1.1"); run == "" || strings.Contains(run, "assigned to") {
+		t.Errorf("running slice still shows the cleared assignment: %s", run)
+	}
+	assertContains(card("card-item-I3"), "assigned to platform&lt;example&gt; by pat@example.com")
+	if strings.Contains(initial, "<example>") || strings.Contains(updated, "<example>") {
+		t.Error("runner name was interpreted as markup")
+	}
 	mu.Lock()
 	if pages != 1 || reads < 2 {
 		t.Errorf("expected a refresh without navigation: %d page loads, %d board reads", pages, reads)
 	}
 	mu.Unlock()
 	after := eng.EventsAfter(0, 0)
-	if len(after) != len(before)+1 || !reflect.DeepEqual(before, after[:len(before)]) || after[len(before)].Type != flow.EvItemUpdated {
+	if len(after) != len(before)+3 || !reflect.DeepEqual(before, after[:len(before)]) ||
+		after[len(before)].Type != flow.EvItemUpdated || after[len(before)+1].Type != flow.EvItemUnassigned ||
+		after[len(before)+2].Type != flow.EvItemAssigned {
 		t.Fatal("unexpected events during page refresh")
 	}
 }

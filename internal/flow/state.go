@@ -49,7 +49,16 @@ func (a AskType) Valid() bool {
 	return false
 }
 
+type Assignment struct {
+	Runner  string    `json:"runner"`
+	By      string    `json:"by"`
+	Issuer  string    `json:"issuer,omitempty"`
+	Subject string    `json:"subject,omitempty"`
+	At      time.Time `json:"at"`
+}
+
 type Item struct {
+	Assignment    *Assignment      `json:"assignment,omitempty"`
 	Criteria      []string         `json:"criteria,omitempty"`
 	PlanRunID     string           `json:"plan_run_id,omitempty"`
 	LastPlanRunID string           `json:"last_plan_run_id,omitempty"`
@@ -192,6 +201,8 @@ type Run struct {
 	ItemID       string       `json:"item_id,omitempty"`
 	PlanHistory  PlanHistory  `json:"-"`
 	RunAs        string       `json:"run_as,omitempty"`
+	AssignedTo   string       `json:"assigned_to,omitempty"`
+	AssignedBy   string       `json:"assigned_by,omitempty"`
 	History      SliceHistory `json:"-"`
 	ID           string       `json:"id"`
 	SliceID      string       `json:"slice_id"`
@@ -449,10 +460,10 @@ func (s *State) readyItemsByPriority() []*Item {
 	return out
 }
 
-func (s *State) claimableByPriority() []*Slice {
+func (s *State) claimableByPriority(runner string, assigned bool) []*Slice {
 	var out []*Slice
 	for _, sl := range s.Slices {
-		if sl.claimable() && len(s.waitsOnItems(sl)) == 0 {
+		if sl.claimable() && assignmentBlock(s.Items[sl.ItemID], runner, assigned) == "" && len(s.waitsOnItems(sl)) == 0 {
 			out = append(out, sl)
 		}
 	}

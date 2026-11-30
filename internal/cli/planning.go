@@ -134,13 +134,13 @@ func (b brief) MarshalJSON() ([]byte, error) {
 	return json.Marshal(executeBrief(b))
 }
 
-func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item string) (brief, error) {
+func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item string, assigned bool) (brief, error) {
 	switch stage {
 	case "execute":
 		if item != "" {
 			return brief{}, usagef("--item requires --stage plan")
 		}
-		return a.claim(ctx, runner, slice, ws)
+		return a.claim(ctx, runner, slice, ws, assigned)
 	case "plan":
 		if slice != "" {
 			return brief{}, usagef("--slice cannot be used with --stage plan")
@@ -149,7 +149,7 @@ func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item stri
 		return brief{}, usagef("--stage must be execute or plan")
 	}
 	var res flow.Result
-	if err := a.client.Post(ctx, "/v1/plan/claims", a.requestID, api.PlanClaimRequest{RunnerID: runner, Workstream: ws, ItemID: item}, &res); err != nil {
+	if err := a.client.Post(ctx, "/v1/plan/claims", a.requestID, api.PlanClaimRequest{RunnerID: runner, Workstream: ws, ItemID: item, Assigned: assigned}, &res); err != nil {
 		return brief{}, err
 	}
 	a.credentials.remember(res.RunToken)
@@ -157,7 +157,7 @@ func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item stri
 	if !ok {
 		return brief{}, fmt.Errorf("the claim returned no planning run")
 	}
-	b := brief{runToken: res.RunToken, Claim: briefClaim{Stage: "plan", ItemID: claim.ItemID, RunID: claim.RunID, Workstream: claim.Workstream, RunAs: claim.RunAs, LeaseUntil: claim.LeaseUntil}}
+	b := brief{runToken: res.RunToken, Claim: briefClaim{Stage: "plan", ItemID: claim.ItemID, RunID: claim.RunID, Workstream: claim.Workstream, RunAs: claim.RunAs, AssignedTo: claim.AssignedTo, AssignedBy: claim.AssignedBy, LeaseUntil: claim.LeaseUntil}}
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board", &board); err != nil {
 		return b, err
@@ -235,6 +235,9 @@ func (p planningBrief) writeText(w io.Writer) error {
 	fmt.Fprintf(&text, "workstream: %s\n", p.Workstream.Name)
 	if p.Claim.RunAs != "" {
 		fmt.Fprintf(&text, "run as: %s\n", metadata(p.Claim.RunAs))
+	}
+	if p.Claim.AssignedTo != "" {
+		fmt.Fprintf(&text, "assigned:  %s by %s\n", metadata(p.Claim.AssignedTo), metadata(p.Claim.AssignedBy))
 	}
 	tier := fmt.Sprint(p.Item.PredictedTier)
 	if p.Item.TierDefaulted {

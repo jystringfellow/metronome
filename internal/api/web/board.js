@@ -161,6 +161,7 @@ function itemMeta(item, key) {
   const view = element('div', undefined, 'item-meta');
   const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
   view.append(element('p', `${item.ref} · ${item.owner} · tier ${tier}`, 'muted'));
+  if (item.assignment) view.append(element('p', `assigned to ${item.assignment.runner} by ${item.assignment.by}`, 'muted'));
   if (item.labels?.length) {
     const chips = element('div', undefined, 'chips');
     for (const label of item.labels) chips.append(scopeLink(label, item.workstream, label, `${key}:label:${label}`, false, 'chip'));
@@ -372,6 +373,8 @@ function eventSentence(event, lookup) {
     switch (event.type) {
       case 'item_added': text = `${actor} added ${name}${ws ? ` to ${ws}` : ''}`; break;
       case 'item_updated': text = `${name} was updated from the source`; break;
+      case 'item_assigned': text = `${actor} assigned ${name} to runner ${data.runner}`; break;
+      case 'item_unassigned': text = `${actor} unassigned ${name}`; break;
       case 'item_shelved': text = `${name} was shelved${data.reason ? `: ${data.claimed_by ? `claimed by ${data.claimed_by} in the source` : data.reason === 'missing' ? 'no longer in the source' : data.reason.replaceAll('_', ' ')}` : ''}`; break;
       case 'item_restored': text = `${name} returned to Ready`; break;
       case 'plan_started': text = `${actor} started planning ${name}`; break;

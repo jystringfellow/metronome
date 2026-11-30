@@ -195,7 +195,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 		for _, dispatcher := range ws.Dispatch {
 			add("dispatch "+ws.Name+"/"+dispatcher.Name, dispatcher.Schedule, func(ctx context.Context, local *app) error {
-				options := runOptions{args: dispatcher.Command, runner: dispatcher.Runner, workstream: ws.Name, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}
+				options := runOptions{args: dispatcher.Command, runner: dispatcher.Runner, assigned: dispatcher.Assigned, workstream: ws.Name, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}
 				if dispatcher.Remote {
 					options.poll = 30 * time.Second
 					if dispatcher.Poll != "" {

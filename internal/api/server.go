@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
@@ -56,6 +57,7 @@ type PlanStartRequest struct {
 }
 
 type PlanClaimRequest struct {
+	Assigned   bool   `json:"assigned,omitempty"`
 	RunnerID   string `json:"runner_id"`
 	Workstream string `json:"workstream"`
 	ItemID     string `json:"item_id"`
@@ -91,9 +93,24 @@ type AnswerRequest struct {
 }
 
 type ClaimRequest struct {
+	Assigned   bool   `json:"assigned,omitempty"`
 	Workstream string `json:"workstream"`
 	RunnerID   string `json:"runner_id"`
 	SliceID    string `json:"slice_id"`
+}
+
+type AssignRequest struct {
+	Runner string `json:"runner"`
+}
+
+func (req *AssignRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("assignment must be valid UTF-8")
+	}
+	type wire AssignRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*wire)(req))
 }
 
 type WorkstreamCreateRequest struct {
@@ -150,6 +167,9 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
 	mux.HandleFunc("POST /v1/plan/claims", command(func(r *http.Request, c call, req PlanClaimRequest) (flow.Result, error) {
+		if req.Assigned {
+			return eng.ClaimPlanAssigned(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
+		}
 		return eng.ClaimPlan(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/propose", command(func(r *http.Request, c call, req RunProposeRequest) (flow.Result, error) {
@@ -217,6 +237,12 @@ func Handler(eng *flow.Engine) http.Handler {
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
 		return eng.StartPlan(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID)
 	}))
+	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
+		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
+	}))
+	mux.HandleFunc("POST /v1/items/{id}/unassign", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.Unassign(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/propose", command(func(r *http.Request, c call, req ProposeRequest) (flow.Result, error) {
 		return eng.ProposePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Slices, req.Approver)
 	}))
@@ -236,6 +262,9 @@ func Handler(eng *flow.Engine) http.Handler {
 		return eng.ResolveFlag(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Answer)
 	}))
 	mux.HandleFunc("POST /v1/claims", command(func(r *http.Request, c call, req ClaimRequest) (flow.Result, error) {
+		if req.Assigned {
+			return eng.ClaimAssigned(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.SliceID)
+		}
 		return eng.Claim(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.SliceID)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/heartbeat", command(func(r *http.Request, c call, req ReportRequest) (flow.Result, error) {
