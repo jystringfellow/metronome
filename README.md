@@ -1,4 +1,14 @@
-# Metronome
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/metronome-wordmark-dark.svg"><img alt="Metronome" src="./docs/brand/metronome-wordmark-light.svg"></picture></h1>
+
+Set the pace for cloud and local agents to discover, refine, and execute work.
+
+**Explore the suite**
+
+<p>
+<a href="https://github.com/jystringfellow/kapellmeister"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/kapellmeister-badge-dark.svg"><img alt="Kapellmeister" src="./docs/brand/kapellmeister-badge-light.svg"></picture></a>
+<a href="https://github.com/jystringfellow/scoring-stage"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/scoring-stage-badge-dark.svg"><img alt="Scoring Stage" src="./docs/brand/scoring-stage-badge-light.svg"></picture></a>
+<a href="https://github.com/jystringfellow/metronome"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/metronome-badge-dark.svg"><img alt="Metronome" src="./docs/brand/metronome-badge-light.svg"></picture></a>
+</p>
 
 A control plane for AI-driven delivery work. Agents, local or cloud, pull work through one claim protocol, and
 WIP limits keep planning and execution within what a team can review and release. People set the pace through a
