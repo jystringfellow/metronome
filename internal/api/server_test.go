@@ -290,6 +290,7 @@ func TestBoardAssets(t *testing.T) {
 		{"/", "index.html", "text/html; charset=utf-8"},
 		{"/board.js", "board.js", "text/javascript; charset=utf-8"},
 		{"/board.css", "board.css", "text/css; charset=utf-8"},
+		{"/favicon.svg", "favicon.svg", "image/svg+xml"},
 	} {
 		resp, body := request(t, server, http.MethodGet, asset.path)
 		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != asset.contentType || resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {

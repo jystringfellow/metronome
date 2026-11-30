@@ -132,7 +132,7 @@ func TestBoardPage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		allowed := r.URL.Path == "/" || r.URL.Path == "/board.css" || r.URL.Path == "/board.js" ||
+		allowed := r.URL.Path == "/" || r.URL.Path == "/board.css" || r.URL.Path == "/board.js" || r.URL.Path == "/favicon.svg" ||
 			r.URL.Path == "/v1/board" && r.URL.RawQuery == "" ||
 			r.URL.Path == "/v1/events" && len(r.URL.Query()) == 2 && r.URL.Query().Has("after") && r.URL.Query().Has("limit")
 		if r.Method != http.MethodGet || !allowed {
