@@ -159,6 +159,7 @@ type app struct {
 	terminal     func() bool
 	now          func() time.Time
 	wait         func(context.Context, time.Duration) error
+	envSecrets   []string
 }
 
 type Deps struct {
@@ -231,7 +232,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
+	a := &app{envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {

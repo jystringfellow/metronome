@@ -97,7 +97,15 @@ func commandOwners(args []string) []string {
 	return owners
 }
 
+func (a *app) environmentSecrets() []string {
+	if a.envSecrets == nil {
+		return environmentSecrets(os.Environ())
+	}
+	return a.envSecrets
+}
+
 func (a *app) redact(value string) string {
+	value = redactSecrets(value, a.environmentSecrets())
 	if a.credentials != nil {
 		value = a.credentials.redact(value)
 	}

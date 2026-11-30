@@ -21,6 +21,11 @@ open.
   failing, stopped, not run yet, then healthy. Show a healthy dispatch outcome after its last-run
   time as a separate phrase, since outcomes such as "no work to claim" are not verbs.
 
+- Review decision (2026-11-30): because loop health reaches anonymous readers, the shared redactor also masks
+  the values of environment variables whose names look secret (TOKEN, SECRET, PASSWORD, PRIVATE_KEY, API_KEY,
+  CREDENTIAL, PAT) when at least 8 characters long, each long line of a multi-line value, and passwords in
+  URLs. Logs get the same masking.
+
 ## Open (2026-11-30): loop health follow-up
 
 - Should separate `--every` processes report health through an additive authenticated API?
