@@ -318,9 +318,19 @@ func TestBoardAssets(t *testing.T) {
 			t.Errorf("page missing %q", text)
 		}
 	}
-	for _, text := range []string{"<form", "<button", "<input", "<select", "<textarea", "://", "<style"} {
+	for _, text := range []string{"<form", "<select", "<textarea", "://", "<style"} {
 		if strings.Contains(strings.ToLower(html), text) {
 			t.Errorf("page contains %q", text)
+		}
+	}
+	for _, tag := range regexp.MustCompile(`(?i)<button\b[^>]*>`).FindAllString(html, -1) {
+		if !regexp.MustCompile(`(?i)\stype="button"(?:\s|>)`).MatchString(tag) {
+			t.Errorf("button without type=button: %s", tag)
+		}
+	}
+	for _, tag := range regexp.MustCompile(`(?i)<input\b[^>]*>`).FindAllString(html, -1) {
+		if !regexp.MustCompile(`(?i)\stype="(?:search|text)"(?:\s|>)`).MatchString(tag) || regexp.MustCompile(`(?i)\sname\s*=`).MatchString(tag) {
+			t.Errorf("unexpected input: %s", tag)
 		}
 	}
 	if regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(html) || regexp.MustCompile(`(?is)<script[^>]*>\s*[^\s<]`).MatchString(html) {
@@ -348,7 +358,7 @@ func TestBoardAssets(t *testing.T) {
 	if strings.Contains(strings.ReplaceAll(script, "https://github.com/", ""), "://") {
 		t.Error("script contains an unexpected absolute URL")
 	}
-	for _, path := range []string{"/v1/board", "/v1/events", "pushState", "popstate", "URLSearchParams", "lease_seconds"} {
+	for _, path := range []string{"/v1/board", "/v1/events", "pushState", "popstate", "URLSearchParams", "lease_seconds", "localStorage", "showModal"} {
 		if !strings.Contains(script, path) {
 			t.Errorf("script missing %s", path)
 		}

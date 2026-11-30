@@ -56,7 +56,7 @@ Each item belongs to one workstream, with independent Ready, Plan, Execute, Revi
 The approver cap remains global per person. Existing logs and backlog syncs without a workstream use
 `default`. A zero stage limit prevents new slot allocations in that stage; existing slots stay held.
 Ranks are local to each workstream. Without a filter, planning and claims choose eligible work across
-workstreams, and the board shows a section for each workstream.
+workstreams, and each workstream has its own board view.
 Each workstream can configure review triggers and trust with `workstream set`: Request changes is on,
 the command is `/metronome fix`, and the quiet period is `10m` by default. Automatic trust counts people on
 private and internal repositories, and only people with write access on public repositories. Bots require an
@@ -147,12 +147,17 @@ metronome intake --workstream default -- metronome ado items --org https://dev.a
 
 Run `metronome help` for every command.
 
-While `serve` runs, open <http://127.0.0.1:7340/> for a read-only board with workstream lanes, stage limits
-and usage, live lease countdowns, open asks and readable recent activity. Switch workstreams or filter by a
-label using links that update the page address, without changing capacity totals. All workstreams' live
-work appears before the compact, grouped Ready and shelved backlogs. The page refreshes every few seconds,
-highlights changes, ships inside the binary and changes nothing. The API is unauthenticated unless OIDC
-is configured. Keep an unauthenticated service on loopback or behind an authenticating proxy.
+While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
+check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,
+Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
+Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
+Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs
+you. Stars and identity stay in your browser and do not authenticate you.
+
+The board follows the system light or dark theme, stacks columns on small screens and pauses live refreshes
+when hidden. Press `/` to search, use the arrow keys to move between search results or board cards, and press
+Escape to close item details. It ships inside the binary and works with anonymous reads where enabled.
+Keep an unauthenticated service on loopback or behind an authenticating proxy.
 
 For a hosted service, enable [OIDC](docs/authentication.md) or keep the board and API behind an authenticating proxy. See
 [running as a service](docs/operations.md) for probes and online backups.
