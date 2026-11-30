@@ -3,6 +3,22 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-11-30): building on Windows
+
+- The `metronome` binary builds for Windows, so people on Windows can sign in, read the board and assign
+  work. The credential lock uses `LockFileEx` there and `flock` on Unix, with the same non-blocking retry.
+- Windows cannot send SIGTERM or SIGINT to another process. When `run` or `dispatch` forwards a signal or
+  cancels a child there, it stops the child outright, and the child's own children keep running. Unix
+  behaviour is unchanged.
+- CI cross-builds for Windows but does not run the tests there: several tests rely on Unix signals,
+  process groups and FIFOs.
+
+## Open (2026-11-30): Windows follow-up
+
+- Should `run` and `dispatch` on Windows put the child in a job object so that stopping it also stops
+  everything it started?
+- Should the tests run on Windows in CI?
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,

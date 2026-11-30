@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -145,8 +144,9 @@ func lockToken(ctx context.Context, path string) (*os.File, error) {
 		return nil, err
 	}
 	for {
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
+		var locked bool
+		locked, err = tryLockFile(file)
+		if locked {
 			info, statErr := file.Stat()
 			current, pathErr := os.Stat(path + ".lock")
 			if statErr == nil && pathErr == nil && os.SameFile(info, current) {
@@ -161,7 +161,7 @@ func lockToken(ctx context.Context, path string) (*os.File, error) {
 			}
 			return lockToken(ctx, path)
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || ctx.Err() != nil {
+		if err != nil {
 			break
 		}
 		if err = waitDelay(ctx, 50*time.Millisecond); err != nil {

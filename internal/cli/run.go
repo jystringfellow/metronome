@@ -233,7 +233,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		signals = local
 	} else {
 		cmd.Stdin = nil
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		startInOwnGroup(cmd)
 	}
 	terminal := !a.group && a.terminal()
 	if err := cmd.Start(); err != nil {
@@ -314,9 +314,9 @@ func (a *app) runnerURL() string {
 
 func (a *app) signalCommand(cmd *exec.Cmd, sig os.Signal) error {
 	if a.group {
-		return syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal))
+		return signalGroup(cmd, sig)
 	}
-	return cmd.Process.Signal(sig)
+	return signalProcess(cmd, sig)
 }
 
 func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal, terminal bool) int {
