@@ -1,15 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 const (
@@ -242,6 +245,9 @@ func Handler(eng *flow.Engine) http.Handler {
 		return eng.FlagRun(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Ask, req.Question, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/submit", command(func(r *http.Request, c call, req SubmitRequest) (flow.Result, error) {
+		if flow.HoldsRunToken(req.Branch) || githubapp.Redact(req.Branch) != req.Branch {
+			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "submit branch must not contain a credential such as a run token or GitHub token"}
+		}
 		return eng.Submit(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Branch, req.Replies)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
@@ -291,24 +297,52 @@ type call struct {
 
 func command[T any](fn func(r *http.Request, c call, req T) (flow.Result, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var runToken string
+		if auth := flow.AuthFrom(r.Context()); auth != nil && auth.RunToken != "" {
+			if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) == 2 {
+				runToken = fields[1]
+			}
+		}
 		var req T
 		if r.ContentLength != 0 {
 			dec := json.NewDecoder(r.Body)
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&req); err != nil {
-				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "request body: " + err.Error()})
+				message := err.Error()
+				if runToken != "" {
+					message = strings.ReplaceAll(message, runToken, "[REDACTED]")
+				}
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "request body: " + message})
 				return
 			}
 		}
 		c := call{actor: r.Header.Get(HeaderActor), requestID: r.Header.Get(HeaderRequestID)}
+		if runToken != "" {
+			payload, err := json.Marshal(req)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			if strings.Contains(c.requestID, runToken) || bytes.Contains(payload, []byte(runToken)) {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "do not include the run token in command data"})
+				return
+			}
+		}
 		if c.actor == "" {
 			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"})
 			return
 		}
 		res, err := fn(r, c, req)
 		if err != nil {
+			if flow.CodeOf(err) == flow.CodeUnauthenticated {
+				invalidRunToken(w, err)
+				return
+			}
 			writeError(w, err)
 			return
+		}
+		if res.RunToken != "" {
+			w.Header().Set("Cache-Control", "no-store")
 		}
 		writeJSON(w, http.StatusOK, res)
 	}
@@ -477,14 +511,14 @@ func writeError(w http.ResponseWriter, err error) {
 		return
 	}
 	status := map[flow.ErrorCode]int{
-		"unauthenticated":   http.StatusUnauthorized,
-		"forbidden":         http.StatusForbidden,
-		"unavailable":       http.StatusServiceUnavailable,
-		flow.CodeInvalid:    http.StatusBadRequest,
-		flow.CodeNotFound:   http.StatusNotFound,
-		flow.CodeConflict:   http.StatusConflict,
-		flow.CodeNoCapacity: http.StatusConflict,
-		flow.CodeNoWork:     http.StatusConflict,
+		flow.CodeUnauthenticated: http.StatusUnauthorized,
+		"forbidden":              http.StatusForbidden,
+		"unavailable":            http.StatusServiceUnavailable,
+		flow.CodeInvalid:         http.StatusBadRequest,
+		flow.CodeNotFound:        http.StatusNotFound,
+		flow.CodeConflict:        http.StatusConflict,
+		flow.CodeNoCapacity:      http.StatusConflict,
+		flow.CodeNoWork:          http.StatusConflict,
 	}[fe.Code]
 	if status == 0 {
 		status = http.StatusBadRequest

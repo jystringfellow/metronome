@@ -16,6 +16,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -35,7 +36,12 @@ func TestServeConfigDispatcher(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "tracker.db")
 	config := filepath.Join(dir, "config.json")
-	cmd := []string{"sh", "-ec", `test "$METRONOME_ACTOR" = builder; "$1" report; if [ "$METRONOME_RUN_ID" = R1 ]; then echo example > "$METRONOME_BRANCH_FILE"; else exec "$1" trap "$2/ready" "$2/signal"; fi`, "sh", helper(t)[0], dir}
+	issuer := oidctest.New(t)
+	userToken := oidctest.Sign(t, "RS256", "first", map[string]any{
+		"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+	})
+	t.Setenv("METRONOME_TOKEN", userToken)
+	cmd := []string{"sh", "-ec", `test "$METRONOME_ACTOR" = builder; test -z "${METRONOME_TOKEN-}"; test -n "$METRONOME_RUN_TOKEN"; "$1" report; if [ "$METRONOME_RUN_ID" = R1 ]; then printf '%s\n' example > "$METRONOME_BRANCH_FILE"; else exec "$1" trap "$2/ready" "$2/signal"; fi`, "sh", helper(t)[0], dir}
 	argv, _ := json.Marshal(cmd)
 	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"example","actor":"builder","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
@@ -48,7 +54,8 @@ func TestServeConfigDispatcher(t *testing.T) {
 	var code int
 	go func() {
 		defer close(done)
-		code = cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db}, serveOutput{&log, started}, &log)
+		code = cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db,
+			"--auth-issuer", issuer.URL, "--auth-audience", "metronome", "--auth-client-id", "example-cli", "--auth-actor-claim", "preferred_username"}, serveOutput{&log, started}, &log)
 	}()
 	defer func() { cancel(); <-done }()
 	var address string
@@ -57,7 +64,7 @@ func TestServeConfigDispatcher(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(log.String())
 	}
-	client := api.Client{BaseURL: address, Actor: "pat"}
+	client := api.Client{BaseURL: address, Token: func(context.Context) (string, error) { return userToken, nil }}
 	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
 	item := flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}
 	for _, step := range []struct {
@@ -69,6 +76,10 @@ func TestServeConfigDispatcher(t *testing.T) {
 		}
 	}
 	waitFor(t, func() bool { return fileExists(filepath.Join(dir, "ready")) })
+	var run flow.Run
+	if err := client.Get(ctx, "/v1/runs/R1", &run); err != nil || !run.Closed || run.ClosedReason != flow.CloseSubmitted {
+		t.Fatalf("configured child did not close R1: %v, %v", run.ClosedReason, err)
+	}
 	cancel()
 	<-done
 	if code != 0 || !fileExists(filepath.Join(dir, "signal")) {
@@ -88,6 +99,9 @@ func TestServeConfigDispatcher(t *testing.T) {
 	for _, event := range events {
 		if event.Type == flow.EvHeartbeat && event.Actor == "builder" {
 			reports++
+			if event.Auth == nil || event.Auth.RunToken == "" || event.Auth.Subject != "" {
+				t.Fatal("configured dispatcher report did not use the internal claim's run token")
+			}
 		}
 		if event.Type == flow.EvRunClosed {
 			var close struct{ Reason string }
@@ -107,15 +121,18 @@ func TestServeConfig(t *testing.T) {
 	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")
 	counter, published := filepath.Join(dir, "counter"), filepath.Join(dir, "published")
 	t.Setenv("METRONOME_TEST_SECRET", "s3cret")
+	t.Setenv("METRONOME_TOKEN", "example-personal-bearer")
+	t.Setenv("METRONOME_RUN_TOKEN", "example-run-bearer")
 	writeConfig := func(text string) {
 		t.Helper()
 		if err := os.WriteFile(config, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	command := []string{"sh", "-c", `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret || exit 2; echo '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
+	noCredentials := `test "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:none; `
+	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
-	publish, _ := json.Marshal([]string{"sh", "-c", `cat >> "$1"`, "sh", published})
+	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})
 	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()

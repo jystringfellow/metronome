@@ -22,11 +22,14 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/oidc"
 )
 
 type exitStatus int
 
 func (status exitStatus) Error() string { return fmt.Sprintf("command exited %d", status) }
+
+const refusedBranchReason = "branch file contained a credential"
 
 const (
 	closeInitialDelay   = time.Second
@@ -177,6 +180,10 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		"METRONOME_URL="+a.runnerURL(),
 		"METRONOME_ACTOR="+a.client.Actor,
 	)
+	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
+	if passRunToken {
+		cmd.Env = append(cmd.Env, "METRONOME_RUN_TOKEN="+b.runToken)
+	}
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
 		return strings.HasPrefix(entry, "METRONOME_SUMMARY_FILE=") || strings.HasPrefix(entry, "METRONOME_STAGE=") || strings.HasPrefix(entry, "METRONOME_ITEM_ID=") || strings.HasPrefix(entry, "METRONOME_PLAN_FILE=") || (b.Plan != nil && (strings.HasPrefix(entry, "METRONOME_BRANCH_FILE=") || strings.HasPrefix(entry, "METRONOME_REPLIES_FILE=") || strings.HasPrefix(entry, "METRONOME_TASK=")))
 	})
@@ -202,6 +209,16 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	var outputMu sync.Mutex
 	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.out, a.errOut
+	if passRunToken {
+		stdout := &runTokenOutput{out: a.out, token: b.runToken}
+		stderr := &runTokenOutput{out: a.errOut, token: b.runToken}
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+		defer func() {
+			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil && runErr == nil {
+				runErr = err
+			}
+		}()
+	}
 	var submitOutput remoteOutput
 	if poll > 0 {
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
@@ -228,7 +245,9 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		code = 128 + int(syscall.SIGTERM)
 	}
 	if poll > 0 {
-		return a.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
+		remote := *a
+		remote.errOut = cmd.Stderr
+		return remote.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
 	lease := monitor.stop()
 	if !lease.closed {
@@ -238,8 +257,13 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 				branch = branchPath
 				reason = "no plan in $METRONOME_PLAN_FILE"
 			} else {
-				branch = a.readBranch(branchPath)
+				var refused bool
+				branch, refused = a.readBranch(branchPath, b.runToken)
 				reason = "no branch in $METRONOME_BRANCH_FILE"
+				if refused {
+					reason = refusedBranchReason
+					code = 1
+				}
 			}
 		} else {
 			reason = exitStatus(code).Error()
@@ -416,20 +440,24 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 	}
 }
 
-func (a *app) readBranch(path string) string {
+func (a *app) readBranch(path, runToken string) (branch string, refused bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			fmt.Fprintf(a.errOut, "metronome run: read branch: %v\n", err)
 		}
-		return ""
+		return "", false
 	}
-	branch := strings.TrimSpace(string(data))
+	branch = strings.TrimSpace(string(data))
+	if (runToken != "" && strings.Contains(branch, runToken)) || flow.HoldsRunToken(branch) || a.redact(branch) != branch {
+		fmt.Fprintln(a.errOut, "metronome run: $METRONOME_BRANCH_FILE contains a credential (a run token or GitHub token); not submitting it")
+		return "", true
+	}
 	if strings.ContainsAny(branch, "\r\n") {
 		fmt.Fprintln(a.errOut, "metronome run: branch file contains multiple lines")
-		return ""
+		return "", false
 	}
-	return branch
+	return branch, false
 }
 
 func waitDelay(ctx context.Context, delay time.Duration) error {

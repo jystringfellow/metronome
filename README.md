@@ -12,7 +12,7 @@ Metronome is a design and an early proof of concept.
 - [docs/backlog.md](docs/backlog.md): the backlog JSON contract.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
-- [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs and CLI sign-in.
+- [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.
 - [docs/configuration.md](docs/configuration.md): declare workstreams and supervised loops in one file.
 - [docs/container.md](docs/container.md): running and extending the container image.
@@ -167,6 +167,7 @@ The command receives the claim and service details in `METRONOME_*` environment 
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
 its run is left alone. Metronome prints its own messages to stderr.
+A branch file containing a credential drops the run with exit 1 without submitting or printing the branch.
 
 Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent` to keep two execute
 workers busy. The command must isolate their checkouts and push each branch before returning it. After an

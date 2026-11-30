@@ -185,6 +185,9 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	TokenHash    string       `json:"-"`
+	Claimant     string       `json:"-"`
+	ClaimAuth    *EventAuth   `json:"-"`
 	Stage        string       `json:"stage,omitempty"`
 	ItemID       string       `json:"item_id,omitempty"`
 	PlanHistory  PlanHistory  `json:"-"`

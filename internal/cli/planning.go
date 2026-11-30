@@ -152,11 +152,12 @@ func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item stri
 	if err := a.client.Post(ctx, "/v1/plan/claims", a.requestID, api.PlanClaimRequest{RunnerID: runner, Workstream: ws, ItemID: item}, &res); err != nil {
 		return brief{}, err
 	}
+	a.credentials.remember(res.RunToken)
 	claim, ok := flow.PlanClaimFrom(res)
 	if !ok {
 		return brief{}, fmt.Errorf("the claim returned no planning run")
 	}
-	b := brief{Claim: briefClaim{Stage: "plan", ItemID: claim.ItemID, RunID: claim.RunID, Workstream: claim.Workstream, RunAs: claim.RunAs, LeaseUntil: claim.LeaseUntil}}
+	b := brief{runToken: res.RunToken, Claim: briefClaim{Stage: "plan", ItemID: claim.ItemID, RunID: claim.RunID, Workstream: claim.Workstream, RunAs: claim.RunAs, LeaseUntil: claim.LeaseUntil}}
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board", &board); err != nil {
 		return b, err

@@ -46,6 +46,8 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "run-token":
+			return runWithClaimToken(args[1])
 		case "report":
 			return cli.Run(context.Background(), []string{"report", os.Getenv("METRONOME_RUN_ID"), "--note", "started"}, os.Stdout, os.Stderr), nil
 		case "remote-submit":
@@ -232,6 +234,38 @@ type runEvent struct {
 	}
 }
 
+func TestRunRejectsCredentialInBranchFile(t *testing.T) {
+	for _, tc := range []struct{ name, branch, bearer string }{
+		{name: "github", branch: "ghp_" + strings.Repeat("x", 36)},
+		{name: "parent", branch: "example/opaque-bearer", bearer: "opaque-bearer"},
+		{name: "private-key", branch: "-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBriefEnv(t)
+			t.Setenv("METRONOME_TOKEN", tc.bearer)
+			var stdout, stderr bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), []string{"--server", "https://metronome.example.com", "--as", "pat",
+				"run", "--runner", "example", "--slice", "I1.1",
+				"--", "sh", "-ec", `printf '%s\n' "$1" > "$METRONOME_BRANCH_FILE"`, "example", tc.branch},
+				&stdout, &stderr, e.deps())
+			t.Setenv("METRONOME_TOKEN", "")
+			marker, _, _ := strings.Cut(tc.branch, "\n")
+			if tc.bearer != "" {
+				marker = tc.bearer
+			}
+			if strings.Contains(stdout.String(), marker) || strings.Contains(stderr.String(), marker) ||
+				strings.Contains(e.ok("pat", "events"), marker) {
+				t.Fatal("credential-bearing branch appeared in output or the event log")
+			}
+			if code != 1 || !strings.Contains(stderr.String(), "$METRONOME_BRANCH_FILE contains a credential") ||
+				!strings.Contains(stderr.String(), "dropped R1 (branch file contained a credential)") {
+				t.Fatalf("expected a refusal and drop, got exit %d: %s", code, stderr.String())
+			}
+			assertRunClosed(e, flow.CloseReleased, "")
+		})
+	}
+}
+
 func runEvents(e *env) []runEvent {
 	e.t.Helper()
 	var events []runEvent
@@ -327,6 +361,7 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	e.ok("pat", "workstream", "set", "default", "--run-as", identity)
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", "private-fixture")
 	t.Setenv("METRONOME_RUN_ID", "stale")
+	t.Setenv("METRONOME_RUN_TOKEN", "stale")
 	t.Setenv("METRONOME_URL", "http://example.com")
 	t.Setenv("METRONOME_ACTOR", "stale")
 	path := filepath.Join(e.dir, "environment.json")
@@ -341,6 +376,9 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	}
 	if _, exists := seen.Vars["METRONOME_GITHUB_APP_PRIVATE_KEY"]; exists {
 		t.Fatal("runner received the App private key")
+	}
+	if _, exists := seen.Vars["METRONOME_RUN_TOKEN"]; exists {
+		t.Fatal("runner received a token for a non-loopback HTTP URL")
 	}
 	for key, want := range map[string]string{
 		"METRONOME_RUN_AS":      identity,
@@ -360,6 +398,9 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	}
 	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
 	want := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop", "--json")
+	if strings.Contains(want, "run_token") || strings.Contains(seen.Brief, "run_token") {
+		t.Fatal("claim credential must not be written to briefs")
+	}
 	if decodeBrief(t, seen.Brief)["claim"]["run_as"] != identity {
 		t.Fatal(seen.Brief)
 	}

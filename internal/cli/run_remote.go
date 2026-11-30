@@ -173,6 +173,12 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 	if code == 0 {
 		var err error
 		task, err = parseRemoteTask(output)
+		if err == nil && b.runToken != "" && (strings.Contains(task.Task, b.runToken) || slices.ContainsFunc(task.Status, func(arg string) bool {
+			return strings.Contains(arg, b.runToken)
+		})) {
+			task = remoteTask{}
+			err = fmt.Errorf("adapter response must not contain the run token")
+		}
 		if err != nil {
 			outcome = remoteOutcome{code: 1, reason: "remote submit printed no valid task: " + err.Error()}
 		}
@@ -194,7 +200,12 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			branch = branchPath
 			outcome.reason = "no plan in $METRONOME_PLAN_FILE"
 		} else {
-			branch = a.readBranch(branchPath)
+			var refused bool
+			branch, refused = a.readBranch(branchPath, b.runToken)
+			if refused {
+				outcome.reason = refusedBranchReason
+				outcome.code = 1
+			}
 		}
 	}
 	if lease.closed || lease.expired {
@@ -205,13 +216,19 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			fmt.Fprintln(a.errOut, "metronome run: "+outcome.reason)
 		}
 		err := a.remoteAlreadyClosed(ctx, b, runner, task.Task, branch, lease)
+		if err == nil && outcome.succeeded && outcome.code != 0 {
+			return exitStatus(outcome.code)
+		}
 		if task.Task == "" && outcome.code != 0 {
 			return exitStatus(outcome.code)
 		}
 		return err
 	}
 	if outcome.report {
-		note := outcome.reason
+		note := a.redact(outcome.reason)
+		if b.runToken != "" {
+			note = strings.ReplaceAll(note, b.runToken, "[REDACTED]")
+		}
 		if len(note) > 500 {
 			note = strings.ToValidUTF8(note[:500], "")
 		}

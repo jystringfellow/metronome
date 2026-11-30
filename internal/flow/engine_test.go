@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -915,6 +916,131 @@ func TestRepeatedRequestIDIsIdempotent(t *testing.T) {
 	}
 	if u := h.usage(); u.Execute != 1 {
 		t.Fatalf("execute usage = %d after a replayed claim, want 1", u.Execute)
+	}
+}
+
+func TestRunTokenReplayReissueAndLease(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 2)
+	claimCtx := flow.WithAuth(ctx(), "https://issuer.example", "pat-id")
+	claim := h.ok(h.eng.Claim(claimCtx, "pat", "claim", "laptop", "", ""))
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(claim.RunToken)))
+	if !strings.HasPrefix(claim.RunToken, "mrt_R1_") || len(claim.Events) != 1 ||
+		!strings.Contains(string(claim.Events[0].Data), `"token_hash":"`+sum+`"`) ||
+		strings.Contains(string(claim.Events[0].Data), claim.RunToken) {
+		t.Fatal("claim did not issue and persist only the token hash")
+	}
+	h.eng = h.reload()
+	grant, err := h.eng.RunGrant(claim.RunToken)
+	if err != nil || grant.RunID != "R1" || grant.Actor != "pat" || grant.Auth.RunToken != sum[:16] || grant.Auth.Subject != "pat-id" {
+		t.Fatal("replayed token did not retain its grant", err)
+	}
+	scoped := flow.WithRunGrant(ctx(), grant)
+	h.ok(h.eng.Heartbeat(scoped, "pat", "original-heartbeat", "R1", "working"))
+	other := h.ok(h.eng.Claim(ctx(), "acme", "", "other", "", "I1.2"))
+	for _, invalid := range []string{
+		claim.RunToken + "x",
+		"mrt_R1_" + strings.TrimPrefix(other.RunToken, "mrt_R2_"),
+		strings.Replace(claim.RunToken, "mrt_R1_", "mrt_R2_", 1),
+	} {
+		_, err := h.eng.RunGrant(invalid)
+		wantCode(t, err, flow.CodeUnauthenticated)
+	}
+	for _, caller := range []struct {
+		ctx   context.Context
+		actor string
+	}{{claimCtx, "acme"}, {flow.WithAuth(ctx(), "https://issuer.example", "other-id"), "pat"}} {
+		if duplicate := h.ok(h.eng.Claim(caller.ctx, caller.actor, "claim", "laptop", "", "")); duplicate.RunToken != "" || !duplicate.Duplicate {
+			t.Fatal("claim replay exposed a token to a different identity")
+		}
+	}
+	retry := h.ok(h.eng.Claim(claimCtx, "pat", "claim", "laptop", "", ""))
+	last := h.eng.EventsAfter(h.eng.LastSeq()-1, 1)
+	if !retry.Duplicate || retry.RunToken == "" || retry.RunToken == claim.RunToken ||
+		len(last) != 1 || last[0].Type != flow.EvRunTokenIssued {
+		t.Fatal("claim replay did not rotate the token without another claim")
+	}
+	_, err = h.eng.RunGrant(claim.RunToken)
+	wantCode(t, err, flow.CodeUnauthenticated)
+	_, err = h.eng.Heartbeat(scoped, "pat", "original-heartbeat", "R1", "working")
+	wantCode(t, err, flow.CodeUnauthenticated)
+	h.eng = h.reload()
+	grant, err = h.eng.RunGrant(retry.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.clock.advance(h.cfg.Lease / 2)
+	h.ok(h.eng.Heartbeat(flow.WithRunGrant(ctx(), grant), "pat", "", "R1", "renew"))
+	h.clock.advance(h.cfg.Lease / 2)
+	if _, err := h.eng.RunGrant(retry.RunToken); err != nil {
+		t.Fatal("renewal should extend token validity", err)
+	}
+	if _, err := h.eng.RunGrant(other.RunToken); flow.CodeOf(err) != flow.CodeUnauthenticated {
+		t.Fatal("unrenewed token should expire at the lease deadline", err)
+	}
+	h.clock.advance(h.cfg.Lease / 2)
+	_, err = h.eng.RunGrant(retry.RunToken)
+	wantCode(t, err, flow.CodeUnauthenticated)
+	if r := h.ok(h.eng.Claim(claimCtx, "pat", "claim", "laptop", "", "")); r.RunToken != "" {
+		t.Fatal("expired run got a replacement token")
+	}
+}
+
+func TestSubmitRejectsRunTokenBranches(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.ok(h.eng.Claim(ctx(), "pat", "", "example", "", "I1.1"))
+	for _, branch := range []string{"metronome/I1.1", "smart_fix", "mrt_notes"} {
+		if flow.HoldsRunToken(branch) {
+			t.Errorf("ordinary branch %q matched a run token", branch)
+		}
+	}
+	seq := h.eng.LastSeq()
+	for _, token := range []string{claim.RunToken, "mrt_R9_" + strings.Repeat("x-", 21) + "_"} {
+		_, err := h.eng.Submit(ctx(), "pat", "", "R1", "example/"+token)
+		if err == nil || strings.Contains(err.Error(), token) {
+			t.Fatal("expected a refusal without the token")
+		}
+		wantCode(t, err, flow.CodeInvalid)
+		if h.eng.LastSeq() != seq {
+			t.Fatal("refusal appended an event")
+		}
+	}
+	h.ok(h.eng.Submit(ctx(), "pat", "", "R1", "metronome/I1.1"))
+}
+
+func TestRunTokensEndOnClose(t *testing.T) {
+	for _, action := range []string{"submit", "drop", "ask", "propose"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			var claim flow.Result
+			if action == "propose" {
+				claim = h.ok(h.eng.ClaimPlan(ctx(), "pat", "", "laptop", "", "I1"))
+			} else {
+				h.approvedItem("I1", 1)
+				claim = h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", ""))
+			}
+			grant, err := h.eng.RunGrant(claim.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scoped := flow.WithRunGrant(ctx(), grant)
+			switch action {
+			case "submit":
+				h.ok(h.eng.Submit(scoped, "pat", "", grant.RunID, "example"))
+			case "drop":
+				h.ok(h.eng.ReleaseRun(scoped, "pat", "", grant.RunID))
+			case "ask":
+				h.ok(h.eng.FlagRun(scoped, "pat", "", grant.RunID, flow.AskAnswer, "Which option?", ""))
+			case "propose":
+				h.ok(h.eng.ProposePlanForRun(scoped, "pat", "", grant.RunID, "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}))
+			}
+			_, err = h.eng.RunGrant(claim.RunToken)
+			wantCode(t, err, flow.CodeUnauthenticated)
+		})
 	}
 }
 

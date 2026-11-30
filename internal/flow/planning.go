@@ -45,6 +45,7 @@ func (s *State) planHistory(it *Item) PlanHistory {
 }
 
 type planClaimed struct {
+	TokenHash  string    `json:"token_hash,omitempty"`
 	RunAs      string    `json:"run_as,omitempty"`
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
@@ -78,7 +79,7 @@ func PlanClaimFrom(r Result) (PlanClaim, bool) {
 }
 
 func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.executeClaim(ctx, actor, requestID, EvPlanClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "runner ID is required")
 		}
@@ -180,7 +181,8 @@ func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, work
 		if it.Status == ItemReady {
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		}
-		d.emit(EvPlanClaimed, planClaimed{RunAs: d.s.Workstreams[it.Workstream].RunAs, Workstream: it.Workstream, RunID: d.nextRunID(), ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		runID := d.nextRunID()
+		d.emit(EvPlanClaimed, planClaimed{TokenHash: d.issueRunToken(runID), RunAs: d.s.Workstreams[it.Workstream].RunAs, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
 		return nil
 	})
 }

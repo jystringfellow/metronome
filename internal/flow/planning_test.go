@@ -308,6 +308,8 @@ func TestPlanningLegacyLogReplay(t *testing.T) {
 			t.Fatal(it, sl, run)
 		}
 	})
+	_, err = h.eng.RunGrant("mrt_R1_" + strings.Repeat("a", 43))
+	wantCode(t, err, flow.CodeUnauthenticated)
 	trs, _ := h.eng.Transitions("default", 0, 100)
 	var names []string
 	for _, tr := range trs {

@@ -679,7 +679,7 @@ func ClaimFrom(r Result) (Claim, bool) {
 }
 
 func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.executeClaim(ctx, actor, requestID, EvSliceClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "a claim needs a runner id")
 		}
@@ -752,10 +752,12 @@ func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstre
 				d.note("%s does not wait on %s: %s", chosen.ID, dep.Ref, dep.Reason)
 			}
 		}
+		runID := d.nextRunID()
 		d.emit(EvSliceClaimed, sliceClaimed{
+			TokenHash:  d.issueRunToken(runID),
 			RunAs:      d.s.Workstreams[chosen.Workstream].RunAs,
 			Workstream: chosen.Workstream,
-			RunID:      d.nextRunID(), SliceID: chosen.ID, RunnerID: runnerID,
+			RunID:      runID, SliceID: chosen.ID, RunnerID: runnerID,
 			LeaseUntil: d.now.Add(d.cfg.Lease), TakesExecute: !chosen.HoldsExecute, TakesReview: !chosen.HoldsReview,
 		})
 		return nil
@@ -817,6 +819,9 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		}
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
+		}
+		if HoldsRunToken(branch) {
+			return fail(CodeInvalid, "submit branch must not contain a credential")
 		}
 		if adopted := d.s.Slices[r.SliceID].Adopted; adopted != nil && branch != adopted.Branch {
 			return fail(CodeConflict, "slice %s follows adopted PR %s#%d; push to and submit branch %s", r.SliceID, adopted.Repo, adopted.Number, adopted.Branch)
@@ -1204,6 +1209,9 @@ func (d *decider) planningItem(itemID string) (*Item, error) {
 }
 
 func (d *decider) openRun(runID string) (*Run, error) {
+	if d.runGrant.RunID != "" && d.runGrant.RunID != runID {
+		return nil, fail(CodeUnauthenticated, "invalid run token for this run")
+	}
 	r := d.s.Runs[runID]
 	if r == nil {
 		return nil, errUnknown("run", runID)
