@@ -12,12 +12,14 @@ import (
 	"os/exec"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 type intakeItem struct {
@@ -135,7 +137,36 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string) e
 	if err != nil {
 		return fmt.Errorf("command output is not a backlog: %w", err)
 	}
-	return a.post(ctx, "/v1/backlog/intake", req)
+	res, err := a.postResult(ctx, "/v1/backlog/intake", req)
+	if reporter := supervise.ReporterFrom(ctx); err == nil && reporter != nil {
+		reporter.Summarize(intakeSummary(res))
+	}
+	return err
+}
+
+func intakeSummary(res flow.Result) string {
+	counts := make(map[string]int)
+	for _, event := range res.Events {
+		counts[event.Type]++
+	}
+	var parts []string
+	if n := counts[flow.EvItemAdded]; n == 1 {
+		parts = append(parts, "added 1 item")
+	} else if n > 1 {
+		parts = append(parts, fmt.Sprintf("added %d items", n))
+	}
+	for _, change := range []struct{ event, verb string }{
+		{flow.EvItemUpdated, "updated"}, {flow.EvItemUnlisted, "unlisted"}, {flow.EvItemRestored, "restored"},
+		{flow.EvItemShelved, "shelved"},
+	} {
+		if n := counts[change.event]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", change.verb, n))
+		}
+	}
+	if len(parts) == 0 {
+		return "found nothing new"
+	}
+	return strings.Join(parts, ", ")
 }
 
 func decodeIntake(reader io.Reader, ws string) (api.IntakeRequest, error) {

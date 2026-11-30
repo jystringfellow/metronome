@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 type Pinger interface {
@@ -14,8 +15,9 @@ type Pinger interface {
 }
 
 type Service struct {
-	auth  AuthOptions
-	ready atomic.Pointer[readyService]
+	auth   AuthOptions
+	ready  atomic.Pointer[readyService]
+	health atomic.Pointer[supervise.Health]
 }
 
 type readyService struct {
@@ -33,7 +35,11 @@ func NewService(options ...AuthOptions) *Service {
 }
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{eng: eng, store: store, handler: Handler(eng)})
+	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load())})
+}
+
+func (s *Service) Health(h *supervise.Health) {
+	s.health.Store(h)
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {

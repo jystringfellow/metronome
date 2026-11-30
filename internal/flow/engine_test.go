@@ -919,6 +919,13 @@ func TestRepeatedRequestIDIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestRedactRunTokens(t *testing.T) {
+	value := "mrt_R1_" + strings.Repeat("x", 43) + " and mrt_short"
+	if got := flow.RedactRunTokens(value); got != "[redacted] and mrt_short" {
+		t.Fatal(got)
+	}
+}
+
 func TestRunTokenReplayReissueAndLease(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)

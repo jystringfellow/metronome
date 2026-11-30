@@ -193,7 +193,14 @@ function finder(streams, selection, query, items, lookup) {
     const count = selection.filter === 'mine' ? `${mineCount} mine` : String(activeCount);
     name.append(element('span', count, 'chip'), element('span', ` · ${stages.map(stage => `${stage} ${capacity(ws, stage)}`).join(', ')}`, 'sr-only'));
     const summary = element('div', undefined, 'finder-summary');
-    summary.append(name, activityLine(ws, lookup));
+    summary.append(name);
+    const health = finderHealth(workstreamLoops(ws));
+    if (health) {
+      health.id = `finder-health-${ws.name}`;
+      name.setAttribute('aria-describedby', health.id);
+      summary.append(health);
+    }
+    summary.append(activityLine(ws, lookup));
     row.append(star(ws.name, 'rail'), summary);
     return row;
   });
@@ -319,8 +326,19 @@ function duration(seconds) {
   return whole >= 3600 ? `${Math.floor(whole / 3600)}h ${Math.floor(whole % 3600 / 60)}m` : `${Math.floor(whole / 60)}m ${whole % 60}s`;
 }
 
-function relative(value) {
-  return `${duration((Date.now() + serverOffset - Date.parse(value)) / 1000)} ago`;
+function elapsedSince(value) {
+  return (Date.now() + serverOffset - Date.parse(value)) / 1000;
+}
+
+function relative(value, human = false) {
+  return `${human ? loopDuration(value) : duration(elapsedSince(value))} ago`;
+}
+
+function loopDuration(value) {
+  const seconds = Math.max(0, Math.floor(elapsedSince(value)));
+  const [size, unit] = seconds >= 3600 ? [3600, 'hour'] : seconds >= 60 ? [60, 'minute'] : [1, 'second'];
+  const count = Math.floor(seconds / size);
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
 }
 
 function leaseState(run) {
@@ -454,13 +472,95 @@ function overview(streams, selection, lookup, mine, query) {
   return nodes;
 }
 
-const emptyStage = {
+function workstreamLoops(ws) {
+  return (snapshot.loops || []).filter(loop => !loop.workstream || loop.workstream === ws.name);
+}
+
+function loopName(loop) {
+  return loop.kind === 'github_poll' ? 'GitHub polling' : loop.target ? `${loop.kind} ${loop.target}` : loop.kind;
+}
+
+function loopHealth(loop) {
+  const name = loopName(loop);
+  const error = loop.last_error ? `: ${loop.last_error}` : '';
+  switch (loop.state) {
+    case 'healthy':
+      return {tone: 'ok', label: 'Healthy', sentence: `${name} ran ${relative(loop.last_run_at, true)}, ${loop.summary}`};
+    case 'failing':
+      return {tone: 'danger', label: 'Failing', sentence: `${name} failing for ${loopDuration(loop.failing_since)}${error}`};
+    case 'stopped':
+      return {tone: 'warn', label: 'Stopped', sentence: `${name} stopped ${relative(loop.stopped_at, true)}${error}`};
+    default:
+      return {tone: 'info', label: 'Not run yet', sentence: `${name} ${loop.running ? 'is running its first round' : 'has not run yet'}`};
+  }
+}
+
+function healthDot(tone) {
+  const dot = element('span', undefined, `dot dot-${tone}`);
+  dot.setAttribute('aria-hidden', 'true');
+  return dot;
+}
+
+function finderHealth(loops) {
+  const worst = ['failing', 'stopped', 'never_run', 'healthy'].map(state => loops.find(loop => loop.state === state)).find(Boolean);
+  if (!worst) return;
+  const {tone, label} = loopHealth(worst);
+  const name = loopName({...worst, target: ''});
+  const text = worst.state === 'healthy' ? 'Loops healthy' : worst.state === 'never_run' ? label :
+    `${name[0].toUpperCase()}${name.slice(1)} ${label.toLowerCase()}`;
+  const node = element('p', undefined, 'finder-health');
+  node.append(healthDot(tone), text);
+  return node;
+}
+
+function workstreamHealth(header, loops) {
+  if (!snapshot.loops?.length) return;
+  if (!loops.length) {
+    header.append(element('p', 'This service runs no loops for this workstream.', 'muted'));
+    return;
+  }
+  const list = element('ul', undefined, 'loop-health');
+  list.setAttribute('aria-label', 'Loop health');
+  for (const loop of loops) {
+    const {tone, label, sentence} = loopHealth(loop);
+    const row = element('li');
+    row.append(healthDot(tone), element('strong', label), ` · ${sentence}`);
+    list.append(row);
+  }
+  header.append(list);
+  if (snapshot.loops_since) {
+    const since = new Date(snapshot.loops_since);
+    const time = since.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    const start = since.toDateString() === new Date().toDateString() ? time : `${since.toLocaleDateString()} ${time}`;
+    header.append(element('p', `Loop health since ${start}, when this service started.`, 'muted'));
+  }
+}
+
+const staticEmptyStage = {
   Ready: 'Nothing Ready. Items arrive from backlog sync or intake.',
   Plan: 'Nothing in Plan. metronome plan start pulls the top Ready item.',
   Execute: 'No slices running. Runners claim approved slices with metronome next or metronome run.',
   Review: 'Nothing in review. Slices enter Review after submission; green checks make the PR ready for review.',
   Release: 'Nothing releasing. Tier 2 and 3 items arrive here when all their PRs merge.',
 };
+
+function emptyStage(stage, loops) {
+  const loop = loops.find(entry => stage === 'Ready' && entry.kind === 'intake' ||
+    (stage === 'Plan' || stage === 'Execute') && entry.kind === 'dispatch' && entry.stage === stage.toLowerCase() ||
+    stage === 'Review' && entry.kind === 'github_poll' && ['failing', 'stopped'].includes(entry.state));
+  if (!loop) return staticEmptyStage[stage];
+  const name = loopName(loop);
+  if (loop.state === 'failing') {
+    return `${stage} is empty because ${name} has been failing for ${loopDuration(loop.failing_since)}${loop.last_error ? `: ${loop.last_error}` : '.'}`;
+  }
+  const {sentence} = loopHealth(loop);
+  if (loop.state === 'stopped') return `${stage} is empty because ${sentence}`;
+  if (loop.state === 'healthy') {
+    const join = loop.kind === 'dispatch' ? '; ' : ' and ';
+    return `${stage} is empty: ${name} last ran ${relative(loop.last_run_at, true)}${join}${loop.summary}.`;
+  }
+  return `${stage} is empty: ${sentence}.`;
+}
 
 function stageGroups(view) {
   const ready = view.items.filter(item => item.status === 'ready')
@@ -483,6 +583,8 @@ function workstreamView(ws, full, view, selection, lookup) {
   header.append(name, strip(ws), element('p',
     `${full.items.filter(item => item.status === 'done').length} done · ${full.items.filter(item => item.status === 'dropped').length} dropped · ${full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown`, 'muted'),
     activityLine(ws, lookup));
+  const loops = workstreamLoops(ws);
+  workstreamHealth(header, loops);
   const columns = element('div', undefined, 'columns');
   const totals = stageGroups(full);
   stageGroups(view).forEach(([primary, secondary], index) => {
@@ -497,7 +599,7 @@ function workstreamView(ws, full, view, selection, lookup) {
       ? itemCard(lookup.items.get(value.item_id), lookup, value) : itemCard(value, lookup)));
     const visible = stage === 'Ready' ? primary.slice(0, 20) : primary;
     column.append(visible.length ? cards(visible) : element('p', primary.length < totals[index][0].length ?
-      `No matching cards in ${stage}.` : emptyStage[stage], 'empty muted'));
+      `No matching cards in ${stage}.` : emptyStage(stage, loops), 'empty muted'));
     if (primary.length > visible.length) column.append(details(`ready:${ws.name}`, `${primary.length - visible.length} more in Ready`, [cards(primary.slice(20))]));
     if (secondary.length) {
       if (stage === 'Ready') column.append(details(`shelved:${ws.name}`, `${secondary.length} shelved`, [cards(secondary)]));

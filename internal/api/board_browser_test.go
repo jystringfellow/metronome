@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +22,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 func TestBoardPage(t *testing.T) {
@@ -125,6 +128,26 @@ func TestBoardPage(t *testing.T) {
 	}
 	before := eng.EventsAfter(0, 0)
 	handler := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	clock := func() time.Time { return now }
+	health := supervise.NewHealth(clock, nil)
+	loops := []supervise.Loop{
+		{Name: "intake default", Workstream: "default", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("added 2 items")
+			return nil
+		}},
+		{Name: "intake team", Workstream: "team", Kind: "intake", Every: time.Minute, Round: func(context.Context) error {
+			return errors.New("exit 1 <b>bold</b>")
+		}},
+		{Name: "dispatch team/laptop", Workstream: "team", Kind: "dispatch", Target: "laptop", Stage: "execute", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Stopped(errors.New("failed runs"))
+			return nil
+		}},
+	}
+	health.Register(append(loops, supervise.Loop{Name: "publish team/board", Workstream: "team", Kind: "publish", Target: "board"}))
+	supervise.Run(ctx, loops, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	handler.Health(health)
 	handler.Ready(eng, log)
 	var mu sync.Mutex
 	var change bool
@@ -170,6 +193,12 @@ func TestBoardPage(t *testing.T) {
 		document.querySelector('[aria-label="Execute: 1 of 5 used"]') && document.body.innerText.includes('30/35') &&
 		!document.querySelector('form, select, textarea, button:not([type=button]), input[name], example') &&
 		!document.body.innerText.includes('item_added')`)
+	page.check(`document.querySelector('[data-key="ws:team"]').getAttribute('aria-describedby') === 'finder-health-team' &&
+		document.querySelector('#finder-health-team .dot-danger[aria-hidden=true]') &&
+		document.querySelector('#finder-health-team').innerText === 'Intake failing' &&
+		document.querySelector('#finder-health-default .dot-ok') &&
+		document.querySelector('#finder-health-default').innerText === 'Loops healthy' &&
+		!document.querySelector('#finder-health-example')`)
 	page.key("/")
 	page.typeText("TeA")
 	page.check(`document.querySelectorAll('.overview-card').length === 1 && document.querySelector('.overview-card').dataset.workstream === 'team'`)
@@ -180,6 +209,13 @@ func TestBoardPage(t *testing.T) {
 	page.check(`location.search === '?workstream=team' && document.querySelector('#view-title').textContent === 'team' &&
 		document.getElementById('card-slice-I36.1').classList.contains('lease-expired') &&
 		document.getElementById('card-slice-I36.1').innerText.includes('Stale lease')`)
+	page.check(`document.querySelector('.loop-health').innerText.includes('Failing · intake failing for') &&
+		document.querySelector('.loop-health').innerText.includes('exit 1 <b>bold</b>') &&
+		!document.querySelector('.loop-health b, #stage-ready + .empty b') &&
+		document.querySelector('.loop-health').innerText.includes('Not run yet · publish board has not run yet') &&
+		document.querySelector('.loop-health').innerText.includes('Stopped · dispatch laptop stopped') &&
+		document.querySelector('.stream-header').innerText.includes('Loop health since') &&
+		document.querySelector('#stage-ready + .empty').innerText.startsWith('Ready is empty because intake has been failing')`)
 	page.key("/")
 	page.typeText("nonsense")
 	page.check(`document.querySelector('#workstreams').innerText.includes('No workstream matches')`)
@@ -318,15 +354,15 @@ func TestBoardPage(t *testing.T) {
 				return parts.map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
 					.reduce((sum, x, i) => sum + x * [.2126, .7152, .0722][i], 0);
 			};
-			const selector = '.muted, .tone-info, .tone-ok, .tone-warn, .tone-danger, a[href]';
+			const selector = '.muted, .tone-info, .tone-ok, .tone-warn, .tone-danger, .dot, a[href]';
 			const nodes = Array.from(document.querySelectorAll(selector)).filter(node => node.getClientRects().length);
 			return ['info', 'ok', 'warn', 'danger'].every(tone => nodes.some(node => node.classList.contains('tone-' + tone))) &&
 				(luminance(getComputedStyle(document.body).backgroundColor) < .2) === ` + strconv.FormatBool(color == "dark") + ` &&
 				nodes.every(node => {
-					let bg = node;
+					let bg = node.classList.contains('dot') ? node.parentElement : node;
 					while (getComputedStyle(bg).backgroundColor === 'rgba(0, 0, 0, 0)') bg = bg.parentElement;
 					const a = luminance(getComputedStyle(node).color), b = luminance(getComputedStyle(bg).backgroundColor);
-					return (Math.max(a,b) + .05) / (Math.min(a,b) + .05) >= 4.5;
+					return (Math.max(a,b) + .05) / (Math.min(a,b) + .05) >= (node.classList.contains('dot') ? 3 : 4.5);
 				});
 		})()`)
 	}
@@ -356,6 +392,123 @@ func TestBoardPage(t *testing.T) {
 		after[len(before)].Type != flow.EvItemUpdated || after[len(before)+1].Type != flow.EvItemUnassigned ||
 		after[len(before)+2].Type != flow.EvItemAssigned {
 		t.Fatal("unexpected events during page refresh")
+	}
+}
+
+func TestBoardPageLoopHealthRefresh(t *testing.T) {
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	ctx := t.Context()
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.CreateWorkstream(ctx, "pat", "", "team", flow.PartialLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Tracked work", Owner: "pat", Labels: []string{"example"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := eng.LastSeq()
+	health := supervise.NewHealth(time.Now, nil)
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Health(health)
+	svc.Ready(eng, st)
+	server := httptest.NewServer(svc)
+	defer server.Close()
+	page := newBoardBrowser(t, browser, server.URL)
+	page.viewport(1440, 900)
+	page.open("/?workstream=team")
+	page.check(`!document.querySelector('.finder-health, .loop-health') &&
+		document.querySelector('#stage-ready + .empty').textContent.startsWith('Nothing Ready.')`)
+
+	wait := func(context.Context, time.Duration) error { return context.Canceled }
+	options := supervise.Options{Health: health, Wait: wait}
+	intake := supervise.Loop{Name: "intake team", Kind: "intake", Workstream: "team", Every: time.Hour}
+	entered, failed, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	roundCtx, cancel := context.WithCancel(ctx)
+	defer func() { cancel(); <-finished }()
+	intake.Round = func(ctx context.Context) error {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-failed:
+			return errors.New("exit 23")
+		}
+	}
+	go func() {
+		defer close(finished)
+		supervise.Run(roundCtx, []supervise.Loop{intake}, options)
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	refresh := func(condition string) {
+		t.Helper()
+		page.eval(`refresh()`)
+		page.waitFor(condition)
+		page.check(`document.querySelector('#status').hidden`)
+	}
+	refresh(`document.querySelector('#stage-ready + .empty').textContent === 'Ready is empty: intake is running its first round.' &&
+		document.querySelector('#finder-health-team').textContent === 'Not run yet' &&
+		!document.querySelector('#finder-health-default')`)
+
+	close(failed)
+	<-finished
+	poll := supervise.Loop{Name: "github poll", Kind: "github_poll", Every: time.Hour, Round: func(context.Context) error {
+		return errors.New("2 problems in this poll round; first: exit 1 <b>bold</b>")
+	}}
+	dispatchers := []supervise.Loop{{
+		Name: "dispatch team/planner", Kind: "dispatch", Workstream: "team", Target: "planner", Stage: "plan", Every: time.Hour,
+		Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Stopped(errors.New("failed runs; fix the command and restart"))
+			return nil
+		},
+	}, {
+		Name: "dispatch team/builder", Kind: "dispatch", Workstream: "team", Target: "builder", Stage: "execute", Every: time.Hour,
+		Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("no work to claim")
+			return nil
+		},
+	}}
+	supervise.Run(ctx, append(dispatchers, poll), options)
+	refresh(`document.querySelector('#stage-ready + .empty').textContent.startsWith('Ready is empty because intake has been failing') &&
+		document.querySelector('#stage-plan + .empty').textContent.startsWith('Plan is empty because dispatch planner stopped') &&
+		document.querySelector('#stage-review + .empty').textContent.startsWith('Review is empty because GitHub polling has been failing') &&
+		document.querySelector('#stage-review + .empty').textContent.includes('exit 1 <b>bold</b>') &&
+		!document.querySelector('#stage-review + .empty b, .loop-health b') &&
+		document.querySelector('#finder-health-team').textContent === 'Intake failing' &&
+		document.querySelector('#finder-health-default').textContent === 'GitHub polling failing'`)
+	page.check(`/^Execute is empty: dispatch builder last ran .+ ago; no work to claim\.$/.test(document.querySelector('#stage-execute + .empty').textContent)`)
+
+	intake.Round = func(ctx context.Context) error {
+		supervise.ReporterFrom(ctx).Summarize("found nothing new")
+		return nil
+	}
+	poll.Round = func(context.Context) error { return nil }
+	supervise.Run(ctx, []supervise.Loop{intake, poll}, options)
+	refresh(`document.querySelector('#stage-ready + .empty').textContent.endsWith('and found nothing new.') &&
+		document.querySelector('#stage-review + .empty').textContent.startsWith('Nothing in review.') &&
+		document.querySelector('#finder-health-team').textContent === 'Dispatch stopped' &&
+		document.querySelector('#finder-health-default').textContent === 'Loops healthy'`)
+	page.check(`document.querySelector('[data-key="ws:team"]').getAttribute('aria-describedby') === 'finder-health-team' &&
+		document.querySelector('#finder-health-team .dot-warn[aria-hidden=true]') &&
+		document.querySelector('.stream-header').textContent.includes('Loop health since')`)
+	page.open("/?workstream=default&label=other")
+	page.check(`document.querySelector('#stage-ready').parentElement.textContent.includes('No matching cards in Ready.') &&
+		document.querySelector('#finder-health-default').textContent === 'Loops healthy'`)
+	page.open("/?workstream=default&filter=mine")
+	page.check(`document.querySelector('#stage-ready').parentElement.textContent.includes('No matching cards in Ready.')`)
+	if got := eng.LastSeq(); got != before {
+		t.Fatalf("loop health wrote events: sequence %d -> %d", before, got)
 	}
 }
 

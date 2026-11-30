@@ -14,6 +14,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 var errDispatchStopped = errors.New("failure limit reached")
@@ -96,6 +97,14 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	finished := make(chan finishedRun, config.Concurrency)
 	unconfirmed := map[string]bool{}
 	running, failures, interrupts := 0, 0, 0
+	reporter := supervise.ReporterFrom(ctx)
+	claimHealth := func(summary string) {
+		if failures == 0 {
+			reporter.Succeeded(summary)
+		} else {
+			reporter.Ran(summary)
+		}
+	}
 	stopping := false
 	var stopErr error
 	var delay time.Duration
@@ -107,6 +116,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		success := result.err == nil && (result.reason == flow.CloseSubmitted || result.reason == flow.CloseProposed || result.reason == flow.CloseFlagged)
 		if success {
 			failures = 0
+			reporter.Succeeded(fmt.Sprintf("run %s %s", result.id, result.reason))
 			fmt.Fprintf(a.errOut, "metronome dispatch: run %s %s\n", result.id, result.reason)
 			return
 		}
@@ -115,7 +125,9 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		if result.err != nil {
 			detail += ", " + a.redact(result.err.Error())
 		}
-		fmt.Fprintf(a.errOut, "metronome dispatch: run %s failed (%s); %d/%d consecutive failures\n", result.id, detail, failures, config.MaxFailures)
+		failure := fmt.Errorf("run %s failed (%s); %d/%d consecutive failures", result.id, detail, failures, config.MaxFailures)
+		reporter.Failed(failure)
+		fmt.Fprintf(a.errOut, "metronome dispatch: %v\n", failure)
 		if stopping {
 			if stopErr == nil {
 				stopErr = exitStatus(1)
@@ -124,6 +136,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		if failures >= config.MaxFailures {
 			stopping = true
+			reporter.Stopped(fmt.Errorf("stopped after %d consecutive failed runs; last: %s (%s); fix the command and restart", failures, result.id, detail))
 			fmt.Fprintf(a.errOut, "metronome dispatch: stopped dispatching for runner %s (%s) after %d consecutive failed runs; last: %s (%s); fix the command and start dispatch again\n", options.runner, options.stage, failures, result.id, detail)
 			stopErr = errors.Join(errDispatchStopped, exitStatus(1))
 			return
@@ -219,6 +232,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		end()
 		if err != nil {
 			label := "claim error"
+			noWork := false
 			var status *api.StatusError
 			if b.Claim.RunID != "" {
 				if dropErr := a.closeRun(ctx, b.Claim.RunID, "", "brief could not be read"); dropErr != nil {
@@ -231,13 +245,20 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				case flow.CodeConflict, flow.CodeNoWork, flow.CodeNoCapacity:
 					label = strings.ReplaceAll(string(code), "_", " ")
 					requestID = ""
+					noWork = true
 				default:
 					if errors.As(err, &status) && status.Code < 500 {
+						reporter.Failed(err)
 						stopping = true
 						stopErr = err
 						continue
 					}
 				}
+			}
+			if noWork {
+				claimHealth("no work to claim")
+			} else {
+				reporter.Failed(err)
 			}
 			delay = backoff()
 			fmt.Fprintf(a.errOut, "metronome dispatch: %s (%s); waiting %s\n", label, a.redact(err.Error()), delay)
@@ -250,6 +271,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		if b.Plan != nil {
 			subject = "item " + b.Claim.ItemID
 		}
+		claimHealth(fmt.Sprintf("claimed %s as run %s", subject, b.Claim.RunID))
 		fmt.Fprintf(a.errOut, "metronome dispatch: run %s claimed %s (%d/%d running)\n", b.Claim.RunID, subject, running, config.Concurrency)
 		go func(local app) { finished <- local.dispatchChild(children, b, options) }(a)
 	}

@@ -257,6 +257,84 @@ func TestServeConfig(t *testing.T) {
 	}
 }
 
+func TestServeConfigLoopHealth(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")
+	token := "ghs_" + strings.Repeat("x", 24)
+	data, err := json.Marshal(map[string]any{
+		"version": 1, "actor": "pat", "workstreams": []any{
+			map[string]any{"name": "example", "intake": map[string]any{"every": "1h",
+				"command": []string{"printf", "%s", `{"items":[{"ref":"ACME-1","title":"One","owner":"pat"},{"ref":"ACME-2","title":"Two","owner":"pat"}]}`}}},
+			map[string]any{"name": "team", "intake": map[string]any{"every": "1h",
+				"command": []string{"sh", "-c", `printf '%s\n' "$1" >&2; exit 1`, "sh", token}},
+				"publish": []any{map[string]any{"name": "board", "every": "1h", "command": []string{"false"}}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := func(now time.Time, wantSummary string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		started, done := make(chan string, 1), make(chan int, 1)
+		var output runOutputBuffer
+		go func() {
+			done <- cli.RunWithDeps(ctx, []string{"--as", "pat", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h"},
+				serveOutput{&output, started}, &output, cli.Deps{Now: func() time.Time { return now }})
+		}()
+		defer func() {
+			cancel()
+			if code := <-done; code != 0 || strings.Contains(output.String(), token) {
+				t.Error(code, output.String())
+			}
+		}()
+		var address string
+		select {
+		case address = <-started:
+		case <-ctx.Done():
+			t.Fatal("service did not start")
+		}
+		client := api.Client{BaseURL: address, Actor: "pat"}
+		var board api.Board
+		waitFor(t, func() bool {
+			return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 3 &&
+				board.Loops[0].State == "healthy" && board.Loops[1].State == "failing" && board.Loops[2].State == "healthy"
+		})
+		if board.LoopsSince == nil || *board.LoopsSince != now || board.Loops[0].Summary != wantSummary ||
+			board.Loops[1].LastError != "command exited 1; nothing synced" || board.Loops[1].FailingSince != now ||
+			board.Loops[2].Summary != "nothing to publish" || len(board.Items) != 2 {
+			t.Fatalf("unexpected board health: %+v", board)
+		}
+		var out, errOut bytes.Buffer
+		args := []string{"--server", address, "--as", "pat", "board"}
+		if code := cli.Run(ctx, append(slices.Clone(args), "--json"), &out, &errOut); code != 0 || strings.Contains(out.String(), token) {
+			t.Fatal(code, out.String(), errOut.String())
+		}
+		out.Reset()
+		if code := cli.Run(ctx, args, &out, &errOut); code != 0 || !strings.Contains(out.String(), "loop health since ") ||
+			!strings.Contains(out.String(), "intake team: failing for ") || !strings.Contains(out.String(), wantSummary) {
+			t.Fatal(code, out.String(), errOut.String())
+		}
+		var events []flow.Event
+		if err := client.Get(ctx, "/v1/events", &events); err != nil {
+			t.Fatal(err)
+		}
+		var types []string
+		for _, event := range events {
+			types = append(types, event.Type)
+		}
+		if !slices.Equal(types, []string{flow.EvWorkstreamCreated, flow.EvWorkstreamCreated, flow.EvItemAdded, flow.EvItemAdded}) {
+			t.Fatal(types)
+		}
+	}
+	now := time.Now().UTC()
+	start(now, "added 2 items")
+	start(now.Add(time.Minute), "found nothing new")
+}
+
 func TestServeInvalidConfig(t *testing.T) {
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
