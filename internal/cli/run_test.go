@@ -234,6 +234,38 @@ type runEvent struct {
 	}
 }
 
+func TestRunRejectsCredentialInBranchFile(t *testing.T) {
+	for _, tc := range []struct{ name, branch, bearer string }{
+		{name: "github", branch: "ghp_" + strings.Repeat("x", 36)},
+		{name: "parent", branch: "example/opaque-bearer", bearer: "opaque-bearer"},
+		{name: "private-key", branch: "-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBriefEnv(t)
+			t.Setenv("METRONOME_TOKEN", tc.bearer)
+			var stdout, stderr bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), []string{"--server", "https://metronome.example.com", "--as", "pat",
+				"run", "--runner", "example", "--slice", "I1.1",
+				"--", "sh", "-ec", `printf '%s\n' "$1" > "$METRONOME_BRANCH_FILE"`, "example", tc.branch},
+				&stdout, &stderr, e.deps())
+			t.Setenv("METRONOME_TOKEN", "")
+			marker, _, _ := strings.Cut(tc.branch, "\n")
+			if tc.bearer != "" {
+				marker = tc.bearer
+			}
+			if strings.Contains(stdout.String(), marker) || strings.Contains(stderr.String(), marker) ||
+				strings.Contains(e.ok("pat", "events"), marker) {
+				t.Fatal("credential-bearing branch appeared in output or the event log")
+			}
+			if code != 1 || !strings.Contains(stderr.String(), "$METRONOME_BRANCH_FILE contains a credential") ||
+				!strings.Contains(stderr.String(), "dropped R1 (branch file contained a credential)") {
+				t.Fatalf("expected a refusal and drop, got exit %d: %s", code, stderr.String())
+			}
+			assertRunClosed(e, flow.CloseReleased, "")
+		})
+	}
+}
+
 func runEvents(e *env) []runEvent {
 	e.t.Helper()
 	var events []runEvent

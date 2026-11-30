@@ -377,6 +377,7 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Claim fails | No command starts. | 1 |
 | Brief cannot be read or command cannot start | Drops the claimed run, best effort. | 1 |
 | Command exits 0 with a branch | Submits on that branch. | 0 |
+| Branch file contains a credential (run token, GitHub token or the wrapper's bearer) | Drops the run without submitting or printing the branch. | 1 |
 | Command exits 0 without a branch | Drops the run. | 0 |
 | Command exits non-zero | Drops the run, even if a branch was written. | Command's code |
 | Command is killed by a signal | Drops the run. | 128 + signal number |
@@ -385,9 +386,10 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Submit refused because the lease expired | Reports lease expiry and the branch to resubmit. | 1 |
 | Drop refused because the lease expired | Reports lease expiry; the slice is already stalled or parked. | Command's code |
 
-The branch file must contain a single branch name. Surrounding whitespace is trimmed. A missing, empty or
-multi-line file means no branch. A failure to close the run other than an already-closed conflict changes a
-successful command's exit code to 1, as does a submit refused because the lease expired. Read the messages
+The branch file must contain a single branch name. Surrounding whitespace is trimmed. The wrapper refuses a
+value containing a run token, a GitHub token shape or another credential known to the wrapper. Otherwise, a
+missing, empty or multi-line file means no branch. A failure to close the run other than an already-closed
+conflict changes a successful command's exit code to 1, as does a submit refused because the lease expired. Read the messages
 as well as the exit code: exit 0 does not guarantee submission.
 
 The board API's `runs` and `plan_runs` list only active runs. To confirm a closed outcome, use the
@@ -552,7 +554,7 @@ with the lease or when the run closes. Exit zero and write one line:
 | Status | Action | Wrapper exit |
 | --- | --- | --- |
 | `running` | Keep polling; any reason is ignored. | — |
-| `succeeded` | Submit the shipped branch from the host branch file; drop if empty. | 0 on successful close |
+| `succeeded` | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
 | `failed REASON` | Record the failure and drop. | 1 |
 | `cancelled REASON` | Record the cancellation and drop. | 1 |
 

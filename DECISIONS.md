@@ -1152,6 +1152,20 @@ revocation or reissue; whether wrappers should use the run token; whether to hid
 anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
 credentials for cloud runners.
 
+## Agent decision (2026-11-30): credential-bearing branches
+
+- The wrapper refuses branch-file values containing the claim's token, an issued run-token shape,
+  anything matched by GitHub redaction, or another credential known to the wrapper. It drops the run
+  and exits 1 without submitting or printing the branch. Credential refusal takes precedence over
+  the ordinary multi-line check so that a multi-line private key is also reported as a credential.
+- The engine refuses run-token shapes on submit. The API also refuses GitHub redaction shapes,
+  regardless of the authenticating credential, with HTTP 400 `invalid` and no echo of the branch.
+  Refusal adds no events, and existing events are neither rewritten nor reinterpreted.
+
+**Open (2026-11-30):** whether to extend checks to other wrapper-forwarded text (plan files, review
+reply reasons and notes, or remote status reasons beyond current redaction), scrub tokens already
+stored in old events, or recognise other providers' credential shapes.
+
 ## Review comments become rework (2026-11-29)
 
 - Maintainer, 2026-11-27: per-workstream Request changes (on), command (`/metronome fix`, empty disables),

@@ -820,6 +820,9 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
 		}
+		if HoldsRunToken(branch) {
+			return fail(CodeInvalid, "submit branch must not contain a credential")
+		}
 		if adopted := d.s.Slices[r.SliceID].Adopted; adopted != nil && branch != adopted.Branch {
 			return fail(CodeConflict, "slice %s follows adopted PR %s#%d; push to and submit branch %s", r.SliceID, adopted.Repo, adopted.Number, adopted.Branch)
 		}

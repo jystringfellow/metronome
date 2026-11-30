@@ -58,3 +58,5 @@ claimant identity issues a replacement and invalidates the previous token.
 Run tokens work even with OIDC off, where they are optional and clients without them retain their
 existing access. Run and dispatch pass the bearer to children over HTTPS or loopback configurations,
 not the person's credentials. See [runner credentials](runners.md#sign-in-and-child-credentials).
+Never write a run token to `METRONOME_BRANCH_FILE`. The wrapper and server refuse submitted branches
+containing a run-token or GitHub-token shape, whichever credential authenticates the submit.

@@ -8,11 +8,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const RunTokenPrefix = "mrt_"
+
+var runTokenPattern = regexp.MustCompile(regexp.QuoteMeta(RunTokenPrefix) + `[A-Za-z0-9]+_[A-Za-z0-9_-]{43}`)
+
+func HoldsRunToken(value string) bool { return runTokenPattern.MatchString(value) }
 
 type runTokenIssued struct {
 	RunID     string `json:"run_id"`

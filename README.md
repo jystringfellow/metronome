@@ -167,6 +167,7 @@ The command receives the claim and service details in `METRONOME_*` environment 
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
 its run is left alone. Metronome prints its own messages to stderr.
+A branch file containing a credential drops the run with exit 1 without submitting or printing the branch.
 
 Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent` to keep two execute
 workers busy. The command must isolate their checkouts and push each branch before returning it. After an

@@ -987,6 +987,30 @@ func TestRunTokenReplayReissueAndLease(t *testing.T) {
 	}
 }
 
+func TestSubmitRejectsRunTokenBranches(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.ok(h.eng.Claim(ctx(), "pat", "", "example", "", "I1.1"))
+	for _, branch := range []string{"metronome/I1.1", "smart_fix", "mrt_notes"} {
+		if flow.HoldsRunToken(branch) {
+			t.Errorf("ordinary branch %q matched a run token", branch)
+		}
+	}
+	seq := h.eng.LastSeq()
+	for _, token := range []string{claim.RunToken, "mrt_R9_" + strings.Repeat("x-", 21) + "_"} {
+		_, err := h.eng.Submit(ctx(), "pat", "", "R1", "example/"+token)
+		if err == nil || strings.Contains(err.Error(), token) {
+			t.Fatal("expected a refusal without the token")
+		}
+		wantCode(t, err, flow.CodeInvalid)
+		if h.eng.LastSeq() != seq {
+			t.Fatal("refusal appended an event")
+		}
+	}
+	h.ok(h.eng.Submit(ctx(), "pat", "", "R1", "metronome/I1.1"))
+}
+
 func TestRunTokensEndOnClose(t *testing.T) {
 	for _, action := range []string{"submit", "drop", "ask", "propose"} {
 		t.Run(action, func(t *testing.T) {

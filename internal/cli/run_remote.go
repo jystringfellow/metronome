@@ -200,7 +200,12 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			branch = branchPath
 			outcome.reason = "no plan in $METRONOME_PLAN_FILE"
 		} else {
-			branch = a.readBranch(branchPath)
+			var refused bool
+			branch, refused = a.readBranch(branchPath, b.runToken)
+			if refused {
+				outcome.reason = refusedBranchReason
+				outcome.code = 1
+			}
 		}
 	}
 	if lease.closed || lease.expired {
@@ -211,6 +216,9 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 			fmt.Fprintln(a.errOut, "metronome run: "+outcome.reason)
 		}
 		err := a.remoteAlreadyClosed(ctx, b, runner, task.Task, branch, lease)
+		if err == nil && outcome.succeeded && outcome.code != 0 {
+			return exitStatus(outcome.code)
+		}
 		if task.Task == "" && outcome.code != 0 {
 			return exitStatus(outcome.code)
 		}

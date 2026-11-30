@@ -28,6 +28,7 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	if _, err := eng.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Example", Owner: "pat"},
 		{Ref: "ACME-2", Title: "Other", Owner: "pat"},
+		{Ref: "ACME-3", Title: "Execute", Owner: "pat"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +122,47 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	request(open, "GET", "/v1/runs/R1", token, "", "", "", 200)
 	request(s, "POST", "/v1/runs/R1/release", token, "", "", "", 200)
 	request(s, "GET", "/v1/runs/R1", token, "", "", "", 401)
+
+	must := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(eng.StartPlan(t.Context(), "example", "", "", "I3"))
+	must(eng.ProposePlan(t.Context(), "example", "", "I3", []flow.SliceSpec{{Title: "Build", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+	must(eng.ApprovePlan(t.Context(), "pat", "", "I3", nil))
+	var execution flow.Result
+	claimed := request(s, "POST", "/v1/claims", userToken, `{"runner_id":"example","slice_id":"I3.1"}`, "", "", 200)
+	if err := json.Unmarshal(claimed.Body.Bytes(), &execution); err != nil || execution.RunToken == "" {
+		t.Fatal("execution claim did not issue a run token", err)
+	}
+	executionClaim, ok := flow.ClaimFrom(execution)
+	if !ok {
+		t.Fatal("missing execution claim")
+	}
+	runPath := "/v1/runs/" + executionClaim.RunID
+	ghToken := "ghp_" + strings.Repeat("x", 36)
+	seq := eng.LastSeq()
+	for _, tc := range []struct {
+		service                *api.Service
+		bearer, actor, payload string
+	}{
+		{s, userToken, "", execution.RunToken},
+		{open, "", "pat", execution.RunToken},
+		{s, userToken, "", ghToken},
+		{s, execution.RunToken, "", ghToken},
+	} {
+		rec := request(tc.service, "POST", runPath+"/submit", tc.bearer, fmt.Sprintf(`{"branch":%q}`, "example/"+tc.payload), tc.actor, "", 400)
+		if strings.Contains(rec.Body.String(), tc.payload) || !strings.Contains(rec.Body.String(), "branch must not contain a credential") {
+			t.Error("submit response did not safely explain the refusal")
+		}
+		if eng.LastSeq() != seq {
+			t.Fatal("refused submit appended an event")
+		}
+	}
+	request(s, "POST", runPath+"/release", execution.RunToken, "", "", "", 200)
+
 	now = now.Add(cfg.Lease)
 	rec := request(s, "POST", "/v1/runs/R2/heartbeat", other, "", "", "", 401)
 	if !strings.Contains(rec.Body.String(), "lease has expired") {
@@ -145,8 +187,13 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	}
 	data, err := json.Marshal(events)
 	feed := request(s, "GET", "/v1/events", userToken, "", "", "", 200)
-	if err != nil || strings.Contains(string(data), token) || strings.Contains(string(data), other) || strings.Contains(feed.Body.String(), token) || strings.Contains(feed.Body.String(), other) {
-		t.Fatal("event store or feed contains a raw token", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{token, other, execution.RunToken, ghToken} {
+		if strings.Contains(string(data), secret) || strings.Contains(feed.Body.String(), secret) {
+			t.Fatal("event store or feed contains a raw token")
+		}
 	}
 }
 

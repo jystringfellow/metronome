@@ -54,17 +54,26 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 		{"remote", flow.CloseSubmitted, "example/remote", 1, 2, 0},
 		{"remote-failure", flow.CloseReleased, "", 1, 2, 1},
 		{"remote-malformed", flow.CloseReleased, "", 1, 1, 1},
+		{"branch-token", flow.CloseReleased, "", 1, 1, 1},
+		{"remote-branch-token", flow.CloseReleased, "", 1, 2, 1},
+		{"dispatch-branch-token", flow.CloseReleased, "", 2, 2, 1},
 		{"auth-off", flow.CloseSubmitted, "example/local", 1, 1, 0},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			mode := tc.mode
+			refusedBranch := strings.HasSuffix(mode, "branch-token")
+			dispatch := strings.HasPrefix(mode, "dispatch")
 			t.Setenv("METRONOME_ACTOR", "")
 			t.Setenv("METRONOME_CREDENTIALS", "")
 			t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			mem := store.NewMemory()
-			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), mem, nil)
+			log, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "metronome.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), log, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,19 +108,22 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				auth = api.AuthOptions{}
 			}
 			svc := api.NewService(auth)
-			svc.Ready(eng, mem)
+			svc.Ready(eng, log)
 			type report struct{ path, token string }
 			reports := make(chan report, 16)
-			var concurrentReports atomic.Int32
+			var concurrentReports, submits atomic.Int32
 			bothRunning := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+				if strings.HasSuffix(r.URL.Path, "/submit") {
+					submits.Add(1)
+				}
 				if strings.HasPrefix(token, "mrt_") && strings.HasSuffix(r.URL.Path, "/heartbeat") {
 					rec := httptest.NewRecorder()
 					svc.ServeHTTP(rec, r)
 					if rec.Code == http.StatusOK {
 						reports <- report{r.URL.Path, token}
-						if mode == "dispatch" {
+						if dispatch {
 							if concurrentReports.Add(1) == 2 {
 								close(bothRunning)
 							}
@@ -154,13 +166,16 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 			case "plan":
 				flags = []string{"--stage", "plan", "--item", "I1"}
 				child[1] = "plan"
-			case "dispatch":
+			case "dispatch", "dispatch-branch-token":
 				command = "dispatch"
 				flags = []string{"--concurrency", "2"}
-				child[1] = "dispatch"
+				child[1] = mode
 				deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
-			case "remote", "remote-failure", "remote-malformed":
+			case "remote", "remote-failure", "remote-malformed", "remote-branch-token":
 				flags = []string{"--remote", "--poll", "5ms"}
+				child[1] = mode
+			case "branch-token":
+				flags = []string{"--slice", "I1.1"}
 				child[1] = mode
 			case "auth-off":
 				t.Setenv("METRONOME_TOKEN", "")
@@ -169,12 +184,11 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 			}
 			args := append(append(prefix, "--server", server.URL, command, "--runner", "example"), flags...)
 			args = append(append(args, "--"), helper(t, child...)...)
-			var out bytes.Buffer
-			if code := cli.RunWithDeps(ctx, args, &out, &out, deps); code != tc.exit {
-				t.Fatalf("exit %d, want %d: %s", code, tc.exit, out.String())
-			}
+			var stdout, stderr bytes.Buffer
+			code := cli.RunWithDeps(ctx, args, &stdout, &stderr, deps)
+			output := stdout.String() + stderr.String()
 			if len(reports) != tc.reports {
-				t.Fatalf("got %d scoped reports, want %d: %s", len(reports), tc.reports, out.String())
+				t.Fatalf("got %d scoped reports, want %d", len(reports), tc.reports)
 			}
 			close(reports)
 			tokens := map[string]string{}
@@ -185,8 +199,25 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				}
 				tokens[run] = report.token
 			}
-			if len(tokens) != tc.runs || !strings.Contains(out.String(), "[REDACTED]") || strings.Contains(out.String(), userToken) {
+			for _, token := range tokens {
+				if strings.Contains(stdout.String(), token) || strings.Contains(stderr.String(), token) {
+					t.Fatal("wrapper stdout or stderr contains a run token")
+				}
+			}
+			if len(tokens) != tc.runs || !strings.Contains(output, "[REDACTED]") || strings.Contains(output, userToken) {
 				t.Fatal("wrong number of run credentials or missing output redaction")
+			}
+			if code != tc.exit {
+				t.Fatalf("exit %d, want %d: %s", code, tc.exit, output)
+			}
+			if refusedBranch {
+				if submits.Load() != 0 || strings.Count(stderr.String(), "$METRONOME_BRANCH_FILE contains a credential") != tc.runs ||
+					strings.Count(stderr.String(), "(branch file contained a credential)") != tc.runs {
+					t.Fatal("wrapper did not refuse the branch before submit and explain the drop")
+				}
+				if dispatch && strings.Count(stderr.String(), "failed (released, command exited 1)") != tc.runs {
+					t.Fatal("dispatch did not report the failed runs")
+				}
 			}
 			parent := api.Client{BaseURL: server.URL, Actor: "pat"}
 			if mode != "auth-off" {
@@ -218,8 +249,8 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 			}
 			for _, id := range lastRuns {
 				token := tokens[id]
-				if token == "" || strings.Contains(out.String(), token) {
-					t.Fatal("missing or disclosed run token")
+				if token == "" {
+					t.Fatal("missing run token")
 				}
 				var run flow.Run
 				if err := parent.Get(ctx, "/v1/runs/"+id, &run); err != nil {
@@ -238,13 +269,18 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 					t.Fatal("child's token should be refused after close", err)
 				}
 			}
-			events, err := mem.Load(ctx)
+			events, err := log.Load(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			scoped, tokenless := 0, 0
 			closes := map[string]int{}
 			for _, ev := range events {
+				for _, token := range tokens {
+					if bytes.Contains(ev.Data, []byte(token)) {
+						t.Fatalf("event %d (%s) contains a run token", ev.Seq, ev.Type)
+					}
+				}
 				if ev.Type == flow.EvHeartbeat && ev.Auth != nil && ev.Auth.RunToken != "" {
 					scoped++
 					if ev.Actor != "pat" || mode != "auth-off" && ev.Auth.Subject != "pat-id" {
@@ -305,13 +341,15 @@ func runWithClaimToken(mode string) (int, error) {
 	}
 	fmt.Fprintln(os.Stderr, token)
 	switch mode {
-	case "remote", "remote-failure":
+	case "branch-token", "dispatch-branch-token":
+		return 0, os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte(token+"\n"), 0600)
+	case "remote", "remote-failure", "remote-branch-token":
 		_, err := fmt.Fprintf(os.Stdout, `{"task":"T1","status":[%q,"run-token",%q]}`+"\n", os.Args[0], mode+"-status")
 		return 0, err
 	case "remote-malformed":
 		_, err := fmt.Fprintln(os.Stdout, "not a task")
 		return 0, err
-	case "remote-status", "remote-failure-status":
+	case "remote-status", "remote-failure-status", "remote-branch-token-status":
 		if os.Getenv("METRONOME_TASK") != "T1" {
 			return 0, fmt.Errorf("missing task reference")
 		}
@@ -319,7 +357,11 @@ func runWithClaimToken(mode string) (int, error) {
 			_, err := fmt.Fprintln(os.Stdout, "failed example failure")
 			return 0, err
 		}
-		if err := os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte("example/remote\n"), 0600); err != nil {
+		branch := "example/remote"
+		if mode == "remote-branch-token-status" {
+			branch = token
+		}
+		if err := os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte(branch+"\n"), 0600); err != nil {
 			return 0, err
 		}
 		_, err := fmt.Fprintln(os.Stdout, "succeeded")

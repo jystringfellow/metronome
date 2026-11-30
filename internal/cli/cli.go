@@ -86,6 +86,7 @@ Runners (the connector operations):
   run --runner ID [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
   run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
   run --runner ID --open-pr [--pr-base BRANCH] [--draft] -- CMD [ARGS...]  open or reuse a PR after submit
+      METRONOME_BRANCH_FILE: one branch name; a value holding a credential drops the run
   dispatch --runner ID [--stage execute|plan] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
            [--every 5m] [--remote [--poll 30s]] [--open-pr [--pr-base BRANCH] [--draft]] -- CMD [ARGS...]
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command

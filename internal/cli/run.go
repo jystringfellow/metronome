@@ -29,6 +29,8 @@ type exitStatus int
 
 func (status exitStatus) Error() string { return fmt.Sprintf("command exited %d", status) }
 
+const refusedBranchReason = "branch file contained a credential"
+
 const (
 	closeInitialDelay   = time.Second
 	closeMaxDelay       = 30 * time.Second
@@ -255,8 +257,13 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 				branch = branchPath
 				reason = "no plan in $METRONOME_PLAN_FILE"
 			} else {
-				branch = a.readBranch(branchPath)
+				var refused bool
+				branch, refused = a.readBranch(branchPath, b.runToken)
 				reason = "no branch in $METRONOME_BRANCH_FILE"
+				if refused {
+					reason = refusedBranchReason
+					code = 1
+				}
 			}
 		} else {
 			reason = exitStatus(code).Error()
@@ -433,20 +440,24 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 	}
 }
 
-func (a *app) readBranch(path string) string {
+func (a *app) readBranch(path, runToken string) (branch string, refused bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			fmt.Fprintf(a.errOut, "metronome run: read branch: %v\n", err)
 		}
-		return ""
+		return "", false
 	}
-	branch := strings.TrimSpace(string(data))
+	branch = strings.TrimSpace(string(data))
+	if (runToken != "" && strings.Contains(branch, runToken)) || flow.HoldsRunToken(branch) || a.redact(branch) != branch {
+		fmt.Fprintln(a.errOut, "metronome run: $METRONOME_BRANCH_FILE contains a credential (a run token or GitHub token); not submitting it")
+		return "", true
+	}
 	if strings.ContainsAny(branch, "\r\n") {
 		fmt.Fprintln(a.errOut, "metronome run: branch file contains multiple lines")
-		return ""
+		return "", false
 	}
-	return branch
+	return branch, false
 }
 
 func waitDelay(ctx context.Context, delay time.Duration) error {

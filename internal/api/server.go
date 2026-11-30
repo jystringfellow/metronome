@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
 const (
@@ -244,6 +245,9 @@ func Handler(eng *flow.Engine) http.Handler {
 		return eng.FlagRun(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Ask, req.Question, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/submit", command(func(r *http.Request, c call, req SubmitRequest) (flow.Result, error) {
+		if flow.HoldsRunToken(req.Branch) || githubapp.Redact(req.Branch) != req.Branch {
+			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "submit branch must not contain a credential such as a run token or GitHub token"}
+		}
 		return eng.Submit(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Branch, req.Replies)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
