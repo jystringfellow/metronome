@@ -25,11 +25,27 @@ func (snap *Snapshot) behind() bool {
 	return snap.Mergeable == "MERGEABLE" && snap.MergeState == "BEHIND"
 }
 
-func (snap *Snapshot) readyToMerge() bool {
-	return snap.notReadyReason() == ""
+func (snap *Snapshot) reviewBlocker(approvers []string) string {
+	approved := false
+	for _, review := range latestVerdicts(snap.Reviews, approvers) {
+		switch review.State {
+		case ReviewChangesRequested:
+			return "no longer ready: changes requested by " + review.Author
+		case ReviewApproved:
+			approved = approved || review.CommitSHA == snap.HeadSHA
+		}
+	}
+	if !approved {
+		return "no longer ready: no approving review on the head"
+	}
+	return ""
 }
 
-func (snap *Snapshot) notReadyReason() string {
+func (snap *Snapshot) readyToMerge(approvers []string) bool {
+	return snap.notReadyReason(approvers) == ""
+}
+
+func (snap *Snapshot) notReadyReason(approvers []string) string {
 	switch {
 	case snap.State == PRMerged:
 		return "PR merged"
@@ -45,6 +61,13 @@ func (snap *Snapshot) notReadyReason() string {
 		return "no longer ready: behind its base"
 	case snap.MergeState == "BLOCKED":
 		return "no longer ready: GitHub blocks the merge"
+	}
+	if snap.unknown() {
+		if blocker := snap.reviewBlocker(approvers); blocker != "" {
+			return blocker
+		}
+	}
+	switch {
 	case snap.Mergeable != "MERGEABLE":
 		return "no longer ready: PR is not mergeable"
 	case snap.HeadChecks == ChecksFailure:
@@ -54,7 +77,7 @@ func (snap *Snapshot) notReadyReason() string {
 	}
 	switch snap.MergeState {
 	case "CLEAN", "HAS_HOOKS", "UNSTABLE":
-		return ""
+		return snap.reviewBlocker(approvers)
 	default:
 		return "no longer ready: merge state unavailable"
 	}

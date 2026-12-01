@@ -128,6 +128,10 @@ func (s *Source) WebURL() string {
 		return "https://github.com"
 	}
 	u, _ := url.Parse(s.apiURL) // Load already validated the URL.
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(host, "api.") && strings.HasSuffix(host, ".ghe.com") && len(host) > len("api..ghe.com") {
+		return u.Scheme + "://" + u.Host[len("api."):]
+	}
 	return u.Scheme + "://" + u.Host
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -172,7 +173,7 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 	})
 }
 
-func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string, ready bool, reason string) (Result, error) {
+func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
@@ -207,12 +208,8 @@ func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 					if owner == "" {
 						owner = d.actor
 					}
-					base := d.cfg.GitHubWebURL
-					if base == "" {
-						base = "https://github.com"
-					}
-					path := url.URL{Path: fmt.Sprintf("/%s/pull/%d", repo, number)}
-					d.raiseFlag(sub, AskMerge, owner, fmt.Sprintf("%s#%d is ready to merge: approved, checks green and up to date with its base. %s%s", repo, number, base, path.String()))
+					link := mergePRLink(link, d.cfg.GitHubWebURL, repo, number)
+					d.raiseFlag(sub, AskMerge, owner, fmt.Sprintf("%s#%d is ready to merge: approved, checks green and up to date with its base. %s", repo, number, link))
 				}
 				return nil
 			}
@@ -223,6 +220,19 @@ func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		d.closeOpenFlags(sub, AskMerge, reason)
 		return nil
 	})
+}
+
+func mergePRLink(link, base, repo string, number int) string {
+	path := url.URL{Path: fmt.Sprintf("/%s/pull/%d", repo, number)}
+	if u, err := url.Parse(link); err == nil && (u.Scheme == "https" || u.Scheme == "http") &&
+		u.Hostname() != "" && u.User == nil && !u.ForceQuery && u.RawQuery == "" &&
+		!strings.Contains(link, "#") && strings.EqualFold(u.Path, path.Path) {
+		return link
+	}
+	if base == "" {
+		base = "https://github.com"
+	}
+	return base + path.String()
 }
 
 func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) string {

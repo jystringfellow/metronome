@@ -1504,7 +1504,7 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   The item's approver is responsible, falling back to its owner or the poll actor for ownerless items.
 - Readiness requires the approved head and green checks, a mergeable, open, non-draft PR that GitHub
   reports as clean, unstable or having hooks, all sibling slices approved or merged, and a held Release
-  slot at tiers 2 and higher. Behind and blocked PRs are not ready. Unknown mergeability leaves the ask alone.
+  slot at tiers 2 and higher. Behind and blocked PRs are not ready. Unknown mergeability alone leaves the ask alone.
 - Reuse `flag_raised` and `flag_resolved` without changing the meaning of older events. Readiness on the
   slice view is derived from these flags; merge asks are not runner handoff history.
 
@@ -1514,3 +1514,17 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Should PRs at tier 2 or higher be handed over before a Release slot is available?
 - Is a GitHub `BLOCKED` PR ever ready? Reporting `BLOCKED` instead of `BEHIND` and GHES
   `mergeStateStatus` support remain unverified.
+
+## Agent decision (2026-12-01): live reviews and PR links for merge asks
+
+- Readiness also requires the latest verdicts, filtered by slice approvers as for approvals, to
+  contain no Request changes verdict and an approval on the current head. A review blocker keeps
+  the ask from opening or closes it even when mergeability is unknown. Recorded approval is not withdrawn.
+- The poller sends GitHub's PR URL, and the engine checks the URL against the tracked repo and number.
+  The configured or default web base is the fallback. `api.<sub>.ghe.com` maps to `<sub>.ghe.com`.
+
+## Open (2026-12-01): live reviews follow-up
+
+- Should an earlier head's Request changes verdict keep blocking the ask if someone else approves
+  the current head? It does until that verdict is dismissed or superseded.
+- Should a later Request changes review or dismissal withdraw recorded approval as well as closing the ask?

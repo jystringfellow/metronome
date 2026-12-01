@@ -8,7 +8,7 @@ import (
 
 const prList = `[
   {"number": 3, "headRefOid": "old", "isDraft": false, "state": "CLOSED", "updatedAt": "2026-11-26T10:00:00Z", "reviews": [], "statusCheckRollup": []},
-  {"number": 7, "headRefOid": "aaa", "isDraft": true, "state": "OPEN", "updatedAt": "2026-11-26T09:00:00Z",
+  {"number": 7, "url": "https://git.example.com/acme/app/pull/7", "headRefOid": "aaa", "isDraft": true, "state": "OPEN", "updatedAt": "2026-11-26T09:00:00Z",
    "reviews": [
      {"id": "PRR_1", "author": {"login": "rev"}, "state": "APPROVED", "submittedAt": "2026-11-26T09:30:00Z", "commit": {"oid": "aaa"}},
      {"id": "", "author": {"login": "bot"}, "state": "COMMENTED", "submittedAt": "2026-11-26T09:31:00Z", "commit": {"oid": "aaa"}}
@@ -20,13 +20,16 @@ const prList = `[
    ]}
 ]`
 
-func TestParsePRListPrefersTheOpenPRAndKeepsReviewCommits(t *testing.T) {
+func TestParsePRListPrefersTheOpenPRAndKeepsURLAndReviewCommits(t *testing.T) {
 	snap, err := ParsePRList("acme/app", []byte(prList))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snap.Number != 7 || snap.HeadSHA != "aaa" || !snap.Draft || snap.State != PROpen || snap.HeadChecks != ChecksSuccess {
 		t.Fatalf("snapshot = %+v", snap)
+	}
+	if snap.WebURL != "https://git.example.com/acme/app/pull/7" {
+		t.Fatalf("snapshot URL = %q", snap.WebURL)
 	}
 	if len(snap.Reviews) != 2 || snap.Reviews[0].CommitSHA != "aaa" || snap.Reviews[0].Author != "rev" {
 		t.Fatalf("reviews = %+v", snap.Reviews)

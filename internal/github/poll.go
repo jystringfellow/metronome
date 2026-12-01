@@ -202,15 +202,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
-	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && snap.readyToMerge())) {
+	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, res)
 	}
 }
 
 func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, res *PollResult) {
-	if snap != nil && snap.State == PROpen && snap.unknown() {
-		return
-	}
 	sl, err := p.currentSlice(ctx, sliceID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
@@ -223,7 +220,12 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 	if snap == nil || snap.Repo != req.Repo || snap.Number != req.Number {
 		req.Reason = "PR not found"
 	} else {
-		req.HeadSHA, req.Success, req.Reason = snap.HeadSHA, snap.readyToMerge(), snap.notReadyReason()
+		if snap.State == PROpen && snap.unknown() && snap.reviewBlocker(sl.Approvers) == "" {
+			return
+		}
+		req.HeadSHA, req.URL = snap.HeadSHA, snap.WebURL
+		req.Reason = snap.notReadyReason(sl.Approvers)
+		req.Success = req.Reason == ""
 	}
 	prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
 	var fact string

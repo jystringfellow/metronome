@@ -1346,7 +1346,7 @@ func TestMergeReadinessNeedsAllApprovalsAndReleaseSlot(t *testing.T) {
 	h.approvedItem("I1", 2)
 	first := h.claimAndApprove()
 	open := func() flow.Result {
-		return h.ok(h.eng.MergeReadiness(ctx(), "github", "ready-first", first, "acme/app", 10, "sha-"+first, true, ""))
+		return h.ok(h.eng.MergeReadiness(ctx(), "github", "ready-first", first, "acme/app", 10, "sha-"+first, "", true, ""))
 	}
 	if got := open(); len(got.Events) != 0 {
 		t.Fatal(got)
@@ -1371,7 +1371,7 @@ func TestMergeAskIsAutomaticAndNotReworkHistory(t *testing.T) {
 	h.approvedItemAt("I1", 2, 1)
 	first, second := h.claimAndApprove(), h.claimAndApprove()
 	for _, id := range []string{first, second} {
-		h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, "acme/app", 10, "sha-"+id, true, ""))
+		h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, "acme/app", 10, "sha-"+id, "", true, ""))
 	}
 	var asks []*flow.Flag
 	h.eng.View(func(s *flow.State) { asks = s.Inbox("pat") })
@@ -1412,18 +1412,24 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 		ItemID: "I1", Repo: "acme/app", HeadRepo: "acme/app", Number: 7, Branch: "feature", HeadSHA: "aaa", Author: "dev",
 	}))
 	h.reapprove("I1.1", "aaa")
-	ready := func(id string, value bool) {
-		h.ok(h.eng.MergeReadiness(ctx(), "github", id, "I1.1", "acme/app", 7, "aaa", value, "PR closed without merging"))
+	ready := func(id, link string, value bool) {
+		h.ok(h.eng.MergeReadiness(ctx(), "github", id, "I1.1", "acme/app", 7, "aaa", link, value, "PR closed without merging"))
 	}
-	ready("open-first", true)
+	ready("open-first", "", true)
 	h.eng.View(func(s *flow.State) {
 		ask := s.SliceView("I1.1").MergeAsk
 		if s.Items["I1"].Approver != "" || ask == nil || ask.Owner != "pat" || !strings.Contains(ask.Question, "https://git.example.com/acme/app/pull/7") {
 			t.Fatalf("owner fallback or enterprise link missing: %+v", ask)
 		}
 	})
-	ready("close-first", false)
-	ready("open-second", true)
+	ready("close-first", "", false)
+	link := "https://acme.ghe.com/ACME/App/pull/7"
+	ready("open-second", link, true)
+	h.eng.View(func(s *flow.State) {
+		if ask := s.SliceView("I1.1").MergeAsk; ask == nil || !strings.HasSuffix(ask.Question, " "+link) {
+			t.Fatalf("PR URL missing: %+v", ask)
+		}
+	})
 	h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
 	var before, after flow.Slice
 	var flagsBefore, flagsAfter map[string]*flow.Flag
@@ -1434,8 +1440,37 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 		!reflect.DeepEqual(before, after) || !reflect.DeepEqual(flagsBefore, flagsAfter) {
 		t.Fatalf("replay changed merged slice or flags: %+v / %+v", before, after)
 	}
-	if got := h.ok(h.eng.MergeReadiness(ctx(), "github", "late", "I1.1", "acme/app", 7, "aaa", true, "")); len(got.Events) != 0 {
+	if got := h.ok(h.eng.MergeReadiness(ctx(), "github", "late", "I1.1", "acme/app", 7, "aaa", "", true, "")); len(got.Events) != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestMergeAskFallsBackForInvalidPRURL(t *testing.T) {
+	for _, link := range []string{
+		"https://acme.ghe.com/acme/other/pull/7",
+		"https://acme.ghe.com/acme/app/pull/8",
+		"javascript://acme.ghe.com/acme/app/pull/7",
+		"https://user@acme.ghe.com/acme/app/pull/7",
+		"https://acme.ghe.com/acme/app/pull/7?tab=files",
+		"https://acme.ghe.com/acme/app/pull/7#reviews",
+		"/acme/app/pull/7",
+	} {
+		t.Run(link, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.GitHubWebURL = "https://git.example.com" })
+			h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{
+				{Ref: "ACME-1", Title: "Adopt work", Owner: "pat", PRs: []string{"acme/app#7"}},
+			}))
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", flow.Adoption{
+				ItemID: "I1", Repo: "acme/app", HeadRepo: "acme/app", Number: 7, Branch: "feature", HeadSHA: "aaa", Author: "dev",
+			}))
+			h.reapprove("I1.1", "aaa")
+			h.ok(h.eng.MergeReadiness(ctx(), "github", "", "I1.1", "acme/app", 7, "aaa", link, true, ""))
+			h.eng.View(func(s *flow.State) {
+				if ask := s.SliceView("I1.1").MergeAsk; ask == nil || !strings.HasSuffix(ask.Question, " https://git.example.com/acme/app/pull/7") {
+					t.Fatalf("expected fallback PR URL: %+v", ask)
+				}
+			})
+		})
 	}
 }
 

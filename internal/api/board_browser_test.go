@@ -74,7 +74,7 @@ func TestBoardPage(t *testing.T) {
 	ok(eng.ChecksCompleted(ctx, "pat", "", "I2.1", "abcdef0", true))
 	ok(eng.ReadyForReview(ctx, "pat", "", "I2.1"))
 	ok(eng.PRApproved(ctx, "github", "", "I2.1", "abcdef0", "sam"))
-	ok(eng.MergeReadiness(ctx, "github", "", "I2.1", "acme/app", 7, "abcdef0", true, ""))
+	ok(eng.MergeReadiness(ctx, "github", "", "I2.1", "acme/app", 7, "abcdef0", "", true, ""))
 	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "lee"))
 	ok(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{
 		{Ref: "TEAM-1", Title: "Team-only work", Owner: "sam", Slices: []flow.SliceSpec{{Title: "Team-only slice", Repo: "acme/app"}}},
@@ -442,8 +442,8 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 		ok(eng.ReadyForReview(ctx, "github", "", sliceID))
 		ok(eng.PRApproved(ctx, "github", "", sliceID, branch, "rev"))
 	}
-	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", true, ""))
-	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", true, ""))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", "", true, ""))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", "", true, ""))
 
 	browser := os.Getenv("METRONOME_BROWSER")
 	if browser == "" {
@@ -478,14 +478,14 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 		document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/7' &&
 		!document.querySelector('#detail code')`)
 
-	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", false, "PR closed without merging"))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", "", false, "PR closed without merging"))
 	page.eval(`refresh()`)
 	page.waitFor(`document.querySelector('#detail .activity').innerText.includes('I1.1 merge ask closed: PR closed without merging')`)
 	page.check(`!document.getElementById('card-slice-I1.1').innerText.includes('Ready to merge') &&
 		!document.querySelector('#attention').innerText.includes('ready to merge acme/app#7') &&
 		document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/8'`)
 
-	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", false, "no longer ready: behind its base"))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", "", false, "no longer ready: behind its base"))
 	page.eval(`refresh()`)
 	page.waitFor(`document.querySelector('#detail .activity').innerText.includes('I1.2 merge ask closed: no longer ready: behind its base')`)
 	page.check(`!document.querySelector('#detail').innerText.includes('Ready to merge') &&

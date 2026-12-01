@@ -55,6 +55,7 @@ type Snapshot struct {
 	Unrerunnable []string
 	Repo         string
 	Number       int
+	WebURL       string
 	HeadSHA      string
 	HeadAuthor   string
 	Draft        bool
@@ -75,7 +76,7 @@ type GH struct {
 	Holds   func([]byte) bool
 }
 
-const prFields = "number,headRefOid,isDraft,state,updatedAt,mergedBy,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
+const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
@@ -123,6 +124,7 @@ type ghPR struct {
 	Mergeable  string                  `json:"mergeable"`
 	MergeState string                  `json:"mergeStateStatus"`
 	Number     int                     `json:"number"`
+	URL        string                  `json:"url"`
 	HeadRefOid string                  `json:"headRefOid"`
 	IsDraft    bool                    `json:"isDraft"`
 	State      PRState                 `json:"state"`
@@ -171,7 +173,7 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
-	snap := &Snapshot{Repo: repo, Number: p.Number, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState}
+	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState}
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}

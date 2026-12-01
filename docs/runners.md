@@ -190,9 +190,16 @@ is observed; new green checks and approval are needed. The poller uses its own c
 Base-related rework must submit the recorded PR branch.
 
 When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
-item's approver to merge it, falling back to the item's owner. All slices of the item must be approved
-or merged, and tier 2 and higher items must hold a Release slot. A PR GitHub reports as blocked is not
-ready. Unknown mergeability leaves any existing ask unchanged.
+item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
+poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
+All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+A PR GitHub reports as blocked is not ready.
+
+Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
+none are named), there must be an approval on the current head and no Request changes verdict. A later
+Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
+the recorded approval, even when mergeability is unknown. Otherwise unknown mergeability leaves an
+existing ask unchanged.
 
 The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
 ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,

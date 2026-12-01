@@ -141,6 +141,7 @@ type GitHubRequest struct {
 	Repo     string               `json:"repo"`
 	Number   int                  `json:"number"`
 	HeadSHA  string               `json:"head_sha"`
+	URL      string               `json:"url,omitempty"`
 	Success  bool                 `json:"success"`
 	By       string               `json:"by"`
 }
@@ -303,7 +304,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		ctx := r.Context()
 		switch r.PathValue("event") {
 		case "merge-ready":
-			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.Success, req.Reason)
+			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.URL, req.Success, req.Reason)
 		case "branch-update":
 			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA)
 		case "checks-rerun":
