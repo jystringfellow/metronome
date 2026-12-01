@@ -20,7 +20,7 @@ an [intake command](intake.md).
 | `intent` | string | No | `""` | Why the work is needed. |
 | `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
-| `owner` | string | Yes | — | Person responsible for the item and its plan approval. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor or an operator. |
+| `owner` | string | Yes | — | Person responsible for the item and its plan approval. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |
 | `owner_defaulted` | boolean | No | `false` | True when `owner` is a fallback rather than a source assignment. Intake uses it for new items but does not use it to change an existing owner. |
 | `value` | number | No | `0` | Item value. |
 | `predicted_tier` | integer, 0 to 3 | No | `1` | Tier proposed for confirmation. If absent or `null`, the approval ask explains the default; explicit `0` stays 0. |

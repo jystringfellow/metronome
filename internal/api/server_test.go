@@ -96,7 +96,7 @@ func TestSetOwnerAPI(t *testing.T) {
 		}
 	}
 	var result flow.Result
-	if err := client.Post(t.Context(), path, "", api.OwnerRequest{Owner: "sam"}, &result); err != nil ||
+	if err := client.Post(t.Context(), path, "", api.ItemOwnerRequest{Owner: "sam"}, &result); err != nil ||
 		len(result.Events) != 1 || result.Events[0].Type != flow.EvItemOwnerChanged {
 		t.Fatal(result, err)
 	}

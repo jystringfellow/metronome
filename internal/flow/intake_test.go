@@ -29,6 +29,105 @@ func wantNote(t *testing.T, result flow.Result, text string) {
 	}
 }
 
+type loopTestPolicy struct{}
+
+func (loopTestPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
+
+func TestStoredIntakeFencesRevisionsAndSharesCapacity(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+	h.workstream("example", flow.PartialLimits{Ready: intp(3), Plan: intp(1)})
+	h.workstream("team", flow.PartialLimits{})
+	h.backlogIn("team", "ACME-4")
+	h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "example", sourceItems(1)))
+	add := func(name string) int64 {
+		t.Helper()
+		return h.ok(h.eng.AddSource(ctx(), "pat", "", "example", flow.SourceSpec{Name: name, Command: "backlog"})).Events[0].Seq
+	}
+	alpha, beta := add("alpha"), add("beta")
+	intake := func(name string, revision int64, numbers ...int) flow.Result {
+		t.Helper()
+		return h.ok(h.eng.IntakeSource(flow.WithLoopRevision(ctx(), "example", name, revision), "pat", "", "example", name, sourceItems(numbers...)))
+	}
+	wantEventTypes(t, intake("alpha", alpha, 2), flow.EvItemAdded)
+	res := intake("beta", beta, 1, 2, 3, 4, 5)
+	wantEventTypes(t, res, flow.EvItemAdded)
+	wantNote(t, res, "belongs to legacy intake")
+	wantNote(t, res, "belongs to source alpha")
+	wantNote(t, res, "is in workstream team")
+	wantNote(t, res, "wait for Ready room")
+	legacy := h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "example", sourceItems(1, 2, 3)))
+	wantEventTypes(t, legacy)
+	wantNote(t, legacy, "belongs to source alpha")
+	wantNote(t, legacy, "belongs to source beta")
+	wantEventTypes(t, h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "example", sourceItems(1))))
+	wantEventTypes(t, intake("alpha", alpha, 2))
+	for _, id := range []string{"I2", "I3", "I4"} {
+		if item := h.item(id); item.Status != flow.ItemReady {
+			t.Fatalf("foreign omission shelved %s: %s", item.Ref, item.Status)
+		}
+	}
+	every := "1m"
+	current := h.ok(h.eng.SetSource(ctx(), "pat", "", "example", "alpha", flow.SourcePatch{Every: &every})).Events[0].Seq
+	stale := func(revision int64) {
+		t.Helper()
+		before := h.eng.LastSeq()
+		res, err := h.eng.IntakeSource(flow.WithLoopRevision(ctx(), "example", "alpha", revision), "pat", "", "example", "alpha", nil)
+		wantCode(t, err, flow.CodeConflict)
+		if len(res.Events) != 0 || before != h.eng.LastSeq() {
+			t.Fatal("stale intake changed the log")
+		}
+	}
+	stale(alpha)
+	h.ok(h.eng.ClaimPlan(ctx(), "pat", "", "planner", "example", "I3"))
+	_, err := h.eng.ClaimPlan(ctx(), "pat", "", "planner", "example", "I4")
+	if err == nil {
+		t.Fatal("a second source bypassed shared Plan WIP")
+	}
+	h.ok(h.eng.RemoveSource(ctx(), "pat", "", "example", "alpha"))
+	stale(current)
+}
+
+func TestStoredIntakeKeepsForeignDependencies(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+	h.workstream("example", flow.PartialLimits{})
+	for _, name := range []string{"alpha", "beta"} {
+		h.ok(h.eng.AddSource(ctx(), "pat", "", "example", flow.SourceSpec{Name: name, Command: "backlog"}))
+	}
+	intake := func(name string, items []flow.BacklogItem) (flow.Result, error) {
+		return h.eng.IntakeSource(ctx(), "pat", "", "example", name, items)
+	}
+	h.ok(intake("alpha", sourceItems(2)))
+	h.ok(intake("beta", sourceItems(3)))
+	legacy := sourceItems(1)
+	legacy[0].After = []string{"ACME-2"}
+	legacy[0].Slices = []flow.SliceSpec{{Title: "Example", Repo: "acme/app", AfterItems: []string{"ACME-3"}}}
+	h.ok(intake("", legacy))
+
+	cycle := sourceItems(2)
+	cycle[0].After = []string{"ACME-1"}
+	before := h.eng.LastSeq()
+	_, err := intake("alpha", cycle)
+	wantCode(t, err, flow.CodeInvalid)
+	if !strings.Contains(err.Error(), "cycle") || h.eng.LastSeq() != before {
+		t.Fatalf("expected atomic cross-source cycle rejection, got %v", err)
+	}
+
+	incoming := sourceItems(2, 1, 3, 4)
+	incoming[1].PRs = []string{"acme/app#12"}
+	incoming[2].After = []string{"ACME-missing"}
+	result := h.ok(intake("alpha", incoming))
+	wantEventTypes(t, result, flow.EvItemAdded)
+	wantNote(t, result, "ACME-1 belongs to legacy intake")
+	wantNote(t, result, "ACME-3 belongs to source beta")
+	if strings.Contains(strings.Join(result.Notes, "\n"), "ACME-missing") {
+		t.Fatalf("reported dependencies for a foreign ref: %v", result.Notes)
+	}
+	if got := h.item("I3"); !reflect.DeepEqual(got.After, legacy[0].After) || len(got.PRs) != 0 ||
+		!reflect.DeepEqual(got.PlannedSlices[0].AfterItems, legacy[0].Slices[0].AfterItems) {
+		t.Fatalf("legacy dependencies were overwritten: %+v", got)
+	}
+}
+
 func TestIntakeAddsNewItemsWithinReadyLimits(t *testing.T) {
 	h := newHarness(t, nil)
 	h.workstream("example", flow.PartialLimits{Ready: intp(3)})

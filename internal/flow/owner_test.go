@@ -9,6 +9,46 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestStoredIntakeChangesOwnerOnlyForItsSource(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.Loops = loopTestPolicy{}
+		cfg.IntakeActors = []string{"source-bot"}
+	})
+	h.workstream("example", flow.PartialLimits{})
+	h.ok(h.eng.AddSource(ctx(), "pat", "", "example", flow.SourceSpec{Name: "alpha", Command: "backlog"}))
+	items := sourceItems(1)
+	intake := func(source string) flow.Result {
+		t.Helper()
+		return h.ok(h.eng.IntakeSource(ctx(), "source-bot", "", "example", source, items))
+	}
+	wantEventTypes(t, intake("alpha"), flow.EvItemAdded)
+	claim, ok := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "example", "I1")))
+	if !ok {
+		t.Fatal("no planning claim")
+	}
+	h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}))
+	h.ok(h.eng.RaiseFlag(ctx(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
+
+	items[0].Owner = "lee"
+	wantEventTypes(t, intake("alpha"), flow.EvItemOwnerChanged)
+	items[0].Owner = "sam"
+	legacy := intake("")
+	wantEventTypes(t, legacy)
+	wantNote(t, legacy, "ACME-1 belongs to source alpha")
+
+	for _, eng := range []*flow.Engine{h.eng, h.reload()} {
+		eng.View(func(s *flow.State) {
+			item := s.ItemView("I1")
+			if item.Source != "alpha" || item.PreviousOwner != "pat" || item.Owner != "lee" || item.SourceOwner != "lee" || item.Approver != "lee" {
+				t.Fatalf("item after intake: %+v", item)
+			}
+			if len(s.Inbox("lee")) != 2 || len(s.Inbox("pat")) != 0 || len(s.Inbox("sam")) != 0 {
+				t.Fatal("expected both open asks to move only to lee")
+			}
+		})
+	}
+}
+
 func TestIntakeChangesOwnerAndMovesAsks(t *testing.T) {
 	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	items := sourceItems(1)

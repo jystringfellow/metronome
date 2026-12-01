@@ -116,9 +116,12 @@ func sameClaimIdentity(left, right *EventAuth) bool {
 	return *left == *right
 }
 
-func (e *Engine) executeClaim(ctx context.Context, actor, requestID, eventType string, fn func(*decider) error) (Result, error) {
+func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream, eventType string, fn func(*decider) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.checkDispatcherRevision(ctx, workstream); err != nil {
+		return Result{}, err
+	}
 	res, err := e.executeLocked(ctx, actor, requestID, fn)
 	if err != nil || !res.Duplicate {
 		return res, err

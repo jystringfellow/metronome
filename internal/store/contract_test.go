@@ -73,7 +73,98 @@ func TestContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
+			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
 		})
+	}
+}
+
+type loopPolicy struct{}
+
+func (loopPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
+
+func contractLoopReplay(t *testing.T, factory storeFactory) {
+	ctx := t.Context()
+	s, reopen := factory(t)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	legacy := []flow.Event{
+		{ID: "legacy-create", Type: flow.EvWorkstreamCreated, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","limits":{"ready":10,"plan":3,"execute":5,"review":8,"release":2}}`)},
+		{ID: "legacy-item", Type: flow.EvItemAdded, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","item_id":"I1","ref":"LEGACY-1","title":"Legacy","owner":"legacy","rank":1}`)},
+	}
+	if _, err := s.Append(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	cfg := flow.DefaultConfig()
+	cfg.Loops = loopPolicy{}
+	open := func() *flow.Engine {
+		t.Helper()
+		e, err := flow.NewEngine(ctx, cfg, s, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	e.View(func(st *flow.State) {
+		if st.Items["I1"].Source != "" || len(st.Workstreams["team"].Owners) != 0 || st.Workstreams["team"].OwnersSeeded {
+			t.Fatal("legacy log acquired source or owner information")
+		}
+	})
+	check := func(res flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	check(e.CreateWorkstream(ctx, "creator", "", "example", flow.PartialLimits{}))
+	check(e.SeedOwners(ctx, "operator", map[string][]string{"team": {"legacy"}, "default": {"owner"}}))
+	check(e.AddOwner(ctx, "owner", "", "default", "alternate"))
+	check(e.RemoveOwner(ctx, "alternate", "", "default", "owner"))
+	src := flow.SourceSpec{Name: "alpha", Command: "backlog", Params: map[string]string{"project": "team"}}
+	check(e.AddSource(ctx, "legacy", "", "team", src))
+	check(e.IntakeSource(ctx, "legacy", "", "team", "alpha", []flow.BacklogItem{{Ref: "STORED-1", Title: "Stored", Owner: "legacy"}}))
+	every := "1m"
+	sourceRevision := check(e.SetSource(ctx, "legacy", "", "team", "alpha", flow.SourcePatch{Every: &every})).Events[0].Seq
+	src.Name = "removed-source"
+	check(e.AddSource(ctx, "legacy", "", "team", src))
+	check(e.RemoveSource(ctx, "legacy", "", "team", src.Name))
+	dispatch := flow.DefaultDispatcherSpec()
+	dispatch.Name, dispatch.Command, dispatch.Runner = "beta", "worker", "example"
+	check(e.AddDispatcher(ctx, "legacy", "", "team", dispatch))
+	runner := "replacement"
+	dispatchRevision := check(e.SetDispatcher(ctx, "legacy", "", "team", "beta", flow.DispatcherPatch{Runner: &runner})).Events[0].Seq
+	dispatch.Name = "removed-dispatch"
+	check(e.AddDispatcher(ctx, "legacy", "", "team", dispatch))
+	check(e.RemoveDispatcher(ctx, "legacy", "", "team", dispatch.Name))
+	before, err := s.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopen != nil {
+		s = reopen()
+	}
+	after, err := s.Load(ctx)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("loop events changed after reopen: %v", err)
+	}
+	replayed := open()
+	e.View(func(want *flow.State) {
+		replayed.View(func(got *flow.State) {
+			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) {
+				t.Fatal("loop state changed on replay")
+			}
+			ws := got.Workstreams["team"]
+			if !reflect.DeepEqual(got.Workstreams["default"].Owners, []string{"alternate"}) ||
+				!reflect.DeepEqual(got.Workstreams["example"].Owners, []string{"creator"}) ||
+				len(ws.Sources) != 1 || ws.Sources["alpha"].Revision != sourceRevision ||
+				len(ws.Dispatchers) != 1 || ws.Dispatchers["beta"].Revision != dispatchRevision ||
+				got.Items["I2"].Source != "alpha" || got.Items["I1"].Source != "" {
+				t.Fatalf("unexpected replay: %+v", ws)
+			}
+		})
+	})
+	if result := check(replayed.SeedOwners(ctx, "operator", map[string][]string{"default": {"owner"}, "team": {"changed"}})); len(result.Events) != 0 {
+		t.Fatal("seed reapplied after restart")
 	}
 }
 

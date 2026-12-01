@@ -419,7 +419,9 @@ func TestBoardPageOwnerHandoff(t *testing.T) {
 		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
 	}
 	ctx := t.Context()
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

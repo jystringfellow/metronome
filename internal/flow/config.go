@@ -18,6 +18,7 @@ type Limits struct {
 type Config struct {
 	Operators    []string      `json:"-"`
 	IntakeActors []string      `json:"-"`
+	Loops        LoopPolicy    `json:"-"`
 	Limits       Limits        `json:"limits"`
 	Lease        time.Duration `json:"lease"`
 	StallTimeout time.Duration `json:"stall_timeout"`

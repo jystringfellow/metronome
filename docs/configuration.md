@@ -47,11 +47,20 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies workstream settings.
-- `operators`: optional list of distinct, nonempty actor identities that may change any open item's
-  owner with `metronome owner ITEM WHO`. Matches are case-sensitive. The instance `actor` is not an
-  operator unless listed. Intake applies source owner changes only for the resolved instance actor,
-  workstream intake loop actors and operators. With authentication off, actors are self-asserted;
+- `operators`: optional list of distinct, nonempty, case-sensitive actor identities with no surrounding
+  spaces. The file grants operator access, not the database. Operators can manage workstream owners and
+  stored loops in any workstream, including recovery when no owner remains, and change any open item's
+  owner with `metronome owner ITEM WHO`. The instance `actor` is not an operator unless listed. Intake
+  applies source owner changes only for the resolved instance actor, configured intake loop actors,
+  registered intake command actors and operators. With authentication off, actors are self-asserted;
   use [OIDC](authentication.md) to verify their identities.
+- `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
+  (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
+  `github_owner` applies only to intake. Optional `params` entries have a lowercase `name`, a Go regex
+  `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
+  at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
+  replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
+  in your command and don't put secrets in them: they are persisted with the stored definition.
 - `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`
   (defaults to true). Omitted assets use the built-in appearance; `logo_dark` requires `logo`. Relative
   paths resolve against the instance file's directory. Files are read and validated once before
@@ -63,6 +72,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   fields; `--auth-scopes` accepts comma-separated values. See [authentication](authentication.md).
 - `workstreams`: defaults to an empty array. Each `name` is unique and follows the workstream naming rule
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
+- `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
+  list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
 - `limits`: optional nonnegative integers, including zero. On creation the defaults are Ready 10, Plan 3,
   Execute 5, Review 8 and Release 2. Omitted limits on existing streams are left alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
@@ -145,6 +156,11 @@ is instance-wide; it appears with every workstream on the web board. Standalone 
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
 
+Owners manage [stored sources](intake.md#stored-intake-sources) and [stored dispatchers](runners.md#dispatch)
+without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
+Names of configured publishers and dispatchers are reserved within their workstream. If a later file
+change introduces a clash, that file loop runs on restart and the stored loop shows as stopped.
+
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
-the database. Changes to the file take effect on restart; there is no live reload. Removing a loop stops it
+the database. File changes take effect on restart; file loops do not live-reload. Removing a file loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.

@@ -50,6 +50,19 @@ Failures starting or running the command, invalid output, and rejected syncs are
 passes through. No backlog changes are made for failed command runs or invalid output. A single failed
 round exits nonzero; periodic intake continues after errors. Interrupting periodic intake exits zero.
 
+## Stored intake sources
+
+An owner can use `metronome source add WS NAME --command REGISTRY_NAME --param KEY=VALUE --every 5m`,
+`source set WS NAME`, `source list WS --json`, and `source remove WS NAME`. `set` accepts `--command`,
+`--every`, or a replacement `--param` set (`--no-params` clears it). The registry and process credentials
+stay under operator control. Changes take effect without restarting `serve --config`.
+
+Each stored source sees and reconciles only its own items. Legacy intake is a separate source, including
+for items imported before this feature. A ref that belongs to another source or workstream is not taken
+over. Ref uniqueness, Ready capacity and WIP limits remain shared. Failed, invalid or superseded rounds
+sync nothing. Removing a source leaves its items and provenance intact; re-adding the same name resumes
+responsibility for them.
+
 ## Shared sources and claims
 
 The publisher command uses its own credentials to mark claims and clear its own markers when work finishes.
@@ -87,9 +100,10 @@ or local and hosted instances sharing one source; it does not eliminate the race
 Rank is the item's 1-based position in the full source list, including skipped items. Previously parked
 items retain their front-of-queue priority. Shelving frees Ready room before refill. Adds and restores
 occur only when Ready is below the refill threshold, up to the workstream's Ready limit. New items never
-displace existing Ready items. Only the instance actor, a configured intake loop actor or an operator
-can apply a source owner change. For other callers, intake keeps the current owner and reports a note;
-other updates still apply. The fallback and the publisher's own assignment are not source changes.
+displace existing Ready items. Only the instance actor, a configured intake loop actor, a registered
+intake command actor or an operator can apply a source owner change. For other callers, intake keeps
+the current owner and reports a note; other updates still apply. The fallback and the publisher's
+own assignment are not source changes.
 Intake compares a source assignment with the last one reported, so `metronome owner ITEM WHO` survives
 until the source changes its owner. The manual command notes a difference from the last source owner once,
 when changing the owner, not on each poll. An owner change moves open asks and plan approvals addressed

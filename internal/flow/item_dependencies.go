@@ -233,7 +233,7 @@ func validateItemGraph(graph map[string][]string) error {
 	return nil
 }
 
-func (d *decider) prepareDependencies(ws string, items []BacklogItem, update bool) ([]BacklogItem, error) {
+func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool) ([]BacklogItem, error) {
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
 	claimed := map[string]bool{}
@@ -243,14 +243,15 @@ func (d *decider) prepareDependencies(ws string, items []BacklogItem, update boo
 	}
 	if update {
 		for _, it := range d.s.Items {
-			if it.Workstream == ws && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+			if it.Workstream == ws && it.Source == sourceName && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
 				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
 			}
 		}
 	}
 	for index, bi := range items {
 		known := d.s.itemByRef(bi.Ref)
-		if known != nil && (!update || known.Workstream != ws || bi.ClaimedBy != "" || (known.Status != ItemReady && known.Status != ItemShelved)) {
+		if known != nil && (!update || known.Workstream != ws || known.Source != sourceName ||
+			bi.ClaimedBy != "" || (known.Status != ItemReady && known.Status != ItemShelved)) {
 			continue
 		}
 		noted := map[string]bool{}
@@ -326,7 +327,7 @@ func (s *State) heldDependenciesChanged(it *Item, after []string, positions map[
 	return false
 }
 
-func (d *decider) refillItems(ws string, items []BacklogItem, ready, limit int, refill, restore bool) (int, int) {
+func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, limit int, refill, restore bool) (int, int) {
 	added := map[string]bool{}
 	claimed := map[string]string{}
 	listed := map[string]bool{}
@@ -338,7 +339,7 @@ func (d *decider) refillItems(ws string, items []BacklogItem, ready, limit int, 
 	}
 	eligible := func(bi BacklogItem) bool {
 		it := d.s.itemByRef(bi.Ref)
-		return !added[bi.Ref] && claimed[bi.Ref] == "" && (it == nil || (restore && it.Workstream == ws && it.Status == ItemShelved))
+		return !added[bi.Ref] && claimed[bi.Ref] == "" && (it == nil || (restore && it.Workstream == ws && it.Source == source && it.Status == ItemShelved))
 	}
 	missing := func(bi BacklogItem) string {
 		if it := d.s.itemByRef(bi.Ref); it != nil {
@@ -349,7 +350,7 @@ func (d *decider) refillItems(ws string, items []BacklogItem, ready, limit int, 
 				continue
 			}
 			target := d.s.itemByRef(ref)
-			if target == nil || (restore && target.Workstream == ws && target.Status == ItemShelved && target.ShelvedReason == "missing" && listed[ref] && claimed[ref] == "") {
+			if target == nil || (restore && target.Workstream == ws && target.Source == source && target.Status == ItemShelved && target.ShelvedReason == "missing" && listed[ref] && claimed[ref] == "") {
 				return ref
 			}
 		}
@@ -368,7 +369,7 @@ func (d *decider) refillItems(ws string, items []BacklogItem, ready, limit int, 
 				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
 				d.noteBacklogDifferences(it, bi)
 			} else {
-				d.addBacklogItem(ws, bi, index+1)
+				d.addBacklogItem(ws, source, bi, index+1)
 			}
 			added[bi.Ref] = true
 			ready++

@@ -1,0 +1,190 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func workstreamPath(name string) string {
+	return "/v1/workstreams/" + url.PathEscape(name)
+}
+
+func (a *app) workstreamOwners(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "list" {
+		var result api.OwnersResponse
+		if err := a.client.Get(ctx, workstreamPath(args[1])+"/owners", &result); err != nil {
+			return err
+		}
+		for _, owner := range result.Owners {
+			fmt.Fprintln(a.out, owner)
+		}
+		return nil
+	}
+	if len(args) == 3 && (args[0] == "add" || args[0] == "remove") {
+		return a.post(ctx, workstreamPath(args[1])+"/owners/"+args[0], api.OwnerRequest{Actor: args[2]})
+	}
+	return usagef("usage: workstream owners list|add|remove WORKSTREAM [ACTOR]")
+}
+
+func loopFlag[T any](fs *flag.FlagSet, bind func(string, T, string) *T, name string) func() *T {
+	var zero T
+	value := bind(name, zero, "")
+	return func() *T {
+		var present bool
+		fs.Visit(func(f *flag.Flag) { present = present || f.Name == name })
+		if present {
+			return value
+		}
+		return nil
+	}
+}
+
+func (a *app) manageLoop(ctx context.Context, kind string, args []string) error {
+	if slices.Contains(args, "--") {
+		return usagef("raw commands are not accepted; name a registered command with --command")
+	}
+	if len(args) == 0 {
+		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
+	}
+	action, args := args[0], args[1:]
+	collection := kind + "s"
+	fs := newFlags(kind + " " + action)
+	switch action {
+	case "list":
+		asJSON := fs.Bool("json", false, "")
+		if err := parse(fs, args, 1); err != nil {
+			return err
+		}
+		return a.listLoops(ctx, workstreamPath(fs.Arg(0))+"/"+collection, kind, *asJSON)
+	case "remove":
+		if err := parse(fs, args, 2); err != nil {
+			return err
+		}
+		return a.post(ctx, workstreamPath(fs.Arg(0))+"/"+collection+"/"+url.PathEscape(fs.Arg(1))+"/remove", nil)
+	case "add", "set":
+	default:
+		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
+	}
+
+	command := loopFlag(fs, fs.String, "command")
+	every := loopFlag(fs, fs.String, "every")
+	noParams := fs.Bool("no-params", false, "")
+	params := map[string]string{}
+	fs.Func("param", "", func(pair string) error {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || key == "" {
+			return errors.New("expected KEY=VALUE")
+		}
+		if _, exists := params[key]; exists {
+			return errors.New("duplicate parameter")
+		}
+		params[key] = value
+		return nil
+	})
+	dispatchPatch := func() flow.DispatcherPatch { return flow.DispatcherPatch{} }
+	if kind == "dispatcher" {
+		runner := loopFlag(fs, fs.String, "runner")
+		stage := loopFlag(fs, fs.String, "stage")
+		assigned := loopFlag(fs, fs.Bool, "assigned")
+		concurrency := loopFlag(fs, fs.Int, "concurrency")
+		remote := loopFlag(fs, fs.Bool, "remote")
+		poll := loopFlag(fs, fs.String, "poll")
+		idle := loopFlag(fs, fs.String, "idle")
+		maxIdle := loopFlag(fs, fs.String, "max-idle")
+		maxFailures := loopFlag(fs, fs.Int, "max-failures")
+		openPR := loopFlag(fs, fs.Bool, "open-pr")
+		prBase := loopFlag(fs, fs.String, "pr-base")
+		draft := loopFlag(fs, fs.Bool, "draft")
+		dispatchPatch = func() flow.DispatcherPatch {
+			return flow.DispatcherPatch{
+				Runner: runner(), Stage: stage(), Assigned: assigned(), Concurrency: concurrency(),
+				Remote: remote(), Poll: poll(), Idle: idle(), MaxIdle: maxIdle(), MaxFailures: maxFailures(),
+				OpenPR: openPR(), PRBase: prBase(), Draft: draft(),
+			}
+		}
+	}
+	if err := parse(fs, args, 2); err != nil {
+		return err
+	}
+	if *noParams && len(params) != 0 {
+		return usagef("--param and --no-params cannot be used together")
+	}
+	ws, name := fs.Arg(0), fs.Arg(1)
+	if !flow.ValidWorkstreamName(ws) || !flow.ValidWorkstreamName(name) {
+		return usagef("invalid workstream or loop name")
+	}
+	path := workstreamPath(ws) + "/" + collection
+	patch := dispatchPatch()
+	patch.Command, patch.Every = command(), every()
+	if *noParams || len(params) != 0 {
+		patch.Params = &params
+	}
+	if action == "set" {
+		path += "/" + name
+		if kind == "source" {
+			return a.post(ctx, path, patch.SourcePatch)
+		}
+		return a.post(ctx, path, patch)
+	}
+	if patch.Command == nil || *patch.Command == "" {
+		return usagef("--command must name an operator-registered command")
+	}
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name = name
+	patch.Apply(&spec)
+	if kind == "source" {
+		return a.post(ctx, path, spec.SourceSpec)
+	}
+	if err := spec.DispatcherSettings.Validate(spec.Every, true); err != nil {
+		return usagef("%s", err)
+	}
+	return a.post(ctx, path, spec)
+}
+
+func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) error {
+	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
+	if kind == "source" {
+		var views []flow.StoredSource
+		if err := a.client.Get(ctx, path, &views); err != nil {
+			return err
+		}
+		if asJSON {
+			return writeJSON(a.out, views)
+		}
+		fmt.Fprintln(tw, "NAME\tCOMMAND\tPARAMS\tEVERY")
+		for _, v := range views {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.Name, v.Command, loopParamsText(v.Params), v.Every)
+		}
+	} else {
+		var views []flow.StoredDispatcher
+		if err := a.client.Get(ctx, path, &views); err != nil {
+			return err
+		}
+		if asJSON {
+			return writeJSON(a.out, views)
+		}
+		fmt.Fprintln(tw, "NAME\tCOMMAND\tPARAMS\tRUNNER\tSTAGE\tEVERY")
+		for _, v := range views {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Command, loopParamsText(v.Params), v.Runner, v.Stage, v.Every)
+		}
+	}
+	return tw.Flush()
+}
+
+func loopParamsText(params map[string]string) string {
+	var fields []string
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		fields = append(fields, k+"="+params[k])
+	}
+	return strings.Join(fields, ",")
+}
