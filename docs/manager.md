@@ -63,9 +63,11 @@ output lines. For scheduled rounds only the redacted summary goes to loop health
 one line and capped at 300 Unicode characters including the truncation marker; an empty summary
 displays as `ok`. Never print secrets.
 
-The board shows whether the manager is healthy, failing or stopped. After `max_failures` consecutive
-failed rounds the loop stops until `serve` restarts. A success resets the count. Failed rounds do
-not roll back external writes.
+The board shows whether the manager is healthy, failing or stopped. A failed round retries on the
+normal schedule, `every` after the round started (immediately if it already ran that long), rather
+than using the backoff for other loops. After `max_failures` consecutive failed rounds the loop
+logs that it stopped and does not run again until `serve` restarts. A success resets the count.
+Failed rounds do not roll back external writes.
 
 A shell command can use the contract without writing anything to the source:
 

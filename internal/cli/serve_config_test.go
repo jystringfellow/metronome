@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -363,6 +364,11 @@ func scheduledManager(name, every string, cap int, script string, args ...string
 
 func startManagerServe(t *testing.T, db string, streams ...map[string]any) (api.Client, *runOutputBuffer) {
 	t.Helper()
+	return startManagerServeWith(t, db, cli.Deps{}, streams...)
+}
+
+func startManagerServeWith(t *testing.T, db string, deps cli.Deps, streams ...map[string]any) (api.Client, *runOutputBuffer) {
+	t.Helper()
 	config := filepath.Join(t.TempDir(), "config.json")
 	data, err := json.Marshal(map[string]any{"version": 1, "actor": "pat", "workstreams": streams})
 	if err != nil {
@@ -375,8 +381,8 @@ func startManagerServe(t *testing.T, db string, streams ...map[string]any) (api.
 	started, done := make(chan string, 1), make(chan int, 1)
 	var log runOutputBuffer
 	go func() {
-		done <- cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
-			serveOutput{&log, started}, &log)
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+			serveOutput{&log, started}, &log, deps)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -557,6 +563,41 @@ func TestServeConfigManagerFailureCap(t *testing.T) {
 	}
 	if count, err := os.ReadFile(stoppedCount); err != nil || string(count) != "run\nrun\n" {
 		t.Fatalf("stopped manager ran again: %q, %v", count, err)
+	}
+}
+
+func TestServeConfigManagerRetriesOnSchedule(t *testing.T) {
+	countFile := filepath.Join(t.TempDir(), "runs")
+	var mu sync.Mutex
+	var delays []time.Duration
+	deps := cli.Deps{Wait: func(ctx context.Context, delay time.Duration) error {
+		mu.Lock()
+		delays = append(delays, delay)
+		mu.Unlock()
+		return ctx.Err()
+	}}
+	client, log := startManagerServeWith(t, ":memory:", deps,
+		scheduledManager("example", "1h", 3, `echo run >> "$1"; exit 1`, countFile))
+	stopped := waitManagerState(t, client, "example", "stopped").Loops[0]
+	if stopped.Failures != 3 || !strings.Contains(stopped.LastError, "stopped after 3 consecutive failed rounds") {
+		t.Fatal(stopped)
+	}
+	waitFor(t, func() bool {
+		return strings.Contains(log.String(), "manager example: round 3 failed")
+	})
+	if logs := log.String(); strings.Count(logs, "retrying in") != 2 ||
+		!strings.Contains(logs, "command exited 1; stopped\n") {
+		t.Fatal(logs)
+	}
+	mu.Lock()
+	got := slices.Clone(delays)
+	mu.Unlock()
+	if len(got) != 2 || got[0] <= 59*time.Minute || got[0] > time.Hour ||
+		got[1] <= 59*time.Minute || got[1] > time.Hour {
+		t.Fatalf("waits = %v, want two waits of about an hour", got)
+	}
+	if count, err := os.ReadFile(countFile); err != nil || string(count) != "run\nrun\nrun\n" {
+		t.Fatalf("runs = %q, want exactly three: %v", count, err)
 	}
 }
 

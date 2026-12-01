@@ -124,9 +124,10 @@ applied; the next start can converge after the configuration is corrected.
 
 Each loop runs immediately and independently, with no overlapping rounds of that loop. On success the
 next round waits the configured interval minus the elapsed round time (at least zero). Errors and panics
-retry after one second, doubling on consecutive failures and capped at the configured interval. Success
-resets the backoff. Logs include the loop name, round number, elapsed time, status and retry delay on failure;
-command output is prefixed with its loop name. Metronome does not log the command arguments or environment.
+retry after one second, doubling on consecutive failures and capped at the configured interval, except for
+[manager loops](manager.md), which retry at the next scheduled round. Success resets the backoff. Logs include
+the loop name, round number, elapsed time, status and retry delay if applicable; command output is prefixed
+with its loop name. Metronome does not log the command arguments or environment.
 
 **Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show
 whether supervised loops are not run yet, healthy, failing or stopped. They show the last round,

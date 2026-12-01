@@ -1498,6 +1498,8 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - A stopped loop still reserves the workstream's manager slot for the single-writer check.
   Cancellation during shutdown does not count as a failure. The cap round records both failure and
   stop so the board shows the full consecutive failure count.
+- Manager failures retry on `every` via an opt-in supervisor flag, so the cap counts scheduled rounds.
+  Other loops keep their backoff. The stopping round logs `stopped` instead of a retry delay.
 - Manager summaries are redacted before truncation, rendered on one line and capped at 300 Unicode
   characters including the truncation marker. Manager decoding errors name the workstream and block.
 

@@ -197,7 +197,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 		if manager := ws.Manager; manager != nil {
 			failures := 0
-			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name}, manager.Schedule, func(ctx context.Context, local *app) error {
+			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name, RetryOnSchedule: true}, manager.Schedule, func(ctx context.Context, local *app) error {
 				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.Command.Command, nil)
 				if err == nil {
 					failures = 0
