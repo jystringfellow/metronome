@@ -396,7 +396,7 @@ func TestPollReportsMissingInstallationOnce(t *testing.T) {
 	must(t, r, err)
 	r, err = eng.StartPlan(ctx, "pat", "", "", "")
 	must(t, r, err)
-	r, err = eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{{Title: "a", Repo: "nobody/app"}, {Title: "b", Repo: "nobody/app"}, {Title: "c", Repo: "acme/app"}}, "")
+	r, err = eng.ProposePlan(ctx, "agent", "", "I1", []flow.SliceSpec{{Title: "a", Repo: "nobody/app"}, {Title: "b", Repo: "nobody/app"}, {Title: "c", Repo: "acme/app"}}, "")
 	must(t, r, err)
 	r, err = eng.ApprovePlan(ctx, "pat", "", "I1", nil)
 	must(t, r, err)

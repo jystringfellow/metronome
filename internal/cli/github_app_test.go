@@ -290,7 +290,7 @@ func TestGitHubAppPoll(t *testing.T) {
 	e.ok("pat", "backlog", "sync", backlog)
 	e.ok("pat", "plan", "start")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "example", Repo: "acme/app"}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1", "--tier", "1")
 	e.ok("pat", "next", "--runner", "example")
 	e.ok("pat", "submit", "R1", "--branch", "example")

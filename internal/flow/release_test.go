@@ -1,6 +1,8 @@
 package flow_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +13,61 @@ import (
 
 var released = flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/42"}
 var releaseFailed = flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}
+
+func TestReleaseOwnerSignoffRequiresVerifiedRunForSameActor(t *testing.T) {
+	for _, mode := range []string{"signed in", "no sign-in", "legacy", "unverified"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+			ownerCtx := ctx()
+			if mode == "signed in" {
+				ownerCtx = flow.WithAuth(ownerCtx, "https://login.example.com", "pat-id")
+			}
+			result := h.ok(h.eng.ClaimRelease(ownerCtx, "pat", "claim", flow.ReleaseClaimRequest{Runner: "laptop", Item: "I1"}))
+			grant, err := h.eng.RunGrant(result.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scoped := flow.WithRunGrant(ctx(), grant)
+			switch mode {
+			case "legacy":
+				if _, err := h.store.Append(ctx(), []flow.Event{
+					{ID: "legacy-report", Type: flow.EvReleaseReported, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(fmt.Sprintf(`{"run_id":%q,"item_id":"I1","flag_id":"F2","outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}`, grant.RunID))},
+					{ID: "legacy-close", Type: flow.EvRunClosed, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(fmt.Sprintf(`{"run_id":%q,"reason":"reported"}`, grant.RunID))},
+					{ID: "legacy-ask", Type: flow.EvFlagRaised, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(`{"flag_id":"F2","subject":{"kind":"item","id":"I1"},"ask":"verify","owner":"pat"}`)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "unverified":
+				h.ok(h.eng.ReportRelease(ownerCtx, "pat", "report", grant.RunID, released))
+			default:
+				h.ok(h.eng.ReportRelease(scoped, "pat", "report", grant.RunID, released))
+			}
+			h.eng = h.reload()
+			flag := h.item("I1").ReleaseSignoff
+			before := h.eng.LastSeq()
+			denied, err := h.eng.ResolveFlag(scoped, "pat", "report", flag, flow.SignoffAnswer)
+			wantCode(t, err, flow.CodeForbidden)
+			_, err = h.eng.ResolveFlag(ctx(), "sam", "", flag, flow.SignoffAnswer)
+			wantCode(t, err, flow.CodeConflict)
+			if denied.Duplicate || h.eng.LastSeq() != before {
+				t.Fatal("refused sign-off replayed or recorded events")
+			}
+			_, err = h.eng.ResolveFlag(ownerCtx, "pat", "signoff", flag, flow.SignoffAnswer)
+			if mode == "unverified" {
+				wantCode(t, err, flow.CodeConflict)
+				h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if h.item("I1").Status != flow.ItemDone {
+				t.Fatal("item did not finish release")
+			}
+		})
+	}
+}
 
 func (h *harness) claimRelease(actor, item string) flow.ReleaseClaim {
 	h.t.Helper()
