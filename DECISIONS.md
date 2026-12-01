@@ -1568,6 +1568,40 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Should `next`, `run` and `dispatch` switch to `GET /v1/runs/{id}/brief` once older servers are gone?
 - Should a closed run's brief be refused to ordinary credentials too, or keep matching `/v1/runs/{id}`?
 
+## Agent decision (2026-12-01): asking a person to merge
+
+- Only Metronome raises a `merge` ask. It closes itself, never times out, and cannot be answered.
+  The item's approver is responsible, falling back to its owner or the poll actor for ownerless items.
+- Readiness requires the approved head and green checks, a mergeable, open, non-draft PR that GitHub
+  reports as clean, unstable or having hooks, all sibling slices approved or merged, and a held Release
+  slot at tiers 2 and higher. Behind and blocked PRs are not ready. Unknown mergeability alone leaves the ask alone.
+- Reuse `flag_raised` and `flag_resolved` without changing the meaning of older events. Readiness on the
+  slice view is derived from these flags; merge asks are not runner handoff history.
+- 2026-12-01, run R123: merged main's release runs. Merge readiness still keys the Release-slot rule on the
+  item's tier; with `claim_tiers: all`, a tier-1 item waiting for a Release slot is not ready (`awaiting_release`),
+  and one holding the slot is. Sign-off (`verify`) asks stay answerable; merge asks still cannot be answered.
+
+## Open (2026-12-01): merge asks
+
+- Should the SPEC list `merge` separately or under `approve`?
+- Should PRs at tier 2 or higher be handed over before a Release slot is available?
+- Is a GitHub `BLOCKED` PR ever ready? Reporting `BLOCKED` instead of `BEHIND` and GHES
+  `mergeStateStatus` support remain unverified.
+
+## Agent decision (2026-12-01): live reviews and PR links for merge asks
+
+- Readiness also requires the latest verdicts, filtered by slice approvers as for approvals, to
+  contain no Request changes verdict and an approval on the current head. A review blocker keeps
+  the ask from opening or closes it even when mergeability is unknown. Recorded approval is not withdrawn.
+- The poller sends GitHub's PR URL, and the engine checks the URL against the tracked repo and number.
+  The configured or default web base is the fallback. `api.<sub>.ghe.com` maps to `<sub>.ghe.com`.
+
+## Open (2026-12-01): live reviews follow-up
+
+- Should an earlier head's Request changes verdict keep blocking the ask if someone else approves
+  the current head? It does until that verdict is dismissed or superseded.
+- Should a later Request changes review or dismissal withdraw recorded approval as well as closing the ask?
+
 ## Agent decision (2026-12-01): local stdio MCP server
 
 - `metronome mcp` serves one MCP client over stdio from the same binary, using the official Go SDK

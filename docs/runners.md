@@ -145,7 +145,7 @@ a subsequent interruption changes `reason`.
 `previous_run` is the previous run ID and `branch` is the last submitted branch, or `""` when absent.
 `pr` contains `repo`, `number` and `head_sha` for the recorded PR, or is `null` when absent. `asks` lists
 resolved asks on this slice in raised order, with `id`, `type`, `question`, `answer`, `answered_by` (empty
-if not recorded) and `answered_at` (RFC 3339 UTC). Open asks, timed-out asks and item-level asks are excluded.
+if not recorded) and `answered_at` (RFC 3339 UTC). Open asks, timed-out asks, merge asks and item-level asks are excluded.
 Text output shows the resume reason and, when applicable, rework, previous work and answered asks.
 
 The brief is not the full context bundle. If `next` claims a slice but cannot read the brief, it fails and names the run.
@@ -188,6 +188,22 @@ before requesting a branch update or rerun, at most once per head. If an accepte
 successful reruns keep approval. A branch update changes the head, so any approval is withdrawn when the new head
 is observed; new green checks and approval are needed. The poller uses its own credentials, not the runner's.
 Base-related rework must submit the recorded PR branch.
+
+When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
+item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
+poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
+All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+A PR GitHub reports as blocked is not ready.
+
+Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
+none are named), there must be an approval on the current head and no Request changes verdict. A later
+Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
+the recorded approval, even when mergeability is unknown. Otherwise unknown mergeability leaves an
+existing ask unchanged.
+
+The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
+ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
+closes or stops being ready. Metronome opens a new ask if the PR becomes ready again.
 
 ## Review comments
 
@@ -292,6 +308,7 @@ open run. The ask goes to the item's owner unless you supply `--owner`.
 | `decide` | A person must choose a priority or course of action, such as rollback or fix forward. |
 | `approve` | A person must approve a plan, PR or rollout. |
 | `verify` | A person must judge something automation cannot, such as user acceptance. |
+| `merge` | Metronome asks a person to merge a ready PR. Only Metronome can raise or close it; it cannot be answered. |
 
 A runner rarely needs the last three types. They do not replace the normal approval or verification gates.
 

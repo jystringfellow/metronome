@@ -295,10 +295,11 @@ function validRepo(repo) {
   return match && match[0] === repo && !['.', '..'].includes(match[2]);
 }
 
-function prView(pr, key) {
+function prView(pr, key, mergeAsk) {
   const label = `${pr.repo}#${pr.number}`;
   if (!validRepo(pr.repo) || !Number.isInteger(pr.number) || pr.number <= 0) return label;
-  const node = link(`#${pr.number}`, `https://github.com/${pr.repo}/pull/${pr.number}`, key, 'chip');
+  const origin = mergeAsk?.question?.split(' ').at(-1)?.match(/^https?:\/\/[A-Za-z0-9.:\[\]-]+\//)?.[0];
+  const node = link(`#${pr.number}`, `${origin || 'https://github.com/'}${pr.repo}/pull/${pr.number}`, key, 'chip');
   node.title = label;
   node.target = '_blank';
   node.setAttribute('rel', 'noopener noreferrer');
@@ -316,10 +317,11 @@ function badge(text, tone, icon = '') {
   return node;
 }
 
-function prStatus(pr, key) {
+function prStatus(pr, key, mergeAsk) {
   const node = element('div', undefined, 'chips');
-  node.append(prView(pr, key), !pr.checks_recorded ? badge('Checks not recorded', 'info') :
+  node.append(prView(pr, key, mergeAsk), !pr.checks_recorded ? badge('Checks not recorded', 'info') :
     pr.checks_green ? badge('Checks passed', 'ok') : badge('Checks failed', 'danger', '!'));
+  if (mergeAsk) node.append(badge('Ready to merge', 'ok'), element('span', `for @${mergeAsk.owner}`, 'muted'));
   return node;
 }
 
@@ -390,7 +392,7 @@ function sliceInfo(slice, lookup, key, parent, full) {
   }
   if (slice.status === 'stalled') node.append(badge(`Stalled ${slice.stalled_at ? relative(slice.stalled_at) : ''}`.trim(), 'warn', '!'));
   if (slice.rework) node.append(badge(`Rework${slice.rework_reason ? `: ${statusText(slice.rework_reason)}` : ''}`, 'warn', '!'));
-  if (slice.pr) node.append(prStatus(slice.pr, `${key}:pr:${slice.id}`));
+  if (slice.pr) node.append(prStatus(slice.pr, `${key}:pr:${slice.id}`, slice.merge_ask));
   if (slice.approvers?.length) node.append(element('p', `Approvers: ${slice.approvers.join(', ')}`, 'muted'));
   if (run) node.append(runView(run, parent, statusText(slice.status), full));
   else if (full && slice.last_run_id) node.append(element('p', `Last run: ${slice.last_run_id}`, 'muted'));
@@ -446,7 +448,7 @@ function itemCard(item, lookup, slice) {
     const outcome = releaseOutcome(item);
     if (outcome) node.append(outcome);
     for (const part of slices) {
-      if (part.pr) node.append(prStatus(part.pr, `${key}:pr:${part.id}`));
+      if (part.pr) node.append(prStatus(part.pr, `${key}:pr:${part.id}`, part.merge_ask));
       if (lookup.openRuns.has(part.id)) node.append(runView(lookup.openRuns.get(part.id), node, statusText(part.status)));
     }
   }
@@ -642,8 +644,11 @@ function attentionView(view, board, lookup, selection) {
   }
   for (const flag of view.flags) {
     const item = subjectItem(flag.subject, lookup);
+    const pr = flag.ask === 'merge' && lookup.slices.get(flag.subject.id)?.pr;
     const action = item?.release_signoff === flag.id ? 'sign-off' : flag.ask === 'approve' ? 'approval' : 'an answer';
-    add(item, flag.id, `${flag.owner} · ${flag.id} needs ${action}`, 'flag');
+    const text = pr ? `${flag.owner} · ${flag.subject.id} ready to merge ${pr.repo}#${pr.number}` :
+      `${flag.owner} · ${flag.id} needs ${action}`;
+    add(item, flag.id, text, 'flag');
   }
   for (const run of [...view.runs, ...view.planRuns, ...view.releaseRuns]) {
     const {state} = leaseState(run);
@@ -678,7 +683,7 @@ function reviewersView(board) {
 
 function eventPlacement(event, lookup) {
   const data = event.data || {};
-  const subject = data.subject || lookup.flags.get(data.flag_id);
+  const subject = data.subject || lookup.flags.get(data.flag_id)?.subject;
   const sliceID = data.slice_id || lookup.runs.get(data.run_id) || (subject?.kind === 'slice' ? subject.id : undefined);
   const item = lookup.items.get(data.item_id) || lookup.items.get(lookup.planRuns.get(data.run_id)) || lookup.items.get(lookup.releaseRuns.get(data.run_id)) || lookup.items.get(lookup.slices.get(sliceID)?.item_id) || subjectItem(subject, lookup);
   return {workstream: data.workstream || item?.workstream || lookup.slices.get(sliceID)?.workstream, item};
@@ -737,8 +742,12 @@ function eventSentence(event, lookup) {
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits[stage.toLowerCase()]}`).join(', ')}`; break;
-    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
-    case 'flag_resolved': if (flag && data.answer !== undefined) text = `${actor} answered ${flag}: “${data.answer}”`; break;
+    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'merge' ?
+      `${data.subject.id} ready to merge, asked ${data.owner}` : `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
+    case 'flag_resolved': if (flag && data.answer !== undefined) {
+      const raised = lookup.flags.get(flag);
+      text = raised?.ask === 'merge' ? `${raised.subject.id} merge ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
+    } break;
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;
     case 'run_closed': if (run) {
@@ -793,7 +802,7 @@ function nextStep(item, slices, flags, lookup) {
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
-  const answerable = flags.find(flag => flag.ask !== 'approve' || flag.subject.kind !== 'item');
+  const answerable = flags.find(flag => flag.ask !== 'merge' && (flag.ask !== 'approve' || flag.subject.kind !== 'item'));
   if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
     if (item.release_signoff) return [`metronome answer ${shellArg(item.release_signoff)} "Signed off"`, `Waiting for ${item.owner} to sign off ${item.release_signoff}.`, manual];
@@ -803,6 +812,12 @@ function nextStep(item, slices, flags, lookup) {
     return [`metronome next --stage release --runner ${runner} --item ${id}`, 'Waiting for a release runner.', manual];
   }
   if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
+  const ready = slices.find(slice => slice.merge_ask && slice.pr);
+  if (ready) {
+    const ask = ready.merge_ask;
+    return ['', `Merge ${ready.pr.repo}#${ready.pr.number}; ready since ${new Date(ask.raised_at).toLocaleString()}; ${ask.owner} is responsible.`,
+      '', ready.pr, ask];
+  }
   if (item.status === 'ready') {
     if (item.prs?.length) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];
     if (stageFull(workstream, 'Plan')) return ['', `Waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];
@@ -929,9 +944,9 @@ function detailView(selection, lookup) {
       historySection.append(element('p', 'Older events are not loaded. Run metronome events for the full log.', 'muted'));
     }
     nodes.push(historySection);
-    const [command, explanation, alternative, pr] = nextStep(item, slices, flags, lookup);
+    const [command, explanation, alternative, pr, mergeAsk] = nextStep(item, slices, flags, lookup);
     const next = detailSection('Next step', element('p', explanation));
-    if (pr) next.append(prView(pr, 'detail:next:pr'));
+    if (pr) next.append(prView(pr, 'detail:next:pr', mergeAsk));
     if (command) {
       const pre = element('pre'), code = element('code', command), announcement = element('p', '', 'muted');
       pre.append(code);
@@ -1215,7 +1230,7 @@ async function readEvents(board) {
   for (const run of board.runs) index.runs.set(run.id, run.slice_id);
   for (const run of board.plan_runs || []) index.planRuns.set(run.id, run.item_id);
   for (const run of board.release_runs || []) index.releaseRuns.set(run.id, run.item_id);
-  for (const flag of board.flags) index.flags.set(flag.id, flag.subject);
+  for (const flag of board.flags) index.flags.set(flag.id, flag);
   const lookup = lookupBoard(board, index);
   const activity = new Map(reset ? [] : lastActivity);
   let pending = [];
@@ -1225,7 +1240,7 @@ async function readEvents(board) {
       if (event.type === 'slice_claimed') index.runs.set(data.run_id, data.slice_id);
       if (event.type === 'plan_claimed') index.planRuns.set(data.run_id, data.item_id);
       if (event.type === 'release_claimed') index.releaseRuns.set(data.run_id, data.item_id);
-      if (event.type === 'flag_raised') index.flags.set(data.flag_id, data.subject);
+      if (event.type === 'flag_raised') index.flags.set(data.flag_id, data);
       const {workstream} = eventPlacement(event, lookup);
       if (workstream) {
         if (!activity.has(workstream) || event.seq > activity.get(workstream).seq) activity.set(workstream, event);

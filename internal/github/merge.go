@@ -25,6 +25,64 @@ func (snap *Snapshot) behind() bool {
 	return snap.Mergeable == "MERGEABLE" && snap.MergeState == "BEHIND"
 }
 
+func (snap *Snapshot) reviewBlocker(approvers []string) string {
+	approved := false
+	for _, review := range latestVerdicts(snap.Reviews, approvers) {
+		switch review.State {
+		case ReviewChangesRequested:
+			return "no longer ready: changes requested by " + review.Author
+		case ReviewApproved:
+			approved = approved || review.CommitSHA == snap.HeadSHA
+		}
+	}
+	if !approved {
+		return "no longer ready: no approving review on the head"
+	}
+	return ""
+}
+
+func (snap *Snapshot) readyToMerge(approvers []string) bool {
+	return snap.notReadyReason(approvers) == ""
+}
+
+func (snap *Snapshot) notReadyReason(approvers []string) string {
+	switch {
+	case snap.State == PRMerged:
+		return "PR merged"
+	case snap.State == PRClosed:
+		return "PR closed without merging"
+	case snap.State != PROpen:
+		return "no longer ready: PR is not open"
+	case snap.Draft || snap.MergeState == "DRAFT":
+		return "no longer ready: PR is a draft"
+	case snap.conflicting() || snap.MergeState == "DIRTY":
+		return "no longer ready: merge conflict"
+	case snap.MergeState == "BEHIND":
+		return "no longer ready: behind its base"
+	case snap.MergeState == "BLOCKED":
+		return "no longer ready: GitHub blocks the merge"
+	}
+	if snap.unknown() {
+		if blocker := snap.reviewBlocker(approvers); blocker != "" {
+			return blocker
+		}
+	}
+	switch {
+	case snap.Mergeable != "MERGEABLE":
+		return "no longer ready: PR is not mergeable"
+	case snap.HeadChecks == ChecksFailure:
+		return "no longer ready: checks failed"
+	case snap.HeadChecks != ChecksSuccess:
+		return "no longer ready: checks are not green"
+	}
+	switch snap.MergeState {
+	case "CLEAN", "HAS_HOOKS", "UNSTABLE":
+		return snap.reviewBlocker(approvers)
+	default:
+		return "no longer ready: merge state unavailable"
+	}
+}
+
 type MergeSource interface {
 	UpdateBranch(context.Context, string, int, string) error
 	RerunFailedChecks(context.Context, string, string) error
