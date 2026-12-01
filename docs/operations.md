@@ -1,5 +1,19 @@
 # Running Metronome as a service
 
+## Staging and rolling back runtime loop management
+
+Before upgrading an instance, take a database backup (for PostgreSQL, use the operator's backup
+procedure). On a staging copy, configure harmless registered intake and dispatch commands and initial
+owners. Add, list, set and remove one source and dispatcher using the CLI and API while `serve` stays up.
+Confirm the imported refs, dispatched runs and board health match each revision, and that unauthorized
+actors and run tokens cannot change definitions. Rehearse on the storage backend used in production.
+
+Logs containing new owner, source or dispatcher events cannot be replayed by an older binary.
+Rehearse rollback by taking a backup before the upgrade, making management writes after upgrading,
+and confirming the old binary rejects a disposable copy of the newer log. Stop the new service and
+restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
+Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
+
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 

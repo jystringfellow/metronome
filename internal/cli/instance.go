@@ -184,31 +184,56 @@ func (w *prefixedOutput) flush() error {
 	return nil
 }
 
+func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round func(context.Context, *app) error) supervise.Loop {
+	local := *a
+	client := *a.client
+	client.Actor = schedule.Actor
+	local.client = &client
+	redact := a.redact
+	if loop.Redact != nil {
+		redact = loop.Redact
+	}
+	out := &prefixedOutput{writer: a.out, prefix: loop.Name, redact: redact}
+	errOut := &prefixedOutput{writer: a.errOut, prefix: loop.Name, redact: redact}
+	local.out, local.errOut = out, errOut
+	loop.Every = schedule.Interval()
+	loop.Round = func(ctx context.Context) error {
+		defer out.flush()
+		defer errOut.flush()
+		if err := round(ctx, &local); err != nil {
+			if loop.Redact != nil {
+				return err
+			}
+			return fmt.Errorf("%s", redact(err.Error()))
+		}
+		return nil
+	}
+	return loop
+}
+
+func dispatcherRound(ws string, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
+	return func(ctx context.Context, local *app) error {
+		options := dispatcherOptions(dispatcher, ws)
+		options.env = env
+		err := local.dispatchRuns(ctx, dispatcher, options, nil)
+		if errors.Is(err, errDispatchStopped) {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return err
+	}
+}
+
 func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	var loops []supervise.Loop
 	add := func(loop supervise.Loop, schedule instance.Schedule, round func(context.Context, *app) error) {
-		local := *a
-		client := *a.client
-		client.Actor = schedule.Actor
-		local.client = &client
-		out := &prefixedOutput{writer: a.out, prefix: loop.Name, redact: a.redact}
-		errOut := &prefixedOutput{writer: a.errOut, prefix: loop.Name, redact: a.redact}
-		local.out, local.errOut = out, errOut
-		loop.Every = schedule.Interval()
-		loop.Round = func(ctx context.Context) error {
-			defer out.flush()
-			defer errOut.flush()
-			if err := round(ctx, &local); err != nil {
-				return fmt.Errorf("%s", a.redact(err.Error()))
-			}
-			return nil
-		}
-		loops = append(loops, loop)
+		loop.Origin = "config"
+		loops = append(loops, a.buildLoop(loop, schedule, round))
 	}
 	for _, ws := range cfg.Workstreams {
 		if ws.Intake != nil {
 			add(supervise.Loop{Name: "intake " + ws.Name, Kind: "intake", Workstream: ws.Name}, ws.Intake.Schedule, func(ctx context.Context, local *app) error {
-				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.Command); err != nil {
+				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.Command, intakeOptions{}); err != nil {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
@@ -232,14 +257,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 			})
 		}
 		for _, dispatcher := range ws.Dispatch {
-			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, func(ctx context.Context, local *app) error {
-				err := local.dispatchRuns(ctx, dispatcher, dispatcherOptions(dispatcher, ws.Name), nil)
-				if errors.Is(err, errDispatchStopped) {
-					<-ctx.Done()
-					return ctx.Err()
-				}
-				return err
-			})
+			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ws.Name, dispatcher, nil))
 		}
 		for _, pub := range ws.Publish {
 			add(supervise.Loop{Name: "publish " + ws.Name + "/" + pub.Name, Kind: "publish", Workstream: ws.Name, Target: pub.Name}, pub.Schedule, func(ctx context.Context, local *app) error {

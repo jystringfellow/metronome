@@ -198,6 +198,7 @@ For a hosted service, enable [OIDC](docs/authentication.md) or keep the board an
 Run an instance from one file with `metronome serve --config instance.json`. It applies workstream settings
 and supervises intake, managers, publish, GitHub polling and dispatch. The board and `metronome board` show their
 health since the service started. See [configuration](docs/configuration.md).
+Owners can add, set, list and remove registered loops at runtime with `metronome source` and `metronome dispatcher`.
 
 To wrap a coding agent and keep its lease alive until it finishes:
 

@@ -54,7 +54,9 @@ func TestSuperviseScheduledRetry(t *testing.T) {
 	var delays []time.Duration
 	var start time.Time
 	round := 0
-	Run(t.Context(), []Loop{{Name: "manager example", Every: every, RetryOnSchedule: true, Round: func(ctx context.Context) error {
+	Run(t.Context(), []Loop{{Name: "manager example", Every: every, RetryOnSchedule: true, Redact: func(message string) string {
+		return strings.ReplaceAll(message, failure.Error(), "[redacted]")
+	}, Round: func(ctx context.Context) error {
 		round++
 		start = now
 		now = now.Add(time.Second)
@@ -80,9 +82,13 @@ func TestSuperviseScheduledRetry(t *testing.T) {
 	if want := []time.Duration{delay, delay, delay, delay}; !slices.Equal(delays, want) || round != 5 {
 		t.Fatalf("ran %d rounds with delays %v, want 5 rounds with delays %v", round, delays, want)
 	}
-	if logs := errOut.String(); strings.Count(logs, "retrying in 59m59s") != 3 ||
-		!strings.Contains(logs, "round 5 failed in 1s: example failure; stopped\n") {
+	if logs := errOut.String(); strings.Contains(logs, failure.Error()) ||
+		strings.Count(logs, "[redacted]; retrying in 59m59s") != 3 ||
+		!strings.Contains(logs, "round 5 failed in 1s: [redacted]; stopped\n") {
 		t.Fatal(logs)
+	}
+	if got := health.Snapshot().Loops[0]; got.State != "stopped" || got.LastError != "[redacted]" {
+		t.Fatalf("unexpected stopped health: %+v", got)
 	}
 }
 

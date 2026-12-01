@@ -28,6 +28,42 @@ func (h *harness) releaseHistory() flow.ReleaseHistory {
 	return history
 }
 
+func TestReleaseDispatcherRevisionFencesClaims(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+	ws := flow.DefaultWorkstream
+	h.ok(h.eng.SeedOwners(ctx(), "pat", map[string][]string{ws: {"pat"}}))
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Stage, spec.Runner = "deploy", "worker", "release", "first"
+	old := h.ok(h.eng.AddDispatcher(ctx(), "pat", "", ws, spec)).Events[0].Seq
+	runner := "second"
+	current := h.ok(h.eng.SetDispatcher(ctx(), "pat", "", ws, spec.Name, flow.DispatcherPatch{Runner: &runner})).Events[0].Seq
+	claim := func(revision int64, requestID, runner string) (flow.Result, error) {
+		return h.eng.ClaimRelease(flow.WithLoopRevision(ctx(), ws, spec.Name, revision), "pat", requestID,
+			flow.ReleaseClaimRequest{Runner: runner, Workstream: ws})
+	}
+	refuse := func(revision int64, requestID, runner string) {
+		t.Helper()
+		before := h.eng.LastSeq()
+		res, err := claim(revision, requestID, runner)
+		wantCode(t, err, flow.CodeConflict)
+		if len(res.Events) != 0 || res.RunToken != "" || h.eng.LastSeq() != before {
+			t.Fatal("stale release dispatcher returned privileged results or changed the log")
+		}
+	}
+	refuse(old, "", spec.Runner)
+	res := h.ok(claim(current, "release-claim", runner))
+	if result, ok := flow.ReleaseClaimFrom(res); !ok || result.ItemID != "I1" {
+		t.Fatal("current dispatcher did not claim eligible release work")
+	}
+	h.ok(h.eng.RemoveDispatcher(ctx(), "pat", "", ws, spec.Name))
+	refuse(current, "release-claim", runner)
+	refuse(current, "", runner)
+}
+
 func TestReleaseClaimRenewalAndSignoff(t *testing.T) {
 	h := newHarness(t, func(c *flow.Config) { c.Limits.Release = 1 })
 	h.backlog(2)

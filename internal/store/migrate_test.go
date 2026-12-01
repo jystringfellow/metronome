@@ -81,7 +81,7 @@ func TestCompareReplayDetectsDifferentState(t *testing.T) {
 	if err := compareReplay(t.Context(), events, events[:1]); err == nil || !strings.Contains(err.Error(), "replayed state differs") {
 		t.Fatalf("comparator: %v", err)
 	}
-	if events[0].Auth == nil || events[0].Auth.Subject != "pat-id" || events[1].Auth != nil {
+	if events[0].Auth == nil || events[0].Auth.Subject != "pat-id" || !reflect.DeepEqual(events[0].Auth, events[1].Auth) || events[2].Auth != nil {
 		t.Fatal("event authentication metadata did not round-trip")
 	}
 	withoutAuth := append([]flow.Event(nil), events...)

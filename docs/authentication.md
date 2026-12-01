@@ -41,6 +41,18 @@ device sign-in. Metronome validates bearers itself and does not trust proxy iden
 The browser board has no built-in sign-in flow; a proxy must forward a compatible bearer on its data
 requests, or protect anonymous board reads itself. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
 
+## Workstream management
+
+Only owners and configured operators can change owners, stored intake sources or stored dispatchers.
+Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
+and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
+mode, even with anonymous board reads enabled.
+
+With auth off there is no sign-in: the service trusts `X-Metronome-Actor`. Bind to loopback for trusted
+local clients, or make the service reachable only through an authenticating proxy. The proxy must strip
+client-supplied actor headers and set the asserted actor from its verified identity. Never expose the
+auth-off listener directly to an untrusted network.
+
 ## Run tokens
 
 A successful slice or planning claim returns `run_token` in the API response. It is an opaque bearer
