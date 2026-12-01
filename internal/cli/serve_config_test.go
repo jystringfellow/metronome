@@ -407,6 +407,8 @@ func runLoopCLI(t *testing.T, client api.Client, want int, args ...string) strin
 
 func TestServeStoredSource(t *testing.T) {
 	dir := t.TempDir()
+	// Match the control and token test values so the safety checks must reject them.
+	const setPattern = `[a-z_\x01]+`
 	data := map[string]any{
 		"version": 1, "actor": "operator", "operators": []string{"operator"},
 		"commands": []any{map[string]any{"name": "backlog", "kind": "intake",
@@ -424,7 +426,7 @@ func TestServeStoredSource(t *testing.T) {
 				esac
 				printf '{"items":[{"ref":"LEGACY-1","title":"Collision","owner":"owner"},{"ref":"%s-1","title":"Source","owner":"owner"}]}' "$dataset"`,
 				"sh", dir},
-			"params": []any{map[string]any{"name": "set", "pattern": "[a-z]+", "required": true}}}},
+			"params": []any{map[string]any{"name": "set", "pattern": setPattern, "required": true}}}},
 		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}, "limits": map[string]int{"ready": 3},
 			"intake": map[string]any{"every": "20ms", "command": []string{"printf", "%s", `{"items":[{"ref":"LEGACY-1","title":"Legacy","owner":"owner"}]}`}}}},
 	}
@@ -475,6 +477,71 @@ func TestServeStoredSource(t *testing.T) {
 	runLoopCLI(t, client, 1, "source", "add", "default", "alpha", "--command", "missing")
 	post(path, flow.SourceSpec{Name: "alpha", Command: "backlog", Every: "20ms", Params: map[string]string{"set": "alpha"}})
 	rev := health("alpha", "healthy", 0)
+	readEvents := func() []flow.Event {
+		t.Helper()
+		var events []flow.Event
+		if err := client.Get(ctx, "/v1/events", &events); err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	for _, invalid := range []struct {
+		label, key, value, want string
+	}{
+		{"pattern", "set", "Bad", "invalid parameter"},
+		{"control", "set", "bad\x01value", "invalid parameter"},
+		{"token", "set", "ghs_" + strings.Repeat("a", 30), "invalid parameter"},
+		{"undeclared", "extra", "extra-value", "undeclared parameter"},
+	} {
+		t.Run(invalid.label, func(t *testing.T) {
+			params := map[string]string{invalid.key: invalid.value}
+			quoted, err := json.Marshal(invalid.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exposesValue := func(output string) bool {
+				return strings.Contains(output, invalid.value) || strings.Contains(output, string(quoted[1:len(quoted)-1]))
+			}
+			checkRejection := func(output string) {
+				t.Helper()
+				if !strings.Contains(output, invalid.want) {
+					t.Errorf("missing %q in rejection", invalid.want)
+				}
+				if exposesValue(output) {
+					t.Error("rejection exposed the parameter value")
+				}
+			}
+			before := len(readEvents())
+			for _, attempt := range []struct {
+				action, name, path string
+				body               any
+				flags              []string
+			}{
+				{"add", "invalid", path, flow.SourceSpec{Name: "invalid", Command: "backlog", Params: params}, []string{"--command", "backlog"}},
+				{"set", "alpha", path + "/alpha", flow.SourcePatch{Params: &params}, nil},
+			} {
+				err := client.Post(ctx, attempt.path, "", attempt.body, nil)
+				var status *api.StatusError
+				if !errors.As(err, &status) || status.Code != http.StatusBadRequest {
+					t.Fatalf("API %s did not return 400", attempt.action)
+				}
+				checkRejection(err.Error())
+				args := slices.Concat([]string{"source", attempt.action, "default", attempt.name, "--param", invalid.key + "=" + invalid.value}, attempt.flags)
+				checkRejection(runLoopCLI(t, client, 1, args...))
+			}
+			if after := len(readEvents()); after != before {
+				t.Errorf("rejected source writes changed the event count: %d to %d", before, after)
+			}
+			var list []flow.StoredSource
+			if err := client.Get(ctx, path, &list); err != nil || len(list) != 1 || list[0].Name != "alpha" ||
+				list[0].Revision != rev || list[0].Params["set"] != "alpha" {
+				t.Errorf("rejected source writes changed the stored source list or it could not be read: %v", err)
+			}
+			if exposesValue(log.String()) {
+				t.Error("service log exposed the rejected parameter value")
+			}
+		})
+	}
 	runLoopCLI(t, client, 0, "source", "add", "default", "beta", "--command", "backlog", "--param", "set=beta", "--every", "20ms")
 	health("beta", "healthy", 0)
 	runLoopCLI(t, client, 0, "source", "set", "default", "alpha", "--param", "set=changed")
@@ -512,11 +579,7 @@ func TestServeStoredSource(t *testing.T) {
 	for _, value := range []string{"fail", "bad"} {
 		post(path+"/alpha", map[string]any{"params": map[string]string{"set": value}})
 		rev = health("alpha", "failing", rev)
-		var events []flow.Event
-		if err := client.Get(ctx, "/v1/events", &events); err != nil {
-			t.Fatal(err)
-		}
-		for _, ev := range events {
+		for _, ev := range readEvents() {
 			if ev.Seq > rev {
 				t.Fatalf("failed round synced: %+v", ev)
 			}
@@ -693,9 +756,12 @@ func TestServeStoredDispatcherOpensPR(t *testing.T) {
 	dir := t.TempDir()
 	data := map[string]any{
 		"version": 1, "actor": "operator",
-		"commands": []any{map[string]any{"name": "worker", "kind": "dispatch", "actor": "builder",
-			"command": []string{helper(t)[0], "remote-submit", dir}}},
-		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+		"commands": []any{
+			map[string]any{"name": "worker", "kind": "dispatch", "actor": "builder", "command": []string{helper(t)[0], "remote-submit", dir}},
+			map[string]any{"name": "backlog", "kind": "intake", "command": []string{"printf", "%s", `{"items":[]}`}},
+		},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"},
+			"dispatch": []any{map[string]any{"name": "configured", "runner": "example", "assigned": true, "command": []string{"false"}}}}},
 	}
 	pr := new(recordingPR)
 	client, log, stop := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data,
@@ -711,32 +777,42 @@ func TestServeStoredDispatcherOpensPR(t *testing.T) {
 		return events
 	}
 	for _, invalid := range []struct {
+		name  string
 		args  string
 		patch map[string]any
 		want  string
+		code  int
 	}{
-		{"--poll 1s", map[string]any{"poll": "1s"}, "requires remote"},
-		{"--pr-base stable", map[string]any{"pr_base": "stable"}, "require open-pr"},
-		{"--draft", map[string]any{"draft": true}, "require open-pr"},
-		{"--open-pr --stage plan", map[string]any{"open_pr": true, "stage": "plan"}, "requires stage execute"},
-		{"--idle 2s --max-idle 1s", map[string]any{"idle": "2s", "max_idle": "1s"}, "idle <= max-idle"},
-		{"--concurrency 65", map[string]any{"concurrency": 65}, "concurrency must be 1 to 64"},
-		{"--max-failures 0", map[string]any{"max_failures": 0}, "max-failures must be positive"},
+		{"invalid", "--poll 1s", map[string]any{"poll": "1s"}, "requires remote", 2},
+		{"invalid", "--pr-base stable", map[string]any{"pr_base": "stable"}, "require open-pr", 2},
+		{"invalid", "--draft", map[string]any{"draft": true}, "require open-pr", 2},
+		{"invalid", "--open-pr --stage plan", map[string]any{"open_pr": true, "stage": "plan"}, "requires stage execute", 2},
+		{"invalid", "--idle 2s --max-idle 1s", map[string]any{"idle": "2s", "max_idle": "1s"}, "idle <= max-idle", 2},
+		{"invalid", "--concurrency 65", map[string]any{"concurrency": 65}, "concurrency must be 1 to 64", 2},
+		{"invalid", "--max-failures 0", map[string]any{"max_failures": 0}, "max-failures must be positive", 2},
+		{"invalid", "-- sh -c x", map[string]any{"command": []string{"sh", "-c", "x"}}, "raw commands are not accepted", 2},
+		{"invalid", "", map[string]any{"command": "missing"}, "not registered", 1},
+		{"invalid", "", map[string]any{"command": "backlog"}, "not registered for dispatch", 1},
+		{"configured", "", nil, "configured loop", 1},
 	} {
-		body := map[string]any{"name": "invalid", "runner": "builder", "command": "worker"}
+		body := map[string]any{"name": invalid.name, "runner": "builder", "command": "worker"}
 		maps.Copy(body, invalid.patch)
 		before := len(readEvents())
 		err := client.Post(ctx, path, "", body, nil)
 		var status *api.StatusError
 		if !errors.As(err, &status) || status.Code != 400 || !strings.Contains(err.Error(), invalid.want) {
-			t.Fatalf("add %s returned %v", invalid.args, err)
+			t.Fatalf("add %v returned %v", body, err)
 		}
-		args := slices.Concat([]string{"dispatcher", "add", "default", "invalid", "--command", "worker", "--runner", "builder"}, strings.Fields(invalid.args))
-		if got := runLoopCLI(t, client, 2, args...); !strings.Contains(got, invalid.want) {
-			t.Fatalf("CLI %s returned %q", invalid.args, got)
+		args := []string{"dispatcher", "add", "default", invalid.name, "--runner", "builder"}
+		if command, ok := body["command"].(string); ok {
+			args = append(args, "--command", command)
+		}
+		args = append(args, strings.Fields(invalid.args)...)
+		if got := runLoopCLI(t, client, invalid.code, args...); !strings.Contains(got, invalid.want) {
+			t.Fatalf("CLI %v returned %q", args, got)
 		}
 		if after := len(readEvents()); after != before {
-			t.Fatalf("invalid dispatcher %s changed the log: %d to %d", invalid.args, before, after)
+			t.Fatalf("invalid dispatcher %v changed the log: %d to %d", body, before, after)
 		}
 	}
 	for _, step := range []struct {

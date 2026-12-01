@@ -35,6 +35,10 @@ The wording below follows I57.1's acceptance criteria; confirm against the origi
 Built-in ADO, GitHub and HTTP connectors, loop origin in the browser board, a backward replay compatibility
 shim, stored publishers and per-action roles are outside this slice.
 
+- 2026-12-01: Maintainer confirmation is pending for the wording against the original F78 text and for
+  the predicted tier 3. The repository approver determines the effective tier for the reviewed head.
+- 2026-12-01: PostgreSQL replay and service evidence is pending from the CI `postgres` job; no local
+  PostgreSQL server was reachable. Confirm the job is green and `TestContract/postgres/loop-replay` ran.
 - Tier-3 evidence is pending human action: staged UAT and the rollback rehearsal in
   [operations](docs/operations.md), two human approvals including a domain owner, and the repository
   approver's verdict on the reviewed head.

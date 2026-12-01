@@ -59,12 +59,15 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				if rec.Code != want {
 					t.Fatalf("%s %s as %s: %d != %d: %s", method, path, actor, rec.Code, want, rec.Body.String())
 				}
+				if want == http.StatusUnauthorized && !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Bearer") {
+					t.Fatalf("%s %s: missing bearer challenge", method, path)
+				}
 				var result flow.Result
 				if method == "POST" && json.Unmarshal(rec.Body.Bytes(), &result) != nil {
 					t.Fatal(rec.Body.String())
 				}
-				if want != 200 && len(result.Events) != 0 {
-					t.Fatalf("rejected request returned events: %s", rec.Body.String())
+				if want != 200 && (len(result.Events) != 0 || result.Duplicate || len(result.Notes) != 0 || result.RunToken != "") {
+					t.Fatal("rejected request returned a command result")
 				}
 				return result
 			}
@@ -133,6 +136,8 @@ func TestLoopManagementAuthorization(t *testing.T) {
 						request("POST", path, op.body, "", otherRun, id, 403)
 						if mode == "oidc" {
 							request("POST", path, op.body, "owner", tokens["member"], id, 403)
+							request("POST", path, op.body, "owner", "", id, 401)
+							request("POST", path, op.body, "owner", "not-a-jwt", id, 401)
 						}
 						if events() != before {
 							t.Fatal("refusal changed the event log")
