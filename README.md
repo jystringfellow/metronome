@@ -21,6 +21,7 @@ Metronome is a design and an early proof of concept.
 - [docs/runners.md](docs/runners.md): how agents take work and hand it back.
 - [docs/backlog.md](docs/backlog.md): the backlog JSON contract.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
+- [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.
@@ -91,6 +92,10 @@ workstream's Ready queue. The command owns source access and reports claims held
 Unlike add-only `backlog sync`, intake updates Ready items and shelves those missing or claimed elsewhere;
 it never discards work in Plan or later. Closing a source item does not clear a successor's wait for
 a release still in progress in Metronome.
+
+Configure a `manager` in `serve` to run a workstream's backlog maintenance command on a schedule,
+or run it once with `metronome manage`. The command files, labels or ranks issues at the source without
+overwriting human edits. See the [manager contract](docs/manager.md).
 
 `metronome github issues` is a read-only intake source for open labelled GitHub issues. It uses `gh`,
 optionally ranks issues by a GitHub Project's numeric field, and supplies one pre-planned slice per issue.
@@ -176,7 +181,7 @@ For a hosted service, enable [OIDC](docs/authentication.md) or keep the board an
 [running as a service](docs/operations.md) for probes and online backups.
 
 Run an instance from one file with `metronome serve --config instance.json`. It applies workstream settings
-and supervises intake, publish, GitHub polling and dispatch. The board and `metronome board` show their
+and supervises intake, managers, publish, GitHub polling and dispatch. The board and `metronome board` show their
 health since the service started. See [configuration](docs/configuration.md).
 
 To wrap a coding agent and keep its lease alive until it finishes:

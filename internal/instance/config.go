@@ -35,8 +35,29 @@ type Workstream struct {
 	Limits     flow.PartialLimits         `json:"limits"`
 	AdoptLabel *string                    `json:"adopt_label"`
 	Intake     *Command                   `json:"intake"`
+	Manager    *Manager                   `json:"manager"`
 	Publish    []Publisher                `json:"publish"`
 	Dispatch   []Dispatcher               `json:"dispatch"`
+}
+
+func (ws *Workstream) UnmarshalJSON(data []byte) error {
+	type workstream Workstream
+	// Decode the manager after the name is known, regardless of field order.
+	wire := struct {
+		*workstream
+		Manager json.RawMessage `json:"manager"`
+	}{workstream: (*workstream)(ws)}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	if wire.Manager != nil {
+		if err := json.Unmarshal(wire.Manager, &ws.Manager); err != nil {
+			return fmt.Errorf("workstream %s manager: %w", ws.Name, err)
+		}
+	}
+	return nil
 }
 
 type ReviewConfig struct{ flow.PartialReviewSettings }
@@ -101,6 +122,26 @@ type Command struct {
 	Schedule
 	Command     []string `json:"command"`
 	GitHubOwner string   `json:"github_owner,omitempty"`
+}
+
+type Manager struct {
+	Command
+	MaxFailures int `json:"max_failures"`
+}
+
+func (m *Manager) UnmarshalJSON(data []byte) error {
+	type wire Manager
+	*m = Manager{MaxFailures: 3}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*wire)(m))
+}
+
+func (m Manager) validate() error {
+	if m.MaxFailures < 1 {
+		return fmt.Errorf("max_failures must be positive")
+	}
+	return m.Command.validate()
 }
 
 type Publisher struct {
@@ -211,6 +252,11 @@ func (cfg Config) validate() error {
 				return fmt.Errorf("workstream %s intake: %w", ws.Name, err)
 			}
 		}
+		if ws.Manager != nil {
+			if err := ws.Manager.validate(); err != nil {
+				return fmt.Errorf("workstream %s manager: %w", ws.Name, err)
+			}
+		}
 		publishers := map[string]bool{}
 		dispatchers := map[string]bool{}
 		for _, dispatcher := range ws.Dispatch {
@@ -284,6 +330,9 @@ func (cfg *Config) ResolveActors(fallback string) error {
 		ws := &cfg.Workstreams[idx]
 		if ws.Intake != nil {
 			resolve(&ws.Intake.Schedule)
+		}
+		if ws.Manager != nil {
+			resolve(&ws.Manager.Schedule)
 		}
 		for idx := range ws.Publish {
 			resolve(&ws.Publish[idx].Schedule)
