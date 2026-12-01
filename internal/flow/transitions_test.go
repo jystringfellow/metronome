@@ -74,6 +74,33 @@ func TestReworkFixedTransition(t *testing.T) {
 	}
 }
 
+func TestReleaseTransitions(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	slice := h.claimAndApprove()
+	h.ok(h.eng.PRMerged(ctx(), "github", "", slice, ""))
+	cursor := h.eng.LastSeq()
+	claim := h.claimRelease("runner", "")
+	h.ok(h.eng.ReportRelease(ctx(), "runner", "", claim.RunID, releaseFailed))
+	claim = h.claimRelease("runner", "I1")
+	h.ok(h.eng.ReportRelease(ctx(), "runner", "", claim.RunID, released))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
+	transitions, _ := h.eng.Transitions("default", cursor, 0)
+	var actual []string
+	for _, tr := range transitions {
+		if strings.HasPrefix(tr.Transition, "release_") {
+			if tr.ItemID != "I1" || tr.SliceID != "" {
+				t.Fatal(tr)
+			}
+			actual = append(actual, tr.Transition)
+		}
+	}
+	if want := []string{"release_claimed", "release_failed", "release_claimed", "release_reported", "release_signed_off"}; !reflect.DeepEqual(actual, want) {
+		t.Fatal(actual)
+	}
+}
+
 func TestTransitionWorkstreamBatchAndWithdrawal(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)

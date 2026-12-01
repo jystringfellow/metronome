@@ -60,6 +60,11 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
+- Current implementation: final PR approval reserves Release capacity for tiers 2 and 3 (or all tiers
+  for opted-in workstreams). Once all PRs merge, a local runner can claim the item with a renewable lease
+  and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
+  at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
+  leases leave the item holding its slot. A person can still record completion with `release-done`.
 
 ### 2.7 Monitor
 

@@ -60,6 +60,7 @@ Workstreams:
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
+  workstream set NAME --release-claim-tiers 2_and_3|all  choose which tiers require release
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
@@ -72,6 +73,7 @@ Backlog and plan:
                          items may carry "criteria", "labels", "prs", "after" item refs, "slices" (as plan propose) and an optional "predicted_tier" (default 1); see docs/backlog.md
   intake --workstream NAME [--github-owner OWNER] [--every D] -- CMD [ARGS...]  mirror Ready from a source command; see docs/intake.md
                          a predecessor that disappears from the source still blocks while held in Plan, Execute or Release, including for successors that enter later
+  manage --workstream NAME [--github-owner OWNER] [--force] -- CMD [ARGS...]  run a backlog manager once; see docs/manager.md
   publish --workstream NAME [--github-owner OWNER] --name PUBLISHER [--every D] [--batch N] -- CMD [ARGS...]
                          mirror transitions to a publisher command; see docs/intake.md
   plan start [--workstream NAME] [ITEM]  pull the top ready item with capacity
@@ -86,14 +88,20 @@ Runners (the connector operations):
   next --stage plan --runner ID [--assigned] [--item I] [--workstream NAME] [--json]  claim planning work
   plan propose ITEM --run RUN --slices FILE  propose under a planning claim
   run --stage plan --runner ID [--assigned] [--item I] -- CMD [ARGS...]  propose from METRONOME_PLAN_FILE
+  next --stage release --runner ID [--assigned] [--item I] [--workstream NAME] [--json]  claim release work
+  run --stage release --runner ID [--assigned] [--item I] -- CMD [ARGS...]  report from METRONOME_RELEASE_FILE
+  release report --run RUN --outcome released --summary TEXT --evidence URL
+  release report --run RUN --outcome failed --reason TEXT
   run --runner ID [--assigned] [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
   run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
   run --runner ID --open-pr [--pr-base BRANCH] [--draft] -- CMD [ARGS...]  open or reuse a PR after submit
       METRONOME_BRANCH_FILE: one branch name; a value holding a credential drops the run
-  dispatch --runner ID [--assigned] [--stage execute|plan] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
+  dispatch --runner ID [--assigned] [--stage execute|plan|release] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
            [--every 5m] [--remote [--poll 30s]] [--open-pr [--pr-base BRANCH] [--draft]] -- CMD [ARGS...]
       --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
+  mcp [--runner ID] [--every 5m]  serve list_work, get_brief, next_work, renew, report, ask_human, submit_work, drop_work
+                         and propose_plan over stdio MCP; --runner (or METRONOME_RUNNER) enables claims; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
@@ -104,7 +112,7 @@ People:
   assign ITEM --runner NAME       run planning and every slice of ITEM on NAME, as you
   unassign ITEM                   clear the runner assignment
   answer FLAG TEXT
-  release-done ITEM               finish the release of a tier 2 or 3 item
+  release-done ITEM               finish a release by hand
 
 GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
@@ -122,7 +130,7 @@ GitHub:
   github ready-for-review --slice S
   github approved --slice S --head SHA --by WHO
   github changes-requested --slice S --by WHO
-  github merged --slice S [--by WHO]   WHO merged it; before an approval, WHO approves it
+  github merged --slice S [--by WHO] [--merge-commit SHA] [--merged-at TIME]  WHO merged it; before an approval, WHO approves it
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
@@ -249,6 +257,9 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		}
 	})
 	a.client.Token = func(ctx context.Context) (string, error) {
+		if token, _ := ctx.Value(heldRunTokenKey{}).(string); token != "" {
+			return token, nil
+		}
 		if ctx.Value(runTokenKey{}) == true {
 			if token := a.credentials.getenv("METRONOME_RUN_TOKEN"); token != "" {
 				return token, nil
@@ -312,7 +323,7 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
-	if cmd == "serve" || cmd == "intake" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish")) {
+	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
 		}
@@ -338,18 +349,24 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.backlog(ctx, args)
 	case "intake":
 		return a.intake(ctx, args)
+	case "manage":
+		return a.manage(ctx, args)
 	case "publish":
 		return a.publish(ctx, args)
 	case "workstream":
 		return a.workstream(ctx, args)
 	case "plan":
 		return a.plan(ctx, args)
+	case "release":
+		return a.release(ctx, args)
 	case "next":
 		return a.next(ctx, args)
 	case "run":
 		return a.run(ctx, args)
 	case "dispatch":
 		return a.dispatchCommand(ctx, args)
+	case "mcp":
+		return a.mcp(ctx, args)
 	case "report":
 		return a.report(ctx, args)
 	case "ask":
@@ -587,6 +604,10 @@ func (a *app) board(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.out, "approver %s has %d PRs in review, over the cap of %d\n", who, n, l.PerApprover)
 		}
 	}
+	releaseRuns := make(map[string]flow.Run, len(b.ReleaseRuns))
+	for _, run := range b.ReleaseRuns {
+		releaseRuns[run.ID] = run
+	}
 	for _, ws := range b.Workstreams {
 		l, u := ws.Limits, ws.Usage
 		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release)
@@ -608,7 +629,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if it.Assignment != nil {
 				assigned = fmt.Sprintf("%s (by %s)", it.Assignment.Runner, it.Assignment.By)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
 		for _, sl := range b.Slices {
@@ -691,7 +712,7 @@ func sliceStatus(sl flow.Slice) string {
 	return string(sl.Status)
 }
 
-func itemStatus(it flow.Item) string {
+func itemStatus(it flow.Item, releaseRun flow.Run) string {
 	var parts, waits []string
 	if it.Status == flow.ItemPlanning {
 		if it.PlanRunID != "" {
@@ -709,6 +730,23 @@ func itemStatus(it flow.Item) string {
 	}
 	if len(waits) > 0 {
 		parts = append([]string{"waits on " + strings.Join(waits, ", ")}, parts...)
+	}
+	if releaseRun.ID != "" {
+		parts = append(parts, fmt.Sprintf("release run %s (%s) until %s", releaseRun.ID, sourceMetadata(releaseRun.RunnerID), releaseRun.LeaseUntil.Local().Format("15:04")))
+	}
+	if it.LastRelease != nil {
+		switch it.LastRelease.Outcome {
+		case "failed":
+			parts = append(parts, "release failed: "+sourceMetadata(it.LastRelease.Reason))
+		case "released":
+			if it.ReleaseSignoff != "" {
+				parts = append(parts, "released, awaiting sign-off "+it.ReleaseSignoff)
+			} else {
+				parts = append(parts, "released: "+sourceMetadata(it.LastRelease.Summary))
+			}
+		default:
+			parts = append(parts, "release run "+strings.ReplaceAll(it.LastRelease.Outcome, "_", " "))
+		}
 	}
 	if len(parts) > 0 {
 		return string(it.Status) + " (" + strings.Join(parts, "; ") + ")"
@@ -902,6 +940,9 @@ func (a *app) next(ctx context.Context, args []string) error {
 	}
 	b, err := a.claimWork(ctx, *stage, *runner, *slice, *ws, *item, *assigned)
 	if err != nil {
+		if *stage == "release" && b.Claim.RunID != "" {
+			a.closeRun(ctx, b.Claim.RunID, "", "brief could not be read")
+		}
 		return err
 	}
 	if *asJSON {
@@ -924,16 +965,18 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string, assig
 		return brief{}, fmt.Errorf("the claim returned no run")
 	}
 	b, err := a.readBrief(ctx, c)
+	b.runToken, b.notes = res.RunToken, res.Notes
 	if err != nil {
-		return brief{Brief: api.Brief{Claim: api.NewBriefClaim(c)}}, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
+		b.Brief = api.Brief{Claim: api.NewBriefClaim(c)}
+		return b, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
 	}
-	b.runToken = res.RunToken
 	return b, nil
 }
 
 type brief struct {
 	api.Brief
 	runToken string
+	notes    []string
 }
 
 type (
@@ -944,6 +987,7 @@ type (
 	briefHistory        = api.BriefHistory
 	planningBrief       = api.PlanningBrief
 	planningItem        = api.PlanningItem
+	releaseBrief        = api.ReleaseBrief
 )
 
 func (a *app) readBrief(ctx context.Context, c flow.Claim) (brief, error) {
@@ -972,6 +1016,9 @@ func (a *app) readBrief(ctx context.Context, c flow.Claim) (brief, error) {
 func (b brief) writeText(w io.Writer) error {
 	if b.Plan != nil {
 		return writePlanningText(w, *b.Plan)
+	}
+	if b.Release != nil {
+		return writeReleaseText(w, *b.Release)
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "run %s claimed slice %s; lease until %s\n", b.Claim.RunID, b.Claim.SliceID, b.Claim.LeaseUntil.Local().Format(time.Kitchen))
@@ -1236,6 +1283,14 @@ func (a *app) github(ctx context.Context, args []string) error {
 	fs.IntVar(&req.Number, "number", 0, "")
 	fs.StringVar(&req.HeadSHA, "head", "", "")
 	fs.StringVar(&req.By, "by", "", "")
+	if event == "merged" {
+		fs.StringVar(&req.MergeCommit, "merge-commit", "", "")
+		fs.Func("merged-at", "", func(value string) error {
+			var err error
+			req.MergedAt, err = time.Parse(time.RFC3339, value)
+			return err
+		})
+	}
 	success := fs.Bool("success", false, "")
 	failure := fs.Bool("failure", false, "")
 	if err := parse(fs, args, 0); err != nil {
@@ -1398,8 +1453,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, bots, footer, prFooter *string
+	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers *string
 	if sub == "set" {
+		releaseTiers = fs.String("release-claim-tiers", "", "")
 		for name := range mergeValues {
 			mergeFlags[name] = fs.String(name, "", "")
 		}
@@ -1423,8 +1479,21 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet := false
-		fs.Visit(func(f *flag.Flag) { reposSet = reposSet || f.Name == "repos" })
+		reposSet, releaseSet := false, false
+		fs.Visit(func(f *flag.Flag) {
+			reposSet = reposSet || f.Name == "repos"
+			releaseSet = releaseSet || f.Name == "release-claim-tiers"
+		})
+		if releaseSet {
+			if fs.NFlag() != 1 {
+				return usagef("--release-claim-tiers cannot be combined with other settings")
+			}
+			release := flow.ReleaseSettings{ClaimTiers: *releaseTiers}
+			if err := release.Validate(); err != nil {
+				return usagef("%s", err)
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/release", release)
+		}
 		if reposSet {
 			if fs.NFlag() != 1 {
 				return usagef("--repos cannot be combined with other settings")

@@ -84,6 +84,53 @@ func TestGitHubAppIntakeAndPublish(t *testing.T) {
 	e.ok("pat", "publish", "--workstream", "example", "--name", "other", "--", "sh", "-c", `test "$GH_TOKEN" = operator-fixture && cat >/dev/null`)
 }
 
+func TestGitHubAppManage(t *testing.T) {
+	e := newEnv(t)
+	appFixture(t)
+	base := []string{"manage", "--workstream", "default", "--", "sh", "-ec"}
+	e.ok("pat", append(slices.Clone(base), `test "$GH_TOKEN" = app-fixture; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`)...)
+	for _, script := range []string{
+		`printf '{"summary":"%s"}' "$GH_TOKEN"`,
+		`test "$GH_TOKEN" = app-fixture; printf '%s' '{"notes":["\u0061pp-fixture"]}'`,
+	} {
+		output, code := e.run("pat", append(slices.Clone(base), script)...)
+		if code != 1 || strings.Contains(output, "app-fixture") || !strings.Contains(output, "command output contains the GitHub App token") {
+			t.Fatal("manager accepted secret output or leaked a token")
+		}
+	}
+}
+
+func TestGitHubAppManagerDiscovery(t *testing.T) {
+	appFixture(t)
+	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
+	t.Setenv("GITHUB_TOKEN", "operator-alias-fixture")
+	server, _ := discoveryServer(t)
+	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
+	script := `test "$GH_TOKEN" = "$1"; test "$GITHUB_TOKEN" = "$1"; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`
+	scheduled := scheduledManager("example", "1h", 3, script, "fixture-acme")
+	scheduled["manager"].(map[string]any)["github_owner"] = "acme"
+	client, log := startManagerServe(t, ":memory:", scheduled)
+	var board api.Board
+	waitFor(t, func() bool {
+		return client.Get(t.Context(), "/v1/board?workstream=example", &board) == nil &&
+			len(board.Loops) == 1 && (board.Loops[0].State == "healthy" || board.Loops[0].State == "failing")
+	})
+	if board.Loops[0].State != "healthy" {
+		t.Error("scheduled manager did not receive both token variables:", board.Loops[0].LastError, log.String())
+	}
+
+	for _, args := range [][]string{
+		{"--github-owner", "example", "--", "sh", "-ec", script, "sh", "fixture-example"},
+		{"--", "sh", "-ec", `test "${GH_TOKEN-unset}" = unset; test "${GITHUB_TOKEN-unset}" = unset`},
+	} {
+		var out, errOut bytes.Buffer
+		base := []string{"--server", client.BaseURL, "--as", "pat", "manage", "--workstream", "default"}
+		if code := cli.Run(t.Context(), append(base, args...), &out, &errOut); code != 0 {
+			t.Error("one-shot manager token environment:", code, out.String(), errOut.String())
+		}
+	}
+}
+
 func discoveryServer(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex

@@ -308,6 +308,36 @@ func TestDispatchPlanningRemoteAndAsk(t *testing.T) {
 	}
 }
 
+func TestDispatchReleaseReportResetsFailureCount(t *testing.T) {
+	e := newEnv(t)
+	seedRelease(e)
+	args := dispatchArgs("--stage", "release", "--max-failures", "2", "--idle", "5ms", "--max-idle", "10ms", "--", "sh", "-ec", `
+case "$METRONOME_RUN_ID" in
+  R2|R4) printf '%s\n' '{' > "$METRONOME_RELEASE_FILE" ;;
+  R3) printf '%s\n' '{"outcome":"failed","reason":"Unhealthy"}' > "$METRONOME_RELEASE_FILE" ;;
+  R5) printf '%s\n' '{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}' > "$METRONOME_RELEASE_FILE" ;;
+  *) exit 99 ;;
+esac`)
+	cmd := startRun(e, args...)
+	waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "metronome dispatch: run R3 reported") })
+	board := e.board()
+	if len(board.ReleaseRuns) != 0 || board.Items[0].ReleaseFailure == "" {
+		t.Fatal(board)
+	}
+	e.ok("pat", "answer", board.Items[0].ReleaseFailure, "Retry")
+	waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "metronome dispatch: run R5 reported") })
+	cmd.cancel()
+	cmd.expectExit(t, 0)
+	log := cmd.errOut.String()
+	if !strings.Contains(log, "run R2 failed") || !strings.Contains(log, "run R4 failed") ||
+		strings.Count(log, "1/2 consecutive failures") != 2 {
+		t.Fatal(log)
+	}
+	if board := e.board(); len(board.ReleaseRuns) != 0 || board.Items[0].ReleaseSignoff == "" {
+		t.Fatal(board)
+	}
+}
+
 func TestDispatchBriefReadFailureDropsClaim(t *testing.T) {
 	e := newBriefEnv(t)
 	original := e.http.Transport

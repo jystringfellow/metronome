@@ -214,6 +214,7 @@ type reworkFixed struct {
 type prMerged struct {
 	SliceID     string `json:"slice_id"`
 	FreesReview bool   `json:"frees_review,omitempty"`
+	MergeDetails
 }
 
 type approvalWithdrawn struct {
@@ -283,6 +284,15 @@ func (s *State) apply(e Event) error {
 			cursor.State = p.State
 		}
 		s.Publishers[key] = cursor
+	case EvWorkstreamReleaseSet:
+		var p releaseSettingsSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		if s.Workstreams[p.Workstream] == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		s.Workstreams[p.Workstream].Release = &p.Settings
 	case EvWorkstreamMergeSet:
 		var p mergeSettingsSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -505,6 +515,9 @@ func (s *State) apply(e Event) error {
 		}
 		if f.Subject.Kind == SubjectItem {
 			it := s.Items[f.Subject.ID]
+			if it != nil && it.ReleaseFailure == f.ID {
+				it.ReleaseFailure = ""
+			}
 			if it != nil && it.Status == ItemPlanning && f.Ask != AskApprove && it.PlanRunID == "" && len(it.Proposal) == 0 && len(s.openFlagsFor(f.Subject)) == 0 {
 				if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
 					it.PlanResume, it.PlanStalledAt = ResumeAnswered, e.At
@@ -531,8 +544,8 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		ws.Repos = p.Repos
-	case EvPlanClaimed:
-		var p planClaimed
+	case EvPlanClaimed, EvReleaseClaimed:
+		var p itemClaimed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
@@ -540,7 +553,15 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, Stage: "plan", ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, PlanHistory: s.planHistory(it), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		s.Runs[p.RunID] = r
+		if e.Type == EvReleaseClaimed {
+			r.Stage = "release"
+			it.ReleaseRunID = r.ID
+			it.ReleaseAttempts++
+			break
+		}
+		r.Stage, r.PlanHistory = "plan", s.planHistory(it)
 		it.PlanRunID, it.LastPlanRunID = p.RunID, p.RunID
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 	case EvSliceClaimed:
@@ -588,6 +609,28 @@ func (s *State) apply(e Event) error {
 			return errUnknown("run", p.RunID)
 		}
 		r.Closed, r.ClosedReason = true, p.Reason
+		if r.Stage == "release" {
+			r.ClosedAt = e.At
+			it := s.Items[r.ItemID]
+			switch p.Reason {
+			case CloseReported, CloseReleased, CloseLeaseExpired, CloseFlagged, CloseSuperseded:
+				it.ReleaseRunID = ""
+			default:
+				return fmt.Errorf("unknown release close reason %q", p.Reason)
+			}
+			if p.Reason == CloseReleased || p.Reason == CloseLeaseExpired {
+				it.ReleaseStalls++
+			}
+			if p.Reason != CloseReported {
+				outcome := p.Reason
+				if outcome == CloseReleased || outcome == CloseFlagged {
+					outcome = "dropped"
+				}
+				r.ReleaseOutcome = &ReleaseOutcome{ReleaseReport: ReleaseReport{Outcome: outcome}, At: e.At}
+				it.LastRelease = r.ReleaseOutcome
+			}
+			break
+		}
 		if r.Stage == "plan" {
 			it := s.Items[r.ItemID]
 			it.PlanRunID = ""
@@ -846,6 +889,14 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		sl.Status = SliceMerged
+		if sl.PR != nil {
+			pr := *sl.PR
+			pr.MergeCommit, pr.MergedAt = p.MergeCommit, p.MergedAt
+			if pr.MergedAt.IsZero() {
+				pr.MergedAt = e.At
+			}
+			sl.PR = &pr
+		}
 		for _, sibling := range s.itemSlices(sl.ItemID) {
 			if slices.Contains(sibling.WaitsOn, sl.ID) {
 				sibling.WaitsOn = without(sibling.WaitsOn, sl.ID)
@@ -864,12 +915,15 @@ func (s *State) apply(e Event) error {
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview, sl.HoldsExecute = false, false
 		}
+	case EvReleaseReported:
+		return s.applyReleaseReported(e)
 	case EvReleaseDone:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
 		}
 		it.Status, it.HoldsRelease = ItemDone, false
+		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

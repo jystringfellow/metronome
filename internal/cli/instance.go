@@ -72,6 +72,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		reposChanged := false
 		reviewChanged := false
 		mergeChanged := false
+		releaseChanged := false
+		if ws.Release != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/release", "", ws.Release, &result); err != nil {
+				return err
+			}
+			releaseChanged = len(result.Events) > 0
+		}
 		if ws.Merge != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/merge", "", ws.Merge, &result); err != nil {
@@ -107,7 +115,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged:
+		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
@@ -118,6 +126,9 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		if reviewChanged {
 			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)
+		}
+		if releaseChanged {
+			fmt.Fprintf(a.out, "config: workstream %s release settings set\n", ws.Name)
 		}
 		if mergeChanged {
 			fmt.Fprintf(a.out, "config: workstream %s merge settings set\n", ws.Name)
@@ -193,6 +204,23 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
+			})
+		}
+		if manager := ws.Manager; manager != nil {
+			failures := 0
+			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name, RetryOnSchedule: true}, manager.Schedule, func(ctx context.Context, local *app) error {
+				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.Command.Command, nil)
+				if err == nil {
+					failures = 0
+				} else if ctx.Err() == nil {
+					failures++
+					if failures >= manager.MaxFailures {
+						reporter := supervise.ReporterFrom(ctx)
+						reporter.Failed(err)
+						reporter.Stopped(fmt.Errorf("stopped after %d consecutive failed rounds; last: %w; fix the command and restart serve", failures, err))
+					}
+				}
+				return err
 			})
 		}
 		for _, dispatcher := range ws.Dispatch {

@@ -21,6 +21,7 @@ Metronome is a design and an early proof of concept.
 - [docs/runners.md](docs/runners.md): how agents take work and hand it back.
 - [docs/backlog.md](docs/backlog.md): the backlog JSON contract.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
+- [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.
@@ -34,6 +35,11 @@ Metronome is a design and an early proof of concept.
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. The item owner approves separately; implementers receive item criteria,
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
+
+`metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
+steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. Without a
+runner it only lists work and reads briefs; it has no approval or merge tools. See
+[connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
@@ -78,6 +84,10 @@ An update that moves the head withdraws approval. When a PR is ready, the poller
 item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
 A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
+Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
+Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
+releases. Tiers 0 and 1 still finish at merge unless the workstream opts in. See [release work](docs/runners.md#release-work).
+
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.
 Items may also list `after` refs, and slices `after_items` refs, of other items in the same workstream
@@ -92,6 +102,10 @@ workstream's Ready queue. The command owns source access and reports claims held
 Unlike add-only `backlog sync`, intake updates Ready items and shelves those missing or claimed elsewhere;
 it never discards work in Plan or later. Closing a source item does not clear a successor's wait for
 a release still in progress in Metronome.
+
+Configure a `manager` in `serve` to run a workstream's backlog maintenance command on a schedule,
+or run it once with `metronome manage`. The command files, labels or ranks issues at the source without
+overwriting human edits. See the [manager contract](docs/manager.md).
 
 `metronome github issues` is a read-only intake source for open labelled GitHub issues. It uses `gh`,
 optionally ranks issues by a GitHub Project's numeric field, and supplies one pre-planned slice per issue.
@@ -177,7 +191,7 @@ For a hosted service, enable [OIDC](docs/authentication.md) or keep the board an
 [running as a service](docs/operations.md) for probes and online backups.
 
 Run an instance from one file with `metronome serve --config instance.json`. It applies workstream settings
-and supervises intake, publish, GitHub polling and dispatch. The board and `metronome board` show their
+and supervises intake, managers, publish, GitHub polling and dispatch. The board and `metronome board` show their
 health since the service started. See [configuration](docs/configuration.md).
 
 To wrap a coding agent and keep its lease alive until it finishes:
