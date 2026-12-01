@@ -1506,3 +1506,25 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Filing reviewers' notes as backlog issues is a separate item.
 - Whether to impose a per-round timeout or explicitly supply `METRONOME_URL` to managers.
 - Whether to provide a way to restart a stopped manager without restarting `serve`.
+
+## Agent decision (2026-12-01): serving the brief to a run
+
+- `GET /v1/runs/{id}/brief` returns the brief `next --json` prints, for execution and planning runs. The
+  types and builders moved from the CLI to `internal/api` so the CLI and the server share one projection;
+  the JSON is unchanged, including empty arrays, `pr: null` and the source notices.
+- The server builds it from the run: the slice or item as `/v1/board` serves them, the run's claim-time
+  history (`/history` or `/plan-history`) and the claim fields recorded on the run. `lease_until` is the
+  run's current lease, so it moves after a heartbeat; right after a claim it equals the CLI's value.
+- A run token may read its own run's brief and nothing more. Run grants, approval, dependency, slot and
+  lease rules are unchanged; another run, the board and other reads stay 403, and a closed, expired or
+  replaced token gets 401. The brief never contains the token or its hash.
+- Ordinary credentials can read any run's brief, including a closed run's, as they can read the run and its
+  history. This supersedes "no new endpoint is needed" in the 2026-11-27 slice-brief decision for this
+  read only.
+- The CLI still reads `/v1/board` and the history endpoints with the wrapper's credentials, so it keeps
+  working against older servers and its error and partial-brief behaviour does not change.
+
+## Open (2026-12-01): serving the brief follow-up
+
+- Should `next`, `run` and `dispatch` switch to `GET /v1/runs/{id}/brief` once older servers are gone?
+- Should a closed run's brief be refused to ordinary credentials too, or keep matching `/v1/runs/{id}`?
