@@ -1535,6 +1535,19 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   stripping a comment can turn ordinary prose into a directive. Ordinary authored bodies and
   PR links supplied separately by GitHub keep their existing interpretation. Double a literal
   leading backslash in a newly filed body so it survives the round trip.
+- Review follow-up (2026-12-01): supersede the earlier continuation and block parsing rules. Require
+  a single-line bullet starting at column 0 with `- ` or `* `, nonempty text and exactly one trailing
+  marker. Recognise ATX headings indented up to three spaces; deeper subheadings still stay inside
+  the Open section. Refuse the whole section and name each offending line if it contains any other
+  HTML comment delimiter (including in code) or a setext heading. Setext headings do not start an Open
+  section. Count IDs in refused sections for duplicate detection, but not markers in fences.
+- Live-test correction (2026-12-01): carry unmatched HTML comment openers across non-fenced source
+  lines, even outside Open sections. A line starting inside a comment cannot change the active section
+  or contribute a bullet. Keep the per-section refusal rule and duplicate counting unchanged.
+- Review follow-up (2026-12-01): the marker is the only duplicate check against existing issues;
+  transfer, deletion or marker removal can cause a new filing. Match markers anywhere in issue
+  bodies, including fenced code, as a conservative superset of matching outside fences. Edits
+  above the marker cannot hide it from the duplicate scan. Do not backfill markers.
 
 ## Open (2026-12-01): follow-ups manager follow-up
 

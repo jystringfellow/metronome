@@ -92,17 +92,28 @@ Run this command only under `metronome manage` or a scheduled manager; it refuse
 ```
 
 The command reads `DECISIONS.md` at the default branch's head commit, not from a local checkout.
-Use `--path` for a different repository-relative file. In an `Open` section (such as
-`## Open (2026-12-01): questions`), end a top-level bullet with a hidden marker:
+Use `--path` for a different repository-relative file. An ATX heading such as
+`## Open (2026-12-01): questions`, indented by at most three spaces, starts an Open section.
+Subheadings stay in the section until a heading of the same or higher level ends it.
+An underlined (setext) `Open` heading does not start a section. Outside fenced code, an unmatched
+HTML comment opener prevents headings and bullets from being recognised until the comment closes.
+
+Write each follow-up on one line, starting at column 0 with `- ` or `* ` and ending with exactly
+one hidden marker. Continuation lines are not included in the filed text:
 
 ```markdown
 - Should the manager include links in its report? <!-- metronome:follow-up manager-links -->
 ```
 
 An ID is 1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter
-or digit. Keep it stable. Unmarked bullets and examples in fenced code are ignored. Misplaced or
-malformed markers and duplicate IDs are reported in notes; neither copy of a duplicate is filed.
-An ID already present in an open or closed issue body is skipped regardless of labels.
+or digit. Keep it stable. If an Open section contains any other `<!--` or `-->` (even in code)
+or a setext heading, nothing is filed from that section and a note names the section and line.
+Unmarked bullets are not filed. Misplaced or malformed markers outside Open sections and
+duplicate IDs outside fenced code are reported in notes; neither copy of a duplicate is filed.
+
+The hidden marker is the only duplicate check against existing issues: if an issue is transferred
+or deleted, or its marker is edited out, the next round files it again. A marker anywhere in an
+open or closed issue body, including in code, counts regardless of labels.
 
 Each new issue gets the `metronome` and `follow-up` labels, the required assignee and a link to the
 source line at the exact commit read. GitHub Issues intake reads the filed bullet as intent, not

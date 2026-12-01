@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,16 +14,18 @@ const followUpFixture = "## Open (2026-12-01): questions\n" +
 	"- File the first question <!-- metronome:follow-up first -->\n" +
 	"- Do not file an unmarked question\n" +
 	"- Resolved: no issue needed\n" +
-	"```md\n- Fenced example <!-- metronome:follow-up first -->\n```\n" +
 	"### More questions\n" +
-	"* File the second question\n  with more detail <!-- metronome:follow-up second -->\n" +
+	"* File the second question with more detail <!-- metronome:follow-up second -->\n" +
 	"- Skip the existing open issue <!-- metronome:follow-up existing-open -->\n" +
 	"- Skip the existing closed issue <!-- metronome:follow-up existing-closed -->\n" +
-	"- Broken marker <!-- metronome:follow-up Bad ID -->\n" +
 	"- Skip both copies <!-- metronome:follow-up duplicate -->\n" +
 	"## Agent decision\n" +
 	"- Skip this section <!-- metronome:follow-up non-open -->\n" +
-	"- Second copy <!-- metronome:follow-up duplicate -->\n"
+	"- Second copy <!-- metronome:follow-up duplicate -->\n" +
+	"```md\n- Fenced example <!-- metronome:follow-up first -->\n```\n" +
+	"## Open: invalid syntax\n" +
+	"- Broken marker <!-- metronome:follow-up Bad ID -->\n" +
+	"- Would be filed <!-- metronome:follow-up refused -->\n"
 
 func followUpRankPage(pageInfo, nodes string) string {
 	return fmt.Sprintf(`{"data":{"repositoryOwner":{"projectV2":{"id":"project-id","field":{"__typename":"ProjectV2Field","id":"rank-id","dataType":"NUMBER"},"items":{"pageInfo":%s,"nodes":%s}}}}}`, pageInfo, nodes)
@@ -42,11 +45,22 @@ func TestFileFollowUps(t *testing.T) {
 	writes := []string{"create", "add", "rank", "create", "add", "rank"}
 	for _, tt := range []struct {
 		name, failAt, wantErr string
+		bodyPrefix, source    string
 		unranked              bool
 		wantCalls             []string
+		wantNotes             []string
 	}{
 		{name: "files marked bullets only", wantCalls: append(slices.Clone(reads), writes...)},
 		{name: "unranked project starts at one", unranked: true, wantCalls: append(slices.Clone(reads), writes...)},
+		{name: "existing marker after HTML fence", bodyPrefix: "```html\n<!--\n```\n\n", wantCalls: reads},
+		{name: "existing marker after unclosed HTML fence", bodyPrefix: "```html\n<!--\n\n", wantCalls: reads},
+		{name: "existing marker after inline code", bodyPrefix: "`<!--`\n\n", wantCalls: reads},
+		{
+			name:      "fully commented Open section makes no writes",
+			source:    "<!--\n## Open: fully hidden\n- Hidden question <!-- metronome:follow-up hidden -->\n## Resolved\n-->\n",
+			wantCalls: reads,
+			wantNotes: []string{"DECISIONS.md line 3: follow-up marker hidden outside an Open section"},
+		},
 		{name: "list failure", failAt: "list", wantErr: "list issues", wantCalls: reads[:4]},
 		{name: "malformed issue page", failAt: "list-json", wantErr: "list issues", wantCalls: reads[:4]},
 		{name: "malformed project page", failAt: "project-json", wantErr: "read project", wantCalls: reads},
@@ -56,6 +70,27 @@ func TestFileFollowUps(t *testing.T) {
 		{name: "rank failure", failAt: "rank", wantErr: "acme/app#11 (https://example.com/acme/app/issues/11) was filed for first but setting Rank failed", wantCalls: append(slices.Clone(reads), writes[:3]...)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			source, pages := followUpFixture, issuePages
+			wantNotes := []string{
+				"DECISIONS.md line 11: follow-up marker non-open outside an Open section",
+				"DECISIONS.md line 12: follow-up marker duplicate outside an Open section",
+				`DECISIONS.md line 17: malformed follow-up marker; nothing filed from Open section "Open: invalid syntax" (line 16)`,
+				"duplicate follow-up ID duplicate: DECISIONS.md line 9, DECISIONS.md line 12",
+			}
+			wantIDs := []string{"first", "second"}
+			if tt.source != "" {
+				source, wantNotes, wantIDs = tt.source, tt.wantNotes, nil
+			}
+			if tt.bodyPrefix != "" {
+				source = "## Open\n- File the first question <!-- metronome:follow-up first -->\n"
+				f := followUp{id: "first", text: "File the first question", heading: "Open", line: 2}
+				body := tt.bodyPrefix + f.body("DECISIONS.md", "https://example.com/acme/app/blob/"+sha+"/DECISIONS.md#L2")
+				data, err := json.Marshal([]Issue{{Number: 8, Body: body}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				pages, wantNotes, wantIDs = string(data), nil, nil
+			}
 			var calls []string
 			var created int
 			step := func(name, response string) ([]byte, error) {
@@ -82,12 +117,12 @@ func TestFileFollowUps(t *testing.T) {
 				case command == "api repos/"+repo+"/git/ref/heads/release/trunk":
 					return step("ref", `{"object":{"sha":"`+sha+`"}}`)
 				case command == "api repos/"+repo+"/contents/DECISIONS.md?ref="+sha:
-					return step("source", `{"type":"file","encoding":"base64","content":"`+base64.StdEncoding.EncodeToString([]byte(followUpFixture))+`"}`)
+					return step("source", `{"type":"file","encoding":"base64","content":"`+base64.StdEncoding.EncodeToString([]byte(source))+`"}`)
 				case command == "api --paginate repos/"+repo+"/issues?direction=asc&per_page=100&sort=created&state=all":
 					if tt.failAt == "list-json" {
-						return step("list", issuePages+`{}`)
+						return step("list", pages+`{}`)
 					}
-					return step("list", issuePages)
+					return step("list", pages)
 				case strings.HasPrefix(command, "api graphql --paginate ") && strings.Contains(command, "fieldValueByName"):
 					requireArgs(args, "owner=acme", "number=3", "field=Rank")
 					if strings.Contains(command, "nameWithOwner") || strings.Contains(command, "content {") {
@@ -105,7 +140,7 @@ func TestFileFollowUps(t *testing.T) {
 					created++
 					id, intent, line := "first", "File the first question", 2
 					if created == 2 {
-						id, intent, line = "second", "File the second question with more detail", 9
+						id, intent, line = "second", "File the second question with more detail", 6
 					}
 					requireArgs(args, "labels[]=metronome", "labels[]=follow-up", "assignees[]=pat", "title="+intent)
 					for _, arg := range args {
@@ -155,17 +190,17 @@ func TestFileFollowUps(t *testing.T) {
 			if !slices.Equal(calls, tt.wantCalls) {
 				t.Errorf("calls = %v, want %v", calls, tt.wantCalls)
 			}
-			wantNotes := []string{
-				"DECISIONS.md line 13: malformed follow-up marker",
-				"DECISIONS.md line 16: follow-up marker non-open outside an Open section",
-				"DECISIONS.md line 17: follow-up marker duplicate outside an Open section",
-				"duplicate follow-up ID duplicate: DECISIONS.md line 14, DECISIONS.md line 17",
-			}
 			if !slices.Equal(report.Notes, wantNotes) {
 				t.Errorf("notes = %q, want %q", report.Notes, wantNotes)
 			}
-			if tt.wantErr == "" && (len(report.Filed) != 2 || report.Filed[0].ID != "first" || report.Filed[1].ID != "second") {
-				t.Errorf("filed = %+v, want first and second", report.Filed)
+			if tt.wantErr == "" {
+				var ids []string
+				for _, filed := range report.Filed {
+					ids = append(ids, filed.ID)
+				}
+				if !slices.Equal(ids, wantIDs) {
+					t.Errorf("filed = %v, want %v", ids, wantIDs)
+				}
 			}
 		})
 	}
@@ -193,12 +228,8 @@ func TestFollowUpBodyImportsAsLiteralIntent(t *testing.T) {
 		"Normal prose <!-- editorial note --> with an inline comment",
 	} {
 		t.Run(text, func(t *testing.T) {
-			source := "## Open\n- " + text + " <!-- metronome:follow-up example -->\n"
-			followUps, notes := parseFollowUps("DECISIONS.md", []byte(source))
-			if len(followUps) != 1 || len(notes) != 0 {
-				t.Fatalf("parsed %+v, notes %v", followUps, notes)
-			}
-			assertFollowUpIntake(t, text, followUps[0].body("DECISIONS.md", "https://example.com/acme/app/blob/1111111111111111111111111111111111111111/DECISIONS.md#L2"))
+			f := followUp{id: "example", text: text, heading: "Open", line: 2}
+			assertFollowUpIntake(t, text, f.body("DECISIONS.md", "https://example.com/acme/app/blob/1111111111111111111111111111111111111111/DECISIONS.md#L2"))
 		})
 	}
 }
@@ -210,26 +241,76 @@ func TestFollowUpIntakePreservesAuthoredIssueEscapes(t *testing.T) {
 	assertFollowUpIntake(t, prose, prose+"\n\nFollow-up from [example](https://example.com).\n\n<!-- metronome:follow-up example -->")
 }
 
-func TestParseFollowUpsRejectsMisplacedMarkers(t *testing.T) {
-	const source = "# Notes\r\n## OPEN: questions\r\n" +
-		"- No text after marker <!-- metronome:follow-up middle --> trailing\r\n" +
-		"- Empty follows\r\n\r\n- <!-- metronome:follow-up empty -->\r\n" +
-		"- Unmarked parent\r\n  - Nested <!-- metronome:follow-up nested -->\r\n" +
-		"Paragraph <!-- metronome:follow-up paragraph -->\r\n" +
-		"- More than one <!-- metronome:follow-up one --><!-- metronome:follow-up two -->\r\n" +
-		"~~~~md\r\n~~~\r\n- Fenced <!-- metronome:follow-up ok -->\r\n~~~~\r\n" +
-		"+ Keep this\r\n  text <!-- metronome:follow-up\r\n   ok -->\r\n"
-	items, notes := parseFollowUps("decisions.md", []byte(source))
-	if len(items) != 1 || items[0] != (followUp{id: "ok", text: "Keep this text", heading: "OPEN: questions", line: 15}) {
-		t.Errorf("items = %+v", items)
+func TestParseFollowUpsNarrowRule(t *testing.T) {
+	const marker = "<!-- metronome:follow-up other -->"
+	const good = "- Good <!-- metronome:follow-up ok -->\n"
+	const html = "HTML comment"
+	const malformed = "malformed follow-up marker"
+	const setext = "setext heading"
+	for _, tt := range []struct {
+		name, offending string
+		line            int
+		reasons         []string
+	}{
+		{"commented-out bullet", "<!--\n- Disabled " + marker + "\n-->", 3, []string{html, malformed, html}},
+		{"lone closer", "-->", 3, []string{html}},
+		{"comment plus marker", "- Text <!-- note --> " + marker, 3, []string{malformed}},
+		{"two markers", "- Text " + marker + "<!-- metronome:follow-up another -->", 3, []string{malformed}},
+		{"trailing text", "- Text " + marker + " trailing", 3, []string{malformed}},
+		{"nested bullet", "  - Nested " + marker, 3, []string{malformed}},
+		{"continuation", "- First line\n  continuation " + marker, 4, []string{malformed}},
+		{"paragraph", "Paragraph " + marker, 3, []string{malformed}},
+		{"plus bullet", "+ Text " + marker, 3, []string{malformed}},
+		{"split marker", "- Text <!-- metronome:follow-up\n  other -->", 3, []string{malformed, html}},
+		{"HTML fence", "   ```html\n<!--\n   ```", 4, []string{html}},
+		{"unclosed fence", "~~~html\n```\n- Fenced " + marker, 5, []string{malformed}},
+		{"indented code", "    <!-- note -->", 3, []string{html}},
+		{"setext equals", "Resolved\n========", 4, []string{setext}},
+		{"setext dashes", "Resolved\n  --------", 4, []string{setext}},
+		{"empty bullet", "- " + marker, 3, []string{malformed}},
+		{"malformed ID", "- Text <!-- metronome:follow-up Bad ID -->", 3, []string{malformed}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			items, notes := parseFollowUps("decisions.md", []byte("## Open\n"+good+tt.offending))
+			var want []string
+			for offset, reason := range tt.reasons {
+				want = append(want, fmt.Sprintf(`decisions.md line %d: %s; nothing filed from Open section "Open" (line 1)`, tt.line+offset, reason))
+			}
+			if len(items) != 0 || !slices.Equal(notes, want) {
+				t.Errorf("items = %+v, notes = %q; want no items and notes %q", items, notes, want)
+			}
+		})
 	}
-	want := []string{"line 3:", "line 6:", "line 8:", "line 9:", "line 10:", "line 10:"}
-	if len(notes) != len(want) {
-		t.Fatalf("notes = %q, want locations %q", notes, want)
-	}
-	for i, location := range want {
-		if !strings.Contains(notes[i], location) || !strings.Contains(notes[i], "malformed") {
-			t.Errorf("note %q did not report a malformed marker at %q", notes[i], location)
-		}
+
+	for _, tt := range []struct {
+		name, source, heading string
+		line                  int
+		notes                 []string
+	}{
+		{"single line star bullet", "## OPEN: questions\r\n*  Good <!--metronome:follow-up ok-->  \r\n  continuation\r\n", "OPEN: questions", 2, nil},
+		{"indented close", "## Open\n" + good + "   ## Resolved\n- Closed " + marker, "Open", 2,
+			[]string{"decisions.md line 4: follow-up marker other outside an Open section"}},
+		{"indented open", "  ## Open ###\n" + good, "Open", 2, nil},
+		{"four spaces is not a heading", "## Open\n    ## Resolved\n" + good, "Open", 3, nil},
+		{"deeper heading stays inside Open", "## Open\n### Sub\n" + good, "Open", 3, nil},
+		{"fence-like text in a comment cannot hide a later section", "<!--\n```html\n## Open: hidden\n-->\n## Open\n" + good, "Open", 6, nil},
+		{"comment-like text in a fence cannot hide a later section", "```html\n<!--\n```\n## Open\n" + good, "Open", 5, nil},
+		{"hidden heading cannot split a refused section", "## Open: refused\n<!--\n## Open: hidden\n- Hidden " + marker + "\n" +
+			"- Still in refused section <!-- metronome:follow-up refused -->\n## Open\n" + good, "Open", 7,
+			[]string{`decisions.md line 2: HTML comment; nothing filed from Open section "Open: refused" (line 1)`,
+				`decisions.md line 4: malformed follow-up marker; nothing filed from Open section "Open: refused" (line 1)`}},
+		{"only one section refused", "## Open: refused\n<!-- note -->\n## Open: accepted\n" + good, "Open: accepted", 4,
+			[]string{`decisions.md line 2: HTML comment; nothing filed from Open section "Open: refused" (line 1)`}},
+		{"marker in refused section still blocks duplicates", "## Open: refused\n<!-- note -->\n- Repeated " + marker + "\n## Open\n" + good + "- Repeated " + marker, "Open", 5,
+			[]string{`decisions.md line 2: HTML comment; nothing filed from Open section "Open: refused" (line 1)`,
+				"duplicate follow-up ID other: decisions.md line 3, decisions.md line 6"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			items, notes := parseFollowUps("decisions.md", []byte(tt.source))
+			want := []followUp{{id: "ok", text: "Good", heading: tt.heading, line: tt.line}}
+			if !slices.Equal(items, want) || !slices.Equal(notes, tt.notes) {
+				t.Errorf("items = %+v, notes = %q; want %+v and %q", items, notes, want, tt.notes)
+			}
+		})
 	}
 }

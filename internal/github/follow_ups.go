@@ -38,7 +38,9 @@ var (
 	markerAtStart   = regexp.MustCompile("^" + followUpMarker.String())
 	markerStart     = regexp.MustCompile(`<!--\s*metronome:follow-up`)
 	openHeading     = regexp.MustCompile(`(?i)^open(?:\s|[(:]|$)`)
-	topLevelBullet  = regexp.MustCompile(`^[-*+] `)
+	followUpHeading = regexp.MustCompile(`^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$`)
+	setextUnderline = regexp.MustCompile(`^ {0,3}(?:=+|-+)[ \t]*$`)
+	followUpFence   = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
 	headSHA         = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 	sourceLinkLabel = strings.NewReplacer("[", `\[`, "]", `\]`)
 )
@@ -49,85 +51,92 @@ func parseFollowUps(path string, source []byte) ([]followUp, []string) {
 	var ids []string
 	occurrences := map[string][]string{}
 	location := func(line int) string { return fmt.Sprintf("%s line %d", path, line) }
-	section, level, fence := "", 0, ""
-	var block []string
-	start, bullet := 0, false
-	flush := func() {
-		raw := strings.Join(block, "\n")
-		starts := markerStart.FindAllStringIndex(raw, -1)
-		for _, match := range starts {
-			at := match[0]
-			where := location(start + strings.Count(raw[:at], "\n"))
-			marker := markerAtStart.FindStringSubmatchIndex(raw[at:])
-			if marker == nil {
-				notes = append(notes, where+": malformed follow-up marker")
-				continue
-			}
-			id := raw[at+marker[2] : at+marker[3]]
-			if len(occurrences[id]) == 0 {
-				ids = append(ids, id)
-			}
-			occurrences[id] = append(occurrences[id], where)
+	section, depth, headingLine := "", 0, 0
+	var pending []followUp
+	refused := false
+	finishSection := func() {
+		if !refused {
+			candidates = append(candidates, pending...)
+		}
+		depth, pending, refused = 0, pending[:0], false
+	}
+
+	fence := ""
+	inComment := false
+	previousNonblank := false
+	for index, raw := range strings.Split(strings.ReplaceAll(string(source), "\r\n", "\n"), "\n") {
+		line := index + 1
+		where := location(line)
+		commented := inComment
+		fenced := fence != ""
+		if match := followUpFence.FindStringSubmatch(raw); !commented && match != nil {
+			mark, rest := match[1], match[2]
 			switch {
-			case level == 0:
-				notes = append(notes, fmt.Sprintf("%s: follow-up marker %s outside an Open section", where, id))
-			case !bullet || len(starts) != 1 || at < 2 || strings.TrimSpace(raw[at+marker[1]:]) != "":
-				notes = append(notes, where+": malformed follow-up marker: end a top-level Open bullet with exactly one marker")
-			default:
-				text := strings.Join(strings.Fields(raw[2:at]), " ")
-				if text == "" {
-					notes = append(notes, where+": malformed follow-up marker: bullet has no text")
-				} else {
-					candidates = append(candidates, followUp{id: id, text: text, heading: section, line: start})
+			case fence == "" && (mark[0] != '`' || !strings.Contains(rest, "`")):
+				fence, fenced = mark, true
+			case fence != "" && strings.HasPrefix(mark, fence) && strings.TrimSpace(rest) == "":
+				fence = ""
+			}
+		}
+		setext := !fenced && previousNonblank && setextUnderline.MatchString(raw)
+		previousNonblank = strings.TrimSpace(raw) != ""
+
+		var markers [][]int
+		if !fenced {
+			inComment = followUpCommentContinues(raw, inComment)
+			if heading := followUpHeading.FindStringSubmatch(raw); !commented && heading != nil {
+				level := len(heading[1])
+				if depth != 0 && level <= depth {
+					finishSection()
+				}
+				text := strings.Join(strings.Fields(heading[2]), " ")
+				if depth == 0 && openHeading.MatchString(text) {
+					section, depth, headingLine = text, level, line
+				}
+			}
+			markers = followUpMarker.FindAllStringSubmatchIndex(raw, -1)
+			for _, marker := range markers {
+				id := raw[marker[2]:marker[3]]
+				if len(occurrences[id]) == 0 {
+					ids = append(ids, id)
+				}
+				occurrences[id] = append(occurrences[id], where)
+				if depth == 0 {
+					notes = append(notes, fmt.Sprintf("%s: follow-up marker %s outside an Open section", where, id))
 				}
 			}
 		}
-		block = block[:0]
-	}
 
-	for index, raw := range strings.Split(strings.ReplaceAll(string(source), "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			mark := line[:1]
-			length := len(line) - len(strings.TrimLeft(line, mark))
-			if fence == "" && (mark != "`" || !strings.Contains(line[length:], "`")) {
-				flush()
-				fence = line[:length]
-				continue
+		if depth == 0 {
+			if !fenced && markerStart.MatchString(followUpMarker.ReplaceAllString(raw, " ")) {
+				notes = append(notes, where+": malformed follow-up marker")
 			}
-			if fence != "" && strings.HasPrefix(line, fence) && strings.TrimSpace(line[length:]) == "" {
-				fence = ""
-				continue
-			}
-		}
-		if fence != "" {
 			continue
 		}
-		if heading := bodyHeading.FindStringSubmatch(raw); heading != nil {
-			flush()
-			depth := len(heading[1])
-			if level != 0 && depth <= level {
-				section, level = "", 0
+		opens, closes := strings.Count(raw, "<!--"), strings.Count(raw, "-->")
+		if !commented && len(markers) == 1 && opens == 1 && closes == 1 && (strings.HasPrefix(raw, "- ") || strings.HasPrefix(raw, "* ")) {
+			marker := markers[0]
+			text := strings.Join(strings.Fields(raw[2:marker[0]]), " ")
+			if text != "" && strings.Trim(raw[marker[1]:], " \t") == "" {
+				pending = append(pending, followUp{id: raw[marker[2]:marker[3]], text: text, heading: section, line: line})
+				continue
 			}
-			text := strings.Join(strings.Fields(heading[2]), " ")
-			if level == 0 && openHeading.MatchString(text) {
-				section, level = text, depth
-			}
-			block, start, bullet = append(block, raw), index+1, false
-			flush()
-		} else if line == "" {
-			flush()
-		} else if topLevelBullet.MatchString(raw) {
-			flush()
-			block, start, bullet = append(block, raw), index+1, true
-		} else if len(block) > 0 && (!bullet || (raw != strings.TrimLeft(raw, " \t") && !bodyList.MatchString(line) && !bodyHeading.MatchString(line))) {
-			block = append(block, raw)
-		} else {
-			flush()
-			block, start, bullet = append(block, raw), index+1, false
 		}
+		var reason string
+		switch {
+		case setext:
+			reason = "setext heading"
+		case opens+closes == 0:
+			continue
+		case strings.Contains(raw, "metronome:follow-up"):
+			reason = "malformed follow-up marker"
+		default:
+			reason = "HTML comment"
+		}
+		refused = true
+		notes = append(notes, fmt.Sprintf("%s: %s; nothing filed from Open section %q (line %d)", where, reason, section, headingLine))
 	}
-	flush()
+	finishSection()
 	for _, id := range ids {
 		if lines := occurrences[id]; len(lines) > 1 {
 			notes = append(notes, fmt.Sprintf("duplicate follow-up ID %s: %s", id, strings.Join(lines, ", ")))
@@ -140,6 +149,21 @@ func parseFollowUps(path string, source []byte) ([]followUp, []string) {
 		}
 	}
 	return followUps, notes
+}
+
+// A raw delimiter guard keeps a comment opened before a heading from starting a section.
+func followUpCommentContinues(line string, inComment bool) bool {
+	for {
+		delimiter := "<!--"
+		if inComment {
+			delimiter = "-->"
+		}
+		_, rest, found := strings.Cut(line, delimiter)
+		if !found {
+			return inComment
+		}
+		line, inComment = rest, !inComment
+	}
 }
 
 func followUpTitle(text string) string {
