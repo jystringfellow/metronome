@@ -35,6 +35,10 @@ The wording below follows I57.1's acceptance criteria; confirm against the origi
 Built-in ADO, GitHub and HTTP connectors, loop origin in the browser board, a backward replay compatibility
 shim, stored publishers and per-action roles are outside this slice.
 
+- Tier-3 evidence is pending human action: staged UAT and the rollback rehearsal in
+  [operations](docs/operations.md), two human approvals including a domain owner, and the repository
+  approver's verdict on the reviewed head.
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,

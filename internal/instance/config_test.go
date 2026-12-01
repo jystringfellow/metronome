@@ -11,8 +11,15 @@ import (
 func TestRegisteredLoopValidation(t *testing.T) {
 	cfg, err := Parse(strings.NewReader(`{
 		"version":1,"actor":"owner","operators":["operator"],
-		"workstreams":[{"name":"default","owners":["owner"],"publish":[{"name":"reserved","every":"1m","command":["false"]}]}],
-		"commands":[{"name":"backlog","kind":"intake","command":["example"],"params":[{"name":"project","pattern":"[a-zA-Z0-9_]+","required":true}]}]
+		"workstreams":[
+			{"name":"default","owners":["owner"],"publish":[{"name":"reserved","every":"1m","command":["false"]}],
+			 "dispatch":[{"name":"worker-loop","runner":"example","command":["example"]}]},
+			{"name":"example"}
+		],
+		"commands":[
+			{"name":"backlog","kind":"intake","command":["example"],"params":[{"name":"project","pattern":"[a-zA-Z0-9_]+","required":true}]},
+			{"name":"worker","kind":"dispatch","command":["example"]}
+		]
 	}`))
 	if err != nil {
 		t.Fatal(err)
@@ -32,6 +39,10 @@ func TestRegisteredLoopValidation(t *testing.T) {
 	check("alpha", "intake", "backlog", good, "")
 	check("INVALID", "intake", "backlog", good, "invalid loop")
 	check("reserved", "intake", "backlog", good, "configured loop")
+	check("worker-loop", "dispatch", "worker", nil, "configured loop")
+	if err := policy.ValidateLoop("example", "worker-loop", "dispatch", "worker", nil); err != nil {
+		t.Errorf("dispatcher name should be allowed in another workstream: %v", err)
+	}
 	check("alpha", "intake", "missing", good, "not registered")
 	check("alpha", "dispatch", "backlog", good, "not registered for dispatch")
 	check("alpha", "intake", "backlog", nil, "requires parameter")

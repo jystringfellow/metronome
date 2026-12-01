@@ -23,6 +23,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 type serveOutput struct {
@@ -785,11 +786,13 @@ func TestServeStoredDispatcherOpensPR(t *testing.T) {
 func TestServeStoredOwnersRestartAndClash(t *testing.T) {
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	const paramValue, executable = "clashsecret", "printf"
 	ws := map[string]any{"name": "default", "owners": []string{"owner"}}
 	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "workstreams": []any{ws},
-		"commands": []any{map[string]any{"name": "backlog", "kind": "intake", "command": []string{"printf", "%s", `{"items":[]}`}}}}
+		"commands": []any{map[string]any{"name": "backlog", "kind": "intake", "command": []string{executable, "%s", `{"items":[]}`},
+			"params": []any{map[string]any{"name": "set", "pattern": "[a-z]+", "required": true}}}}}
 	client, _, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
-	runLoopCLI(t, client, 0, "source", "add", "default", "alpha", "--command", "backlog")
+	runLoopCLI(t, client, 0, "source", "add", "default", "alpha", "--command", "backlog", "--param", "set="+paramValue)
 	runLoopCLI(t, client, 0, "workstream", "owners", "remove", "default", "owner")
 	stop()
 	ws["owners"] = []string{"owner", "new"}
@@ -797,7 +800,7 @@ func TestServeStoredOwnersRestartAndClash(t *testing.T) {
 		map[string]any{"name": "alpha", "every": "1h", "command": []string{"false"}},
 		map[string]any{"name": "beta", "every": "1h", "command": []string{"false"}},
 	}
-	client, log, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+	client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
 	ctx := t.Context()
 	const base = "/v1/workstreams/default"
 	var owners api.OwnersResponse
@@ -807,16 +810,41 @@ func TestServeStoredOwnersRestartAndClash(t *testing.T) {
 	runLoopCLI(t, client, 1, "source", "remove", "default", "alpha")
 	client.Actor = "operator"
 	runLoopCLI(t, client, 0, "workstream", "owners", "add", "default", "owner")
-	runLoopCLI(t, client, 1, "source", "add", "default", "beta", "--command", "backlog")
+	runLoopCLI(t, client, 1, "source", "add", "default", "beta", "--command", "backlog", "--param", "set=beta")
 	var board api.Board
 	waitFor(t, func() bool {
-		return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 3 &&
-			board.Loops[0].State == "healthy" && board.Loops[1].State == "healthy"
+		if client.Get(ctx, "/v1/board", &board) != nil || len(board.Loops) != 3 {
+			return false
+		}
+		var alphaRan, betaHealthy bool
+		for _, row := range board.Loops {
+			if row.Origin == "config" && row.State == "healthy" {
+				alphaRan = alphaRan || row.Target == "alpha" && !row.LastRunAt.IsZero()
+				betaHealthy = betaHealthy || row.Target == "beta"
+			}
+		}
+		return alphaRan && betaHealthy
 	})
-	row := board.Loops[2]
-	if row.Origin != "stored" || row.State != "stopped" || !strings.Contains(row.LastError, "a configured loop named alpha") ||
-		!row.LastRunAt.IsZero() || strings.Contains(log.String(), "stored source default/alpha started") {
-		t.Fatalf("stored clash ran or lost its explanation: %+v\n%s", row, log.String())
+	idx := slices.IndexFunc(board.Loops, func(row supervise.LoopStatus) bool {
+		return row.Origin == "stored" && row.Target == "alpha"
+	})
+	if idx < 0 {
+		t.Fatal("stored alpha missing from loop health")
+	}
+	row := board.Loops[idx]
+	if row.State != "stopped" || !row.LastRunAt.IsZero() || !strings.Contains(row.LastError, "a configured loop named alpha") {
+		t.Fatalf("stored clash ran or lost its explanation: %+v", row)
+	}
+	stop()
+	serviceLog := log.String()
+	if strings.Contains(serviceLog, "stored source default/alpha started") ||
+		strings.Contains(serviceLog, "stored source default/alphastarted") {
+		t.Fatal("stored alpha started despite the configured name clash")
+	}
+	for _, value := range []string{paramValue, executable} {
+		if strings.Contains(row.LastError, value) || strings.Contains(serviceLog, value) {
+			t.Fatal("stored clash leaked registered command details in health or service logs")
+		}
 	}
 }
 
