@@ -12,6 +12,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -25,7 +26,17 @@ func TestLoopManagementAuthorization(t *testing.T) {
 			st := store.NewMemory()
 			cfg := flow.DefaultConfig()
 			cfg.Operators = []string{"operator"}
-			cfg.Loops = managementTestPolicy{}
+			registry, err := (instance.Config{
+				Commands: []instance.RegisteredCommand{{Name: "example", Kind: "dispatch", Command: []string{"true"}}},
+				Connectors: []instance.Connector{
+					{Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}},
+					{Name: "feed", Kind: "http", AllowedPrefixes: []string{"https://example.com/feed/"}},
+				},
+			}).LoopPolicy(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Loops = registry
 			eng, err := flow.NewEngine(ctx, cfg, st, func() time.Time { return now })
 			if err != nil {
 				t.Fatal(err)
@@ -117,8 +128,9 @@ func TestLoopManagementAuthorization(t *testing.T) {
 			for i, op := range []struct{ path, body string }{
 				{"/owners/add", `{"actor":"alternate"}`},
 				{"/owners/remove", `{"actor":"alternate"}`},
-				{"/sources", `{"name":"alpha","command":"example"}`},
+				{"/sources", `{"name":"alpha","command":"issues","params":{"repo":"acme/app","project":"acme/3"}}`},
 				{"/sources/alpha", `{"every":"1m"}`},
+				{"/sources/alpha", `{"command":"feed","params":{"url":"https://example.com/feed/items"}}`},
 				{"/sources/alpha/remove", `{}`},
 				{"/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
 				{"/dispatchers/beta", `{"runner":"team"}`},
@@ -159,6 +171,12 @@ func TestLoopManagementAuthorization(t *testing.T) {
 			}
 			post(base+"/owners/remove", `{"actor":"owner"}`, "operator", "", 200)
 			post(base+"/owners/add", `{"actor":"alternate"}`, "owner", "manage-0", 403)
+			post(base+"/sources", `{"name":"alpha","command":"issues","params":{"repo":"acme/app","project":"acme/3"}}`, "operator", "", 200)
+			for _, authActor := range []string{"owner", "operator", "member"} {
+				request("GET", base+"/sources/alpha/publisher/batch", "", authActor, tokens[authActor], "", 403)
+				post(base+"/sources/alpha/publisher/advance", `{"after":0,"seq":1}`, authActor, "", 403)
+			}
+			request("POST", base+"/sources/alpha/publisher/advance", `{"after":0,"seq":1}`, "", ownRun, "", 403)
 		})
 	}
 }

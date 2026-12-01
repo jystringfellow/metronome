@@ -149,6 +149,10 @@ Azure DevOps:
   ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE]
                          read transitions and update work item state, assignee, claim tag and PR links
 
+HTTP:
+  http items --url URL [--token-env NAME] --allow-prefix PREFIX ...
+                         fetch backlog JSON from an allowed endpoint, for intake
+
 Maintenance:
   tick                            expire leases and asks now
   backup --to FILE [--db metronome.db | --db-env NAME]   consistent SQLite copy, also while serve runs
@@ -159,6 +163,7 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 `
 
 type app struct {
+	self         []string
 	prOpener     github.PROpener
 	random       func() float64
 	childURL     string
@@ -185,6 +190,7 @@ type app struct {
 }
 
 type Deps struct {
+	Self         []string
 	ConfigDir    string
 	PROpener     github.PROpener
 	Random       func() float64
@@ -211,6 +217,11 @@ func RunWithHTTP(ctx context.Context, args []string, out, errOut io.Writer, hc *
 }
 
 func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps Deps) int {
+	if len(deps.Self) == 0 {
+		if executable, err := os.Executable(); err == nil {
+			deps.Self = []string{executable}
+		}
+	}
 	if deps.HTTP == nil {
 		deps.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -254,7 +265,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
@@ -397,6 +408,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.github(ctx, args)
 	case "ado":
 		return a.ado(ctx, args)
+	case "http":
+		return a.httpItems(ctx, args)
 	case "tick":
 		return a.post(ctx, "/v1/tick", nil)
 	case "help", "-h", "--help":
@@ -447,6 +460,18 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	var connectorSecrets []string
+	for _, profile := range cfg.Connectors {
+		for _, name := range profile.TokenEnvs {
+			if value := os.Getenv(name); value != "" {
+				connectorSecrets = append(connectorSecrets, value)
+			}
+		}
+	}
+	registry, err := cfg.LoopPolicy(func(value string) string { return redactSecrets(a.redact(value), connectorSecrets) }, a.auth != nil && a.auth.source != nil)
+	if err != nil {
+		return usagef("config %s: %v", *configPath, err)
+	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -478,10 +503,6 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		stop()
 		<-shutdownDone
 	}()
-	registry, err := cfg.LoopPolicy(a.redact)
-	if err != nil {
-		return usagef("config %s: %v", *configPath, err)
-	}
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	if a.auth != nil {

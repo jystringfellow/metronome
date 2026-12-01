@@ -218,26 +218,50 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		eng.View(func(st *flow.State) { writeJSON(w, http.StatusOK, st.WorkstreamViews()) })
 	})
 	s.registerManagement(mux)
-	mux.HandleFunc("GET /v1/workstreams/{name}/publishers/{publisher}/batch", func(w http.ResponseWriter, r *http.Request) {
-		limit := 100
-		if value := r.URL.Query().Get("limit"); value != "" {
-			parsed, err := strconv.Atoi(value)
-			if err != nil {
-				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid batch limit"})
+	publisherBatch := func(paired bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if paired && r.Context().Value(localRequest{}) != true {
+				writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "source publishers require an in-process loop"})
 				return
 			}
-			limit = max(1, min(1000, parsed))
+			limit := 100
+			if value := r.URL.Query().Get("limit"); value != "" {
+				parsed, err := strconv.Atoi(value)
+				if err != nil {
+					writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid batch limit"})
+					return
+				}
+				limit = max(1, min(1000, parsed))
+			}
+			var batch flow.PublishBatch
+			var err error
+			if paired {
+				batch, err = eng.SourcePublisherBatch(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit)
+			} else {
+				batch, err = eng.PublisherBatch(r.PathValue("name"), r.PathValue("publisher"), limit)
+			}
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, batch)
 		}
-		batch, err := eng.PublisherBatch(r.PathValue("name"), r.PathValue("publisher"), limit)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, batch)
-	})
+	}
+	mux.HandleFunc("GET /v1/workstreams/{name}/publishers/{publisher}/batch", publisherBatch(false))
+	mux.HandleFunc("GET /v1/workstreams/{name}/sources/{loop}/publisher/batch", publisherBatch(true))
 	mux.HandleFunc("POST /v1/workstreams/{name}/publishers/{publisher}/advance", command(func(r *http.Request, c call, req PublisherAdvanceRequest) (flow.Result, error) {
 		return eng.AdvancePublisher(r.Context(), c.actor, r.PathValue("name"), r.PathValue("publisher"), req.After, req.Seq, req.State)
 	}))
+	advanceSource := command(func(r *http.Request, c call, req PublisherAdvanceRequest) (flow.Result, error) {
+		return eng.AdvanceSourcePublisher(r.Context(), c.actor, r.PathValue("name"), r.PathValue("loop"), req.After, req.Seq, req.State)
+	})
+	mux.HandleFunc("POST /v1/workstreams/{name}/sources/{loop}/publisher/advance", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(localRequest{}) != true {
+			writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "source publishers require an in-process loop"})
+			return
+		}
+		advanceSource(w, r)
+	})
 	mux.HandleFunc("POST /v1/workstreams", command(func(r *http.Request, c call, req WorkstreamCreateRequest) (flow.Result, error) {
 		return eng.CreateWorkstream(r.Context(), c.actor, c.requestID, req.Name, req.PartialLimits)
 	}))

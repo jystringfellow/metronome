@@ -68,6 +68,7 @@ type Item struct {
 	LastReleaseRun  string           `json:"-"`
 	ReleaseReporter string           `json:"-"`
 	Source          string           `json:"source,omitempty"`
+	SourceTarget    string           `json:"source_target,omitempty"`
 	Assignment      *Assignment      `json:"assignment,omitempty"`
 	Criteria        []string         `json:"criteria,omitempty"`
 	PlanRunID       string           `json:"plan_run_id,omitempty"`

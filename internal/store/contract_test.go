@@ -82,6 +82,13 @@ type loopPolicy struct{}
 
 func (loopPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
 
+func (loopPolicy) SourceTarget(_, _, command string, params map[string]string) (string, bool, error) {
+	if command == "pair" {
+		return "github acme/" + params["project"] + " instance=hosted project=acme/3", true, nil
+	}
+	return "", false, nil
+}
+
 func contractLoopReplay(t *testing.T, factory storeFactory) {
 	ctx := t.Context()
 	s, reopen := factory(t)
@@ -89,6 +96,8 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	legacy := []flow.Event{
 		{ID: "legacy-create", Type: flow.EvWorkstreamCreated, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","limits":{"ready":10,"plan":3,"execute":5,"review":8,"release":2}}`)},
 		{ID: "legacy-item", Type: flow.EvItemAdded, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","item_id":"I1","ref":"LEGACY-1","title":"Legacy","owner":"legacy","rank":1}`)},
+		{ID: "legacy-publisher", Type: flow.EvPublisherAdvanced, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","publisher":"paired","seq":2,"state":{"legacy":true}}`)},
+		{ID: "legacy-source", Type: flow.EvSourceSet, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","name":"alpha","command":"backlog","params":{"project":"team"},"every":"5m"}`)},
 	}
 	if _, err := s.Append(ctx, legacy); err != nil {
 		t.Fatal(err)
@@ -121,7 +130,6 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	check(e.AddOwner(ctx, "owner", "", "default", "alternate"))
 	check(e.RemoveOwner(ctx, "alternate", "", "default", "owner"))
 	src := flow.SourceSpec{Name: "alpha", Command: "backlog", Params: map[string]string{"project": "team"}}
-	check(e.AddSource(ctx, "legacy", "", "team", src))
 	check(e.IntakeSource(ctx, "legacy", "", "team", "alpha", []flow.BacklogItem{{Ref: "STORED-1", Title: "Stored", Owner: "legacy"}}))
 	every := "1m"
 	sourceRevision := check(e.SetSource(ctx, "legacy", "", "team", "alpha", flow.SourcePatch{Every: &every})).Events[0].Seq
@@ -136,6 +144,29 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	dispatch.Name = "removed-dispatch"
 	check(e.AddDispatcher(ctx, "legacy", "", "team", dispatch))
 	check(e.RemoveDispatcher(ctx, "legacy", "", "team", dispatch.Name))
+	pair := flow.SourceSpec{Name: "paired", Command: "pair", Params: map[string]string{"project": "app"}}
+	check(e.AddSource(ctx, "legacy", "", "team", pair))
+	intake := func(ref string) int64 {
+		return check(e.IntakeSource(ctx, "legacy", "", "team", pair.Name, []flow.BacklogItem{{Ref: ref, Title: ref, Owner: "legacy"}})).Events[0].Seq
+	}
+	oldSeq := intake("APP-1")
+	check(e.AdvanceSourcePublisher(ctx, "legacy", "team", pair.Name, 0, oldSeq, json.RawMessage(`{"old":true}`)))
+	pair.Params = map[string]string{"project": "lib"}
+	check(e.SetSource(ctx, "legacy", "", "team", pair.Name, flow.SourcePatch{Params: &pair.Params}))
+	newSeq := intake("LIB-1")
+	check(e.AdvanceSourcePublisher(ctx, "legacy", "team", pair.Name, 0, newSeq, json.RawMessage(`{"new":true}`)))
+	check(e.RemoveSource(ctx, "legacy", "", "team", pair.Name))
+	pair.Params = map[string]string{"project": "example"}
+	pairRevision := check(e.AddSource(ctx, "legacy", "", "team", pair)).Events[0].Seq
+	intake("EXAMPLE-1")
+	check(e.StartPlan(ctx, "legacy", "", "team", "I5"))
+	check(e.ProposePlan(ctx, "legacy", "", "I5", []flow.SliceSpec{{Title: "Example", Repo: "acme/example"}}, ""))
+	check(e.ApprovePlan(ctx, "legacy", "", "I5", nil))
+	claim, ok := flow.ClaimFrom(check(e.Claim(ctx, "legacy", "", "team", "team", "I5.1")))
+	if !ok {
+		t.Fatal("claim did not emit a run")
+	}
+	dropSeq := check(e.ReleaseRun(ctx, "legacy", "", claim.RunID)).Events[0].Seq
 	before, err := s.Load(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -150,19 +181,52 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	replayed := open()
 	e.View(func(want *flow.State) {
 		replayed.View(func(got *flow.State) {
-			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) {
+			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) || !reflect.DeepEqual(got.Publishers, want.Publishers) {
 				t.Fatal("loop state changed on replay")
 			}
 			ws := got.Workstreams["team"]
 			if !reflect.DeepEqual(got.Workstreams["default"].Owners, []string{"alternate"}) ||
 				!reflect.DeepEqual(got.Workstreams["example"].Owners, []string{"creator"}) ||
-				len(ws.Sources) != 1 || ws.Sources["alpha"].Revision != sourceRevision ||
+				len(ws.Sources) != 2 || ws.Sources["alpha"].Revision != sourceRevision || ws.Sources["alpha"].Paired ||
 				len(ws.Dispatchers) != 1 || ws.Dispatchers["beta"].Revision != dispatchRevision ||
 				got.Items["I2"].Source != "alpha" || got.Items["I1"].Source != "" {
 				t.Fatalf("unexpected replay: %+v", ws)
 			}
+			const oldTarget = "github acme/app instance=hosted project=acme/3"
+			const newTarget = "github acme/lib instance=hosted project=acme/3"
+			if src := ws.Sources["paired"]; !src.Paired || src.Target != "github acme/example instance=hosted project=acme/3" || src.Revision != pairRevision {
+				t.Fatalf("unexpected paired source: %+v", src)
+			}
+			for id, target := range map[string]string{"I3": oldTarget, "I4": newTarget} {
+				item := got.Items[id]
+				if item.Source != "paired" || item.SourceTarget != target || item.Status != flow.ItemShelved {
+					t.Fatalf("unexpected shelved provenance: %+v", item)
+				}
+			}
+			for key, expected := range map[string]flow.PublisherCursor{
+				"team/paired":              {Seq: 2, State: json.RawMessage(`{"legacy":true}`)},
+				"team/paired@" + oldTarget: {Seq: oldSeq, State: json.RawMessage(`{"old":true}`)},
+				"team/paired@" + newTarget: {Seq: newSeq, State: json.RawMessage(`{"new":true}`)},
+			} {
+				cursor := got.Publishers[key]
+				if cursor.Seq != expected.Seq || !reflect.DeepEqual(cursor.State, expected.State) {
+					t.Fatalf("cursor %s: %+v", key, cursor)
+				}
+			}
 		})
 	})
+	batch, err := replayed.SourcePublisherBatch(ctx, "team", pair.Name, 100)
+	if err != nil || batch.Cursor != 0 || batch.State != nil {
+		t.Fatalf("recreated pair inherited another target's state: %+v, %v", batch, err)
+	}
+	for _, transition := range batch.Transitions {
+		if transition.Ref != "EXAMPLE-1" {
+			t.Fatalf("recreated pair replayed another target's transition: %+v", transition)
+		}
+	}
+	if count := len(batch.Transitions); count == 0 || batch.Transitions[count-1].Seq != dropSeq || batch.Transitions[count-1].Transition != flow.TransitionClaimReleased {
+		t.Fatalf("missing scoped claim release after reopen: %+v", batch)
+	}
 	if result := check(replayed.SeedOwners(ctx, "operator", map[string][]string{"default": {"owner"}, "team": {"changed"}})); len(result.Events) != 0 {
 		t.Fatal("seed reapplied after restart")
 	}

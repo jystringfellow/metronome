@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
 )
@@ -69,6 +71,27 @@ func (a *app) childEnv(ctx context.Context, owner string, args []string, extra .
 		return nil, fmt.Errorf("github app token: %w", err)
 	}
 	return append(env, extra...), nil
+}
+
+func (a *app) providerChildEnv(ctx context.Context, owner string, args []string, provider string, extra ...string) ([]string, error) {
+	if provider != "" && provider != "github" {
+		return append(githubapp.WithoutCredentials(withoutMetronomeCredentials(os.Environ())), extra...), nil
+	}
+	return a.childEnv(ctx, owner, args, extra...)
+}
+
+func loopCommand(ctx context.Context, args []string, builtin bool) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	if builtin {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != syscall.ESRCH {
+				return err
+			}
+			return os.ErrProcessDone
+		}
+	}
+	return cmd
 }
 
 func commandOwners(args []string) []string {

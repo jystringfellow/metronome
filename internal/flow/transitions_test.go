@@ -3,11 +3,121 @@ package flow_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
 )
+
+func TestSourcePublisherReleasesClaimOnlyOnLastExplicitRunDrop(t *testing.T) {
+	policy, err := (instance.Config{Connectors: []instance.Connector{{
+		Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app"}, Projects: []string{"acme/3"},
+	}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = policy; cfg.Operators = []string{"operator"} })
+	const workstream, source = "default", "app"
+	h.ok(h.eng.AddSource(ctx(), "operator", "", workstream, flow.SourceSpec{
+		Name: source, Command: "issues", Params: map[string]string{"repo": "acme/app", "project": "acme/3"},
+	}))
+	h.ok(h.eng.IntakeSource(ctx(), "operator", "", workstream, source, []flow.BacklogItem{{Ref: "acme/app#1", Title: "Example", Owner: "pat"}}))
+	h.approvedItemAt("I1", 2, 1)
+	first, second := h.claim("team"), h.claim("team")
+	firstDrop := h.ok(h.eng.ReleaseRun(ctx(), "team", "", first.RunID)).Events[0].Seq
+	lastDrop := h.ok(h.eng.ReleaseRun(ctx(), "team", "", second.RunID)).Events[0].Seq
+	h.claim("team")
+	h.clock.advance(h.cfg.Lease)
+	var expired int64
+	for _, event := range h.ok(h.eng.Tick(ctx())).Events {
+		if event.Type == flow.EvRunClosed {
+			expired = event.Seq
+		}
+	}
+	for _, engine := range []*flow.Engine{h.eng, h.reload()} {
+		paired, err := engine.SourcePublisherBatch(ctx(), workstream, source, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := engine.PublisherBatch(workstream, source, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for seq, want := range map[int64]string{firstDrop: "stalled", lastDrop: flow.TransitionClaimReleased, expired: "stalled"} {
+			if !slices.ContainsFunc(paired.Transitions, func(record flow.Transition) bool { return record.Seq == seq && record.Transition == want }) {
+				t.Errorf("paired publisher lacks %q for seq %d: %+v", want, seq, paired.Transitions)
+			}
+			if !slices.ContainsFunc(legacy.Transitions, func(record flow.Transition) bool { return record.Seq == seq && record.Transition == "stalled" }) {
+				t.Errorf("legacy publisher lacks stalled for seq %d: %+v", seq, legacy.Transitions)
+			}
+		}
+	}
+}
+
+func TestSourcePublisherIdentityAndRevision(t *testing.T) {
+	policy, err := (instance.Config{Connectors: []instance.Connector{{
+		Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app", "acme/lib"}, Projects: []string{"acme/3"},
+	}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = policy; cfg.Operators = []string{"operator"} })
+	const ws = "default"
+	app := flow.SourceSpec{Name: "app", Command: "issues", Params: map[string]string{"repo": "acme/app", "project": "acme/3"}}
+	lib := flow.SourceSpec{Name: "lib", Command: "issues", Params: map[string]string{"repo": "acme/lib", "project": "acme/3"}}
+	appRevision := h.ok(h.eng.AddSource(ctx(), "operator", "", ws, app)).Events[0].Seq
+	h.ok(h.eng.AddSource(ctx(), "operator", "", ws, lib))
+	item := flow.BacklogItem{Ref: "EXAMPLE-1", Title: "Example", Owner: "team"}
+	h.ok(h.eng.IntakeSource(ctx(), "operator", "", ws, app.Name, []flow.BacklogItem{item, {Ref: "EXAMPLE-2", Title: "Ready", Owner: "team"}}))
+	h.ok(h.eng.IntakeSource(ctx(), "operator", "", ws, lib.Name, []flow.BacklogItem{{Ref: "EXAMPLE-3", Title: "Library", Owner: "team"}}))
+	h.ok(h.eng.StartPlan(ctx(), "team", "", ws, "I1"))
+	h.ok(h.eng.StartPlan(ctx(), "team", "", ws, "I3"))
+	withRevision := flow.WithLoopRevision(ctx(), ws, app.Name, appRevision)
+	batch, err := h.eng.SourcePublisherBatch(withRevision, ws, app.Name, 1)
+	if err != nil || len(batch.Transitions) != 1 || batch.Transitions[0].Ref != item.Ref {
+		t.Fatalf("wrong source batch: %+v, %v", batch, err)
+	}
+	seq := batch.Transitions[0].Seq
+	state := json.RawMessage(`{"marker":"hosted"}`)
+	h.ok(h.eng.AdvanceSourcePublisher(withRevision, "operator", ws, app.Name, 0, seq, state))
+	if _, err := h.eng.AdvanceSourcePublisher(withRevision, "operator", ws, app.Name, 0, seq, state); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatalf("source publisher accepted stale cursor: %v", err)
+	}
+	legacy, err := h.eng.PublisherBatch(ws, app.Name, 10)
+	if err != nil || legacy.Cursor != 0 || legacy.State != nil || len(legacy.Transitions) != 2 {
+		t.Fatalf("legacy publisher was scoped or shared state: %+v, %v", legacy, err)
+	}
+	h.ok(h.eng.AdvancePublisher(ctx(), "operator", ws, app.Name, 0, h.eng.LastSeq(), nil))
+	if _, err := h.eng.AdvancePublisher(ctx(), "operator", ws, "app@github acme/app instance=hosted project=acme/3", 0, seq, nil); flow.CodeOf(err) != flow.CodeInvalid {
+		t.Fatalf("legacy route could address pair namespace: %v", err)
+	}
+	h.ok(h.eng.RemoveSource(ctx(), "operator", "", ws, app.Name))
+	h.ok(h.eng.AddSource(ctx(), "operator", "", ws, app))
+	if _, err := h.eng.SourcePublisherBatch(withRevision, ws, app.Name, 10); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatalf("old revision read the live batch: %v", err)
+	}
+	if _, err := h.eng.AdvanceSourcePublisher(withRevision, "operator", ws, app.Name, seq, seq, state); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatalf("old revision could advance: %v", err)
+	}
+	batch, err = h.eng.SourcePublisherBatch(ctx(), ws, app.Name, 10)
+	if err != nil || batch.Cursor != seq || !reflect.DeepEqual(batch.State, state) || len(batch.Transitions) != 0 {
+		t.Fatalf("same target failed to resume: %+v, %v", batch, err)
+	}
+	h.ok(h.eng.SetSource(ctx(), "operator", "", ws, app.Name, flow.SourcePatch{Params: &lib.Params}))
+	if h.item("I1").Status != flow.ItemPlanning || h.item("I2").Status != flow.ItemShelved || h.item("I3").Status != flow.ItemPlanning {
+		t.Fatal("edit did not preserve held work or shelve only old-target Ready work")
+	}
+	result := h.ok(h.eng.IntakeSource(ctx(), "operator", "", ws, app.Name, []flow.BacklogItem{{Ref: "EXAMPLE-2", Title: "Replacement", Owner: "team"}}))
+	if len(result.Notes) == 0 || !strings.Contains(strings.Join(result.Notes, " "), "different target") || h.item("I2").Status != flow.ItemShelved {
+		t.Fatalf("replacement took over an old ref: %+v", result)
+	}
+	batch, err = h.eng.SourcePublisherBatch(ctx(), ws, app.Name, 10)
+	if err != nil || batch.Cursor != 0 || batch.State != nil || len(batch.Transitions) != 0 {
+		t.Fatalf("new target inherited old state or crossed source names: %+v, %v", batch, err)
+	}
+}
 
 func TestTransitionLifecycleAndReplay(t *testing.T) {
 	h := newHarness(t, nil)

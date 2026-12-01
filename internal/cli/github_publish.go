@@ -36,5 +36,5 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*field) == "" {
 		return usagef("--status-field cannot be empty")
 	}
-	return a.projects.Publish(ctx, github.PublishOptions{Project: selected, Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
+	return a.projects.Publish(ctx, github.PublishOptions{Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
 }

@@ -2,11 +2,102 @@ package instance
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestConnectorProfiles(t *testing.T) {
+	wiql := filepath.Join(t.TempDir(), "ready.wiql")
+	if err := os.WriteFile(wiql, []byte("SELECT [System.Id] FROM WorkItems"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Connectors: []Connector{
+		{Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}},
+		{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://dev.azure.com/example/", Projects: []string{"Team Project"}, Assignee: "team@example.com", WIQL: map[string]string{"ready": wiql}},
+		{Name: "feed", Kind: "http", AllowedPrefixes: []string{"https://example.com/api/"}, TokenEnvs: []string{"EXAMPLE_BEARER"}},
+	}}
+	policy, err := cfg.LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.LoopPolicy(nil, true); err == nil {
+		t.Fatal("GitHub App publisher without assignee accepted")
+	}
+	for _, tt := range []struct {
+		command string
+		params  map[string]string
+		target  string
+		paired  bool
+	}{
+		{"issues", map[string]string{"repo": "acme/app", "project": "acme/3"}, "github acme/app instance=hosted project=acme/3", true},
+		{"issues", map[string]string{"repo": "acme/app", "project": "acme/3", "label": "another", "rank_field": "Priority", "status_field": "State"}, "github acme/app instance=hosted project=acme/3", true},
+		{"issues", map[string]string{"repo": "acme/app"}, "github acme/app instance=hosted", false},
+		{"boards", map[string]string{"project": "Team Project", "wiql": "ready"}, "ado https://dev.azure.com/example Team Project instance=hosted", true},
+		{"feed", map[string]string{"url": "https://EXAMPLE.com/api/items?limit=50", "token_env": "EXAMPLE_BEARER"}, "", false},
+	} {
+		target, paired, err := policy.SourceTarget("example", "alpha", tt.command, tt.params)
+		if err != nil || target != tt.target || paired != tt.paired {
+			t.Errorf("%s: target %q, paired %t, error %v", tt.command, target, paired, err)
+		}
+		if err := policy.ValidateLoop("example", "alpha", "dispatch", tt.command, tt.params); err == nil {
+			t.Errorf("%s allowed as a dispatcher", tt.command)
+		}
+	}
+	for _, tt := range []struct {
+		command, parameter, value string
+	}{
+		{"issues", "repo", "acme/lib"}, {"issues", "project", "acme/4"}, {"issues", "instance", "example"},
+		{"issues", "label", "one,two"}, {"issues", "label", "-arg"}, {"issues", "label", "invalid\n"},
+		{"issues", "label", strings.Repeat("x", 257)}, {"issues", "label", "\xff"},
+		{"issues", "label", "ghs_" + strings.Repeat("x", 30)}, {"issues", "label", "mrt_R1_" + strings.Repeat("x", 43)},
+		{"issues", "rank_field", "Priority"}, {"issues", "github_owner", "example"},
+		{"boards", "org", "https://example.com"}, {"boards", "assignee", "team@example.com"}, {"boards", "process", "scrum"},
+		{"boards", "wiql", "/operator/query.wiql"}, {"boards", "query", "not-a-guid"}, {"boards", "ready_states", "Ready,,New"},
+		{"feed", "token_env", "OTHER_BEARER"}, {"feed", "publish", "anything"},
+		{"feed", "url", "https://example.com/api-x"}, {"feed", "url", "https://example.com.evil.example/api/items"},
+		{"feed", "url", "https://example.com/api/../items"}, {"feed", "url", "https://example.com/api/%2E%2E/items"},
+		{"feed", "url", "https://example.com/api/a%2Fb"}, {"feed", "url", "https://example.com/api/a%5cb"},
+		{"feed", "url", "https://user@example.com/api/items"}, {"feed", "url", "http://example.com/api/items"},
+	} {
+		t.Run(tt.command+"/"+tt.parameter+"/"+tt.value, func(t *testing.T) {
+			params := map[string]string{}
+			switch tt.command {
+			case "issues":
+				params["repo"] = "acme/app"
+			case "boards":
+				params["project"], params["wiql"] = "Team Project", "ready"
+				if tt.parameter == "query" {
+					delete(params, "wiql")
+				}
+			case "feed":
+				params["url"] = "https://example.com/api/items"
+			}
+			params[tt.parameter] = tt.value
+			if err := policy.ValidateLoop("example", "alpha", "intake", tt.command, params); err == nil {
+				t.Fatal("invalid parameter accepted")
+			}
+		})
+	}
+	for _, spec := range []string{
+		`{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/api"]}`,
+		`{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"token_envs":["GH_TOKEN"]}`,
+		`{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"instance":"hosted"}`,
+		`{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"extra":true}`,
+		`{"name":"feed","kind":"ado","org":"https://dev.azure.com/example","instance":"hosted","projects":["team"]}`,
+		`{"name":"feed","kind":"github","instance":"hosted","repos":["invalid"]}`,
+	} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"connectors":[` + spec + `]}`)); err == nil {
+			t.Errorf("invalid profile accepted: %s", spec)
+		}
+	}
+	cfg.Commands = []RegisteredCommand{{Name: "feed", Kind: "intake", Command: []string{"example"}}}
+	if _, err := cfg.LoopPolicy(nil); err == nil {
+		t.Fatal("connector and command share a registry name")
+	}
+}
 
 func TestRegisteredLoopValidation(t *testing.T) {
 	cfg, err := Parse(strings.NewReader(`{

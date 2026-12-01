@@ -57,8 +57,49 @@ stay under operator control. Changes take effect without restarting `serve --con
 Each stored source sees and reconciles only its own items. Legacy intake is a separate source, including
 for items imported before this feature. A ref that belongs to another source or workstream is not taken
 over. Ref uniqueness, Ready capacity and WIP limits remain shared. Failed, invalid or superseded rounds
-sync nothing. Removing a source leaves its items and provenance intact; re-adding the same name resumes
-responsibility for them.
+sync nothing. Removing a source leaves its items and provenance intact.
+
+### Built-in sources
+
+Select an operator-approved [connector profile](configuration.md#built-in-source-profiles) with the
+same `source` commands:
+
+```sh
+metronome source add example issues --command example-issues --param repo=acme/app --param project=acme/3 --param owner=team
+metronome source add example boards --command example-boards --param project=Team --param query=12345678-1234-1234-1234-123456789abc --param owner=team
+metronome source add example feed --command example-feed --param url=https://example.com/api/items --param token_env=EXAMPLE_BACKLOG_BEARER
+```
+
+GitHub needs `repo`; `label` defaults to `metronome`. Choosing a `project` enables publishing and
+allows `rank_field` (defaults to `Rank`) and `status_field` (defaults to `Status`). Without a project,
+it is intake only. Azure requires `project` and exactly one `query` GUID or profile `wiql` name; it
+also accepts `ready_states`. Both accept a fallback `owner`.
+
+A pair is one stored source and two supervised loops. They use the same target and claim instance;
+only that source and target's items appear in its intake snapshot and publisher batch. A failed
+publish does not advance the batch cursor. Completed effects may be recorded so the retry can safely
+finish a partially applied batch. Changing a source stops its old loops before starting replacements.
+Changing a target shelves its prior Ready items; held items stay held, and the new target never
+publishes them or restores their refs. Removing a pair stops both loops but does not remove external
+markers or clear the cursor. Re-add the same name and target to resume. A different target uses its
+own cursor and state, and never uses state from the old target. Coordinate cleanup with the operator
+before removing or retargeting a source that still has claims.
+
+An explicit `metronome drop RUN` on an execution run clears the pair's own marker and any assignment
+the publisher made, unless another slice still holds the item's claim. It does not finish the item,
+change its external status, or free local slots: the slice stays stalled and a resumed run publishes
+a new claim. Lease expiry alone does not clear a marker. Legacy publishers still receive `stalled`
+on run drop; only the matching pair receives `claim_released`. A drop already acknowledged by a
+publisher before this behavior was introduced is not replayed.
+
+HTTP is intake-only and has no claim target or publisher cursor. It fetches exactly one backlog
+document via GET with a 30-second timeout and a 16 MiB limit. It requires a successful non-partial
+JSON response; invalid or failed reads sync nothing and report a redacted health error. Redirects
+must stay within the profile's URL policy, cannot downgrade HTTPS, and do not forward the bearer to
+a different origin. Save-time and fetch-time policies both apply; after the operator changes a profile,
+only still-allowed sources run. An HTTP URL edit retains the same intake identity.
+
+Stored pairs do **not** change the distributed-claim race described below.
 
 ## Shared sources and claims
 

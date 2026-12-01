@@ -117,13 +117,17 @@ Plans still need their owner's approval. See [intake](docs/intake.md) for the ma
 owners, HTML descriptions, acceptance criteria, tags and repository markers. Assigned and non-ready
 work is skipped by intake unless it carries this instance's claim tag. See [Azure DevOps intake](docs/intake.md#built-in-azure-devops).
 
+On a hosted instance, `metronome source` can manage paired GitHub or Azure DevOps intake and publishing,
+or an intake-only HTTP feed using `metronome http items`. Targets and credentials come from
+[operator-approved profiles](docs/configuration.md#built-in-source-profiles).
+
 `metronome publish` mirrors workstream transitions back to a source command with a durable cursor.
 `metronome github publish` updates a GitHub Project Status without replacing a value changed by a person
 between runs, comments with PR links, marks claims and closes done issues. `metronome ado publish` updates
 Azure Boards state, assignment, claim tags and PR hyperlinks through revision-guarded patches. See the
 [publish contract](docs/intake.md#publishing-back-to-the-source).
 
-For one shared source, run the two commands (in separate terminals) with the same instance name:
+For standalone loops, run the two commands (in separate terminals) with the same instance name:
 
 ```sh
 metronome workstream create example
