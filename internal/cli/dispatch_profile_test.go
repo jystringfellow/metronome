@@ -76,19 +76,31 @@ func TestDispatchProfileUsage(t *testing.T) {
 }
 
 func TestDispatchProfileRunsStages(t *testing.T) {
-	for _, name := range []string{"execute only", "plan and execute"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		plan, execute bool
+	}{
+		{"plan only", true, false},
+		{"execute only", false, true},
+		{"plan and execute", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newProfileEnv(t)
-			e.ok("pat@example.com", "assign", "I1", "--runner", "laptop")
-			stages := map[string]any{"execute": map[string]any{
-				"workstream": "default", "assigned": true,
-				"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = execute
+			stages := map[string]any{}
+			wantExecute := flow.SliceQueued
+			if tc.execute {
+				e.ok("pat@example.com", "assign", "I1", "--runner", "laptop")
+				wantExecute = flow.SliceSubmitted
+				stages["execute"] = map[string]any{
+					"workstream": "default", "assigned": true,
+					"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = execute
 test "$METRONOME_RUN_AS" = pat@example.com
 echo example > "$METRONOME_BRANCH_FILE"
 printf 'execute child'
 printf 'execute stderr ready\nexecute stderr tail' >&2`},
-			}}
-			if name == "plan and execute" {
+				}
+			}
+			if tc.plan {
 				stages["plan"] = map[string]any{
 					"workstream": "example",
 					"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = plan
@@ -114,7 +126,7 @@ printf 'plan stderr ready\nplan stderr tail' >&2`, "sh", profilePlan},
 				assertProfileStage(t, out.String(), errOut.String(), stage, subject, reason)
 			}
 			board := e.board()
-			if len(board.Runs) != 0 || board.Slices[0].Status != flow.SliceSubmitted ||
+			if len(board.Runs) != 0 || board.Slices[0].Status != wantExecute ||
 				board.Slices[1].Status != flow.SliceQueued || strings.Contains(errOut.String(), "claimed item I2") {
 				t.Fatalf("unexpected claims or close state:\n%s", errOut.String())
 			}
@@ -171,11 +183,13 @@ echo succeeded`},
 }
 
 func TestDispatchProfileFailureDoesNotStopOtherStage(t *testing.T) {
-	for _, name := range []string{"failure limit", "fatal claim error"} {
+	for _, name := range []string{"failure limit", "fatal claim error", "unknown workstream"} {
 		t.Run(name, func(t *testing.T) {
 			e := newProfileEnv(t)
+			execute := map[string]any{"command": []string{"false"}, "max_failures": 1}
 			want := "execute: metronome dispatch: stopped dispatching for runner laptop (execute)"
-			if name == "fatal claim error" {
+			switch name {
+			case "fatal claim error":
 				transport := e.http.Transport
 				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					if req.URL.Path == "/v1/claims" {
@@ -184,11 +198,14 @@ func TestDispatchProfileFailureDoesNotStopOtherStage(t *testing.T) {
 					return transport.RoundTrip(req)
 				})
 				want = "execute: metronome dispatch: POST /v1/claims: 403 Forbidden"
+			case "unknown workstream":
+				execute["workstream"] = "missing"
+				want = `execute: metronome dispatch: not_found: unknown workstream "missing"`
 			}
 			ready, proceed := filepath.Join(e.dir, "plan-ready"), filepath.Join(e.dir, "go")
 			path := profileFile(e, map[string]any{
 				"plan":    map[string]any{"command": helper(t, "wait", ready, proceed, "plan", profilePlan), "workstream": "example"},
-				"execute": map[string]any{"command": []string{"false"}, "max_failures": 1},
+				"execute": execute,
 			})
 			cmd := startRun(e, "dispatch", "--profile", path)
 			waitFor(t, func() bool { return fileExists(ready) && strings.Contains(cmd.errOut.String(), want) })

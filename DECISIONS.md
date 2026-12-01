@@ -1522,5 +1522,6 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   three-stage profile. Should I54.1 ship with release claims as a follow-up, or should this slice
   define the release claim contract now? Until answered, `release` stays reserved and profiles that
   configure it are refused before any claim. The three-stage execution criterion remains unmet.
+- R114 re-run (2026-12-01): No maintainer answer was recorded; `release` remains refused, and runnable three-stage profiles (criteria 1 and 5) remain unmet pending the release-claim decision.
 - Should `serve` configuration accept runner profiles?
 - Should profiles allow multiple dispatchers per stage or a profile-wide actor?
