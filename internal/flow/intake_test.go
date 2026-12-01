@@ -55,15 +55,15 @@ func TestIntakeReranksAndUpdatesReadyItems(t *testing.T) {
 	items[0].Title, items[1].Intent = "new title", "new intent"
 	items[2].Owner = "example"
 	result := h.intake(items...)
-	wantEventTypes(t, result, flow.EvItemUpdated, flow.EvItemUpdated)
-	wantNote(t, result, "intake updates only rank, title, intent and labels")
+	wantEventTypes(t, result, flow.EvItemUpdated, flow.EvItemUpdated, flow.EvItemOwnerChanged)
+	wantNote(t, result, "the source changed owner from pat to example")
 	if it := h.item("I1"); it.Rank != 2 || it.Intent != "new intent" {
 		t.Fatal(it)
 	}
 	if it := h.item("I2"); it.Rank != 1 || it.Title != "new title" {
 		t.Fatal(it)
 	}
-	if it := h.item("I3"); it.Owner != "pat" {
+	if it := h.item("I3"); it.Owner != "example" {
 		t.Fatal(it)
 	}
 	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", ""))

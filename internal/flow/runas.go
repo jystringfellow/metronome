@@ -12,7 +12,8 @@ type runAsSet struct {
 	RunAs      string `json:"run_as"`
 }
 
-func validIdentity(s string) bool {
+// ValidIdentity reports whether the string meets the identity format, which allows an empty string.
+func ValidIdentity(s string) bool {
 	return len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
@@ -22,7 +23,7 @@ func (e *Engine) SetRunAs(ctx context.Context, actor, requestID, workstream, ide
 		if ws == nil {
 			return errUnknown("workstream", workstream)
 		}
-		if !validIdentity(identity) {
+		if !ValidIdentity(identity) {
 			return fail(CodeInvalid, "run identity must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
 		}
 		if ws.RunAs != identity {

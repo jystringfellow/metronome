@@ -64,6 +64,44 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestSetOwnerAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	if err := client.Post(t.Context(), "/v1/backlog/sync", "", api.BacklogRequest{
+		Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/items/I1/owner"
+	for _, tt := range []struct {
+		actor, body string
+		status      int
+	}{
+		{"lee", `{"owner":"sam"}`, http.StatusConflict},
+		{"pat", `{`, http.StatusBadRequest},
+		{"pat", `{"owner":"` + "\xff" + `"}`, http.StatusBadRequest},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, strings.NewReader(tt.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(api.HeaderActor, tt.actor)
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tt.status {
+			t.Fatalf("%q: got %d, want %d", tt.body, resp.StatusCode, tt.status)
+		}
+	}
+	var result flow.Result
+	if err := client.Post(t.Context(), path, "", api.OwnerRequest{Owner: "sam"}, &result); err != nil ||
+		len(result.Events) != 1 || result.Events[0].Type != flow.EvItemOwnerChanged {
+		t.Fatal(result, err)
+	}
+}
+
 func TestReleaseAPI(t *testing.T) {
 	storage := store.NewMemory()
 	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)

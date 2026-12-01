@@ -297,7 +297,7 @@ func TestIntakeIgnoresUnappliedSliceDependencyEdits(t *testing.T) {
 			items[0].Slices = dependencySpecs(nil)
 			items[0].Slices[0].AfterItems = []string{"ACME-2", "ACME-9"}
 			result := h.intake(items...)
-			wantNote(t, result, "the source changed owner, value, tier or slices")
+			wantNote(t, result, "the source changed value, tier or slices")
 			if len(h.item("I1").PlannedSlices[0].AfterItems) != 0 || strings.Contains(strings.Join(result.Notes, "\n"), "lists after ACME-9") || h.item("I1").Status != flow.ItemReady {
 				t.Fatal(result, h.item("I1"))
 			}

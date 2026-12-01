@@ -58,6 +58,25 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 	}
 }
 
+func TestOneShotIntakeReportsOwnerChange(t *testing.T) {
+	e := newEnv(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	source := e.file("source.json", api.BacklogRequest{Items: items})
+	args := []string{"intake", "--workstream", "default", "--", "cat", source}
+	e.ok("intake", args...)
+	items[0].Owner = "sam"
+	e.file("source.json", api.BacklogRequest{Items: items})
+	out := e.ok("intake", args...)
+	for _, want := range []string{
+		"\titem_owner_changed\t", `"item_id":"I1","owner":"sam","previous":"pat","source":true`,
+		"note ACME-1 (I1): the source changed owner from pat to sam",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+}
+
 func TestIntakeFailuresSyncNothing(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}`)

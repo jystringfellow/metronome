@@ -112,6 +112,7 @@ Runners (the connector operations):
 People:
   assign ITEM --runner NAME       run planning and every slice of ITEM on NAME, as you
   unassign ITEM                   clear the runner assignment
+  owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
   answer FLAG TEXT
   release-done ITEM               finish a release by hand
 
@@ -342,6 +343,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.board(ctx, args)
 	case "assign", "unassign":
 		return a.assign(ctx, cmd, args)
+	case "owner":
+		return a.owner(ctx, args)
 	case "inbox":
 		return a.inbox(ctx, args)
 	case "events":
@@ -489,6 +492,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
 	}
 	engineConfig := flow.DefaultConfig()
+	engineConfig.Operators = cfg.Operators
 	if a.auth != nil {
 		engineConfig.GitHubWebURL = a.auth.source.WebURL()
 	}
@@ -630,7 +634,11 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if it.Assignment != nil {
 				assigned = fmt.Sprintf("%s (by %s)", it.Assignment.Runner, it.Assignment.By)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
+			owner := it.Owner
+			if it.PreviousOwner != "" && it.PreviousOwner != owner {
+				owner = fmt.Sprintf("%s (was %s)", owner, it.PreviousOwner)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
 		for _, sl := range b.Slices {
@@ -900,6 +908,16 @@ func (a *app) plan(ctx context.Context, args []string) error {
 		return a.itemOnly(ctx, args, "plan drop", "/plan/drop")
 	}
 	return usagef("usage: plan start|propose|approve|drop")
+}
+
+func (a *app) owner(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return usagef("usage: owner ITEM WHO")
+	}
+	if !utf8.ValidString(args[1]) {
+		return usagef("owner must be valid UTF-8")
+	}
+	return a.post(ctx, "/v1/items/"+url.PathEscape(args[0])+"/owner", api.OwnerRequest{Owner: args[1]})
 }
 
 func (a *app) assign(ctx context.Context, cmd string, args []string) error {

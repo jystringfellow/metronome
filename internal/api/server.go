@@ -121,6 +121,20 @@ type AssignRequest struct {
 	Runner string `json:"runner"`
 }
 
+type OwnerRequest struct {
+	Owner string `json:"owner"`
+}
+
+func (req *OwnerRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("owner must be valid UTF-8")
+	}
+	type wire OwnerRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*wire)(req))
+}
+
 func (req *AssignRequest) UnmarshalJSON(data []byte) error {
 	if !utf8.Valid(data) {
 		return errors.New("assignment must be valid UTF-8")
@@ -277,6 +291,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
 		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
+	}))
+	mux.HandleFunc("POST /v1/items/{id}/owner", command(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+		return eng.SetOwner(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/unassign", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.Unassign(r.Context(), c.actor, c.requestID, r.PathValue("id"))

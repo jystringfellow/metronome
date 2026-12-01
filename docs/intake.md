@@ -75,17 +75,20 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, criteria, labels, PR references and `after`; shelve items missing from the list or claimed elsewhere. |
-| Shelved | Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
-| Planning, executing, awaiting release, releasing | Keep unchanged; report a disappearance, foreign claim or changed PR references or `after`. |
+| Ready | Update rank, title, intent, criteria, labels, PR references and `after`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
+| Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
+| Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
 
 Rank is the item's 1-based position in the full source list, including skipped items. Previously parked
 items retain their front-of-queue priority. Shelving frees Ready room before refill. Adds and restores
 occur only when Ready is below the refill threshold, up to the workstream's Ready limit. New items never
-displace existing Ready items. Changes to owner, value, tier or slices on existing Ready or restored items
-are reported rather than applied. Shelved items retain the reason and claimant recorded when shelved,
+displace existing Ready items. Intake compares the reported owner with the last owner the source reported,
+so `metronome owner ITEM WHO` survives until the source changes its owner. An owner change moves open asks
+and plan approvals addressed to the old owner without resetting ask timeouts or interrupting claims.
+Changes to value, tier or slices on existing Ready or restored items are reported rather than applied.
+Shelved items retain the reason and claimant recorded when shelved,
 unless `item_unlisted` changes a claim to missing and clears the claimant;
 they are visible through `board --json`, but not the text board or planning queue.
 

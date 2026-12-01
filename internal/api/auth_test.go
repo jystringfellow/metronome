@@ -133,6 +133,7 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/claims", "", 403},
 		{"POST", "/v1/plan/claims", "", 403},
 		{"POST", "/v1/items/I1/assign", `{"runner":"example"}`, 403},
+		{"POST", "/v1/items/I1/owner", `{"owner":"sam"}`, 403},
 		{"POST", "/v1/items/I1/unassign", "", 403},
 		{"POST", "/v1/items/I1/plan/approve", "", 403},
 		{"POST", "/v1/items/I1/plan/drop", "", 403},

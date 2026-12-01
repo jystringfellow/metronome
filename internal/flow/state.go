@@ -86,6 +86,8 @@ type Item struct {
 	Intent        string           `json:"intent"`
 	Labels        []string         `json:"labels"`
 	Owner         string           `json:"owner"`
+	SourceOwner   string           `json:"source_owner,omitempty"`
+	PreviousOwner string           `json:"previous_owner,omitempty"`
 	Value         float64          `json:"value"`
 	PredictedTier int              `json:"predicted_tier"`
 	TierDefaulted bool             `json:"tier_defaulted,omitempty"`

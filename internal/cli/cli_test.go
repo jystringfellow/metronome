@@ -450,6 +450,25 @@ func TestAssignmentCommandsAndBoard(t *testing.T) {
 	}
 }
 
+func TestOwnerCommandAndBoard(t *testing.T) {
+	e := newBriefEnv(t)
+	for _, args := range [][]string{{"owner", "I1"}, {"owner", "I1", "sam", "lee"}, {"owner", "I1", "\xff"}} {
+		if out, code := e.run("pat", args...); code != 2 {
+			t.Fatal(args, code, out)
+		}
+	}
+	if out := e.ok("pat", "--request-id", "change-owner", "owner", "I1", "sam"); !strings.Contains(out, "item_owner_changed") {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "board"); !strings.Contains(out, "sam (was pat)") {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "events"); !strings.Contains(out, "item_owner_changed\t") ||
+		!strings.Contains(out, `"owner":"sam","previous":"pat"`) {
+		t.Fatal(out)
+	}
+}
+
 func newBriefEnvWithClock(t *testing.T, clock *runClock) *env {
 	t.Helper()
 	e := newEnvWithClock(t, store.NewMemory(), clock)

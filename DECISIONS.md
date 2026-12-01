@@ -3,6 +3,34 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): changing an item's owner
+
+- `metronome owner ITEM WHO` is limited to the current owner and explicitly configured instance
+  `operators`, matched exactly. The instance actor has no implicit permission. With auth off, actors
+  remain self-asserted. A refused actor gets a conflict, even when requesting the existing owner.
+- Intake applies owner changes to listed items in the same workstream except Done and Dropped, which
+  also refuse manual changes. Add-only sync still does not update items.
+- Track the last source-reported owner separately, initialized from the owner on item creation
+  (including direct PR adoption and legacy events). An unchanged source owner does not undo a manual
+  change. If the source changes to the current owner, record a source-only sync with no ask moves or
+  change to the previous owner shown on the board.
+- `item_owner_changed` records the old and new owners, whether the change came from intake, and exactly
+  which open asks and plan approver move. Replay applies what the event records without rechecking
+  operator permissions. The board keeps the most recent prior owner; the feed keeps the history.
+- Move open item and slice asks addressed to the old owner and the plan approver if they are that
+  owner. Keep the ask clocks and leave other addressees, closed asks and named PR reviewers alone.
+  Active claims, leases, slots and assignments do not change; newly read briefs show the live owner.
+  Existing separate-person rules still govern planner approvals and release sign-off.
+- Owner changes do not emit publisher transitions.
+
+## Open (2026-12-01): owner follow-up
+
+- Should operators come from workstream roles once membership exists? Should the instance actor be
+  an operator by default?
+- Should publishers mirror owner changes back to the source?
+- Should intake also update value, tier or slices?
+- Should moving an ask notify the new addressee or restart its timeout?
+
 ## Agent decision (2026-12-01): leased release work
 
 - Release runners claim fully merged items that already hold a Release slot. A report emits
@@ -852,7 +880,8 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Two instances can take an unmarked item before either source command publishes a claim. Should Metronome
   detect this or write the marker itself?
 - Should a higher-ranked new item displace a lower-ranked Ready one?
-- Should intake update owner, value, tier or slices of Ready items?
+- Should intake update value, tier or slices of Ready items? The owner part of this question was
+  answered by MET-55 (2026-12-01).
 - Should shelved items expire?
 - Should an intake command have a timeout?
 - On merge with main, link `docs/intake.md` from `docs/runners.md` and list it alongside `docs/backlog.md`

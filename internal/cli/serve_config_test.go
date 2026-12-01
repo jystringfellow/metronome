@@ -202,7 +202,7 @@ func TestServeConfig(t *testing.T) {
 	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})
-	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
+	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","operators":["ops"],"branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -269,6 +269,13 @@ func TestServeConfig(t *testing.T) {
 		limit := 7
 		if err := client.Post(ctx, "/v1/workstreams/example/limits", "", flow.PartialLimits{Plan: &limit}, nil); err != nil {
 			t.Fatal(err)
+		}
+		operator := &api.Client{BaseURL: client.BaseURL, Actor: "ops"}
+		if err := operator.Post(ctx, "/v1/items/I1/owner", "", api.OwnerRequest{Owner: "sam"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Post(ctx, "/v1/items/I1/owner", "", api.OwnerRequest{Owner: "lee"}, nil); flow.CodeOf(err) != flow.CodeConflict {
+			t.Fatalf("instance actor implicitly changed owner: %v", err)
 		}
 	})
 	if !strings.Contains(errOut, "intake example: round 1 failed") || !strings.Contains(out, "intake example: round 2 ok") || !strings.Contains(out, "github poll: round 1 ok") || strings.Contains(out+errOut, "s3cret") {

@@ -278,7 +278,10 @@ function strip(ws) {
 function itemMeta(item, key) {
   const view = element('div', undefined, 'chips');
   const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
-  if (item.owner) view.append(element('span', `Owner: ${item.owner}`, 'chip'));
+  if (item.owner) {
+    const previous = item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : '';
+    view.append(element('span', `Owner: ${item.owner}${previous}`, 'chip'));
+  }
   if (tier) view.append(element('span', `Tier ${tier}`, 'chip'));
   if (item.assignment) view.append(element('span', `assigned to ${item.assignment.runner} by ${item.assignment.by}`, 'chip tone-info'));
   if (item.claimed_by) view.append(element('span', `claimed by ${item.claimed_by}`, 'chip'));
@@ -703,6 +706,12 @@ function eventSentence(event, lookup) {
     switch (event.type) {
       case 'item_added': text = `${actor} added ${name}${ws ? ` to ${ws}` : ''}`; break;
       case 'item_updated': text = `${name} was updated from the source`; break;
+      case 'item_owner_changed':
+        text = data.owner === data.previous
+          ? `the source now names ${data.owner} as owner of ${name}`
+          : `${data.source ? 'the source' : actor} changed the owner of ${name} from ${data.previous} to ${data.owner}`;
+        if (data.flags?.length) text += `; moved ${data.flags.length} ${data.flags.length === 1 ? 'ask' : 'asks'}`;
+        break;
       case 'item_assigned': text = `${actor} assigned ${name} to runner ${data.runner}`; break;
       case 'item_unassigned': text = `${actor} unassigned ${name}`; break;
       case 'item_shelved': text = `${name} was shelved${data.reason ? `: ${data.claimed_by ? `claimed by ${data.claimed_by} in the source` : data.reason === 'missing' ? 'no longer in the source' : data.reason.replaceAll('_', ' ')}` : ''}`; break;

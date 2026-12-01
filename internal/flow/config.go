@@ -1,6 +1,9 @@
 package flow
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 type Limits struct {
 	Ready            int `json:"ready"`
@@ -13,11 +16,16 @@ type Limits struct {
 }
 
 type Config struct {
+	Operators    []string      `json:"-"`
 	Limits       Limits        `json:"limits"`
 	Lease        time.Duration `json:"lease"`
 	StallTimeout time.Duration `json:"stall_timeout"`
 	AskTimeout   time.Duration `json:"ask_timeout"`
 	GitHubWebURL string        `json:"-"`
+}
+
+func (c Config) isOperator(who string) bool {
+	return slices.Contains(c.Operators, who)
 }
 
 type StageLimits struct {

@@ -31,6 +31,7 @@ const (
 	EvWorkstreamLimitsSet     = "workstream_limits_set"
 	EvItemAdded               = "item_added"
 	EvItemUpdated             = "item_updated"
+	EvItemOwnerChanged        = "item_owner_changed"
 	EvItemAssigned            = "item_assigned"
 	EvItemUnassigned          = "item_unassigned"
 	EvItemShelved             = "item_shelved"
@@ -99,6 +100,15 @@ type itemRef struct {
 type itemAssigned struct {
 	ItemID string `json:"item_id"`
 	Runner string `json:"runner"`
+}
+
+type itemOwnerChanged struct {
+	Flags    []string `json:"flags,omitempty"`
+	ItemID   string   `json:"item_id"`
+	Owner    string   `json:"owner"`
+	Previous string   `json:"previous"`
+	Source   bool     `json:"source,omitempty"`
+	Approver bool     `json:"approver,omitempty"`
 }
 
 type itemUpdated struct {
@@ -263,7 +273,7 @@ func (s *State) apply(e Event) error {
 		}
 		it := s.Items[p.ItemID]
 		if it == nil {
-			it = &Item{ID: p.ItemID, Workstream: p.Workstream, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner, Rank: p.Rank, TierDefaulted: p.TierDefaulted, AddedAt: e.At, Labels: []string{}, Slices: []string{}}
+			it = &Item{ID: p.ItemID, Workstream: p.Workstream, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner, SourceOwner: p.Owner, Rank: p.Rank, TierDefaulted: p.TierDefaulted, AddedAt: e.At, Labels: []string{}, Slices: []string{}}
 			s.Items[it.ID] = it
 			s.byRef[it.Ref] = it.ID
 		} else if it.Status != ItemReady {
@@ -344,13 +354,20 @@ func (s *State) apply(e Event) error {
 			After:      slices.Clone(p.After),
 			Workstream: p.Workstream,
 			ID:         p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
-			Labels: append([]string{}, p.Labels...),
-			PRs:    slices.Clone(p.PRs),
-			Value:  p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
+			SourceOwner: p.Owner,
+			Labels:      append([]string{}, p.Labels...),
+			PRs:         slices.Clone(p.PRs),
+			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
 		}
 		s.byRef[p.Ref] = p.ItemID
+	case EvItemOwnerChanged:
+		var p itemOwnerChanged
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		return s.applyOwnerChange(p)
 	case EvItemAssigned:
 		var p itemAssigned
 		if err := json.Unmarshal(e.Data, &p); err != nil {

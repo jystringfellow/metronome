@@ -247,6 +247,15 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 			if rank != 0 {
 				bi = items[rank-1]
 				d.notePRDifferences(it, bi)
+				if it.Status != ItemDone && it.Status != ItemDropped {
+					switch {
+					case bi.Owner != it.SourceOwner:
+						d.changeOwner(it, bi.Owner, true)
+						d.note("%s (%s): the source changed owner from %s to %s", it.Ref, it.ID, it.SourceOwner, bi.Owner)
+					case bi.Owner != it.Owner:
+						d.note("%s (%s): owner %s was set in Metronome; the source still names %s", it.Ref, it.ID, it.Owner, bi.Owner)
+					}
+				}
 			}
 			switch it.Status {
 			case ItemReady:
@@ -315,8 +324,8 @@ func (d *decider) noteBacklogDifferences(it *Item, bi BacklogItem) {
 	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, func(left, right SliceSpec) bool {
 		return left.Notes == right.Notes && left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
 	})
-	if it.Owner != bi.Owner || it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
-		d.note("%s (%s): the source changed owner, value, tier or slices; intake updates only rank, title, intent and labels, plus PR references and after", it.Ref, it.ID)
+	if it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
+		d.note("%s (%s): the source changed value, tier or slices; intake updates only rank, title, intent and labels, plus PR references, after and owner", it.Ref, it.ID)
 	}
 }
 

@@ -10,6 +10,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 {
   "version": 1,
   "actor": "metronome",
+  "operators": ["ops"],
   "workstreams": [
     {
       "name": "example",
@@ -46,6 +47,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies workstream settings.
+- `operators`: optional list of distinct, nonempty actor identities that may change any open item's
+  owner with `metronome owner ITEM WHO`. Matches are case-sensitive. The instance `actor` is not an
+  operator unless listed. With authentication off, actors are self-asserted; use [OIDC](authentication.md)
+  to verify their identities.
 - `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`
   (defaults to true). Omitted assets use the built-in appearance; `logo_dark` requires `logo`. Relative
   paths resolve against the instance file's directory. Files are read and validated once before

@@ -1,0 +1,89 @@
+package flow
+
+import (
+	"context"
+	"slices"
+)
+
+func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		it := d.s.Items[itemID]
+		if it == nil {
+			return errUnknown("item", itemID)
+		}
+		if it.Status == ItemDone || it.Status == ItemDropped {
+			return fail(CodeConflict, "item %s is %s; only open items can change owner", it.ID, it.Status)
+		}
+		if owner == "" || !ValidIdentity(owner) {
+			return fail(CodeInvalid, "owner must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
+		}
+		if d.actor == "" || !ValidIdentity(d.actor) {
+			return fail(CodeInvalid, "actor must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
+		}
+		if d.actor != it.Owner && !d.cfg.isOperator(d.actor) {
+			return fail(CodeConflict, "only the item's owner (%s) or an instance operator can change its owner", it.Owner)
+		}
+		if owner != it.Owner {
+			d.changeOwner(it, owner, false)
+		}
+		return nil
+	})
+}
+
+func (d *decider) changeOwner(it *Item, owner string, source bool) {
+	p := itemOwnerChanged{ItemID: it.ID, Owner: owner, Previous: it.Owner, Source: source}
+	if owner != it.Owner {
+		p.Approver = it.Approver != "" && it.Approver == it.Owner
+		for _, f := range d.s.Flags {
+			if !f.Closed && !d.closedFlags[f.ID] && f.Owner == it.Owner && d.s.subjectOnItem(f.Subject, it.ID) {
+				p.Flags = append(p.Flags, f.ID)
+			}
+		}
+		slices.Sort(p.Flags)
+	}
+	d.emit(EvItemOwnerChanged, p)
+}
+
+func (s *State) subjectOnItem(subject Subject, itemID string) bool {
+	switch subject.Kind {
+	case SubjectItem:
+		return subject.ID == itemID
+	case SubjectSlice:
+		sl := s.Slices[subject.ID]
+		return sl != nil && sl.ItemID == itemID
+	default:
+		return false
+	}
+}
+
+func (s *State) applyOwnerChange(p itemOwnerChanged) error {
+	it := s.Items[p.ItemID]
+	if it == nil {
+		return errUnknown("item", p.ItemID)
+	}
+	if it.Owner != p.Previous {
+		return fail(CodeConflict, "item %s is owned by %s, not %s", it.ID, it.Owner, p.Previous)
+	}
+	for _, id := range p.Flags {
+		f := s.Flags[id]
+		if f == nil {
+			return errUnknown("flag", id)
+		}
+		if f.Closed || f.Owner != p.Previous || !s.subjectOnItem(f.Subject, it.ID) {
+			return fail(CodeConflict, "flag %s is not an open ask to %s on item %s", id, p.Previous, it.ID)
+		}
+	}
+	if p.Owner != p.Previous {
+		it.PreviousOwner, it.Owner = p.Previous, p.Owner
+	}
+	if p.Source {
+		it.SourceOwner = p.Owner
+	}
+	if p.Approver {
+		it.Approver = p.Owner
+	}
+	for _, id := range p.Flags {
+		s.Flags[id].Owner = p.Owner
+	}
+	return nil
+}

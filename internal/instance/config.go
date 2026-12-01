@@ -22,6 +22,7 @@ type Config struct {
 	Branding    *brand.Config `json:"branding,omitempty"`
 	Version     int           `json:"version"`
 	Actor       string        `json:"actor"`
+	Operators   []string      `json:"operators,omitempty"`
 	Workstreams []Workstream  `json:"workstreams"`
 	GitHubPoll  *Poll         `json:"github_poll"`
 }
@@ -178,13 +179,25 @@ func Parse(reader io.Reader) (Config, error) {
 
 func parse(reader io.Reader, override []func(*Config)) (Config, error) {
 	var cfg Config
+	wire := struct {
+		*Config
+		Operators json.RawMessage `json:"operators"`
+	}{Config: &cfg}
 	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := decoder.Decode(&wire); err != nil {
 		return Config{}, err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Config{}, fmt.Errorf("expected exactly one JSON value")
+	}
+	if wire.Operators != nil {
+		if !utf8.Valid(wire.Operators) {
+			return Config{}, fmt.Errorf("operator identities must be valid UTF-8")
+		}
+		if err := json.Unmarshal(wire.Operators, &cfg.Operators); err != nil {
+			return Config{}, fmt.Errorf("operators: %w", err)
+		}
 	}
 	for _, apply := range override {
 		apply(&cfg)
@@ -198,6 +211,13 @@ func parse(reader io.Reader, override []func(*Config)) (Config, error) {
 func (cfg Config) validate() error {
 	if cfg.Version != 1 {
 		return fmt.Errorf("version must be 1")
+	}
+	operators := map[string]bool{}
+	for _, who := range cfg.Operators {
+		if who == "" || !flow.ValidIdentity(who) || operators[who] {
+			return fmt.Errorf("invalid or duplicate operator identity %q", who)
+		}
+		operators[who] = true
 	}
 	if cfg.Auth != nil {
 		if err := cfg.Auth.Validate(); err != nil {
