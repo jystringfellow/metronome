@@ -115,6 +115,8 @@ GitHub:
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
+  github follow-ups --repo OWNER/NAME --project OWNER/N --assignee LOGIN [--rank-field Rank] [--path DECISIONS.md]
+                         file marked Open bullets as issues under a backlog manager; see docs/manager.md
   github poll [--every 1m] [--adopt-repo OWNER/NAME]...  record PR activity, review rework and replies
       incomplete review or permission reads defer approval and review rework for the affected PR
   github adopt OWNER/NAME#N [--workstream W]  adopt an existing PR
@@ -159,6 +161,7 @@ type app struct {
 	boards       ado.Source
 	adoPublisher ado.Publisher
 	projects     github.ProjectBoard
+	gh           github.GH
 	stdin        io.Reader
 	terminal     func() bool
 	now          func() time.Time
@@ -259,6 +262,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	}
 	a.adoPublisher = deps.ADOPublisher
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
+	a.gh = gh
 	a.prOpener = deps.PROpener
 	if a.prOpener == nil {
 		a.prOpener = gh
@@ -313,7 +317,7 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
-	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish")) {
+	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
 		}
@@ -1224,6 +1228,9 @@ func (a *app) github(ctx context.Context, args []string) error {
 	}
 	if event == "publish" {
 		return a.githubPublish(ctx, args)
+	}
+	if event == "follow-ups" {
+		return a.githubFollowUps(ctx, args)
 	}
 	fs := newFlags("github " + event)
 	var req api.GitHubRequest

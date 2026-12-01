@@ -77,3 +77,42 @@ metronome manage --workstream example -- sh -ec '
   printf "%s\n" "{\"summary\":\"read example backlog\",\"notes\":[\"No changes made\"]}"
 '
 ```
+
+## Filing DECISIONS.md follow-ups
+
+```text
+metronome github follow-ups --repo OWNER/NAME --project OWNER/N --assignee LOGIN [--rank-field Rank] [--path DECISIONS.md]
+```
+
+Run this command only under `metronome manage` or a scheduled manager; it refuses to run without
+`METRONOME_CONTEXT`. For example, set the workstream's `manager.command` to:
+
+```json
+["metronome", "github", "follow-ups", "--repo", "acme/app", "--project", "acme/3", "--assignee", "pat"]
+```
+
+The command reads `DECISIONS.md` at the default branch's head commit, not from a local checkout.
+Use `--path` for a different repository-relative file. In an `Open` section (such as
+`## Open (2026-12-01): questions`), end a top-level bullet with a hidden marker:
+
+```markdown
+- Should the manager include links in its report? <!-- metronome:follow-up manager-links -->
+```
+
+An ID is 1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter
+or digit. Keep it stable. Unmarked bullets and examples in fenced code are ignored. Misplaced or
+malformed markers and duplicate IDs are reported in notes; neither copy of a duplicate is filed.
+An ID already present in an open or closed issue body is skipped regardless of labels.
+
+Each new issue gets the `metronome` and `follow-up` labels, the required assignee and a link to the
+source line at the exact commit read. GitHub Issues intake reads the filed bullet as intent, not
+as issue-body directives. The command adds the issue to the Project and sets the numeric
+`Rank` field (or `--rank-field`) to one more than the highest value across the entire Project,
+starting at 1 if no items are ranked. It never edits existing issues or their Project items.
+If filing succeeds but adding or ranking fails, the round fails and names the new issue. Fix its
+Project membership or rank manually; subsequent rounds see its marker and do not retry those writes.
+
+A GitHub App cannot access a user-owned Project. Use an organisation-owned Project, or run this
+manager without App configuration and use a person's `gh` credentials with access to the repository
+and Project. In App discovery mode, set `manager.github_owner` (or `manage --github-owner`) if the
+repository and Project name different owners; the selected installation must have the needed access.
