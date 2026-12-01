@@ -655,6 +655,9 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 				if actor != it.Owner || actor == it.ReleaseReporter || actor == d.s.Runs[it.LastReleaseRun].Claimant {
 					return fail(CodeConflict, "only the owner, as a different actor from the release runner, can sign off")
 				}
+				if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
+					return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
+				}
 				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
 				d.finishRelease(it, it.LastReleaseRun, f.ID)
 				return nil

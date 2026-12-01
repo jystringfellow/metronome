@@ -85,18 +85,75 @@ func TestReleaseClaimRenewalAndSignoff(t *testing.T) {
 	}
 	h.eng.View(func(s *flow.State) {
 		ask := s.Flags[it.ReleaseSignoff]
-		if ask.Closed || ask.Ask != flow.AskVerify || ask.Owner != "pat" || !strings.Contains(ask.Question, released.Evidence) {
+		if ask.Closed || ask.Ask != flow.AskVerify || ask.Owner != "pat" ||
+			!strings.Contains(ask.Question, released.Evidence) || !strings.Contains(ask.Question, `Answer "Signed off"`) {
 			t.Fatal(ask)
 		}
 	})
 	for _, actor := range []string{"runner", "someone"} {
-		_, err = h.eng.ResolveFlag(ctx(), actor, "", it.ReleaseSignoff, "signed off")
+		_, err = h.eng.ResolveFlag(ctx(), actor, "", it.ReleaseSignoff, flow.SignoffAnswer)
 		wantCode(t, err, flow.CodeConflict)
 	}
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, "signed off"))
+	seq := h.eng.LastSeq()
+	_, err = h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, "REJECT: prod is down")
+	wantCode(t, err, flow.CodeInvalid)
+	if h.eng.LastSeq() != seq {
+		t.Fatal("refused answer wrote events")
+	}
+	h.eng.View(func(s *flow.State) {
+		item, ask := s.Items["I1"], s.Flags[it.ReleaseSignoff]
+		if item.Status != flow.ItemReleasing || !item.HoldsRelease || ask.Closed {
+			t.Fatal(item, ask)
+		}
+	})
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, " signed off "))
 	h.wantDone("I1")
 	if next := h.item("I2"); next.Status != flow.ItemReleasing || !next.HoldsRelease {
 		t.Fatal(next)
+	}
+}
+
+func TestRepeatedlyStalledReleaseYieldsToHigherRank(t *testing.T) {
+	h := newHarness(t, func(c *flow.Config) { c.Limits.Release = 2 })
+	h.backlog(3)
+	mergeNext := func(item string) {
+		h.approvedItem(item, 1)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+	}
+	mergeNext("I1")
+	mergeNext("I2")
+
+	run := h.claimRelease("runner", "I2")
+	h.ok(h.eng.ReleaseRun(ctx(), "runner", "", run.RunID))
+	run = h.claimRelease("runner", "")
+	if run.ItemID != "I2" {
+		t.Fatalf("first stall should get a priority retry, got %s", run.ItemID)
+	}
+	h.clock.advance(h.cfg.Lease)
+	h.ok(h.eng.Tick(ctx()))
+	h.eng = h.reload()
+	if item := h.item("I2"); item.ReleaseStalls != 2 || !item.HoldsRelease {
+		t.Fatal(item)
+	}
+	run = h.claimRelease("runner", "")
+	if run.ItemID != "I1" {
+		t.Fatalf("repeatedly stalled release should yield to I1, got %s", run.ItemID)
+	}
+	h.ok(h.eng.ReportRelease(ctx(), "runner", "", run.RunID, released))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
+	run = h.claimRelease("runner", "")
+	if run.ItemID != "I2" {
+		t.Fatalf("stalled release should remain eligible, got %s", run.ItemID)
+	}
+	h.ok(h.eng.ReportRelease(ctx(), "runner", "", run.RunID, releaseFailed))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I2").ReleaseFailure, "try again"))
+	if stalls := h.item("I2").ReleaseStalls; stalls != 0 {
+		t.Fatalf("report should reset release stalls, got %d", stalls)
+	}
+	mergeNext("I3")
+	h.eng = h.reload()
+	if run = h.claimRelease("runner", ""); run.ItemID != "I2" {
+		t.Fatalf("reported release should resume with priority after replay, got %s", run.ItemID)
 	}
 }
 
@@ -220,7 +277,7 @@ func TestReleaseReportWrongStageAndManualSignoffOverride(t *testing.T) {
 	run := h.claimRelease("pat", "")
 	h.ok(h.eng.ReportRelease(ctx(), "pat", "", run.RunID, released))
 	flag := h.item("I1").ReleaseSignoff
-	_, err = h.eng.ResolveFlag(ctx(), "pat", "", flag, "signed off")
+	_, err = h.eng.ResolveFlag(ctx(), "pat", "", flag, flow.SignoffAnswer)
 	wantCode(t, err, flow.CodeConflict)
 	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
 	h.wantDone("I1")

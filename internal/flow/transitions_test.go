@@ -85,7 +85,7 @@ func TestReleaseTransitions(t *testing.T) {
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", claim.RunID, releaseFailed))
 	claim = h.claimRelease("runner", "I1")
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", claim.RunID, released))
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, "signed off"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
 	transitions, _ := h.eng.Transitions("default", cursor, 0)
 	var actual []string
 	for _, tr := range transitions {

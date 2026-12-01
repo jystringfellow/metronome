@@ -729,15 +729,19 @@ metronome release report --run R7 --outcome failed --reason "Deployment did not 
 ```
 
 For tiers 2 and 3 a successful report creates a verify ask in the owner's `inbox`; the owner must be
-a different actor from the runner and use `metronome answer FLAG "Signed off"` to finish. Tier 0 and 1
-items normally finish at merge. If `workstream set NAME --release-claim-tiers all` was in effect at final
+a different actor from the runner and use `metronome answer FLAG "Signed off"` to finish. The answer
+is case-insensitive and ignores surrounding whitespace. Other answers are refused and leave the ask
+open; rejecting a reported release is not supported. Tier 0 and 1 items normally finish at merge.
+If `workstream set NAME --release-claim-tiers all` was in effect at final
 PR approval, those items instead finish on a successful release report without sign-off.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping
-or expiring a release claim returns the item to the queue without freeing its slot. A person can use
-`metronome release-done ITEM` after all the PRs merge to finish by hand and close any open release run
-and item asks.
+or expiring a release claim returns the item to the queue without freeing its slot. Automatic claims
+prioritize retries after an answered failure ask or a first drop or lease expiry. After two drops
+or lease expiries without a report, the item goes behind other eligible release work until its next
+report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
+merge to finish by hand and close any open release run and item asks.
 
 ## Rules for agents
 

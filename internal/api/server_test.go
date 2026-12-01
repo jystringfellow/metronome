@@ -72,7 +72,7 @@ func TestReleaseAPI(t *testing.T) {
 	}
 	s := api.NewService()
 	s.Ready(eng, storage)
-	request := func(method, path, actor, token, body string, status int) *httptest.ResponseRecorder {
+	requestWithID := func(method, path, actor, token, body, requestID string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if actor != "" {
@@ -81,12 +81,19 @@ func TestReleaseAPI(t *testing.T) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
+		if requestID != "" {
+			req.Header.Set(api.HeaderRequestID, requestID)
+		}
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, req)
 		if rec.Code != status {
 			t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, status, rec.Body.String())
 		}
 		return rec
+	}
+	request := func(method, path, actor, token, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return requestWithID(method, path, actor, token, body, "", status)
 	}
 	post := func(path, body string) *httptest.ResponseRecorder {
 		return request(http.MethodPost, path, "releaser", "", body, http.StatusOK)
@@ -102,10 +109,32 @@ func TestReleaseAPI(t *testing.T) {
 	post("/v1/github/pr-opened", `{"slice_id":"I1.1","repo":"acme/app","number":42,"head_sha":"abc"}`)
 	request(http.MethodPost, "/v1/github/merged", "github", "", `{"slice_id":"I1.1","by":"pat","merged_at":"invalid"}`, 400)
 	post("/v1/github/merged", `{"slice_id":"I1.1","by":"pat","merge_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merged_at":"2026-12-01T01:02:03Z"}`)
-	var result flow.Result
-	if err := json.Unmarshal(post("/v1/release/claims", `{"runner_id":"release"}`).Body.Bytes(), &result); err != nil || result.RunToken == "" {
-		t.Fatal(result, err)
+	const claims = "/v1/release/claims"
+	const claimBody = `{"runner_id":"release"}`
+	claimRelease := func() flow.Result {
+		t.Helper()
+		rec := requestWithID(http.MethodPost, claims, "releaser", "", claimBody, "release-claim", http.StatusOK)
+		var result flow.Result
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		claim, ok := flow.ReleaseClaimFrom(result)
+		if !ok || claim.RunID != "R2" || result.RunToken == "" {
+			t.Fatal("expected release claim R2 with a token")
+		}
+		return result
 	}
+	initial := claimRelease()
+	seq := eng.LastSeq()
+	result := claimRelease()
+	events := eng.EventsAfter(seq, 0)
+	if initial.Duplicate || !result.Duplicate || result.RunToken == initial.RunToken ||
+		len(events) != 1 || events[0].Type != flow.EvRunTokenIssued {
+		t.Fatal("replaying the release claim should only rotate its token")
+	}
+	request(http.MethodGet, "/v1/runs/R2/brief", "", initial.RunToken, "", 401)
+	request(http.MethodPost, claims, "", result.RunToken, claimBody, 403)
+	request(http.MethodGet, item+"/release-history", "", result.RunToken, "", 403)
 	request(http.MethodGet, "/v1/runs/R1/brief", "", result.RunToken, "", 403)
 	rec := request(http.MethodGet, "/v1/runs/R2/brief", "", result.RunToken, "", 200)
 	var brief api.ReleaseBrief

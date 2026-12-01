@@ -60,6 +60,7 @@ type Assignment struct {
 type Item struct {
 	ReleaseRunID    string          `json:"release_run,omitempty"`
 	ReleaseAttempts int             `json:"release_attempts,omitempty"`
+	ReleaseStalls   int             `json:"release_stalls,omitempty"`
 	LastRelease     *ReleaseOutcome `json:"last_release,omitempty"`
 	ReleaseSignoff  string          `json:"release_signoff,omitempty"`
 	ReleaseFailure  string          `json:"release_failure,omitempty"`

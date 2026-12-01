@@ -15,6 +15,8 @@ const (
 	EvReleaseClaimed       = "release_claimed"
 	EvReleaseReported      = "release_reported"
 	CloseReported          = "reported"
+	SignoffAnswer          = "Signed off"
+	releaseResumeLimit     = 2
 )
 
 type ReleaseSettings struct {
@@ -73,6 +75,17 @@ func ReleaseClaimFrom(r Result) (ReleaseClaim, bool) {
 	return itemClaimFrom(r, EvReleaseClaimed, "release")
 }
 
+func releaseClaimBand(it *Item) int {
+	switch {
+	case it.ReleaseStalls >= releaseResumeLimit:
+		return 2
+	case it.ReleaseAttempts == 0:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req ReleaseClaimRequest) (Result, error) {
 	return e.executeClaim(ctx, actor, requestID, EvReleaseClaimed, func(d *decider) error {
 		if req.Runner == "" {
@@ -127,8 +140,8 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 			}
 			sort.Slice(candidates, func(i, j int) bool {
 				a, b := candidates[i], candidates[j]
-				if (a.ReleaseAttempts > 0) != (b.ReleaseAttempts > 0) {
-					return a.ReleaseAttempts > 0
+				if aBand, bBand := releaseClaimBand(a), releaseClaimBand(b); aBand != bBand {
+					return aBand < bBand
 				}
 				if a.Rank != b.Rank {
 					return a.Rank < b.Rank
@@ -220,7 +233,7 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 			report.Reason = ""
 			if it.needsRelease() {
 				flag.Ask = AskVerify
-				flag.Question = fmt.Sprintf("Release of %s reported: %s (%s). Sign off to finish.", it.ID, report.Summary, report.Evidence)
+				flag.Question = fmt.Sprintf("Release of %s reported: %s (%s). Answer %q to finish; other answers are refused.", it.ID, report.Summary, report.Evidence, SignoffAnswer)
 			}
 		}
 		if flag.Ask != "" {
@@ -298,6 +311,7 @@ func (s *State) applyReleaseReported(e Event) error {
 	}
 	run.ReleaseOutcome = &ReleaseOutcome{ReleaseReport: p.ReleaseReport, At: e.At}
 	it.LastRelease, it.LastReleaseRun = run.ReleaseOutcome, run.ID
+	it.ReleaseStalls = 0
 	if p.Outcome == "failed" {
 		it.ReleaseFailure, run.ReleaseFailure = p.FlagID, p.FlagID
 	} else {

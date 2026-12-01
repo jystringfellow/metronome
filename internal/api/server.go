@@ -539,14 +539,17 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) releaseHistory(w http.ResponseWriter, r *http.Request) {
+	var history *flow.ReleaseHistory
 	s.eng.View(func(st *flow.State) {
-		history, ok := st.ReleaseHistoryOf(r.PathValue("id"))
-		if !ok {
-			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown release item"})
-			return
+		if snapshot, ok := st.ReleaseHistoryOf(r.PathValue("id")); ok {
+			history = &snapshot
 		}
-		writeJSON(w, http.StatusOK, history)
 	})
+	if history == nil {
+		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown release item"})
+		return
+	}
+	writeJSON(w, http.StatusOK, history)
 }
 
 func (s *server) planHistory(w http.ResponseWriter, r *http.Request) {

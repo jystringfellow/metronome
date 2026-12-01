@@ -618,6 +618,9 @@ func (s *State) apply(e Event) error {
 			default:
 				return fmt.Errorf("unknown release close reason %q", p.Reason)
 			}
+			if p.Reason == CloseReleased || p.Reason == CloseLeaseExpired {
+				it.ReleaseStalls++
+			}
 			if p.Reason != CloseReported {
 				outcome := p.Reason
 				if outcome == CloseReleased || outcome == CloseFlagged {

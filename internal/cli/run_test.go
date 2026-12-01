@@ -178,7 +178,7 @@ func TestRunReleaseProducesOwnerSignoff(t *testing.T) {
 	if flag == "" || len(board.ReleaseRuns) != 0 {
 		t.Fatal(board)
 	}
-	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "Deployment verified") || !strings.Contains(out, "Sign off to finish") {
+	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "Deployment verified") || !strings.Contains(out, `Answer "Signed off" to finish`) {
 		t.Fatal(out)
 	}
 	if out := e.ok("pat", "board"); !strings.Contains(out, "released, awaiting sign-off "+flag) {

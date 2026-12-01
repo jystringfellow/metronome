@@ -23,6 +23,14 @@ open.
 - On a duplicate release claim, the CLI reads the original run via `/v1/runs/{id}` for its latest
   recorded lease deadline, matching the served brief even after renewal or closure. Replaying a claim
   does not renew or reopen it. Execution and planning claim replay are unchanged.
+- Automatic release claims prefer retries, then first attempts, then items with two or more drops
+  or expired leases since the last report. Each band is ordered by rank, then item ID. Repeated
+  stalls demote rather than park an item so it keeps its Release slot. A report resets the count;
+  explicit claims are unchanged.
+- Sign-off requires `Signed off`, ignoring case and surrounding whitespace. Other answers are refused
+  and leave the verify ask open. Previously recorded answers replay unchanged.
+- The release history handler takes a snapshot under the engine lock and writes the response after
+  releasing it.
 
 ## Open (2026-12-01): release follow-up
 
@@ -30,6 +38,7 @@ open.
 - Should opted-in tier 0 and 1 releases require sign-off?
 - How should remote release runners work?
 - Should failure asks time out or park the item?
+- Should repeatedly stalled release items raise an ask or park? Demoting them currently does neither.
 
 ## Agent decision (2026-11-30): instance branding
 
