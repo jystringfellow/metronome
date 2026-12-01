@@ -1329,6 +1329,9 @@ func TestHistoricalMergeWithoutReviewReleaseReplaysUnchanged(t *testing.T) {
 	if sl := h.slice(second); sl.Status != flow.SliceMerged || !sl.HoldsReview {
 		t.Fatalf("historical merge changed meaning: %+v", sl)
 	}
+	if pr := h.slice(second).PR; pr.MergeCommit != "" || !pr.MergedAt.Equal(h.clock.Now()) {
+		t.Fatalf("historical merge metadata = %+v", pr)
+	}
 	h.wantSlots(1, 0)
 	h.ok(h.eng.PRMerged(ctx(), "github", "", first, "rev"))
 	h.wantDone("I1")

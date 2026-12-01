@@ -64,6 +64,112 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestReleaseAPI(t *testing.T) {
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.NewService()
+	s.Ready(eng, storage)
+	requestWithID := func(method, path, actor, token, body, requestID string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if actor != "" {
+			req.Header.Set(api.HeaderActor, actor)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if requestID != "" {
+			req.Header.Set(api.HeaderRequestID, requestID)
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, status, rec.Body.String())
+		}
+		return rec
+	}
+	request := func(method, path, actor, token, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return requestWithID(method, path, actor, token, body, "", status)
+	}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		return request(http.MethodPost, path, "releaser", "", body, http.StatusOK)
+	}
+	const item = "/v1/items/I1"
+	post("/v1/backlog/sync", `{"items":[{"ref":"ACME-1","title":"Export","owner":"pat","predicted_tier":2}]}`)
+	post("/v1/workstreams/default/release", `{"claim_tiers":"all"}`)
+	post("/v1/plan/start", `{"item_id":"I1"}`)
+	post(item+"/plan/propose", `{"slices":[{"title":"Export","repo":"acme/app"}]}`)
+	post(item+"/plan/approve", `{}`)
+	post("/v1/claims", `{"runner_id":"builder"}`)
+	post("/v1/runs/R1/submit", `{"branch":"feature"}`)
+	post("/v1/github/pr-opened", `{"slice_id":"I1.1","repo":"acme/app","number":42,"head_sha":"abc"}`)
+	request(http.MethodPost, "/v1/github/merged", "github", "", `{"slice_id":"I1.1","by":"pat","merged_at":"invalid"}`, 400)
+	post("/v1/github/merged", `{"slice_id":"I1.1","by":"pat","merge_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merged_at":"2026-12-01T01:02:03Z"}`)
+	const claims = "/v1/release/claims"
+	const claimBody = `{"runner_id":"release"}`
+	claimRelease := func() flow.Result {
+		t.Helper()
+		rec := requestWithID(http.MethodPost, claims, "releaser", "", claimBody, "release-claim", http.StatusOK)
+		var result flow.Result
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		claim, ok := flow.ReleaseClaimFrom(result)
+		if !ok || claim.RunID != "R2" || result.RunToken == "" {
+			t.Fatal("expected release claim R2 with a token")
+		}
+		return result
+	}
+	initial := claimRelease()
+	seq := eng.LastSeq()
+	result := claimRelease()
+	events := eng.EventsAfter(seq, 0)
+	if initial.Duplicate || !result.Duplicate || result.RunToken == initial.RunToken ||
+		len(events) != 1 || events[0].Type != flow.EvRunTokenIssued {
+		t.Fatal("replaying the release claim should only rotate its token")
+	}
+	request(http.MethodGet, "/v1/runs/R2/brief", "", initial.RunToken, "", 401)
+	request(http.MethodPost, claims, "", result.RunToken, claimBody, 403)
+	request(http.MethodGet, item+"/release-history", "", result.RunToken, "", 403)
+	request(http.MethodGet, "/v1/runs/R1/brief", "", result.RunToken, "", 403)
+	rec := request(http.MethodGet, "/v1/runs/R2/brief", "", result.RunToken, "", 200)
+	var brief api.ReleaseBrief
+	if err := json.Unmarshal(rec.Body.Bytes(), &brief); err != nil || brief.Claim.Stage != "release" || len(brief.PRs) != 1 ||
+		brief.PRs[0].MergeCommit != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || brief.History.Attempts == nil || len(brief.History.Attempts) != 0 {
+		t.Fatal(rec.Body.String(), err)
+	}
+	getBoard := func() api.Board {
+		var board api.Board
+		if err := json.Unmarshal(request(http.MethodGet, "/v1/board", "", "", "", 200).Body.Bytes(), &board); err != nil {
+			t.Fatal(err)
+		}
+		return board
+	}
+	board := getBoard()
+	if len(board.ReleaseRuns) != 1 || board.ReleaseRuns[0].ID != "R2" || len(board.Runs) != 0 || board.Items[0].ReleaseRunID != "R2" || board.Items[0].ReleaseAttempts != 1 || board.Workstreams[0].Release.ClaimTiers != "all" {
+		t.Fatal(board)
+	}
+	const report = `{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}`
+	request(http.MethodPost, "/v1/runs/R1/release-report", "", result.RunToken, report, 403)
+	request(http.MethodPost, "/v1/runs/R2/release-report", "", result.RunToken, "{\"outcome\":\"failed\",\"reason\":\"\xff\"}", 400)
+	request(http.MethodPost, "/v1/runs/R2/release-report", "", result.RunToken, report, 200)
+	request(http.MethodPost, "/v1/runs/R2/release-report", "", result.RunToken, report, 401)
+	request(http.MethodGet, "/v1/runs/R2/history", "", "", "", 404)
+	request(http.MethodGet, "/v1/runs/R2/plan-history", "", "", "", 404)
+	var history flow.ReleaseHistory
+	if err := json.Unmarshal(request(http.MethodGet, item+"/release-history", "", "", "", 200).Body.Bytes(), &history); err != nil || len(history.Attempts) != 1 || history.Attempts[0].Outcome != "released" {
+		t.Fatal(history, err)
+	}
+	board = getBoard()
+	if len(board.ReleaseRuns) != 0 || board.Items[0].ReleaseSignoff == "" || board.Items[0].LastRelease == nil || board.Items[0].LastRelease.Summary != "Deployment verified" {
+		t.Fatal(board)
+	}
+}
+
 func TestPlanningAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}

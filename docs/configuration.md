@@ -83,6 +83,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
   (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
+- `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
+  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release. The setting is evaluated at
+  final PR approval; omitting `release` leaves the existing setting unmanaged.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
@@ -93,11 +96,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty).
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
-  `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan`);
+  `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan` or `release`);
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
   also claim unassigned items, but never another runner's assignments.
   `concurrency` defaults to 1 (maximum 64). `every` is the lease renewal interval (5m), not a dispatch schedule.
-  Set `remote: true` to enable polling (`poll` defaults to 30s). `idle`, `max_idle` and `max_failures` default
+  Set `remote: true` to enable polling (`poll` defaults to 30s); release dispatchers run locally only. `idle`, `max_idle` and `max_failures` default
   to `30s`, `5m` and 3. `open_pr: true` enables execute PRs; `pr_base` and `draft` override their defaults.
   Dispatchers run continuously and stay stopped after the failure limit until restart. Children receive the
   real listening URL and the dispatcher's actor. See [Dispatch](runners.md#dispatch) for workspace and signal rules.

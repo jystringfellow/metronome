@@ -58,6 +58,15 @@ type Assignment struct {
 }
 
 type Item struct {
+	ReleaseRunID    string          `json:"release_run,omitempty"`
+	ReleaseAttempts int             `json:"release_attempts,omitempty"`
+	ReleaseStalls   int             `json:"release_stalls,omitempty"`
+	LastRelease     *ReleaseOutcome `json:"last_release,omitempty"`
+	ReleaseSignoff  string          `json:"release_signoff,omitempty"`
+	ReleaseFailure  string          `json:"release_failure,omitempty"`
+	LastReleaseRun  string          `json:"-"`
+	ReleaseReporter string          `json:"-"`
+
 	Assignment    *Assignment      `json:"assignment,omitempty"`
 	Criteria      []string         `json:"criteria,omitempty"`
 	PlanRunID     string           `json:"plan_run_id,omitempty"`
@@ -109,6 +118,8 @@ type SliceSpec struct {
 }
 
 type PR struct {
+	MergeCommit    string    `json:"merge_commit,omitempty"`
+	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
 	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
 	Repo           string    `json:"repo"`
@@ -194,6 +205,10 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	ReleaseOutcome *ReleaseOutcome `json:"-"`
+	ReleaseFailure string          `json:"-"`
+	ClosedAt       time.Time       `json:"-"`
+
 	TokenHash    string       `json:"-"`
 	Claimant     string       `json:"-"`
 	ClaimAuth    *EventAuth   `json:"-"`
@@ -529,6 +544,8 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
+	Release *ReleaseSettings `json:"release,omitempty"`
+
 	Repos      []string        `json:"repos,omitempty"`
 	Merge      *MergeSettings  `json:"merge,omitempty"`
 	Review     *ReviewSettings `json:"review,omitempty"`
@@ -547,6 +564,8 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
+	Release ReleaseSettings `json:"release"`
+
 	Repos      []string       `json:"repos,omitempty"`
 	Merge      MergeSettings  `json:"merge"`
 	Review     ReviewSettings `json:"review"`
@@ -560,7 +579,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings()})
+		out = append(out, WorkstreamView{Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

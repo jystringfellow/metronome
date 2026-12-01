@@ -78,6 +78,10 @@ branches GitHub marks as behind are updated automatically. Failed checks after a
 An update that moves the head withdraws approval. See [merge readiness](docs/runners.md#merge-readiness) for the
 workstream settings.
 
+Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
+Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
+releases. Tiers 0 and 1 still finish at merge unless the workstream opts in. See [release work](docs/runners.md#release-work).
+
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.
 Items may also list `after` refs, and slices `after_items` refs, of other items in the same workstream

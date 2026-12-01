@@ -36,6 +36,56 @@ func (out serveOutput) Write(data []byte) (int, error) {
 	return out.Writer.Write(data)
 }
 
+func newReleaseServiceEnv(t *testing.T) *env {
+	t.Helper()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan string, 1)
+	done := make(chan int, 1)
+	var log runOutputBuffer
+	go func() {
+		done <- cli.Run(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db")}, serveOutput{&log, started}, &log)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exited %d: %s", code, log.String())
+		}
+	})
+	probeCtx, stopProbe := context.WithTimeout(ctx, 5*time.Second)
+	defer stopProbe()
+	var address string
+	select {
+	case address = <-started:
+	case <-probeCtx.Done():
+		t.Fatal("serve did not start:", log.String())
+	}
+	client := api.Client{BaseURL: address}
+	for {
+		var readiness struct{ Status string }
+		err := client.Get(probeCtx, "/readyz", &readiness)
+		if err == nil && readiness.Status == "ready" {
+			return &env{t: t, dir: dir, url: address}
+		}
+		select {
+		case <-probeCtx.Done():
+			t.Fatalf("serve did not become ready: %+v, %v\n%s", readiness, err, log.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestReleaseServiceEnvIsReady(t *testing.T) {
+	e := newReleaseServiceEnv(t)
+	client := api.Client{BaseURL: e.url}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var readiness struct{ Status string }
+	if err := client.Get(ctx, "/readyz", &readiness); err != nil || readiness.Status != "ready" {
+		t.Fatalf("release fixture returned before service was ready: %+v, %v", readiness, err)
+	}
+}
+
 func TestServeConfigDispatcher(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "tracker.db")

@@ -27,6 +27,7 @@ type Config struct {
 }
 
 type Workstream struct {
+	Release    *flow.ReleaseSettings      `json:"release"`
 	Repos      *[]string                  `json:"repos"`
 	Merge      *flow.PartialMergeSettings `json:"merge"`
 	Review     *ReviewConfig              `json:"review"`
@@ -215,6 +216,11 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("invalid or duplicate workstream name %q", ws.Name)
 		}
 		names[ws.Name] = true
+		if ws.Release != nil {
+			if err := ws.Release.Validate(); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
+			}
+		}
 		if ws.Merge != nil {
 			if _, err := ws.Merge.Merge(flow.DefaultMergeSettings()); err != nil {
 				return fmt.Errorf("workstream %s: %w", ws.Name, err)
