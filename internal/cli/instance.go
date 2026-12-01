@@ -197,12 +197,9 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 	errOut := &prefixedOutput{writer: a.errOut, prefix: loop.Name, redact: redact}
 	local.out, local.errOut = out, errOut
 	loop.Every = schedule.Interval()
-	loop.Round = func(ctx context.Context) (roundErr error) {
-		defer func() {
-			if err := errors.Join(out.flush(), errOut.flush()); err != nil {
-				roundErr = errors.Join(roundErr, fmt.Errorf("%s", redact(err.Error())))
-			}
-		}()
+	loop.Round = func(ctx context.Context) error {
+		defer out.flush()
+		defer errOut.flush()
 		if err := round(ctx, &local); err != nil {
 			if loop.Redact != nil {
 				return err

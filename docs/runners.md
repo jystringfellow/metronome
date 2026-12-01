@@ -611,10 +611,10 @@ Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --com
 `dispatcher remove WS NAME`. `--stage` accepts `plan`, `execute` or `release`, with the same restrictions
 as standalone dispatch: release is local only, and `--open-pr` requires execute. Add and set use the same
 assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
-`--command` names a registered command,
-and `--param KEY=VALUE` supplies an allowed parameter. The registered actor makes claims. Replacing
-or removing a definition stops new claims from that revision. As on service shutdown, Metronome sends
-SIGTERM to local child process groups and waits for the commands to exit; it does not force-kill them.
+`--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
+registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
+As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
+commands to exit; it does not force-kill them.
 Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.
 

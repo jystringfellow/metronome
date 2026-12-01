@@ -804,6 +804,79 @@ func TestServeStoredDispatcher(t *testing.T) {
 	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
 }
 
+func TestServeStoredDispatcherRelease(t *testing.T) {
+	const (
+		actor    = "releaser"
+		runner   = "deploy"
+		summary  = "Deployment verified"
+		evidence = "https://example.com/deployments/42"
+	)
+	report, err := json.Marshal(flow.ReleaseReport{Outcome: "released", Summary: summary, Evidence: evidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	data := map[string]any{
+		"version": 1, "actor": "operator",
+		"commands": []any{map[string]any{
+			"name": "deployment", "kind": "dispatch", "actor": actor, "command": helper(t, "release-report", string(report)),
+		}},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+	}
+	client, _, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
+	seedRelease(&env{t: t, dir: dir, url: client.BaseURL})
+	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "deploy", "--command", "deployment", "--runner", runner, "--stage", "release")
+	ctx := t.Context()
+	var board api.Board
+	waitFor(t, func() bool {
+		board = api.Board{}
+		return client.Get(ctx, "/v1/board", &board) == nil && len(board.Items) == 1 && board.Items[0].LastRelease != nil &&
+			len(board.Loops) == 1 && board.Loops[0].State == "healthy"
+	})
+	loop := board.Loops[0]
+	if loop.Name != "stored dispatch default/deploy" || loop.Kind != "dispatch" || loop.Origin != "stored" || loop.Stage != "release" || loop.Failures != 0 {
+		t.Fatalf("release dispatcher health = %+v", loop)
+	}
+	item := board.Items[0]
+	if item.ID != "I1" || item.Status != flow.ItemReleasing || !item.HoldsRelease || item.LastRelease.Outcome != "released" ||
+		item.LastRelease.Summary != summary || item.LastRelease.Evidence != evidence || item.ReleaseSignoff == "" || len(board.ReleaseRuns) != 0 {
+		t.Fatalf("item awaiting owner sign-off = %+v; active release runs = %+v", item, board.ReleaseRuns)
+	}
+	if !slices.ContainsFunc(board.Flags, func(flag flow.Flag) bool {
+		return flag.ID == item.ReleaseSignoff && flag.Owner == item.Owner && flag.Ask == flow.AskVerify && !flag.Closed
+	}) {
+		t.Fatalf("no pending owner sign-off in %+v", board.Flags)
+	}
+	runLoopCLI(t, client, 0, "dispatcher", "remove", "default", "deploy")
+	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
+	var events []flow.Event
+	if err := client.Get(ctx, "/v1/events", &events); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, event := range events {
+		if event.Type != flow.EvReleaseClaimed && event.Type != flow.EvReleaseReported {
+			continue
+		}
+		counts[event.Type]++
+		var target struct {
+			ItemID string `json:"item_id"`
+			RunID  string `json:"run_id"`
+		}
+		if err := json.Unmarshal(event.Data, &target); err != nil || event.Actor != actor || target.ItemID != item.ID || target.RunID != "R2" {
+			t.Fatalf("unexpected %s: actor %s, target %+v, decode error %v", event.Type, event.Actor, target, err)
+		}
+	}
+	if counts[flow.EvReleaseClaimed] != 1 || counts[flow.EvReleaseReported] != 1 {
+		t.Fatalf("expected one release claim and report, got %v", counts)
+	}
+	var run flow.Run
+	if err := client.Get(ctx, "/v1/runs/R2", &run); err != nil || run.ItemID != item.ID || run.Stage != "release" ||
+		run.RunnerID != runner || !run.Closed || run.ClosedReason != flow.CloseReported {
+		t.Fatalf("release run = %+v, %v", run, err)
+	}
+}
+
 func TestServeStoredDispatcherOpensPR(t *testing.T) {
 	dir := t.TempDir()
 	data := map[string]any{
