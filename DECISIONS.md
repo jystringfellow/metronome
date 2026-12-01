@@ -1518,10 +1518,12 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - What is a release claim (subject, brief, lease, close reasons, slot and ask rules)? Lift the profile
   refusal once the tracker supports that claim.
-- I54.1 hand-back (2026-12-01), for maintainer decision: The acceptance criteria call for a runnable
-  three-stage profile. Should I54.1 ship with release claims as a follow-up, or should this slice
-  define the release claim contract now? Until answered, `release` stays reserved and profiles that
-  configure it are refused before any claim. The three-stage execution criterion remains unmet.
-- R114 re-run (2026-12-01): No maintainer answer was recorded; `release` remains refused, and runnable three-stage profiles (criteria 1 and 5) remain unmet pending the release-claim decision.
+- I54.1 hand-back (2026-12-01): Runs R114 and R121 received no maintainer answer. Release is human-gated
+  for tiers 2 and 3, and the tracker has no release claim. The maintainer can (a) rescope I54.1 so
+  `release` stays reserved and the three-stage criterion moves to a later slice; (b) add a release-claim
+  slice as an `after` prerequisite of I54.1 and decide its contract first; or (c) decide the contract
+  here, including the claim's subject and whether command success may record `release-done` or only
+  propose it for a human gate. Until one is chosen, criteria 1 and 5 remain unmet for the release stage
+  only, and re-running I54.1 unchanged cannot meet them.
 - Should `serve` configuration accept runner profiles?
 - Should profiles allow multiple dispatchers per stage or a profile-wide actor?
