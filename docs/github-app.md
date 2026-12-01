@@ -86,13 +86,14 @@ are still unverified.
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
+| Follow-up filing | Contents: read; Issues: read/write; Metadata: read | Projects: read/write |
 
 Reading mergeability requires no additional permissions. The poller uses its own installation credentials for branch
 updates and failed-job reruns; non-Actions checks are not rerun and instead cause rework.
 
 The publisher needs `--assignee LOGIN` with an installation token, because there is no signed-in person.
 A GitHub App cannot reach a Project owned by a user account. Use an organisation-owned Project or run that
-intake or publisher using a person's token.
+intake, publisher or follow-ups manager without App configuration, using a person's token with Project access.
 
 ## Running on Kubernetes
 

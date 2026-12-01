@@ -1592,6 +1592,52 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Whether to impose a per-round timeout or explicitly supply `METRONOME_URL` to managers.
 - Whether to provide a way to restart a stopped manager without restarting `serve`.
 
+## Agent decision (2026-12-01): filing DECISIONS.md follow-ups
+
+- File only top-level bullets that end with an HTML comment containing `metronome:follow-up ID`
+  in an ATX heading section starting with `Open`, case-insensitively. Subheadings remain in the
+  section until a heading of the same or higher level. Indented text continues a bullet; markers
+  in fenced code are ignored. IDs start with an ASCII lowercase letter or digit and use at most
+  64 lowercase letters, digits, dots, underscores or hyphens. Report malformed and misplaced
+  markers; any duplicate ID outside fenced code blocks all copies.
+- Read the file at the default branch's head SHA and use the repository's HTML URL for immutable
+  line links. Deduplicate against all issues regardless of state or labels, excluding pull requests.
+  Never edit an existing issue.
+- Require an assignee and use the fixed labels `metronome` and `follow-up`. Collapse the bullet text,
+  cap the title at 100 characters and put the bullet text before the source link and hidden marker.
+  Escape paragraph prefixes that GitHub Issues intake would otherwise read as structure or directives.
+- Always read the project and its numeric field, even when there are no new issues. Set each new
+  item's rank to the project-wide maximum plus one (1 when nothing is ranked). Stop on the first
+  write failure. If a created issue fails to reach the project or receive its rank, name it for manual
+  repair; a later round skips its marker rather than trying to repair it.
+- Refuse with exit 1 if `METRONOME_CONTEXT` is empty. The file's contents are not needed.
+  GitHub App access to Contents is read-only.
+- Live-test follow-up (2026-12-01): when a body has the filed format (the immutable source link
+  and final marker), intake reads the first paragraph as literal intent, undoing the generated
+  escape and preserving inline HTML comments. Do not parse issue-body directives in this format:
+  stripping a comment can turn ordinary prose into a directive. Ordinary authored bodies and
+  PR links supplied separately by GitHub keep their existing interpretation. Double a literal
+  leading backslash in a newly filed body so it survives the round trip.
+- Review follow-up (2026-12-01): supersede the earlier continuation and block parsing rules. Require
+  a single-line bullet starting at column 0 with `- ` or `* `, nonempty text and exactly one trailing
+  marker. Recognise ATX headings indented up to three spaces; deeper subheadings still stay inside
+  the Open section. Refuse the whole section and name each offending line if it contains any other
+  HTML comment delimiter (including in code) or a setext heading. Setext headings do not start an Open
+  section. Count IDs in refused sections for duplicate detection, but not markers in fences.
+- Live-test correction (2026-12-01): carry unmatched HTML comment openers across non-fenced source
+  lines, even outside Open sections. A line starting inside a comment cannot change the active section
+  or contribute a bullet. Keep the per-section refusal rule and duplicate counting unchanged.
+- Review follow-up (2026-12-01): the marker is the only duplicate check against existing issues;
+  transfer, deletion or marker removal can cause a new filing. Match markers anywhere in issue
+  bodies, including fenced code, as a conservative superset of matching outside fences. Edits
+  above the marker cannot hide it from the duplicate scan. Do not backfill markers.
+
+## Open (2026-12-01): follow-ups manager follow-up
+
+- Should the manager repair Project membership or Rank for already-filed follow-ups?
+- Should the two follow-up labels be configurable?
+- Reviewers' notes remain a separate source, outside this command.
+
 ## Agent decision (2026-12-01): serving the brief to a run
 
 - `GET /v1/runs/{id}/brief` returns the brief `next --json` prints, for execution and planning runs. The
