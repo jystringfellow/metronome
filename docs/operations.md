@@ -8,6 +8,11 @@ or single small host; no PostgreSQL installation is required. Select the store u
 
 For Kubernetes installations, see the [Helm chart guide](kubernetes.md).
 
+## Upgrading GitHub pollers
+
+Upgrade the server before upgrading `metronome github poll` clients. Newer pollers send
+`merge_commit` and `merged_at` to `/v1/github/merged`, and older servers reject them as unknown fields.
+
 ## PostgreSQL
 
 This version upgrades PostgreSQL event schemas from v1 to v2 under the writer lock. The new column

@@ -126,12 +126,9 @@ func (p Profile) Validate() error {
 		if strings.ContainsFunc(p.Workstream(dispatcher.Stage), unicode.IsControl) {
 			return fmt.Errorf("stage %s: workstream must not contain control characters", dispatcher.Stage)
 		}
-		if err := dispatcher.validate(true); err != nil {
+		if err := dispatcher.Validate(); err != nil {
 			return fmt.Errorf("stage %s: %w", dispatcher.Stage, err)
 		}
-	}
-	if p.Stages.Release != nil {
-		return fmt.Errorf("stage release: the tracker does not hand out release runs yet; remove the release stage")
 	}
 	return nil
 }

@@ -3,6 +3,43 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): leased release work
+
+- Release runners claim fully merged items that already hold a Release slot. A report emits
+  `release_reported` and closes the run as `reported`; the existing close reason `released` still means dropped.
+- Workstreams default to `claim_tiers: 2_and_3`; `all` is evaluated at final PR approval and does not
+  change the path of items already approved. Opted-in tiers 0 and 1 finish on `released` without sign-off.
+- At tiers 2 and 3, only the item owner, as a different actor from the runner, can sign off a report.
+  Failure keeps the slot and creates an ask that blocks automatic claims until answered; an explicit
+  `--item` claim supersedes that ask. Neither the sign-off nor the failure ask times out.
+- Drops and expired leases do not free the slot or park the item. `release-done` finishes by hand and
+  supersedes any open release run. The wrapper runs release commands locally only.
+- Earlier attempts are exposed in item release history. Old merge records use their event time when a
+  GitHub merge time is unavailable.
+- After merging I56.1, release brief types and projection live with the other briefs in `internal/api`.
+  `GET /v1/runs/{id}/brief` serves the same release JSON as `next --stage release --json` and accepts that
+  run's token. The CLI still reads `/v1/board` and `/v1/items/{id}/release-history` with the wrapper's
+  credentials.
+- On a duplicate release claim, the CLI reads the original run via `/v1/runs/{id}` for its latest
+  recorded lease deadline, matching the served brief even after renewal or closure. Replaying a claim
+  does not renew or reopen it. Execution and planning claim replay are unchanged.
+- Automatic release claims prefer retries, then first attempts, then items with two or more drops
+  or expired leases since the last report. Each band is ordered by rank, then item ID. Repeated
+  stalls demote rather than park an item so it keeps its Release slot. A report resets the count;
+  explicit claims are unchanged.
+- Sign-off requires `Signed off`, ignoring case and surrounding whitespace. Other answers are refused
+  and leave the verify ask open. Previously recorded answers replay unchanged.
+- The release history handler takes a snapshot under the engine lock and writes the response after
+  releasing it.
+
+## Open (2026-12-01): release follow-up
+
+- Should owners be able to reject a reported release instead of signing off or using the manual path?
+- Should opted-in tier 0 and 1 releases require sign-off?
+- How should remote release runners work?
+- Should failure asks time out or park the item?
+- Should repeatedly stalled release items raise an ask or park? Demoting them currently does neither.
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,
@@ -1476,6 +1513,39 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   needs GitHub but names no owner fails with its own authentication error; `github_owner` fixes it.
 - Conflicting owners still fail the round.
 
+## Decided by the maintainer (2026-12-01): a scheduled backlog manager (F70)
+
+- Workstreams can supply a backlog management command rather than adding Go code. It files, labels and
+  ranks source issues without overwriting human edits; intake still mirrors the source into the tracker.
+- `serve` supervises one `manager` loop per configured workstream. `max_failures` defaults to 3 and
+  stops the loop until restart after that many consecutive failures. Scheduled summaries go only
+  through the redacting loop health reporter.
+- `metronome manage` runs the same contract once. To preserve the single-writer rule it refuses if
+  the board lists a scheduled manager unless the operator passes `--force`.
+- The instance file change is additive; the version remains 1.
+
+## Agent decision (2026-12-01): implementing the manager contract
+
+- The context uses board item objects because ranking and labelling need more than the intake
+  snapshot's IDs and status. Repositories come from the board workstream view.
+- Managers use intake's installation selection and credential stripping, and expose the selected App
+  token as both `GH_TOKEN` and `GITHUB_TOKEN`. Other command environments are unchanged.
+- Empty stdout is a valid report. Notes are an array of strings and are printed as individual
+  redacted lines. One-shot output also prints a nonempty redacted summary.
+- A stopped loop still reserves the workstream's manager slot for the single-writer check.
+  Cancellation during shutdown does not count as a failure. The cap round records both failure and
+  stop so the board shows the full consecutive failure count.
+- Manager failures retry on `every` via an opt-in supervisor flag, so the cap counts scheduled rounds.
+  Other loops keep their backoff. The stopping round logs `stopped` instead of a retry delay.
+- Manager summaries are redacted before truncation, rendered on one line and capped at 300 Unicode
+  characters including the truncation marker. Manager decoding errors name the workstream and block.
+
+## Open (2026-12-01): manager follow-up
+
+- Filing reviewers' notes as backlog issues is a separate item.
+- Whether to impose a per-round timeout or explicitly supply `METRONOME_URL` to managers.
+- Whether to provide a way to restart a stopped manager without restarting `serve`.
+
 ## Agent decision (2026-12-01): serving the brief to a run
 
 - `GET /v1/runs/{id}/brief` returns the brief `next --json` prints, for execution and planning runs. The
@@ -1509,21 +1579,14 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   to all stages using the existing drain, terminate and stop-retrying sequence. Stage output is prefixed
   with the stage; child output also keeps its run ID. After all stages stop, exit 0 for a clean shutdown
   or 1 for any failed stage. Invalid options or profiles exit 2.
-- `release` is reserved and validated, then refused before any claim. The tracker does not hand out
-  release runs. Starting a release command without a claim would bypass the tracker.
+- Following the maintainer's answer to F81 (2026-12-01), the profile's `release` stage uses the
+  MET-52 release-claim contract (`dispatch --stage release`, dispatcher stage `release`). As with
+  `serve` dispatchers, release is local only and cannot open PRs. A recorded `released` or `failed`
+  report counts as success for the failure limit.
 - Agent test follow-up (2026-12-01): Dispatch frames child stderr separately from runner diagnostics.
   An unterminated child line ends at process exit, including for remote submit and status commands.
 
 ## Open (2026-12-01): runner profile follow-up
 
-- What is a release claim (subject, brief, lease, close reasons, slot and ask rules)? Lift the profile
-  refusal once the tracker supports that claim.
-- I54.1 hand-back (2026-12-01): Runs R114 and R121 received no maintainer answer. Release is human-gated
-  for tiers 2 and 3, and the tracker has no release claim. The maintainer can (a) rescope I54.1 so
-  `release` stays reserved and the three-stage criterion moves to a later slice; (b) add a release-claim
-  slice as an `after` prerequisite of I54.1 and decide its contract first; or (c) decide the contract
-  here, including the claim's subject and whether command success may record `release-done` or only
-  propose it for a human gate. Until one is chosen, criteria 1 and 5 remain unmet for the release stage
-  only, and re-running I54.1 unchanged cannot meet them.
 - Should `serve` configuration accept runner profiles?
 - Should profiles allow multiple dispatchers per stage or a profile-wide actor?

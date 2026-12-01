@@ -4,6 +4,9 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
 )
 
 const prList = `[
@@ -36,11 +39,20 @@ func TestParsePRListPrefersTheOpenPRAndKeepsReviewCommits(t *testing.T) {
 	}
 }
 
-func TestParsePRListKeepsWhoMerged(t *testing.T) {
-	data := `[{"number":1,"headRefOid":"h","state":"MERGED","updatedAt":"2026-11-26T09:00:00Z","mergedBy":{"login":"pat","is_bot":false},"reviews":[],"statusCheckRollup":[]}]`
+func TestParsePRListKeepsMergeDetails(t *testing.T) {
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const at = "2026-11-26T09:00:00Z"
+	data := `[{"number":1,"headRefOid":"h","state":"MERGED","updatedAt":"` + at + `","mergedAt":"` + at + `","mergeCommit":{"oid":"` + commit + `"},"mergedBy":{"login":"pat","is_bot":false},"reviews":[],"statusCheckRollup":[]}]`
 	snap, err := ParsePRList("acme/app", []byte(data))
-	if err != nil || snap.MergedBy != "pat" {
+	if err != nil || snap.MergedBy != "pat" || snap.MergeCommit != commit || snap.MergedAt.Format(time.RFC3339) != at {
 		t.Fatalf("snapshot = %+v, err = %v", snap, err)
+	}
+	for _, status := range []flow.SliceStatus{flow.SliceApproved, flow.SliceInReview} {
+		sl := flow.Slice{ID: "I1.1", Status: status, PR: &flow.PR{Repo: "acme/app", Number: 1, HeadSHA: "h"}}
+		actions, notes := Reconcile(sl, snap)
+		if len(actions) != 1 || actions[0].Event != "merged" || actions[0].Request.MergeCommit != commit || !actions[0].Request.MergedAt.Equal(snap.MergedAt) {
+			t.Fatal(actions, notes)
+		}
 	}
 }
 

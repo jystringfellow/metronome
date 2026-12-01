@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -21,14 +22,15 @@ func profileFile(e *env, stages map[string]any) string {
 	return e.file("runner.json", map[string]any{"version": 1, "runner": "laptop", "stages": stages})
 }
 
-func newProfileEnv(t *testing.T) *env {
+func newProfileEnv(t *testing.T, extraItems ...flow.BacklogItem) *env {
 	t.Helper()
 	e := newEnv(t)
-	e.ok("pat", "backlog", "sync", e.file("execute.json", api.BacklogRequest{Items: []flow.BacklogItem{
+	items := []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Execute", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Slice", Repo: "acme/app"}}},
 		{Ref: "ACME-2", Title: "Plan elsewhere", Owner: "pat"},
 		{Ref: "ACME-3", Title: "Unassigned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Slice", Repo: "acme/app"}}},
-	}}))
+	}
+	e.ok("pat", "backlog", "sync", e.file("execute.json", api.BacklogRequest{Items: append(items, extraItems...)}))
 	e.ok("pat", "plan", "start", "I1")
 	e.ok("pat", "plan", "approve", "I1")
 	e.ok("pat", "plan", "start", "I3")
@@ -40,21 +42,38 @@ func newProfileEnv(t *testing.T) *env {
 	return e
 }
 
+func prepareProfileRelease(e *env, itemID string) {
+	e.t.Helper()
+	e.ok("pat", "plan", "start", itemID)
+	e.ok("pat", "plan", "approve", itemID)
+	sliceID := itemID + ".1"
+	var b struct{ Claim flow.Claim }
+	if err := json.Unmarshal([]byte(e.ok("builder", "next", "--runner", "builder", "--slice", sliceID, "--json")), &b); err != nil {
+		e.t.Fatal(err)
+	}
+	e.ok("builder", "submit", b.Claim.RunID, "--branch", "feature")
+	e.ok("github", "github", "pr-opened", "--slice", sliceID, "--repo", "acme/app", "--number", "42", "--head", "abc")
+	e.ok("github", "github", "merged", "--slice", sliceID, "--by", "pat", "--merge-commit", releaseTestCommit, "--merged-at", releaseTestMergeTime)
+}
+
 func TestDispatchProfileUsage(t *testing.T) {
 	e := newProfileEnv(t)
 	transport := e.http.Transport
 	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/v1/claims" || req.URL.Path == "/v1/plan/claims" {
+		switch req.URL.Path {
+		case "/v1/claims", "/v1/plan/claims", "/v1/release/claims":
 			t.Errorf("unexpected claim at %s", req.URL.Path)
 		}
 		return transport.RoundTrip(req)
 	})
 	execute := map[string]any{"command": []string{"true"}}
-	valid := profileFile(e, map[string]any{"execute": execute})
 	invalid := e.file("bad.json", map[string]any{"version": 2})
-	three := e.file("three.json", map[string]any{"version": 1, "runner": "laptop", "stages": map[string]any{
-		"plan": execute, "execute": execute, "release": execute,
-	}})
+	invalidRelease := e.file("bad-release.json", map[string]any{
+		"version": 1, "runner": "laptop", "stages": map[string]any{
+			"plan": execute, "execute": execute, "release": map[string]any{"command": []string{"true"}, "remote": true},
+		},
+	})
+	valid := profileFile(e, map[string]any{"execute": execute})
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -67,7 +86,7 @@ func TestDispatchProfileUsage(t *testing.T) {
 		{[]string{"--request-id", "example", "dispatch", "--profile", valid}, "generates its own request IDs"},
 		{[]string{"dispatch", "--profile", filepath.Join(e.dir, "missing.json")}, "missing.json"},
 		{[]string{"dispatch", "--profile", invalid}, "version must be 1"},
-		{[]string{"dispatch", "--profile", three}, "stage release: the tracker does not hand out release runs yet"},
+		{[]string{"dispatch", "--profile", invalidRelease}, "stage release: remote is not supported for stage release"},
 	} {
 		if out, code := e.run("pat", tc.args...); code != 2 || !strings.Contains(out, tc.want) {
 			t.Fatalf("%v: exit %d: %s", tc.args, code, out)
@@ -77,19 +96,33 @@ func TestDispatchProfileUsage(t *testing.T) {
 
 func TestDispatchProfileRunsStages(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		plan, execute bool
+		name                   string
+		plan, execute, release bool
 	}{
-		{"plan only", true, false},
-		{"execute only", false, true},
-		{"plan and execute", true, true},
+		{name: "plan only", plan: true},
+		{name: "execute only", execute: true},
+		{name: "release only", release: true},
+		{name: "plan and execute", plan: true, execute: true},
+		{name: "plan, execute and release", plan: true, execute: true, release: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newProfileEnv(t)
+			var extraItems []flow.BacklogItem
+			if tc.release {
+				extraItems = append(extraItems, flow.BacklogItem{
+					Ref: "ACME-5", Title: "Release", Owner: "pat", PredictedTier: intp(2),
+					Slices: []flow.SliceSpec{{Title: "Release candidate", Repo: "acme/app"}},
+				})
+			}
+			e := newProfileEnv(t, extraItems...)
+			ids := map[string]string{}
+			for _, item := range e.board().Items {
+				ids[item.Ref] = item.ID
+			}
+			executeID, unassignedID, planID, releaseID := ids["ACME-1"], ids["ACME-3"], ids["ACME-4"], ids["ACME-5"]
 			stages := map[string]any{}
 			wantExecute := flow.SliceQueued
 			if tc.execute {
-				e.ok("pat@example.com", "assign", "I1", "--runner", "laptop")
+				e.ok("pat@example.com", "assign", executeID, "--runner", "laptop")
 				wantExecute = flow.SliceSubmitted
 				stages["execute"] = map[string]any{
 					"workstream": "default", "assigned": true,
@@ -104,11 +137,25 @@ printf 'execute stderr ready\nexecute stderr tail' >&2`},
 				stages["plan"] = map[string]any{
 					"workstream": "example",
 					"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = plan
-test "$METRONOME_ITEM_ID" = I4
+test "$METRONOME_ITEM_ID" = "$1"
 test -z "$METRONOME_SLICE_ID"
-printf '%s\n' "$1" > "$METRONOME_PLAN_FILE"
+printf '%s\n' "$2" > "$METRONOME_PLAN_FILE"
 printf 'plan child\n'
-printf 'plan stderr ready\nplan stderr tail' >&2`, "sh", profilePlan},
+printf 'plan stderr ready\nplan stderr tail' >&2`, "sh", planID, profilePlan},
+				}
+			}
+			if tc.release {
+				prepareProfileRelease(e, releaseID)
+				stages["release"] = map[string]any{
+					"workstream": "default",
+					"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = release
+test "$METRONOME_ITEM_ID" = "$1"
+test -z "$METRONOME_BRANCH_FILE"
+grep -q 'acme/app' "$METRONOME_BRIEF"
+grep -q "$2" "$METRONOME_BRIEF"
+printf '%s\n' '{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}' > "$METRONOME_RELEASE_FILE"
+printf 'release child\n'
+printf 'release stderr ready\nrelease stderr tail' >&2`, "sh", releaseID, releaseTestCommit},
 				}
 			}
 			var out, errOut bytes.Buffer
@@ -118,17 +165,39 @@ printf 'plan stderr ready\nplan stderr tail' >&2`, "sh", profilePlan},
 			if code != 0 {
 				t.Fatalf("exit %d:\n%s%s", code, out.String(), errOut.String())
 			}
-			for stage := range stages {
-				subject, reason := "slice I1.1", "submitted"
-				if stage == "plan" {
-					subject, reason = "item I4", "proposed"
-				}
-				assertProfileStage(t, out.String(), errOut.String(), stage, subject, reason)
+			if tc.execute {
+				assertProfileStage(t, out.String(), errOut.String(), "execute", "slice "+executeID+".1", flow.CloseSubmitted)
+			}
+			if tc.plan {
+				assertProfileStage(t, out.String(), errOut.String(), "plan", "item "+planID, flow.CloseProposed)
+			}
+			if tc.release {
+				assertProfileStage(t, out.String(), errOut.String(), "release", "item "+releaseID, flow.CloseReported)
 			}
 			board := e.board()
-			if len(board.Runs) != 0 || board.Slices[0].Status != wantExecute ||
-				board.Slices[1].Status != flow.SliceQueued || strings.Contains(errOut.String(), "claimed item I2") {
+			statuses := map[string]flow.SliceStatus{}
+			for _, slice := range board.Slices {
+				statuses[slice.ID] = slice.Status
+			}
+			if len(board.Runs)+len(board.PlanRuns)+len(board.ReleaseRuns) != 0 ||
+				statuses[executeID+".1"] != wantExecute || statuses[unassignedID+".1"] != flow.SliceQueued {
 				t.Fatalf("unexpected claims or close state:\n%s", errOut.String())
+			}
+			for _, item := range board.Items {
+				switch item.ID {
+				case ids["ACME-2"]:
+					if item.Status != flow.ItemReady {
+						t.Fatalf("planning claimed outside its workstream: %+v", item)
+					}
+				case planID:
+					if (len(item.Proposal) > 0) != tc.plan {
+						t.Fatalf("unexpected plan proposal: %+v", item)
+					}
+				case releaseID:
+					if item.ReleaseSignoff == "" || item.LastRelease == nil || item.LastRelease.Summary != "Deployment verified" {
+						t.Fatalf("release report or sign-off ask missing: %+v", item)
+					}
+				}
 			}
 		})
 	}
@@ -140,8 +209,11 @@ func assertProfileStage(t *testing.T, out, errOut, stage, subject, reason string
 	runID, _, _ := strings.Cut(claim, " ")
 	prefix := stage + ": " + runID + ": "
 	closeMessage := "metronome run: submitted " + runID + " on example"
-	if stage == "plan" {
-		closeMessage = "metronome run: proposed plan for I4"
+	switch stage {
+	case "plan":
+		closeMessage = "metronome run: proposed plan for " + strings.TrimPrefix(subject, "item ")
+	case "release":
+		closeMessage = "metronome run: reported released for " + strings.TrimPrefix(subject, "item ")
 	}
 	var stderr []string
 	for line := range strings.SplitSeq(errOut, "\n") {

@@ -220,7 +220,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		if !result.closed {
 			unconfirmed[result.id] = true
 		}
-		success := result.err == nil && (result.reason == flow.CloseSubmitted || result.reason == flow.CloseProposed || result.reason == flow.CloseFlagged)
+		success := result.err == nil && (result.reason == flow.CloseSubmitted || result.reason == flow.CloseProposed || result.reason == flow.CloseFlagged || result.reason == flow.CloseReported)
 		if success {
 			failures = 0
 			reporter.Succeeded(fmt.Sprintf("run %s %s", result.id, result.reason))
@@ -375,7 +375,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		step = idle
 		running++
 		subject := "slice " + b.Claim.SliceID
-		if b.Plan != nil {
+		if b.Claim.ItemID != "" {
 			subject = "item " + b.Claim.ItemID
 		}
 		claimHealth(fmt.Sprintf("claimed %s as run %s", subject, b.Claim.RunID))

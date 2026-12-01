@@ -13,6 +13,8 @@ func TestProfileStagesAndDefaults(t *testing.T) {
 	const execute = `"execute":{"command":["./run-agent","--flag"],"workstream":"example","assigned":true,
 		"concurrency":2,"idle":"15s","max_idle":"1m","max_failures":4,"every":"1m","remote":true,
 		"poll":"5s","open_pr":true,"pr_base":"main","draft":true}`
+	const plan = `"plan":{"command":["./plan-item"]}`
+	const release = `"release":{"command":["./watch-deploy"]}`
 	wantExecute := instance.Dispatcher{
 		Schedule: instance.Schedule{Every: "1m"}, Runner: "laptop", Stage: "execute",
 		Command: []string{"./run-agent", "--flag"}, Assigned: true, Concurrency: 2,
@@ -20,12 +22,15 @@ func TestProfileStagesAndDefaults(t *testing.T) {
 	}
 	wantPlan := instance.DefaultDispatcher()
 	wantPlan.Stage, wantPlan.Runner, wantPlan.Command = "plan", "laptop", []string{"./plan-item"}
+	wantRelease := instance.DefaultDispatcher()
+	wantRelease.Stage, wantRelease.Runner, wantRelease.Command = "release", "laptop", []string{"./watch-deploy"}
 	for _, tc := range []struct {
 		stages string
 		want   []instance.Dispatcher
 	}{
 		{execute, []instance.Dispatcher{wantExecute}},
-		{execute + `,"plan":{"command":["./plan-item"]}`, []instance.Dispatcher{wantPlan, wantExecute}},
+		{execute + "," + plan, []instance.Dispatcher{wantPlan, wantExecute}},
+		{execute + "," + plan + "," + release, []instance.Dispatcher{wantPlan, wantExecute, wantRelease}},
 	} {
 		profile, err := instance.ParseProfile(strings.NewReader(`{"version":1,"runner":"laptop","stages":{` + tc.stages + `}}`))
 		if err != nil {
@@ -68,7 +73,8 @@ func TestProfileValidation(t *testing.T) {
 		{"poll without remote", file(`"execute":{"command":["true"],"poll":"2s"}`), "stage execute: poll"},
 		{"reversed idle bounds", file(`"execute":{"command":["true"],"idle":"2m","max_idle":"1m"}`), "stage execute: idle"},
 		{"trailing value", file(plan) + ` {}`, "expected exactly one JSON value"},
-		{"reserved release", file(`"release":{"command":["true"]}`), "stage release: the tracker does not hand out release runs yet"},
+		{"remote on release", file(`"release":{"command":["true"],"remote":true}`), "stage release: remote is not supported for stage release"},
+		{"open PR on release", file(`"release":{"command":["true"],"open_pr":true}`), "stage release: open-pr requires stage execute"},
 		{"invalid release", file(`"release":{"command":["true"],"concurrency":0}`), "stage release: concurrency"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

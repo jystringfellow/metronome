@@ -24,6 +24,7 @@ const (
 )
 
 type Board struct {
+	ReleaseRuns  []flow.Run             `json:"release_runs,omitempty"`
 	PlanRuns     []flow.Run             `json:"plan_runs,omitempty"`
 	LeaseSeconds int64                  `json:"lease_seconds"`
 	Workstreams  []flow.WorkstreamView  `json:"workstreams"`
@@ -65,6 +66,19 @@ type PlanClaimRequest struct {
 	RunnerID   string `json:"runner_id"`
 	Workstream string `json:"workstream"`
 	ItemID     string `json:"item_id"`
+}
+
+type ReleaseClaimRequest = flow.ReleaseClaimRequest
+
+type releaseReportRequest flow.ReleaseReport
+
+func (req *releaseReportRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("release report must be valid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*flow.ReleaseReport)(req))
 }
 
 type RunProposeRequest struct {
@@ -132,17 +146,19 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
-	Reason   string               `json:"reason,omitempty"`
-	Detail   string               `json:"detail,omitempty"`
-	FailedAt time.Time            `json:"failed_at,omitzero"`
-	Trigger  string               `json:"trigger,omitempty"`
-	Comments []flow.ReviewComment `json:"comments,omitempty"`
-	SliceID  string               `json:"slice_id"`
-	Repo     string               `json:"repo"`
-	Number   int                  `json:"number"`
-	HeadSHA  string               `json:"head_sha"`
-	Success  bool                 `json:"success"`
-	By       string               `json:"by"`
+	MergeCommit string               `json:"merge_commit,omitempty"`
+	MergedAt    time.Time            `json:"merged_at,omitzero"`
+	Reason      string               `json:"reason,omitempty"`
+	Detail      string               `json:"detail,omitempty"`
+	FailedAt    time.Time            `json:"failed_at,omitzero"`
+	Trigger     string               `json:"trigger,omitempty"`
+	Comments    []flow.ReviewComment `json:"comments,omitempty"`
+	SliceID     string               `json:"slice_id"`
+	Repo        string               `json:"repo"`
+	Number      int                  `json:"number"`
+	HeadSHA     string               `json:"head_sha"`
+	Success     bool                 `json:"success"`
+	By          string               `json:"by"`
 }
 
 type AdoptRequest = flow.Adoption
@@ -176,6 +192,13 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
+	mux.HandleFunc("POST /v1/release/claims", command(func(r *http.Request, c call, req ReleaseClaimRequest) (flow.Result, error) {
+		return eng.ClaimRelease(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/runs/{id}/release-report", command(func(r *http.Request, c call, req releaseReportRequest) (flow.Result, error) {
+		return eng.ReportRelease(r.Context(), c.actor, c.requestID, r.PathValue("id"), flow.ReleaseReport(req))
+	}))
+	mux.HandleFunc("GET /v1/items/{id}/release-history", s.releaseHistory)
 	mux.HandleFunc("POST /v1/plan/claims", command(func(r *http.Request, c call, req PlanClaimRequest) (flow.Result, error) {
 		if req.Assigned {
 			return eng.ClaimPlanAssigned(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
@@ -226,6 +249,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/merge", command(func(r *http.Request, c call, req flow.PartialMergeSettings) (flow.Result, error) {
 		return eng.SetMergeSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/release", command(func(r *http.Request, c call, req flow.ReleaseSettings) (flow.Result, error) {
+		return eng.SetReleaseSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/review", command(func(r *http.Request, c call, req flow.PartialReviewSettings) (flow.Result, error) {
 		return eng.SetReviewSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
@@ -323,7 +349,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		case "rework-fixed":
 			return eng.ReworkFixed(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By)
 		case "merged":
-			return eng.PRMerged(ctx, c.actor, c.requestID, req.SliceID, req.By)
+			return eng.PRMerged(ctx, c.actor, c.requestID, req.SliceID, req.By, flow.MergeDetails{MergeCommit: req.MergeCommit, MergedAt: req.MergedAt})
 		}
 		return flow.Result{}, &flow.Error{Code: flow.CodeNotFound, Message: "unknown GitHub event " + r.PathValue("event")}
 	}))
@@ -428,6 +454,12 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 			b.Slices = append(b.Slices, st.SliceView(sl.ID))
 		}
 		for _, r := range st.Runs {
+			if r.Stage == "release" {
+				if keptItems[r.ItemID] && !r.Closed {
+					b.ReleaseRuns = append(b.ReleaseRuns, *r)
+				}
+				continue
+			}
 			if r.Stage == "plan" {
 				if keptItems[r.ItemID] && !r.Closed {
 					b.PlanRuns = append(b.PlanRuns, *r)
@@ -471,6 +503,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(b.Slices, func(i, j int) bool { return idLess(b.Slices[i].ID, b.Slices[j].ID) })
 	sort.Slice(b.Runs, func(i, j int) bool { return idLess(b.Runs[i].ID, b.Runs[j].ID) })
 	sort.Slice(b.PlanRuns, func(i, j int) bool { return idLess(b.PlanRuns[i].ID, b.PlanRuns[j].ID) })
+	sort.Slice(b.ReleaseRuns, func(i, j int) bool { return idLess(b.ReleaseRuns[i].ID, b.ReleaseRuns[j].ID) })
 	sort.Slice(b.Flags, func(i, j int) bool { return idLess(b.Flags[i].ID, b.Flags[j].ID) })
 	writeJSON(w, http.StatusOK, b)
 }
@@ -493,13 +526,27 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 func (s *server) history(w http.ResponseWriter, r *http.Request) {
 	var history *flow.SliceHistory
 	s.eng.View(func(st *flow.State) {
-		if run := st.Runs[r.PathValue("id")]; run != nil && run.Stage != "plan" {
+		if run := st.Runs[r.PathValue("id")]; run != nil && run.Stage == "" {
 			snapshot := run.History
 			history = &snapshot
 		}
 	})
 	if history == nil {
 		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown run " + strconv.Quote(r.PathValue("id"))})
+		return
+	}
+	writeJSON(w, http.StatusOK, history)
+}
+
+func (s *server) releaseHistory(w http.ResponseWriter, r *http.Request) {
+	var history *flow.ReleaseHistory
+	s.eng.View(func(st *flow.State) {
+		if snapshot, ok := st.ReleaseHistoryOf(r.PathValue("id")); ok {
+			history = &snapshot
+		}
+	})
+	if history == nil {
+		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown release item"})
 		return
 	}
 	writeJSON(w, http.StatusOK, history)
@@ -530,9 +577,12 @@ func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 			err = &flow.Error{Code: flow.CodeNotFound, Message: "unknown run " + strconv.Quote(id)}
 			return
 		}
-		if run.Stage == "plan" {
+		switch run.Stage {
+		case "plan":
 			b, err = planBrief(st, run)
-		} else {
+		case "release":
+			b, err = releaseRunBrief(st, run)
+		default:
 			b, err = executionBrief(st, run)
 		}
 	})
@@ -592,6 +642,30 @@ func planBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 	}
 	p.History = run.PlanHistory
 	b := PlanBriefClaim(claim).WithPlan(p)
+	return &b, nil
+}
+
+func releaseRunBrief(st *flow.State, run *flow.Run) (*Brief, error) {
+	if st.Items[run.ItemID] == nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + run.ItemID + " missing from board"}
+	}
+	it := st.ItemView(run.ItemID)
+	claim := flow.ReleaseClaim{Stage: "release", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
+	if claim.Workstream == "" {
+		claim.Workstream = flow.DefaultWorkstream
+	}
+	slices := make([]flow.Slice, 0, len(it.Slices))
+	for _, id := range it.Slices {
+		if st.Slices[id] != nil {
+			slices = append(slices, st.SliceView(id))
+		}
+	}
+	history, _ := st.ReleaseHistoryOf(it.ID)
+	p, err := ReleaseContext(claim, []flow.Item{it}, slices, history)
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: err.Error()}
+	}
+	b := ReleaseBriefClaim(claim).WithRelease(p)
 	return &b, nil
 }
 

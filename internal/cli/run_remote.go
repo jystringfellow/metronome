@@ -278,7 +278,7 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 		return err
 	}
 	if run.ClosedReason == flow.CloseLeaseExpired {
-		if b.Plan != nil {
+		if b.Plan != nil || b.Release != nil {
 			a.reportExpired(b, runner, branch, run.LeaseUntil)
 			return exitStatus(1)
 		}

@@ -20,6 +20,7 @@ const (
 
 type Brief struct {
 	Plan    *PlanningBrief `json:"-"`
+	Release *ReleaseBrief  `json:"-"`
 	Claim   BriefClaim     `json:"claim"`
 	Slice   BriefSlice     `json:"slice"`
 	Item    BriefItem      `json:"item"`
@@ -29,6 +30,9 @@ type Brief struct {
 func (b Brief) MarshalJSON() ([]byte, error) {
 	if b.Plan != nil {
 		return json.Marshal(b.Plan)
+	}
+	if b.Release != nil {
+		return json.Marshal(b.Release)
 	}
 	type executeBrief Brief
 	return json.Marshal(executeBrief(b))
@@ -235,6 +239,71 @@ func PlanningContext(c flow.PlanClaim, items []flow.Item, slices []flow.Slice, w
 // WithPlan completes a planning brief with its context and history.
 func (b Brief) WithPlan(p PlanningBrief) Brief {
 	b.Plan = &p
+	b.Item = p.Item.BriefItem
+	return b
+}
+
+type ReleaseItem struct {
+	BriefItem
+	Tier int `json:"tier"`
+}
+
+type ReleasePR struct {
+	SliceID     string    `json:"slice_id"`
+	Repo        string    `json:"repo"`
+	Number      int       `json:"number"`
+	URL         string    `json:"url"`
+	MergeCommit string    `json:"merge_commit"`
+	MergedAt    time.Time `json:"merged_at"`
+}
+
+type ReleaseBrief struct {
+	Claim   flow.ReleaseClaim   `json:"claim"`
+	Item    ReleaseItem         `json:"item"`
+	PRs     []ReleasePR         `json:"prs"`
+	History flow.ReleaseHistory `json:"history"`
+}
+
+// ReleaseBriefClaim is the claim section a release brief has before its context is read.
+func ReleaseBriefClaim(c flow.ReleaseClaim) Brief {
+	return Brief{Claim: BriefClaim{Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
+}
+
+// ReleaseContext projects the item, its merged PRs and earlier attempts from board and release history views.
+func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice, history flow.ReleaseHistory) (ReleaseBrief, error) {
+	p := ReleaseBrief{Claim: c, PRs: []ReleasePR{}, History: history}
+	if p.History.Attempts == nil {
+		p.History.Attempts = []flow.ReleaseAttempt{}
+	}
+	for i, attempt := range p.History.Attempts {
+		if attempt.RunID == c.RunID {
+			p.History.Attempts = p.History.Attempts[:i]
+			break
+		}
+	}
+	byID := make(map[string]flow.Slice, len(slices))
+	for _, sl := range slices {
+		byID[sl.ID] = sl
+	}
+	for _, it := range items {
+		if it.ID != c.ItemID {
+			continue
+		}
+		p.Item = ReleaseItem{BriefItem: makeBriefItem(it), Tier: it.ConfirmedTier}
+		for _, id := range it.Slices {
+			pr := byID[id].PR
+			if pr == nil {
+				return p, fmt.Errorf("release slice %s has no PR", id)
+			}
+			p.PRs = append(p.PRs, ReleasePR{SliceID: id, Repo: pr.Repo, Number: pr.Number, URL: fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repo, pr.Number), MergeCommit: pr.MergeCommit, MergedAt: pr.MergedAt.UTC()})
+		}
+		return p, nil
+	}
+	return p, fmt.Errorf("claimed release item %s was not on the board", c.ItemID)
+}
+
+func (b Brief) WithRelease(p ReleaseBrief) Brief {
+	b.Release = &p
 	b.Item = p.Item.BriefItem
 	return b
 }
