@@ -114,17 +114,20 @@ func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item stri
 	if !ok {
 		return brief{}, fmt.Errorf("the claim returned no planning run")
 	}
-	b := brief{Brief: api.PlanBriefClaim(claim), runToken: res.RunToken}
+	b := brief{Brief: api.PlanBriefClaim(claim), runToken: res.RunToken, notes: res.Notes}
+	unread := func(err error) error {
+		return fmt.Errorf("run %s claimed item %s for planning, but its brief could not be read: %w", claim.RunID, claim.ItemID, err)
+	}
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board", &board); err != nil {
-		return b, err
+		return b, unread(err)
 	}
 	p, err := api.PlanningContext(claim, board.Items, board.Slices, board.Workstreams)
 	if err != nil {
-		return b, err
+		return b, unread(err)
 	}
 	if err := a.client.Get(ctx, "/v1/runs/"+claim.RunID+"/plan-history", &p.History); err != nil {
-		return b, err
+		return b, unread(err)
 	}
 	b.Brief = b.WithPlan(p)
 	return b, nil

@@ -39,6 +39,7 @@ const (
 	AskAnswer  AskType = "answer"
 	AskApprove AskType = "approve"
 	AskVerify  AskType = "verify"
+	AskMerge   AskType = "merge"
 )
 
 func (a AskType) Valid() bool {
@@ -171,6 +172,8 @@ type Slice struct {
 	Branch             string           `json:"branch,omitempty"`
 	Version            int              `json:"version"`
 	PR                 *PR              `json:"pr,omitempty"`
+	MergeAsk           *Flag            `json:"merge_ask,omitempty"`
+	LastMergeAskID     string           `json:"last_merge_ask_id,omitempty"`
 }
 
 func (s *Slice) claimable() bool {
@@ -332,7 +335,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" {
+		if flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge {
 			flags = append(flags, flag)
 		}
 	}
@@ -422,6 +425,18 @@ func (s *State) openFlagsFor(sub Subject) []*Flag {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (s *State) lastMergeAsk(sliceID string) *Flag {
+	sub := Subject{Kind: SubjectSlice, ID: sliceID}
+	var latest *Flag
+	for _, f := range s.Flags {
+		if f.Subject == sub && f.Ask == AskMerge &&
+			(latest == nil || len(f.ID) > len(latest.ID) || len(f.ID) == len(latest.ID) && f.ID > latest.ID) {
+			latest = f
+		}
+	}
+	return latest
 }
 
 func (s *State) Inbox(owner string) []*Flag {

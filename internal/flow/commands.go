@@ -594,6 +594,7 @@ func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) 
 			d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan dropped")
+		d.closeItemMergeAsks(it, "item dropped")
 		d.emit(EvPlanDropped, itemRef{ItemID: it.ID})
 		return nil
 	})
@@ -649,6 +650,9 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 		}
 		if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
 			return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
+		}
+		if f.Ask == AskMerge {
+			return fail(CodeConflict, "merge asks close themselves when the PR merges, closes or stops being ready")
 		}
 		if f.Subject.Kind == SubjectItem {
 			if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
@@ -1063,6 +1067,7 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 		if err != nil {
 			return err
 		}
+		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
 		entersRelease := false
 		switch sl.Status {
 		case SliceMerged:
@@ -1184,6 +1189,7 @@ func (d *decider) tick() {
 		if !parked[sl.ID] {
 			parked[sl.ID] = true
 			d.emit(EvSliceParked, sliceRef{SliceID: sl.ID})
+			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "slice parked")
 		}
 	}
 	runs := sortedRuns(d.s)

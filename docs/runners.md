@@ -145,7 +145,7 @@ a subsequent interruption changes `reason`.
 `previous_run` is the previous run ID and `branch` is the last submitted branch, or `""` when absent.
 `pr` contains `repo`, `number` and `head_sha` for the recorded PR, or is `null` when absent. `asks` lists
 resolved asks on this slice in raised order, with `id`, `type`, `question`, `answer`, `answered_by` (empty
-if not recorded) and `answered_at` (RFC 3339 UTC). Open asks, timed-out asks and item-level asks are excluded.
+if not recorded) and `answered_at` (RFC 3339 UTC). Open asks, timed-out asks, merge asks and item-level asks are excluded.
 Text output shows the resume reason and, when applicable, rework, previous work and answered asks.
 
 The brief is not the full context bundle. If `next` claims a slice but cannot read the brief, it fails and names the run.
@@ -188,6 +188,22 @@ before requesting a branch update or rerun, at most once per head. If an accepte
 successful reruns keep approval. A branch update changes the head, so any approval is withdrawn when the new head
 is observed; new green checks and approval are needed. The poller uses its own credentials, not the runner's.
 Base-related rework must submit the recorded PR branch.
+
+When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
+item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
+poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
+All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+A PR GitHub reports as blocked is not ready.
+
+Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
+none are named), there must be an approval on the current head and no Request changes verdict. A later
+Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
+the recorded approval, even when mergeability is unknown. Otherwise unknown mergeability leaves an
+existing ask unchanged.
+
+The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
+ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
+closes or stops being ready. Metronome opens a new ask if the PR becomes ready again.
 
 ## Review comments
 
@@ -292,6 +308,7 @@ open run. The ask goes to the item's owner unless you supply `--owner`.
 | `decide` | A person must choose a priority or course of action, such as rollback or fix forward. |
 | `approve` | A person must approve a plan, PR or rollout. |
 | `verify` | A person must judge something automation cannot, such as user acceptance. |
+| `merge` | Metronome asks a person to merge a ready PR. Only Metronome can raise or close it; it cannot be answered. |
 
 A runner rarely needs the last three types. They do not replace the normal approval or verification gates.
 
@@ -477,6 +494,63 @@ flags require `--open-pr`. The body identifies the item, slice, criteria, branch
 Source text is length-limited and quoted. The host reads `review.pr_footer` at opening time and appends
 it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
 the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.
+
+## Connect an agent over MCP
+
+`metronome mcp` serves the delivery tools below to one MCP client over stdio, so an agent that speaks MCP
+can find work, read its brief, keep its claim alive, ask a person and hand work back without a wrapper
+script. The client starts the binary itself; stdout carries only MCP messages, and diagnostics go to
+stderr with run tokens and credentials removed. Configure it as a local command:
+
+```json
+{
+  "mcpServers": {
+    "metronome": {
+      "command": "metronome",
+      "args": ["--server", "https://metronome.example.com", "mcp", "--runner", "laptop"]
+    }
+  }
+}
+```
+
+`--server` and `METRONOME_URL` choose the service as for any other command. Credentials follow the
+CLI's rules: `METRONOME_TOKEN` if set, otherwise the cache written by `metronome login --server URL`.
+`METRONOME_CREDENTIALS=none` skips the cache when `METRONOME_TOKEN` is not set; it does not override that
+token. Sign in before starting the client, and do not put a token in the client's `args`, where it would
+be visible to other processes and often committed with the configuration. `--as` and `METRONOME_ACTOR` work
+as elsewhere. The global `--request-id` is refused; each mutating tool takes its own `request_id` instead.
+Repeating `next_work` with the same `request_id`, even concurrently, returns the same run.
+
+`--runner NAME`, or `METRONOME_RUNNER` when the flag is absent, names the runner that claims work. Without
+either, only the read-only tools work and `next_work` explains how to set one. The flag wins over the
+environment.
+
+| Tool | Does |
+| --- | --- |
+| `list_work` | Workstreams with limits and usage, open items and slices, and open asks. Read-only. |
+| `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
+| `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
+| `renew` | Renews the lease of a held run. |
+| `report` | Records a progress note and renews the lease. |
+| `ask_human` | Asks a person; the run closes as flagged, like `ask --run`. |
+| `submit_work` | Submits a pushed branch. Review replies are checked against the run's history first; invalid ones leave the run open. |
+| `drop_work` | Gives up a held run. |
+| `propose_plan` | Proposes slices for a held planning run. The plan stays unapproved until the item owner approves it. |
+
+There are no approval, merge, answer or command-execution tools: people still approve plans and PRs, and
+every tracker denial comes back as a tool error. The lifecycle tools only act on runs this session
+claimed; any other run ID is refused before a request is sent. They use the run's token for HTTPS or
+loopback service URLs, as a `run` child would, and the token never appears in tool results.
+
+While the client stays connected, the session renews each held lease every `--every` (default 5m) with
+the wrapper's credentials, as `run` does. Renewal stops when the run is submitted, dropped, flagged or
+proposed, or when the tracker reports it closed. When the client disconnects, renewal stops: nothing is
+dropped, reported or replayed. The lease then expires on the tracker's normal schedule and the work
+becomes claimable again under the usual rules.
+
+If a claim succeeds but its brief cannot be read, `next_work` fails with an error that names the run.
+The session still holds and renews that run, so call `get_brief` with that `run_id` to fetch the brief
+without taking another slot, or `drop_work` to give it back.
 
 ## Sign-in and child credentials
 
@@ -847,6 +921,7 @@ merge to finish by hand and close any open release run and item asks.
 ## See also
 
 - `metronome help` for commands and flags.
+- [Connect an agent over MCP](#connect-an-agent-over-mcp) for `metronome mcp`.
 - [README.md](../README.md) for building and starting the service.
 - [DECISIONS.md](../DECISIONS.md) for current choices and open questions.
 - [SPEC.md](../SPEC.md) for the design and principles.

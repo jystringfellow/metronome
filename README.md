@@ -36,6 +36,11 @@ Planning runners can claim items with `next --stage plan`, or use `run --stage p
 and propose slices from a plan file. The item owner approves separately; implementers receive item criteria,
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
 
+`metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
+steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. Without a
+runner it only lists work and reads briefs; it has no approval or merge tools. See
+[connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
+
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
@@ -75,8 +80,9 @@ explicit allowlist because they can quote text they did not write. Set `--reply-
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
 branches GitHub marks as behind are updated automatically. Failed checks after approval are rerun once before rework.
-An update that moves the head withdraws approval. See [merge readiness](docs/runners.md#merge-readiness) for the
-workstream settings.
+An update that moves the head withdraws approval. When a PR is ready, the poller puts a merge ask in the
+item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
+A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
 Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
 Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3

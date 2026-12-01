@@ -101,6 +101,8 @@ Runners (the connector operations):
       --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
   dispatch --profile FILE        run one dispatcher per stage in a runner profile (see docs/runners.md)
+  mcp [--runner ID] [--every 5m]  serve list_work, get_brief, next_work, renew, report, ask_human, submit_work, drop_work
+                         and propose_plan over stdio MCP; --runner (or METRONOME_RUNNER) enables claims; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
@@ -256,6 +258,9 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		}
 	})
 	a.client.Token = func(ctx context.Context) (string, error) {
+		if token, _ := ctx.Value(heldRunTokenKey{}).(string); token != "" {
+			return token, nil
+		}
 		if ctx.Value(runTokenKey{}) == true {
 			if token := a.credentials.getenv("METRONOME_RUN_TOKEN"); token != "" {
 				return token, nil
@@ -361,6 +366,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.run(ctx, args)
 	case "dispatch":
 		return a.dispatchCommand(ctx, args)
+	case "mcp":
+		return a.mcp(ctx, args)
 	case "report":
 		return a.report(ctx, args)
 	case "ask":
@@ -481,7 +488,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	} else {
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
 	}
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+	engineConfig := flow.DefaultConfig()
+	if a.auth != nil {
+		engineConfig.GitHubWebURL = a.auth.source.WebURL()
+	}
+	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
 		stop()
 		<-served
@@ -686,6 +697,9 @@ func loopHealthLine(loop supervise.LoopStatus, now time.Time) string {
 }
 
 func sliceStatus(sl flow.Slice) string {
+	if sl.MergeAsk != nil {
+		return string(sl.Status) + " (ready to merge)"
+	}
 	waits := append([]string{}, sl.WaitsOn...)
 	for _, ref := range sl.WaitsOnItems {
 		waits = append(waits, "item "+ref)
@@ -776,9 +790,9 @@ func (a *app) inbox(ctx context.Context, args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ASK\tTYPE\tON\tWAITING\tQUESTION")
+	fmt.Fprintln(tw, "ASK\tTYPE\tOWNER\tON\tWAITING\tQUESTION")
 	for _, f := range flags {
-		fmt.Fprintf(tw, "%s\t%s\t%s %s\t%s\t%s\n", f.ID, f.Ask, f.Subject.Kind, f.Subject.ID, waiting(f.RaisedAt), f.Question)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s\t%s\t%s\n", f.ID, f.Ask, f.Owner, f.Subject.Kind, f.Subject.ID, waiting(f.RaisedAt), f.Question)
 	}
 	return tw.Flush()
 }
@@ -952,16 +966,18 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string, assig
 		return brief{}, fmt.Errorf("the claim returned no run")
 	}
 	b, err := a.readBrief(ctx, c)
+	b.runToken, b.notes = res.RunToken, res.Notes
 	if err != nil {
-		return brief{Brief: api.Brief{Claim: api.NewBriefClaim(c)}}, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
+		b.Brief = api.Brief{Claim: api.NewBriefClaim(c)}
+		return b, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
 	}
-	b.runToken = res.RunToken
 	return b, nil
 }
 
 type brief struct {
 	api.Brief
 	runToken string
+	notes    []string
 }
 
 type (

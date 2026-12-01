@@ -221,6 +221,40 @@ func TestPlanningAPI(t *testing.T) {
 	}
 }
 
+func TestMergeReadyAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "github"}
+	post := func(path, id string, body any) flow.Result {
+		t.Helper()
+		var result flow.Result
+		if err := client.Post(t.Context(), path, id, body, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	post("/v1/backlog/sync", "", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}})
+	post("/v1/plan/start", "", api.PlanStartRequest{ItemID: "I1"})
+	post("/v1/items/I1/plan/propose", "", api.ProposeRequest{Approver: "merger", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}})
+	post("/v1/items/I1/plan/approve", "", api.ApproveRequest{})
+	post("/v1/claims", "", api.ClaimRequest{RunnerID: "runner"})
+	post("/v1/runs/R1/submit", "", api.SubmitRequest{Branch: "export"})
+	req := api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "aaa", Success: true, By: "rev"}
+	for _, event := range []string{"pr-opened", "checks", "ready-for-review", "approved"} {
+		post("/v1/github/"+event, "", req)
+	}
+	first := post("/v1/github/merge-ready", "ready", req)
+	again := post("/v1/github/merge-ready", "ready", req)
+	if len(first.Events) != 1 || first.Events[0].Type != flow.EvFlagRaised || first.Duplicate ||
+		!again.Duplicate || !reflect.DeepEqual(first.Events, again.Events) {
+		t.Fatalf("readiness results = %+v, %+v", first, again)
+	}
+	var inbox []flow.Flag
+	if err := client.Get(t.Context(), "/v1/inbox/merger", &inbox); err != nil ||
+		len(inbox) != 1 || inbox[0].Ask != flow.AskMerge || inbox[0].Owner != "merger" {
+		t.Fatalf("merger inbox = %+v, %v", inbox, err)
+	}
+}
+
 func TestReviewFooterUTF8(t *testing.T) {
 	storage := store.NewMemory()
 	server := testServer(t, storage)

@@ -22,6 +22,11 @@ type Action struct {
 func (a Action) String() string {
 	r := a.Request
 	switch a.Event {
+	case "merge-ready":
+		if r.Success {
+			return r.SliceID + " ready to merge"
+		}
+		return r.SliceID + " no longer ready to merge: " + r.Reason
 	case "pr-rework":
 		return strings.TrimSpace(fmt.Sprintf("%s back to rework: %s at %s %s", r.SliceID, strings.ReplaceAll(r.Reason, "_", " "), short(r.HeadSHA), r.Detail))
 	case "branch-update", "checks-rerun":
