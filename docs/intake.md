@@ -47,6 +47,19 @@ Failures starting or running the command, invalid output, and rejected syncs are
 passes through. No backlog changes are made for failed command runs or invalid output. A single failed
 round exits nonzero; periodic intake continues after errors. Interrupting periodic intake exits zero.
 
+## Stored intake sources
+
+An owner can use `metronome source add WS NAME --command REGISTRY_NAME --param KEY=VALUE --every 5m`,
+`source set WS NAME`, `source list WS --json`, and `source remove WS NAME`. `set` accepts `--command`,
+`--every`, or a replacement `--param` set (`--no-params` clears it). The registry and process credentials
+stay under operator control. Changes take effect without restarting `serve --config`.
+
+Each stored source sees and reconciles only its own items. Legacy intake is a separate source, including
+for items imported before this feature. A ref that belongs to another source or workstream is not taken
+over. Ref uniqueness, Ready capacity and WIP limits remain shared. Failed, invalid or superseded rounds
+sync nothing. Removing a source leaves its items and provenance intact; re-adding the same name resumes
+responsibility for them.
+
 ## Shared sources and claims
 
 The publisher command uses its own credentials to mark claims and clear its own markers when work finishes.

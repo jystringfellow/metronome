@@ -148,6 +148,7 @@ off unless the data is intended to be public or the proxy and network policy pro
 With a browser sign-in proxy, pass `Authorization: Bearer` through unchanged or bypass the browser
 sign-in for `/v1/`, including `/v1/auth/config`. Metronome authenticates API requests itself;
 probes stay open. A proxy session alone does not authenticate requests to Metronome.
+For auth-off deployments, follow the [trusted actor header requirements](authentication.md#workstream-management).
 
 The optional sidecar is proxy-neutral. Supply a pinned proxy image that accepts the configured arguments
 and can run with the pod's restricted security settings. It must listen on all pod interfaces and send

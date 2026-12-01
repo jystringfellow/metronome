@@ -3,6 +3,40 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): implementing runtime loop management
+
+- Replay `workstream_owner_added`, `workstream_owner_removed`, `workstream_owners_seeded`,
+  `workstream_source_set`, `workstream_source_removed`, `workstream_dispatcher_set` and
+  `workstream_dispatcher_removed`. The creator owns the new workstream and owner names are visible on
+  the board, like the actors already visible on items. Config seeding does not undo later revocation.
+- Use the setting event's sequence as the definition revision. Fence intake and claims under the engine
+  lock. Stop replaced or removed dispatcher children using existing shutdown and lease semantics: send
+  SIGTERM to local process groups and wait for the commands to exit, without force-killing them.
+- Pass validated parameters only as `METRONOME_PARAM_*` environment variables, never as argv.
+  Configured loops win a later name clash; show the stored loop as stopped.
+- Store item source provenance separately from its ref; legacy intake and each stored source reconcile
+  only their own items and continue sharing ref uniqueness and workstream limits. Dependency validation
+  retains other sources' stored edges and ignores their incoming duplicates.
+- Roll back across the event format change by restoring a pre-upgrade backup before opening the log
+  with an older binary.
+- 2026-12-01: CI uses Go 1.26.0 from `go.mod`; match both embedded `command` paths in loop-management
+  decode errors and verify locally with `GOTOOLCHAIN=go1.26.0`.
+- After merging main, stored dispatchers accept stage `release` with the same rules as configured
+  dispatchers (no remote, no `open_pr`); manager loops are configuration-only and not managed at runtime.
+
+## Open (2026-12-01): runtime loop follow-up
+
+Built-in ADO, GitHub and HTTP connectors, loop origin in the browser board, a backward replay compatibility
+shim, stored publishers and per-action roles are outside this slice.
+
+- 2026-12-01: Maintainer confirmation is pending for the wording against the original F78 text and for
+  the predicted tier 3. The repository approver determines the effective tier for the reviewed head.
+- 2026-12-01: PostgreSQL replay and service evidence is pending from the CI `postgres` job; no local
+  PostgreSQL server was reachable. Confirm the job is green and `TestContract/postgres/loop-replay` ran.
+- Tier-3 evidence is pending human action: staged UAT and the rollback rehearsal in
+  [operations](docs/operations.md), two human approvals including a domain owner, and the repository
+  approver's verdict on the reviewed head.
+
 ## Agent decision (2026-12-01): leased release work
 
 - Release runners claim fully merged items that already hold a Release slot. A report emits
@@ -39,6 +73,16 @@ open.
 - How should remote release runners work?
 - Should failure asks time out or park the item?
 - Should repeatedly stalled release items raise an ask or park? Demoting them currently does neither.
+
+## Decided by the maintainer (2026-11-30): F78 managing workstream loops
+
+The wording below follows I57.1's acceptance criteria; confirm against the original F78 text.
+
+- Only workstream owners and configured operators can change owners, sources or dispatchers. Run tokens
+  never authorize these writes, even when the claimant is an owner.
+- OIDC uses the verified actor. Auth-off trusts the asserted actor and belongs only on loopback or behind
+  an authenticating proxy that strips client-supplied `X-Metronome-Actor` and sets the verified actor.
+- Operators own the executable, allowable parameters, execution actor and credentials.
 
 ## Agent decision (2026-11-30): building on Windows
 

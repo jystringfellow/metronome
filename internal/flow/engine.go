@@ -20,6 +20,7 @@ type ErrorCode string
 
 const (
 	CodeUnauthenticated ErrorCode = "unauthenticated"
+	CodeForbidden       ErrorCode = "forbidden"
 	CodeInvalid         ErrorCode = "invalid"
 	CodeNotFound        ErrorCode = "not_found"
 	CodeConflict        ErrorCode = "conflict"
@@ -66,13 +67,14 @@ type Engine struct {
 	events      []Event
 	transitions []Transition
 	byID        map[string]int
+	changed     chan struct{}
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	e := &Engine{cfg: cfg, store: store, clock: clock, state: NewState(), byID: map[string]int{}}
+	e := &Engine{cfg: cfg, store: store, clock: clock, state: NewState(), byID: map[string]int{}, changed: make(chan struct{})}
 	e.state.Workstreams[DefaultWorkstream].Limits = cfg.Limits.Stages()
 	events, err := store.Load(ctx)
 	if err != nil {
@@ -111,6 +113,12 @@ func (e *Engine) View(fn func(s *State)) {
 	fn(e.state)
 }
 
+func (e *Engine) Changed() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.changed
+}
+
 func (e *Engine) EventsAfter(seq int64, limit int) []Event {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -127,8 +135,19 @@ func (e *Engine) EventsAfter(seq int64, limit int) []Event {
 }
 
 func (e *Engine) Tick(ctx context.Context) (Result, error) {
+	return e.TickRequest(ctx, "")
+}
+
+func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if i, ok := e.requestStart(requestID); ok {
+		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if managementWorkstream(e.events[j]) != "" {
+				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
+			}
+		}
+	}
 	return e.tickLocked(ctx, e.clock())
 }
 
@@ -145,6 +164,10 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 }
 
 func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
+	return e.executeScoped(ctx, actor, requestID, "", false, fn)
+}
+
+func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, fn func(d *decider) error) (Result, error) {
 	now := e.clock()
 	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
 	var lifetimeErr error
@@ -165,12 +188,24 @@ func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn 
 		}
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
-			prior = append(prior, e.events[j])
+			ev := e.events[j]
+			if ws := managementWorkstream(ev); ws != "" &&
+				(ws != managementWS || creating != (e.events[i].Type == EvWorkstreamCreated)) {
+				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
+			}
+			prior = append(prior, ev)
 		}
 		return Result{Events: prior, Duplicate: true}, nil
 	}
 	if lifetimeErr != nil {
 		return Result{}, lifetimeErr
+	}
+	if managementWS != "" {
+		d := e.newDecider(now, actor, requestID)
+		if err := fn(d); err != nil {
+			return Result{}, err
+		}
+		return e.commit(ctx, d)
 	}
 	tickCtx := ctx
 	if AuthFrom(ctx) != nil {
@@ -226,6 +261,10 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 		}
 		e.transitions = append(e.transitions, transitions...)
 		e.record(ev)
+	}
+	if len(stored) != 0 {
+		close(e.changed)
+		e.changed = make(chan struct{})
 	}
 	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken}, nil
 }

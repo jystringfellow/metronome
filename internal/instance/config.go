@@ -18,15 +18,18 @@ import (
 )
 
 type Config struct {
-	Auth        *Auth         `json:"auth,omitempty"`
-	Branding    *brand.Config `json:"branding,omitempty"`
-	Version     int           `json:"version"`
-	Actor       string        `json:"actor"`
-	Workstreams []Workstream  `json:"workstreams"`
-	GitHubPoll  *Poll         `json:"github_poll"`
+	Operators   []string            `json:"operators"`
+	Commands    []RegisteredCommand `json:"commands"`
+	Auth        *Auth               `json:"auth,omitempty"`
+	Branding    *brand.Config       `json:"branding,omitempty"`
+	Version     int                 `json:"version"`
+	Actor       string              `json:"actor"`
+	Workstreams []Workstream        `json:"workstreams"`
+	GitHubPoll  *Poll               `json:"github_poll"`
 }
 
 type Workstream struct {
+	Owners     []string                   `json:"owners"`
 	Release    *flow.ReleaseSettings      `json:"release"`
 	Repos      *[]string                  `json:"repos"`
 	Merge      *flow.PartialMergeSettings `json:"merge"`
@@ -199,6 +202,12 @@ func (cfg Config) validate() error {
 	if cfg.Version != 1 {
 		return fmt.Errorf("version must be 1")
 	}
+	if err := validateActors(cfg.Operators); err != nil {
+		return fmt.Errorf("operators: %w", err)
+	}
+	if _, err := cfg.compileCommands(); err != nil {
+		return err
+	}
 	if cfg.Auth != nil {
 		if err := cfg.Auth.Validate(); err != nil {
 			return err
@@ -216,6 +225,9 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("invalid or duplicate workstream name %q", ws.Name)
 		}
 		names[ws.Name] = true
+		if err := validateActors(ws.Owners); err != nil {
+			return fmt.Errorf("workstream %s owners: %w", ws.Name, err)
+		}
 		if ws.Release != nil {
 			if err := ws.Release.Validate(); err != nil {
 				return fmt.Errorf("workstream %s: %w", ws.Name, err)
@@ -275,7 +287,7 @@ func (cfg Config) validate() error {
 			}
 		}
 		for _, pub := range ws.Publish {
-			if !flow.ValidWorkstreamName(pub.Name) || publishers[pub.Name] {
+			if !flow.ValidWorkstreamName(pub.Name) || publishers[pub.Name] || dispatchers[pub.Name] {
 				return fmt.Errorf("workstream %s: invalid or duplicate publisher name %q", ws.Name, pub.Name)
 			}
 			publishers[pub.Name] = true
@@ -326,6 +338,14 @@ func (cfg *Config) ResolveActors(fallback string) error {
 	}
 	if cfg.Actor == "" {
 		return fmt.Errorf("actor must not be empty")
+	}
+	for i := range cfg.Commands {
+		if cfg.Commands[i].Actor == "" {
+			cfg.Commands[i].Actor = cfg.Actor
+		}
+		if !flow.ValidActor(cfg.Commands[i].Actor) {
+			return fmt.Errorf("registered command %s has an invalid actor", cfg.Commands[i].Name)
+		}
 	}
 	resolve := func(s *Schedule) {
 		if s.Actor == "" {

@@ -75,6 +75,7 @@ const (
 )
 
 type itemAdded struct {
+	Source        string      `json:"source,omitempty"`
 	Criteria      []string    `json:"criteria,omitempty"`
 	After         []string    `json:"after,omitempty"`
 	PRs           []string    `json:"prs,omitempty"`
@@ -236,6 +237,8 @@ func (s *State) Apply(e Event) error {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
+		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:
 		var p runAsSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -340,6 +343,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		s.Items[p.ItemID] = &Item{
+			Source:     p.Source,
 			Criteria:   slices.Clone(p.Criteria),
 			After:      slices.Clone(p.After),
 			Workstream: p.Workstream,

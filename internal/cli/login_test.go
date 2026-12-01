@@ -561,7 +561,7 @@ func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	run(0, "--server", server.URL, "board")
 	run(0, "--server", server.URL, "workstream", "create", "example")
 	events, err := mem.Load(t.Context())
-	if err != nil || len(events) != 1 || events[0].Actor != "pat" || events[0].Auth == nil || events[0].Auth.Subject != "pat-id" || events[0].Auth.Issuer != i.URL {
+	if err != nil || len(events) != 2 || events[1].Type != flow.EvOwnerAdded || events[1].Actor != "pat" || events[1].Auth == nil || events[1].Auth.Subject != "pat-id" || events[1].Auth.Issuer != i.URL {
 		t.Fatalf("events: %+v, %v", events, err)
 	}
 	if got := run(1, "--server", server.URL, "--as", "acme", "board"); !strings.Contains(got, "does not match") {
