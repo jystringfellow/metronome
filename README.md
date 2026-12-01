@@ -174,8 +174,9 @@ metronome intake --workstream default -- metronome ado items --org https://dev.a
 
 Run `metronome help` for every command.
 
-A hand proposal needs a different actor to approve it. A run-backed plan needs the item owner's approval
-in a separate request without a run token, even when the owner signed in to launch the planner.
+A hand proposal needs a different actor to approve it. A token-verified run proposal needs the item owner's
+approval in a separate request, even when the owner launched the planner. Without the run token only the
+claimant can propose through the run, and a different actor must approve.
 
 While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
 check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,

@@ -438,7 +438,7 @@ function itemCard(item, lookup, slice) {
     if (item.status === 'planning') {
       const run = lookup.openPlans.get(item.id);
       if (run) node.append(runView(run, node, 'planning'));
-      else if (item.proposal) node.append(element('p', `${item.proposal.length} proposed slices · awaiting ${item.approver || 'approval'}`));
+      else if (item.proposal) node.append(element('p', proposalText(item)));
       else if (item.plan_resume) node.append(element('p', statusText(item.plan_resume), 'muted'));
     } else if (item.status === 'shelved' && item.shelved_reason) {
       node.append(element('p', statusText(item.shelved_reason), 'muted'));
@@ -709,7 +709,9 @@ function eventSentence(event, lookup) {
       case 'item_restored': text = `${name} returned to Ready`; break;
       case 'plan_started': text = `${actor} started planning ${name}`; break;
       case 'plan_claimed': text = `${data.runner_id} claimed ${name} for planning as run ${run}`; break;
-      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = `${actor} proposed ${data.slices.length} slices for ${name}${run ? ` under run ${run}` : ''} for ${data.approver} to approve`; break;
+      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = data.runner_id
+        ? `${data.slices.length} slices for ${name} proposed by runner ${data.runner_id}, launched by ${actor}, under run ${run} for ${data.approver} to approve`
+        : `${actor} proposed ${data.slices.length} slices for ${name}${run ? ` under run ${run}` : ''} for ${data.approver} to approve`; break;
       case 'plan_approved': if (Array.isArray(data.slice_ids) && Number.isInteger(data.confirmed_tier)) text = `${actor} approved the plan for ${name} at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}`; break;
       case 'plan_dropped': text = `${actor} dropped the plan for ${name}`; break;
       case 'item_parked': text = `${name} went back to the front of Ready`; break;
@@ -796,6 +798,11 @@ function eventsView(selection, lookup, mine) {
 
 function shellArg(value) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function proposalText(item) {
+  const author = item.proposal_runner ? ` · proposed by runner ${item.proposal_runner}, launched by ${item.proposed_by}` : '';
+  return `${item.proposal.length} proposed slices${author} · awaiting ${item.approver || 'approval'}`;
 }
 
 function nextStep(item, slices, flags, lookup) {
@@ -902,7 +909,7 @@ function detailView(selection, lookup) {
       nodes.push(detailSection('Acceptance criteria', criteria));
     }
     if (item.proposal?.length) nodes.push(detailSection('Proposed plan',
-      element('p', `${item.proposal.length} proposed slices · awaiting ${item.approver || 'approval'}`)));
+      element('p', proposalText(item))));
     const planRun = lookup.openPlans.get(item.id);
     if (planRun) {
       const planning = detailSection('Planning run');

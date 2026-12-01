@@ -123,13 +123,15 @@ type itemShelved struct {
 }
 
 const (
-	proposalRun     = "run"
-	proposalHand    = "hand"
-	proposalBacklog = "backlog"
+	proposalRun      = "run"
+	proposalHand     = "hand"
+	proposalBacklog  = "backlog"
+	proposalClaimant = "claimant"
 )
 
 type planProposed struct {
 	RunID    string      `json:"run_id,omitempty"`
+	RunnerID string      `json:"runner_id,omitempty"`
 	ItemID   string      `json:"item_id"`
 	Slices   []SliceSpec `json:"slices"`
 	Approver string      `json:"approver"`
@@ -448,9 +450,17 @@ func (s *State) apply(e Event) error {
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
+		it.ProposalRunner = ""
 		it.ProposalSource, it.HandProposer = p.Source, ""
 		if p.RunID != "" {
-			it.ProposalSource, it.ProposedBy = proposalRun, e.Actor
+			it.ProposedBy = e.Actor
+			switch p.Source {
+			case proposalRun, "":
+				it.ProposalSource = proposalRun
+				it.ProposalRunner = p.RunnerID
+			default:
+				it.ProposalSource = proposalClaimant
+			}
 		} else {
 			if it.ProposalSource == "" {
 				it.ProposalSource = proposalHand
@@ -496,14 +506,14 @@ func (s *State) apply(e Event) error {
 			it.Slices = append(it.Slices, id)
 		}
 		it.Proposal = nil
-		it.ProposalSource, it.HandProposer = "", ""
+		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 	case EvPlanDropped:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
-		it.ProposalSource, it.HandProposer = "", ""
+		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.PlanStalledAt = time.Time{}
 	case EvItemParked:
 		it, err := s.itemFor(e.Data)
@@ -515,7 +525,7 @@ func (s *State) apply(e Event) error {
 			it.PlanResume = ResumeAskTimedOut
 		}
 		it.PlanRunID, it.ProposalRun, it.ProposedBy, it.PlanStalledAt = "", "", "", time.Time{}
-		it.ProposalSource, it.HandProposer = "", ""
+		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 	case EvFlagRaised:
 		var p flagRaised
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -953,6 +963,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.HoldsRelease = ItemDone, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
+		it.ReleaseVerified = false
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

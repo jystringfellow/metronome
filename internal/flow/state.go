@@ -67,6 +67,7 @@ type Item struct {
 	ReleaseFailure  string           `json:"release_failure,omitempty"`
 	LastReleaseRun  string           `json:"-"`
 	ReleaseReporter string           `json:"-"`
+	ReleaseVerified bool             `json:"-"`
 	Source          string           `json:"source,omitempty"`
 	Assignment      *Assignment      `json:"assignment,omitempty"`
 	Criteria        []string         `json:"criteria,omitempty"`
@@ -75,6 +76,7 @@ type Item struct {
 	PlanResume      string           `json:"plan_resume,omitempty"`
 	PlanStalledAt   time.Time        `json:"plan_stalled_at,omitzero"`
 	ProposalRun     string           `json:"proposal_run,omitempty"`
+	ProposalRunner  string           `json:"proposal_runner,omitempty"`
 	ProposedBy      string           `json:"proposed_by,omitempty"`
 	After           []string         `json:"after,omitempty"`
 	Dependencies    []ItemDependency `json:"dependencies,omitempty"`

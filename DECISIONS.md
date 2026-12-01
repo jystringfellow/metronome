@@ -43,7 +43,8 @@ shim, stored publishers and per-action roles are outside this slice.
   `release_reported` and closes the run as `reported`; the existing close reason `released` still means dropped.
 - Workstreams default to `claim_tiers: 2_and_3`; `all` is evaluated at final PR approval and does not
   change the path of items already approved. Opted-in tiers 0 and 1 finish on `released` without sign-off.
-- At tiers 2 and 3, only the item owner, as a different actor from the runner, can sign off a report.
+- At tiers 2 and 3, only the item owner can sign off a report without a run token. See F84 below for
+  the distinct-actor rule on unverified reports.
   Failure keeps the slot and creates an ask that blocks automatic claims until answered; an explicit
   `--item` claim supersedes that ask. Neither the sign-off nor the failure ask times out.
 - Drops and expired leases do not free the slot or park the item. `release-done` finishes by hand and
@@ -1334,7 +1335,7 @@ These are implementation decisions beyond the backlog's run-token criteria:
   a replaced token cannot replay results.
 - Return the secret in the API claim response, not in `next` output or the brief. Run and dispatch
   pass it to local and remote adapters only for HTTPS or loopback URLs. The wrapper keeps using its
-  own credentials except for wrapped plan proposals, as decided in F84 below. With OIDC off, run tokens
+  own credentials except for wrapped plan proposals and release reports, as decided in F84 below. With OIDC off, run tokens
   still work but are not required by the API.
 
 **Open (2026-11-29):** whether intake and publish need scoped credentials; whether to offer explicit
@@ -1342,28 +1343,45 @@ revocation or reissue; whether other wrapper commands should use the run token; 
 hashes from anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
 credentials for cloud runners.
 
-## F84 maintainer decisions (2026-12-01): planning approval and wrapper credentials
+## F84 maintainer decisions (2026-12-01): planning approval, release sign-off and wrapper credentials
 
-- On signed-in and unsigned boards, only the item owner can approve a run-backed proposal, from a separate
-  non-run request. The owner may have claimed the run. Run bearers never approve, including on trusted
-  in-process HTTP. Hand proposers cannot approve their own proposals; authored backlog plans may still be
-  approved by the actor who started the plan. Public `proposed_by` still names only the run proposal actor.
-  Provenance stays internal apart from an additive `source` discriminator on new hand and backlog events.
-- Wrappers use the fresh claim token for the plan proposal on HTTPS or loopback, not for other wrapper
-  commands. On 401, read the run using the wrapper's credentials and preserve any unconfirmed plan privately;
-  never retry the proposal with the person's bearer. On unsigned non-loopback HTTP, propose without a bearer.
-  This resolves the planning-wrapper portion of the run token question; other wrapper commands are unchanged.
+- A planning run accepts proposals using its own token or, without a token, from its claimant only.
+  This applies on signed-in and unsigned boards. The additive event `source` marks verified proposals and
+  release reports as `run`, unverified ones as `claimant`, and direct plans as `hand` or `backlog`.
+  Unscoped release reports retain their existing acceptance, including from actors other than the claimant.
+  Public `proposed_by` still names the actor of a proposal through a run. Verified proposals also record
+  `runner_id` and expose `proposal_runner` for display on the board and in history.
+- Wrappers use the fresh claim token for plan proposals and, when available, release reports on HTTPS or
+  loopback. They never retry a refused run token with the person's bearer. On a proposal 401, read the run
+  using the wrapper's credentials and preserve any unconfirmed plan privately. On unsigned non-loopback HTTP,
+  propose without a bearer. Other wrapper commands are unchanged.
+
+Same-actor rules and how runs are treated (2026-12-01):
+
+- Plan approval: only token-verified proposals and historical proposals with a run ID but no `source`
+  get the run-backed rule. The owner approves separately and may be the claimant. An unverified claimant
+  proposal needs a different actor: the owner approves if someone else proposed, or another actor approves
+  if the owner proposed. Direct hand proposals also need a different actor. The actor who started an authored
+  backlog proposal may still approve it.
+- Release sign-off: only the owner signs off. The owner may be the claimant or reporter on a token-verified
+  report or a historical run report with no `source`. On a new unverified report the owner must be distinct
+  from both the claimant and reporter. Run tokens never approve plans or sign off releases, including over
+  trusted in-process HTTP.
 
 Agent decisions (2026-12-01): a legacy proposal without a run or source is authored only if it immediately
 follows a start for the same item, actor and timestamp, reproduces the authored slices, and matches the request
 prefix when both events have one. A start alone never supplies a proposal. A credential-safe claim missing
 its token preserves nonempty plan output privately, drops the run and exits nonzero without proposing.
 
+Agent decision (2026-12-01): after a proposal 401, only `proposed` and `flagged` run closures confirm a
+proposal or ask. A drop or supersession is not confirmation: preserve nonempty plan output privately and
+exit nonzero, without retrying with the person's bearer.
+
 Agent decision (2026-12-01): after merging `main`, run-backed and hand-proposal approval rules apply unchanged
 to items from stored intake sources. `Item.Source` records intake provenance separately from the internal proposal source.
 
-Open for human confirmation (2026-12-01): the slice predicted Tier 2, but run-bearer handling on trusted
-in-process HTTP changes authentication, a Tier 3 signal under SPEC.md §6.
+Maintainer decision (2026-12-01): this item stays at tier 2, as confirmed at plan approval. Run-bearer
+handling on trusted in-process HTTP was surfaced as a Tier 3 authentication signal under SPEC.md §6.
 
 ## Agent decision (2026-11-30): credential-bearing branches
 

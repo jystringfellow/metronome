@@ -20,6 +20,43 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+func TestTrustedLocalBearerlessClaimantProposalAfterReplay(t *testing.T) {
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}})
+	svc.Ready(eng, st)
+	client := api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(svc), Actor: "pat", ExplicitActor: true}
+	post := func(path string, body, result any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}, nil)
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, nil)
+	var proposal flow.Result
+	post("/v1/runs/R1/propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, &proposal)
+	for _, event := range proposal.Events {
+		if event.Auth != nil {
+			t.Fatal("bearerless LocalHTTP proposal acquired auth metadata")
+		}
+	}
+	replayed, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ready(replayed, st)
+	const approve = "/v1/items/I1/plan/approve"
+	if err := client.Post(t.Context(), approve, "", api.ApproveRequest{}, nil); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("trusted local claimant could approve their own unverified proposal", err)
+	}
+	client.Actor = "sam"
+	post(approve, api.ApproveRequest{}, nil)
+}
+
 func TestRunBearerCannotApprovePlans(t *testing.T) {
 	for _, board := range []string{"signed in", "no sign-in", "trusted local"} {
 		for _, credential := range []string{"live", "closed", "expired", "replaced", "invalid"} {
@@ -80,17 +117,9 @@ func TestRunBearerCannotApprovePlans(t *testing.T) {
 				case "live":
 					want = http.StatusForbidden
 				case "closed":
-					if board != "trusted local" {
-						bearer = token
-					}
-					var proposed flow.Result
-					post("/v1/runs/R1/propose", "propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, &proposed)
+					bearer = token
+					post("/v1/runs/R1/propose", "propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
 					if board == "trusted local" {
-						for _, event := range proposed.Events {
-							if event.Auth != nil {
-								t.Fatal("trusted bearerless proposal acquired auth metadata")
-							}
-						}
 						replayed, err := flow.NewEngine(ctx, cfg, st, clock)
 						if err != nil {
 							t.Fatal(err)

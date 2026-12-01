@@ -30,6 +30,7 @@ func requirePlanProposalAudit(t *testing.T, events []flow.Event, runID, runner, 
 			RunID     string `json:"run_id"`
 			RunnerID  string `json:"runner_id"`
 			TokenHash string `json:"token_hash"`
+			Source    string `json:"source"`
 		}
 		if err := json.Unmarshal(event.Data, &data); err != nil {
 			t.Fatal(err)
@@ -48,6 +49,9 @@ func requirePlanProposalAudit(t *testing.T, events []flow.Event, runID, runner, 
 		} else {
 			if proposal != nil {
 				t.Fatal("proposal was repeated")
+			}
+			if scoped && (data.Source != "run" || data.RunnerID != runner) || !scoped && (data.Source != "claimant" || data.RunnerID != "") {
+				t.Fatal("proposal has incorrect source or runner attribution")
 			}
 			proposal = &event
 		}
@@ -146,6 +150,7 @@ func TestRunRemotePlanning(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePlanProposalAudit(t, events, "R1", "example", "planner", flow.EventAuth{}, false)
+	e.ok("pat", "plan", "approve", "I1")
 }
 
 func TestRunPlanningInvalidAndEmptyFiles(t *testing.T) {
