@@ -163,6 +163,57 @@ func TestLoopManagementAuthorization(t *testing.T) {
 	}
 }
 
+func TestLoopManagementRejectsRawCommands(t *testing.T) {
+	st := store.NewMemory()
+	cfg := flow.DefaultConfig()
+	cfg.Loops = managementTestPolicy{}
+	eng, err := flow.NewEngine(t.Context(), cfg, st, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService(api.AuthOptions{})
+	svc.Ready(eng, st)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set(api.HeaderActor, "owner")
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, req)
+		return rec
+	}
+
+	const workstreams = "/v1/workstreams"
+	const base = workstreams + "/example"
+	for _, setup := range []struct{ path, body string }{
+		{workstreams, `{"name":"example"}`},
+		{base + "/sources", `{"name":"alpha","command":"example"}`},
+		{base + "/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
+	} {
+		if rec := post(setup.path, setup.body); rec.Code != http.StatusOK {
+			t.Fatalf("setup %s: %d: %s", setup.path, rec.Code, rec.Body)
+		}
+	}
+
+	const raw = "raw commands are not accepted"
+	for _, tc := range []struct{ name, path, body, message string }{
+		{"source add", "/sources", `{"name":"new","command":["printf"]}`, raw},
+		{"source set", "/sources/alpha", `{"command":["printf"]}`, raw},
+		{"dispatcher add", "/dispatchers", `{"name":"new","command":["printf"],"runner":"example"}`, raw},
+		{"dispatcher set", "/dispatchers/beta", `{"command":["printf"]}`, raw},
+		{"nested parameter", "/dispatchers", `{"name":"new","command":"example","runner":"example","params":{"command":[1]}}`, "invalid or unknown management fields"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := eng.LastSeq()
+			rec := post(base+tc.path, tc.body)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.message) {
+				t.Errorf("want %d with %q, got %d: %s", http.StatusBadRequest, tc.message, rec.Code, rec.Body)
+			}
+			if got := eng.LastSeq(); got != before {
+				t.Errorf("rejection changed the event sequence from %d to %d", before, got)
+			}
+		})
+	}
+}
+
 type managementTestPolicy struct{}
 
 func (managementTestPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }

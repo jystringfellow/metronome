@@ -29,6 +29,8 @@ The wording below follows I57.1's acceptance criteria; confirm against the origi
   retains other sources' stored edges and ignores their incoming duplicates.
 - Roll back across the event format change by restoring a pre-upgrade backup before opening the log
   with an older binary.
+- 2026-12-01: CI uses Go 1.26.0 from `go.mod`; match both embedded `command` paths in loop-management
+  decode errors and verify locally with `GOTOOLCHAIN=go1.26.0`.
 
 ## Open (2026-12-01): runtime loop follow-up
 

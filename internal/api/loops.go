@@ -38,7 +38,8 @@ func managementCommand[T any](fn func(*http.Request, call, T) (flow.Result, erro
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(req); err != nil {
 			var field *json.UnmarshalTypeError
-			if errors.As(err, &field) && field.Field == "command" {
+			// Older Go releases prefix the field with the embedded struct name.
+			if errors.As(err, &field) && slices.Contains([]string{"command", "SourceSpec.command", "SourcePatch.command"}, field.Field) {
 				return errors.New("raw commands are not accepted; name a command registered by the operator")
 			}
 			return errors.New("invalid or unknown management fields")
