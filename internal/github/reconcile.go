@@ -126,7 +126,7 @@ func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (
 				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
 			}
 			if snap.State == PRMerged {
-				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, By: snap.MergedBy})
+				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, By: snap.MergedBy, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
 			} else {
 				recordReviews(sl, snap, base, true, add, note)
 			}
@@ -156,7 +156,7 @@ func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (
 	case PRMerged:
 		if sl.Status == flow.SliceApproved {
 			if sl.PR.HeadSHA == snap.HeadSHA {
-				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID})
+				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
 				return actions, notes
 			}
 			if snap.MergedBy == "" {
@@ -173,7 +173,7 @@ func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (
 			if sl.Status == flow.SliceSubmitted || sl.PR.HeadSHA != snap.HeadSHA {
 				add("pr-opened", fmt.Sprintf("opened:%s:v%d", snap.HeadSHA, sl.Version), base)
 			}
-			add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, By: snap.MergedBy})
+			add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, By: snap.MergedBy, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
 		default:
 			note("merged while %s in Metronome; nothing recorded", sl.Status)
 		}

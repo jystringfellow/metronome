@@ -650,6 +650,16 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 		if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
 			return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
 		}
+		if f.Subject.Kind == SubjectItem {
+			if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
+				if actor != it.Owner || actor == it.ReleaseReporter || actor == d.s.Runs[it.LastReleaseRun].Claimant {
+					return fail(CodeConflict, "only the owner, as a different actor from the release runner, can sign off")
+				}
+				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+				d.finishRelease(it, it.LastReleaseRun, f.ID)
+				return nil
+			}
+		}
 		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
 		return nil
 	})
@@ -812,8 +822,11 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 		if question == "" {
 			return fail(CodeInvalid, "a flag needs a question")
 		}
-		if r.Stage == "plan" {
+		if r.Stage == "plan" || r.Stage == "release" {
 			if ask == AskApprove {
+				if r.Stage == "release" {
+					return fail(CodeInvalid, "release sign-off is requested by reporting a release")
+				}
 				return fail(CodeInvalid, "planning approval is requested by proposing a plan")
 			}
 			if owner == "" {
@@ -841,6 +854,9 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		}
 		if r.Stage == "plan" {
 			return fail(CodeConflict, "run %s is a planning run; use plan propose --run %s", r.ID, r.ID)
+		}
+		if r.Stage == "release" {
+			return fail(CodeConflict, "release runs report with release report")
 		}
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
@@ -1024,12 +1040,27 @@ func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, slice
 	})
 }
 
-func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by string) (Result, error) {
+type MergeDetails struct {
+	MergeCommit string    `json:"merge_commit,omitempty"`
+	MergedAt    time.Time `json:"merged_at,omitzero"`
+}
+
+var mergeCommitSHA = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+
+func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by string, details ...MergeDetails) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		var merge MergeDetails
+		if len(details) > 0 {
+			merge = details[0]
+		}
+		if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
+			return fail(CodeInvalid, "merge commit must be a 40-hex SHA")
+		}
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
 		}
+		entersRelease := false
 		switch sl.Status {
 		case SliceMerged:
 			return nil
@@ -1041,13 +1072,13 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 			if sl.Status == SlicePROpen {
 				d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
 			}
-			d.approve(sl, sl.PR.HeadSHA, by)
+			entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
 		default:
 			return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
 		}
 		it := d.s.Items[sl.ItemID]
-		finishesWithoutRelease := !it.needsRelease() && it.Status == ItemExecuting
-		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease})
+		finishesWithoutRelease := !entersRelease && !it.needsRelease() && it.Status == ItemExecuting
+		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {
 				if sib.ID != sl.ID && sib.Status != SliceMerged {
@@ -1077,8 +1108,11 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 				return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 			}
 		}
-		d.emit(EvReleaseDone, itemRef{ItemID: it.ID})
-		d.fillReleaseSlot(it.Workstream)
+		if it.ReleaseRunID != "" {
+			d.emit(EvRunClosed, runClosed{RunID: it.ReleaseRunID, Reason: CloseSuperseded})
+		}
+		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "release finished by hand")
+		d.finishRelease(it, "", "")
 		return nil
 	})
 }
@@ -1110,7 +1144,7 @@ func (d *decider) fillReleaseSlots(ws string, free int) {
 	}
 }
 
-func (d *decider) approve(sl *Slice, headSHA, by string) {
+func (d *decider) approve(sl *Slice, headSHA, by string) bool {
 	allApproved := true
 	for _, sib := range d.s.itemSlices(sl.ItemID) {
 		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged {
@@ -1120,15 +1154,18 @@ func (d *decider) approve(sl *Slice, headSHA, by string) {
 	switch {
 	case !allApproved:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by})
-	case !d.s.Items[sl.ItemID].needsRelease():
+	case !d.releaseRequired(d.s.Items[sl.ItemID]):
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
 	case d.s.StageUsage(sl.Workstream).Release < d.s.Workstreams[sl.Workstream].Limits.Release:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
 		d.emit(EvReleaseSlotTaken, itemRef{ItemID: sl.ItemID})
+		return true
 	default:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
 		d.emit(EvItemAwaitsRelease, itemRef{ItemID: sl.ItemID})
+		return true
 	}
+	return false
 }
 
 func (d *decider) tick() {
@@ -1152,6 +1189,9 @@ func (d *decider) tick() {
 			continue
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseLeaseExpired})
+		if r.Stage == "release" {
+			continue
+		}
 		if r.Stage == "plan" {
 			if !d.now.Before(r.LeaseUntil.Add(d.cfg.StallTimeout)) {
 				parkItem(d.s.Items[r.ItemID])

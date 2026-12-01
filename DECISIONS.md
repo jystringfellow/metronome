@@ -3,6 +3,27 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): leased release work
+
+- Release runners claim fully merged items that already hold a Release slot. A report emits
+  `release_reported` and closes the run as `reported`; the existing close reason `released` still means dropped.
+- Workstreams default to `claim_tiers: 2_and_3`; `all` is evaluated at final PR approval and does not
+  change the path of items already approved. Opted-in tiers 0 and 1 finish on `released` without sign-off.
+- At tiers 2 and 3, only the item owner, as a different actor from the runner, can sign off a report.
+  Failure keeps the slot and creates an ask that blocks automatic claims until answered; an explicit
+  `--item` claim supersedes that ask. Neither the sign-off nor the failure ask times out.
+- Drops and expired leases do not free the slot or park the item. `release-done` finishes by hand and
+  supersedes any open release run. The wrapper runs release commands locally only.
+- Earlier attempts are exposed in item release history. Old merge records use their event time when a
+  GitHub merge time is unavailable.
+
+## Open (2026-12-01): release follow-up
+
+- Should owners be able to reject a reported release instead of signing off or using the manual path?
+- Should opted-in tier 0 and 1 releases require sign-off?
+- How should remote release runners work?
+- Should failure asks time out or park the item?
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,

@@ -146,7 +146,7 @@ func runTokenRoute(r *http.Request) string {
 		}
 	case http.MethodPost:
 		switch action {
-		case "heartbeat", "flag", "submit", "propose", "release":
+		case "heartbeat", "flag", "submit", "propose", "release", "release-report":
 			return id
 		}
 	}

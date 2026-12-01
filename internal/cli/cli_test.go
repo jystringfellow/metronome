@@ -25,6 +25,7 @@ type env struct {
 	http  *http.Client
 	dir   string
 	clock *runClock
+	url   string
 }
 
 func intp(tier int) *int { return &tier }
@@ -76,7 +77,11 @@ func (e *env) run(as string, args ...string) (string, int) {
 func (e *env) runOutput(as string, args ...string) (string, string, int) {
 	e.t.Helper()
 	var out, errOut bytes.Buffer
-	code := cli.RunWithDeps(context.Background(), append([]string{"--server", "http://metronome.test", "--as", as}, args...), &out, &errOut, e.deps())
+	server := e.url
+	if server == "" {
+		server = "http://metronome.test"
+	}
+	code := cli.RunWithDeps(context.Background(), append([]string{"--server", server, "--as", as}, args...), &out, &errOut, e.deps())
 	return out.String(), errOut.String(), code
 }
 
@@ -113,6 +118,64 @@ func (e *env) board() api.Board {
 		e.t.Fatal(err)
 	}
 	return b
+}
+
+const releaseTestCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const releaseTestMergeTime = "2026-12-01T01:02:03Z"
+
+func seedRelease(e *env) {
+	e.t.Helper()
+	item := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Save records\nMore context", Criteria: []string{"Records exported"}, PredictedTier: intp(2), Slices: []flow.SliceSpec{{Title: "Export records", Repo: "acme/app"}}}
+	e.ok("pat", "backlog", "sync", e.file("release-items.json", api.BacklogRequest{Items: []flow.BacklogItem{item}}))
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("pat", "plan", "approve", "I1")
+	e.ok("builder", "next", "--runner", "builder")
+	e.ok("builder", "submit", "R1", "--branch", "feature")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "42", "--head", "abc")
+	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat", "--merge-commit", releaseTestCommit, "--merged-at", releaseTestMergeTime)
+}
+
+func TestNextReleaseBriefAndBoard(t *testing.T) {
+	e := newReleaseServiceEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--release-claim-tiers", "all")
+	seedRelease(e)
+	text := e.ok("releaser", "--request-id", "release-brief", "next", "--stage", "release", "--runner", "laptop", "--item", "I1")
+	for _, want := range []string{"claimed item I1 for release", "> Save records\n> More context", "> Records exported", releaseTestCommit, releaseTestMergeTime} {
+		if !strings.Contains(text, want) {
+			t.Fatal(want, text)
+		}
+	}
+	var b struct {
+		Claim   flow.ReleaseClaim
+		Item    struct{ Tier int }
+		PRs     []map[string]any
+		History flow.ReleaseHistory
+	}
+	out := e.ok("releaser", "--request-id", "release-brief", "next", "--stage", "release", "--runner", "laptop", "--item", "I1", "--json")
+	if err := json.Unmarshal([]byte(out), &b); err != nil || b.Claim.RunID != "R2" || b.Item.Tier != 2 || len(b.PRs) != 1 || b.PRs[0]["repo"] != "acme/app" || b.PRs[0]["number"] != 42.0 || b.PRs[0]["merge_commit"] != releaseTestCommit || b.PRs[0]["merged_at"] != releaseTestMergeTime || b.History.Attempts == nil {
+		t.Fatal(out, err)
+	}
+	if board := e.ok("pat", "board"); !strings.Contains(board, "release run R2 (laptop) until") {
+		t.Fatal(board)
+	}
+	e.ok("releaser", "release", "report", "--run", "R2", "--outcome", "failed", "--reason", "Unhealthy")
+	if board := e.ok("pat", "board"); !strings.Contains(board, "release failed: Unhealthy") {
+		t.Fatal(board)
+	}
+	if inbox := e.ok("pat", "inbox", "pat"); !strings.Contains(inbox, "Release of I1 failed: Unhealthy") {
+		t.Fatal(inbox)
+	}
+	out = e.ok("releaser", "next", "--stage", "release", "--runner", "laptop", "--item", "I1", "--json")
+	if err := json.Unmarshal([]byte(out), &b); err != nil || len(b.History.Attempts) != 1 || b.History.Attempts[0].Outcome != "failed" || b.History.Attempts[0].FailureResolution == nil {
+		t.Fatal(out, err)
+	}
+	e.ok("pat", "release-done", "I1")
+	if board := e.board(); len(board.ReleaseRuns) != 0 || board.Items[0].Status != flow.ItemDone {
+		t.Fatal(board)
+	}
+	if board := e.ok("pat", "board"); strings.Contains(board, "\nI1 ") {
+		t.Fatalf("completed release still has an item row:\n%s", board)
+	}
 }
 
 func TestWorkstreamsFromCommandLine(t *testing.T) {

@@ -62,6 +62,8 @@ type Snapshot struct {
 	HeadChecks   Checks
 	Reviews      []Review
 	MergedBy     string
+	MergeCommit  string
+	MergedAt     time.Time
 }
 
 type Source interface {
@@ -75,7 +77,7 @@ type GH struct {
 	Holds   func([]byte) bool
 }
 
-const prFields = "number,headRefOid,isDraft,state,updatedAt,mergedBy,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
+const prFields = "number,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
@@ -120,6 +122,9 @@ func runGH(ctx context.Context, environ func(context.Context, string, []string) 
 }
 
 type ghPR struct {
+	MergeCommit *struct{ OID string } `json:"mergeCommit"`
+	MergedAt    time.Time             `json:"mergedAt"`
+
 	Mergeable  string                  `json:"mergeable"`
 	MergeState string                  `json:"mergeStateStatus"`
 	Number     int                     `json:"number"`
@@ -174,6 +179,10 @@ func snapshotOf(repo string, p ghPR) *Snapshot {
 	snap := &Snapshot{Repo: repo, Number: p.Number, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState}
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
+	}
+	snap.MergedAt = p.MergedAt
+	if p.MergeCommit != nil {
+		snap.MergeCommit = p.MergeCommit.OID
 	}
 	for _, commit := range p.Commits {
 		if commit.Oid != p.HeadRefOid {

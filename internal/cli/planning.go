@@ -130,6 +130,9 @@ func (b brief) MarshalJSON() ([]byte, error) {
 	if b.Plan != nil {
 		return json.Marshal(b.Plan)
 	}
+	if b.Release != nil {
+		return json.Marshal(b.Release)
+	}
 	type executeBrief brief
 	return json.Marshal(executeBrief(b))
 }
@@ -138,15 +141,20 @@ func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item stri
 	switch stage {
 	case "execute":
 		if item != "" {
-			return brief{}, usagef("--item requires --stage plan")
+			return brief{}, usagef("--item requires --stage plan or release")
 		}
 		return a.claim(ctx, runner, slice, ws, assigned)
 	case "plan":
 		if slice != "" {
 			return brief{}, usagef("--slice cannot be used with --stage plan")
 		}
+	case "release":
+		if slice != "" {
+			return brief{}, usagef("--slice cannot be used with --stage release")
+		}
+		return a.claimRelease(ctx, runner, ws, item, assigned)
 	default:
-		return brief{}, usagef("--stage must be execute or plan")
+		return brief{}, usagef("--stage must be execute, plan or release")
 	}
 	var res flow.Result
 	if err := a.client.Post(ctx, "/v1/plan/claims", a.requestID, api.PlanClaimRequest{RunnerID: runner, Workstream: ws, ItemID: item, Assigned: assigned}, &res); err != nil {

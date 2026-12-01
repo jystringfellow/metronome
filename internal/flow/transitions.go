@@ -44,6 +44,8 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		SliceID string  `json:"slice_id"`
 		RunID   string  `json:"run_id"`
 		FlagID  string  `json:"flag_id"`
+		Signoff string  `json:"signoff"`
+		Outcome string  `json:"outcome"`
 		Subject Subject `json:"subject"`
 	}
 	if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -51,7 +53,7 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 	}
 	if p.SliceID == "" && s.Runs[p.RunID] != nil {
 		p.SliceID = s.Runs[p.RunID].SliceID
-		if s.Runs[p.RunID].Stage == "plan" {
+		if s.Runs[p.RunID].ItemID != "" {
 			p.ItemID = s.Runs[p.RunID].ItemID
 		}
 	}
@@ -101,6 +103,23 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		return t
 	}
 	var out []Transition
+	release := base
+	switch e.Type {
+	case EvReleaseClaimed:
+		release.Transition, release.Runner = EvReleaseClaimed, s.Runs[p.RunID].RunnerID
+	case EvReleaseReported:
+		release.Transition, release.Runner = EvReleaseReported, s.Runs[p.RunID].RunnerID
+		if p.Outcome == "failed" {
+			release.Transition = "release_failed"
+		}
+	case EvReleaseDone:
+		if p.Signoff != "" {
+			release.Transition = "release_signed_off"
+		}
+	}
+	if release.Transition != "" {
+		out = append(out, release)
+	}
 	if run := s.Runs[p.RunID]; run != nil && run.Stage == "plan" {
 		t := base
 		switch e.Type {
