@@ -202,7 +202,7 @@ func TestServeConfig(t *testing.T) {
 	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})
-	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","operators":["ops"],"branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
+	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","operators":["ops"],"branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"actor":"source","every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -210,7 +210,7 @@ func TestServeConfig(t *testing.T) {
 		started := make(chan string, 1)
 		done := make(chan int, 1)
 		go func() {
-			done <- cli.RunWithDeps(ctx, []string{"--as", "pat", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h"}, serveOutput{&out, started}, &errOut, cli.Deps{GitHub: branchPRs{}})
+			done <- cli.RunWithDeps(ctx, []string{"--as", "lee", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h"}, serveOutput{&out, started}, &errOut, cli.Deps{GitHub: branchPRs{}})
 		}()
 		func() {
 			defer func() {
@@ -274,8 +274,29 @@ func TestServeConfig(t *testing.T) {
 		if err := operator.Post(ctx, "/v1/items/I1/owner", "", api.OwnerRequest{Owner: "sam"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := client.Post(ctx, "/v1/items/I1/owner", "", api.OwnerRequest{Owner: "lee"}, nil); flow.CodeOf(err) != flow.CodeConflict {
+		if err := client.Post(ctx, "/v1/items/I1/owner", "", api.OwnerRequest{Owner: "lee"}, nil); flow.CodeOf(err) != flow.CodeForbidden {
 			t.Fatalf("instance actor implicitly changed owner: %v", err)
+		}
+		items := []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "lee"}}
+		for _, actor := range []string{"lee", "pat", "source"} {
+			caller := &api.Client{BaseURL: client.BaseURL, Actor: actor}
+			items[0].Owner = actor
+			if actor == "pat" {
+				items[0].Owner = "ops"
+			}
+			var result flow.Result
+			if err := caller.Post(ctx, "/v1/backlog/intake", "", api.IntakeRequest{Workstream: "example", Items: &items}, &result); err != nil {
+				t.Fatal(err)
+			}
+			if actor == "lee" {
+				var board api.Board
+				if err := client.Get(ctx, "/v1/board?workstream=example", &board); err != nil || len(board.Items) != 1 || board.Items[0].Owner != "sam" ||
+					!strings.Contains(strings.Join(result.Notes, "\n"), "only the instance's intake or an operator can change owners") {
+					t.Fatal(board.Items, result, err)
+				}
+			} else if !slices.ContainsFunc(result.Events, func(event flow.Event) bool { return event.Type == flow.EvItemOwnerChanged }) {
+				t.Fatal(actor, result)
+			}
 		}
 	})
 	if !strings.Contains(errOut, "intake example: round 1 failed") || !strings.Contains(out, "intake example: round 2 ok") || !strings.Contains(out, "github poll: round 1 ok") || strings.Contains(out+errOut, "s3cret") {

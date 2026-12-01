@@ -17,6 +17,7 @@ type Limits struct {
 
 type Config struct {
 	Operators    []string      `json:"-"`
+	IntakeActors []string      `json:"-"`
 	Limits       Limits        `json:"limits"`
 	Lease        time.Duration `json:"lease"`
 	StallTimeout time.Duration `json:"stall_timeout"`
@@ -26,6 +27,10 @@ type Config struct {
 
 func (c Config) isOperator(who string) bool {
 	return slices.Contains(c.Operators, who)
+}
+
+func (c Config) mayApplySourceOwner(who string) bool {
+	return c.isOperator(who) || slices.Contains(c.IntakeActors, who)
 }
 
 type StageLimits struct {

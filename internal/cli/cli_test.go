@@ -49,11 +49,16 @@ func newEnvWithStore(t *testing.T, events flow.Store) *env {
 
 func newEnvWithClock(t *testing.T, events flow.Store, clock *runClock) *env {
 	t.Helper()
+	return newEnvWithConfig(t, events, clock, flow.DefaultConfig())
+}
+
+func newEnvWithConfig(t *testing.T, events flow.Store, clock *runClock, cfg flow.Config) *env {
+	t.Helper()
 	var now func() time.Time
 	if clock != nil {
 		now = clock.Now
 	}
-	eng, err := flow.NewEngine(context.Background(), flow.DefaultConfig(), events, now)
+	eng, err := flow.NewEngine(context.Background(), cfg, events, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +462,10 @@ func TestOwnerCommandAndBoard(t *testing.T) {
 			t.Fatal(args, code, out)
 		}
 	}
-	if out := e.ok("pat", "--request-id", "change-owner", "owner", "I1", "sam"); !strings.Contains(out, "item_owner_changed") {
+	if out, code := e.run("lee", "owner", "I1", "sam"); code != 1 || !strings.Contains(out, "forbidden") {
+		t.Fatal(out, code)
+	}
+	if out := e.ok("pat", "--request-id", "change-owner", "owner", "I1", "sam"); !strings.Contains(out, "item_owner_changed") || !strings.Contains(out, "the source still names pat") {
 		t.Fatal(out)
 	}
 	if out := e.ok("pat", "board"); !strings.Contains(out, "sam (was pat)") {

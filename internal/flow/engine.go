@@ -23,6 +23,7 @@ const (
 	CodeInvalid         ErrorCode = "invalid"
 	CodeNotFound        ErrorCode = "not_found"
 	CodeConflict        ErrorCode = "conflict"
+	CodeForbidden       ErrorCode = "forbidden"
 	CodeNoCapacity      ErrorCode = "no_capacity"
 	CodeNoWork          ErrorCode = "no_work"
 )

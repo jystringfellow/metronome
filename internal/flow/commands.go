@@ -14,18 +14,19 @@ import (
 )
 
 type BacklogItem struct {
-	Criteria      []string    `json:"criteria,omitempty"`
-	After         []string    `json:"after,omitempty"`
-	PRs           []string    `json:"prs,omitempty"`
-	Ref           string      `json:"ref"`
-	Title         string      `json:"title"`
-	Intent        string      `json:"intent"`
-	Labels        []string    `json:"labels,omitempty"`
-	Owner         string      `json:"owner"`
-	Value         float64     `json:"value"`
-	PredictedTier *int        `json:"predicted_tier,omitempty"`
-	Slices        []SliceSpec `json:"slices,omitempty"`
-	ClaimedBy     string      `json:"claimed_by,omitempty"`
+	Criteria       []string    `json:"criteria,omitempty"`
+	After          []string    `json:"after,omitempty"`
+	PRs            []string    `json:"prs,omitempty"`
+	Ref            string      `json:"ref"`
+	Title          string      `json:"title"`
+	Intent         string      `json:"intent"`
+	Labels         []string    `json:"labels,omitempty"`
+	Owner          string      `json:"owner"`
+	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
+	Value          float64     `json:"value"`
+	PredictedTier  *int        `json:"predicted_tier,omitempty"`
+	Slices         []SliceSpec `json:"slices,omitempty"`
+	ClaimedBy      string      `json:"claimed_by,omitempty"`
 }
 
 type workstreamLimits struct {
@@ -200,9 +201,10 @@ func (d *decider) addBacklogItem(workstream string, bi BacklogItem, rank int) {
 		After:      bi.After,
 		Workstream: workstream,
 		ItemID:     d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
-		Labels: bi.Labels,
-		PRs:    bi.PRs,
-		Value:  bi.Value, PredictedTier: tier, Rank: rank,
+		OwnerDefaulted: bi.OwnerDefaulted,
+		Labels:         bi.Labels,
+		PRs:            bi.PRs,
+		Value:          bi.Value, PredictedTier: tier, Rank: rank,
 		Slices: bi.Slices, TierDefaulted: bi.PredictedTier == nil,
 	})
 }
@@ -247,13 +249,16 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 			if rank != 0 {
 				bi = items[rank-1]
 				d.notePRDifferences(it, bi)
-				if it.Status != ItemDone && it.Status != ItemDropped {
+				if it.Status != ItemDone && it.Status != ItemDropped && !bi.OwnerDefaulted && bi.Owner != it.SourceOwner {
 					switch {
-					case bi.Owner != it.SourceOwner:
+					case !d.cfg.mayApplySourceOwner(d.actor):
+						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
+					case it.SourceOwner == "":
+						d.changeOwner(it, bi.Owner, true)
+						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)
+					default:
 						d.changeOwner(it, bi.Owner, true)
 						d.note("%s (%s): the source changed owner from %s to %s", it.Ref, it.ID, it.SourceOwner, bi.Owner)
-					case bi.Owner != it.Owner:
-						d.note("%s (%s): owner %s was set in Metronome; the source still names %s", it.Ref, it.ID, it.Owner, bi.Owner)
 					}
 				}
 			}

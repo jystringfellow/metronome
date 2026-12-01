@@ -132,10 +132,10 @@ metronome intake --workstream example --every 10m -- metronome github issues --r
 metronome publish --workstream example --name board --every 1m -- metronome github publish --project acme/3 --instance laptop-a
 ```
 
-For a shared Azure Boards source, use the same instance name on both commands:
+For a shared Azure Boards source, use the same instance name and assignee on both commands:
 
 ```sh
-metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a
+metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a --assignee pat@example.com
 metronome publish --workstream example --name board --every 1m -- metronome ado publish --org https://dev.azure.com/example --project acme --instance laptop-a --assignee pat@example.com
 ```
 

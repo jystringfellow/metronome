@@ -59,7 +59,9 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 }
 
 func TestOneShotIntakeReportsOwnerChange(t *testing.T) {
-	e := newEnv(t)
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
 	source := e.file("source.json", api.BacklogRequest{Items: items})
 	args := []string{"intake", "--workstream", "default", "--", "cat", source}

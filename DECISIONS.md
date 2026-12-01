@@ -3,6 +3,21 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): who may change owners through intake
+
+The owner-change review (PR #121) found that an intake caller could bypass manual owner permissions,
+and that intake could mistake publisher assignments and configured fallbacks for source changes.
+
+- Intake applies source owner changes only for the resolved instance actor, configured intake loop
+  actors and operators. For anyone else, keep the owner, report a note and apply other intake updates
+  as before. With authentication off, actor identities are still self-asserted.
+- Mark fallback owners with `owner_defaulted`. New items still use the fallback, but it is not a
+  source assignment and never changes an existing owner. Old events replay as before.
+- Readers exclude the publisher's assignee on items bearing this instance's claim marker. Use matching
+  `--instance` and `--assignee` values; GitHub can default to the signed-in login.
+- Manual permission refusals return forbidden (HTTP 403), not conflict. Note a difference from the
+  last reported source owner when setting the owner by hand, not on each intake poll.
+
 ## Agent decision (2026-12-01): changing an item's owner
 
 - `metronome owner ITEM WHO` is limited to the current owner and explicitly configured instance
@@ -30,6 +45,8 @@ open.
 - Should publishers mirror owner changes back to the source?
 - Should intake also update value, tier or slices?
 - Should moving an ask notify the new addressee or restart its timeout?
+- Should Metronome learn the publisher's assignee instead of requiring a matching reader flag?
+- Should intake from untrusted actors be refused outright rather than noting the skipped owner change?
 
 ## Agent decision (2026-12-01): leased release work
 

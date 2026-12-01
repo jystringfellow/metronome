@@ -49,7 +49,7 @@ func TestIntakeAddsNewItemsWithinReadyLimits(t *testing.T) {
 }
 
 func TestIntakeReranksAndUpdatesReadyItems(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	h.intake(sourceItems(1, 2, 3)...)
 	items := sourceItems(2, 1, 3)
 	items[0].Title, items[1].Intent = "new title", "new intent"

@@ -4,7 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -18,6 +20,7 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	field := fs.String("rank-field", "Rank", "")
 	owner := fs.String("owner", "", "")
 	instance := fs.String("instance", "", "")
+	assignee := fs.String("assignee", "", "")
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
@@ -30,11 +33,20 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	if *instance != "" && !github.InstanceName.MatchString(*instance) {
 		return usagef("invalid --instance")
 	}
-	var projectSet, fieldSet bool
+	var projectSet, fieldSet, assigneeSet bool
 	fs.Visit(func(f *flag.Flag) {
 		projectSet = projectSet || f.Name == "project"
 		fieldSet = fieldSet || f.Name == "rank-field"
+		assigneeSet = assigneeSet || f.Name == "assignee"
 	})
+	if assigneeSet {
+		if *instance == "" {
+			return usagef("--assignee requires --instance")
+		}
+		if strings.TrimSpace(*assignee) == "" || strings.ContainsFunc(*assignee, unicode.IsControl) {
+			return usagef("--assignee must be nonempty and contain no control characters")
+		}
+	}
 	var selected github.Project
 	if projectSet {
 		var err error
@@ -52,6 +64,16 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	login := strings.TrimSpace(*assignee)
+	if !assigneeSet && slices.ContainsFunc(issues, func(issue github.Issue) bool {
+		return len(issue.Assignees) > 0 && issue.HasClaim(*instance)
+	}) {
+		repoOwner, _, _ := strings.Cut(*repo, "/")
+		login, err = a.issues.Login(ctx, repoOwner)
+		if err != nil {
+			return fmt.Errorf("could not read the signed-in login (give --assignee LOGIN; required with a GitHub App): %w", err)
+		}
+	}
 	linked, err := a.issues.LinkedPRs(ctx, *repo, *label)
 	if err != nil {
 		return err
@@ -63,7 +85,7 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, *instance, linked)
+	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, *instance, login, linked)
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -120,7 +121,7 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -136,7 +137,7 @@ GitHub:
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
-  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]
+  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
   ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE]
                          read transitions and update work item state, assignee, claim tag and PR links
@@ -493,6 +494,14 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Operators = cfg.Operators
+	if a.client.Actor != "" {
+		engineConfig.IntakeActors = []string{a.client.Actor}
+	}
+	for _, ws := range cfg.Workstreams {
+		if ws.Intake != nil && ws.Intake.Actor != "" && !slices.Contains(engineConfig.IntakeActors, ws.Intake.Actor) {
+			engineConfig.IntakeActors = append(engineConfig.IntakeActors, ws.Intake.Actor)
+		}
+	}
 	if a.auth != nil {
 		engineConfig.GitHubWebURL = a.auth.source.WebURL()
 	}

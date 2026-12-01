@@ -10,7 +10,7 @@ import (
 )
 
 func TestIntakeChangesOwnerAndMovesAsks(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	items := sourceItems(1)
 	h.intake(items...)
 	subject := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
@@ -84,7 +84,7 @@ func TestIntakeChangesOwnerAndMovesAsks(t *testing.T) {
 }
 
 func TestIntakeOwnerChangeKeepsClaims(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	items := sourceItems(1, 2)
 	h.intake(items...)
 	h.approvedItem("I1", 2)
@@ -128,7 +128,7 @@ func TestIntakeOwnerChangeKeepsClaims(t *testing.T) {
 }
 
 func TestInvalidIntakeDoesNotChangeOwner(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	items := sourceItems(1, 2)
 	h.intake(items...)
 	before := h.eng.LastSeq()
@@ -141,7 +141,7 @@ func TestInvalidIntakeDoesNotChangeOwner(t *testing.T) {
 }
 
 func TestIntakeOwnerChangeSkipsClosedAndOtherWorkstreams(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	items := sourceItems(1, 2, 3, 4)
 	items[1].PRs = []string{"acme/app#12"}
 	h.intake(items[:3]...)
@@ -190,7 +190,7 @@ func TestSetOwnerPermissions(t *testing.T) {
 	}
 	for _, actor := range []string{"pat", "lee", "Ops"} {
 		_, err := h.eng.SetOwner(ctx(), actor, "", "I1", "sam")
-		wantCode(t, err, flow.CodeConflict)
+		wantCode(t, err, flow.CodeForbidden)
 	}
 	for _, invalid := range []string{"", " x", "a\nb", "\xff", strings.Repeat("x", 257)} {
 		_, err := h.eng.SetOwner(ctx(), "sam", "", "I1", invalid)
@@ -210,14 +210,17 @@ func TestSetOwnerPermissions(t *testing.T) {
 }
 
 func TestHandSetOwnerYieldsToLaterSourceChange(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
 	items := sourceItems(1)
 	h.intake(items...)
-	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
+	changed := h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
+	wantNote(t, changed, "owner sam set in Metronome; the source still names pat")
 	h.ok(h.eng.RaiseFlag(ctx(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
 	result := h.intake(items...)
 	wantEventTypes(t, result)
-	wantNote(t, result, "owner sam was set in Metronome; the source still names pat")
+	if len(result.Notes) != 0 {
+		t.Fatal(result.Notes)
+	}
 	items[0].Owner = "lee"
 	wantEventTypes(t, h.ok(h.eng.SyncBacklog(ctx(), "intake", "", "default", items)))
 	wantEventTypes(t, h.intake(items...), flow.EvItemOwnerChanged)
@@ -237,4 +240,60 @@ func TestHandSetOwnerYieldsToLaterSourceChange(t *testing.T) {
 		t.Fatalf("source-only sync changed owner history: %+v", it)
 	}
 	wantEventTypes(t, h.intake(items...))
+}
+
+func TestIntakeRefusesUntrustedOwnerChange(t *testing.T) {
+	h := newHarness(t, func(c *flow.Config) {
+		c.IntakeActors, c.Operators = []string{"intake"}, []string{"ops"}
+	})
+	items := sourceItems(1)
+	h.intake(items...)
+	items[0].Owner, items[0].Title = "lee", "New title"
+	wantEventTypes(t, h.ok(h.eng.IntakeBacklog(ctx(), "lee", "", "default", items)), flow.EvItemUpdated)
+	h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
+	result := h.ok(h.eng.IntakeBacklog(ctx(), "lee", "", "default", items))
+	wantNote(t, result, "only the instance's intake or an operator can change owners; kept pat")
+	wantEventTypes(t, result)
+	h.eng.View(func(s *flow.State) {
+		if it := s.Items["I1"]; it.Owner != "pat" || it.SourceOwner != "pat" || it.Approver != "pat" ||
+			it.Title != "New title" || len(s.Inbox("pat")) != 1 || len(s.Inbox("lee")) != 0 {
+			t.Fatalf("refused owner update: %+v", it)
+		}
+	})
+	wantEventTypes(t, h.ok(h.eng.IntakeBacklog(ctx(), "ops", "", "default", items)), flow.EvItemOwnerChanged)
+	h.eng.View(func(s *flow.State) {
+		if it := s.Items["I1"]; it.Owner != "lee" || it.SourceOwner != "lee" || it.Approver != "lee" || len(s.Inbox("lee")) != 1 {
+			t.Fatalf("operator intake did not move ownership: %+v", it)
+		}
+	})
+}
+
+func TestIntakeIgnoresDefaultedOwner(t *testing.T) {
+	h := newHarness(t, func(c *flow.Config) { c.IntakeActors = []string{"pat"} })
+	items := sourceItems(1)
+	items[0].OwnerDefaulted = true
+	h.intake(items...)
+	h.eng = h.reload()
+	if it := h.item("I1"); it.Owner != "pat" || it.SourceOwner != "" {
+		t.Fatalf("defaulted owner did not replay: %+v", it)
+	}
+	h.ok(h.eng.RaiseFlag(ctx(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
+	items[0].Owner = "sam"
+	result := h.intake(items...)
+	wantEventTypes(t, result)
+	if it := h.item("I1"); it.Owner != "pat" || it.SourceOwner != "" || len(result.Notes) != 0 {
+		t.Fatalf("fallback changed owner: %+v, %v", it, result.Notes)
+	}
+	items[0].Owner, items[0].OwnerDefaulted = "lee", false
+	wantEventTypes(t, h.intake(items...), flow.EvItemOwnerChanged)
+	items[0].Owner, items[0].OwnerDefaulted = "sam", true
+	wantEventTypes(t, h.intake(items...))
+	h.cfg.IntakeActors = nil
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		if it := s.Items["I1"]; it.Owner != "lee" || it.PreviousOwner != "pat" || it.SourceOwner != "lee" || len(s.Inbox("lee")) != 1 {
+			t.Fatalf("source assignment did not move ownership: %+v", it)
+		}
+	})
 }

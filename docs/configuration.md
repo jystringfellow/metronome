@@ -49,8 +49,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   The resolved instance actor applies workstream settings.
 - `operators`: optional list of distinct, nonempty actor identities that may change any open item's
   owner with `metronome owner ITEM WHO`. Matches are case-sensitive. The instance `actor` is not an
-  operator unless listed. With authentication off, actors are self-asserted; use [OIDC](authentication.md)
-  to verify their identities.
+  operator unless listed. Intake applies source owner changes only for the resolved instance actor,
+  workstream intake loop actors and operators. With authentication off, actors are self-asserted;
+  use [OIDC](authentication.md) to verify their identities.
 - `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`
   (defaults to true). Omitted assets use the built-in appearance; `logo_dark` requires `logo`. Relative
   paths resolve against the instance file's directory. Files are read and validated once before

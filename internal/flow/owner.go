@@ -21,10 +21,13 @@ func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner s
 			return fail(CodeInvalid, "actor must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
 		}
 		if d.actor != it.Owner && !d.cfg.isOperator(d.actor) {
-			return fail(CodeConflict, "only the item's owner (%s) or an instance operator can change its owner", it.Owner)
+			return fail(CodeForbidden, "only the item's owner (%s) or an instance operator can change its owner", it.Owner)
 		}
 		if owner != it.Owner {
 			d.changeOwner(it, owner, false)
+			if it.SourceOwner != "" && it.SourceOwner != owner {
+				d.note("%s (%s): owner %s set in Metronome; the source still names %s; intake keeps %s until the source changes owner", it.Ref, it.ID, owner, it.SourceOwner, owner)
+			}
 		}
 		return nil
 	})

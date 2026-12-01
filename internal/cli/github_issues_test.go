@@ -65,6 +65,62 @@ func TestGitHubIssuesIntakeSkipsForeignClaim(t *testing.T) {
 	}
 }
 
+func TestGitHubIssuesPublisherAssignee(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		flags     []string
+		loginErr  error
+		wantCalls int
+		wantCode  int
+		want      string
+	}{
+		{"signed-in login", []string{"--instance", "laptop-a"}, nil, 1, 0, "pat"},
+		{"login unavailable", []string{"--instance", "laptop-a"}, errors.New("login unavailable"), 1, 1, "give --assignee LOGIN"},
+		{"explicit", []string{"--instance", "laptop-a", "--assignee", "bot"}, nil, 0, 0, "pat"},
+		{"missing instance", []string{"--assignee", "bot"}, nil, 0, 2, "--assignee requires --instance"},
+		{"empty assignee", []string{"--instance", "laptop-a", "--assignee", ""}, nil, 0, 2, "--assignee must be nonempty"},
+		{"foreign marker", []string{"--instance", "hosted"}, nil, 0, 0, "bot"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch args[1] {
+				case "user":
+					calls++
+					return []byte("bot\n"), test.loginErr
+				case "graphql":
+					return []byte(linkedJSON), nil
+				case "--paginate":
+					return []byte(`[{"number":1,"title":"Export","assignees":[{"login":"bot"}],"labels":[{"name":"metronome:claimed:laptop-a"}]},{"number":2,"title":"Import","assignees":[{"login":"bot"}],"labels":[{"name":"metronome:claimed:laptop-a"}]}]`), nil
+				default:
+					t.Fatalf("unexpected gh args: %q", args)
+					return nil, nil
+				}
+			}}
+			var out, notes bytes.Buffer
+			args := append([]string{"github", "issues", "--repo", "acme/app", "--owner", "pat"}, test.flags...)
+			if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Issues: gh}); code != test.wantCode || calls != test.wantCalls {
+				t.Fatal(code, calls, out.String(), notes.String())
+			}
+			if test.wantCode != 0 {
+				if out.Len() != 0 || !strings.Contains(notes.String(), test.want) {
+					t.Fatal(out.String(), notes.String())
+				}
+				return
+			}
+			var req api.BacklogRequest
+			if err := json.Unmarshal(out.Bytes(), &req); err != nil || len(req.Items) != 2 {
+				t.Fatal(out.String(), err)
+			}
+			for _, item := range req.Items {
+				if item.Owner != test.want || item.OwnerDefaulted != (test.want == "pat") {
+					t.Fatal(item)
+				}
+			}
+		})
+	}
+}
+
 func TestGitHubIssuesPrintsABacklogForIntake(t *testing.T) {
 	e := newEnv(t)
 	var calls [][]string

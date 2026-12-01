@@ -732,7 +732,7 @@ func writeError(w http.ResponseWriter, err error) {
 	}
 	status := map[flow.ErrorCode]int{
 		flow.CodeUnauthenticated: http.StatusUnauthorized,
-		"forbidden":              http.StatusForbidden,
+		flow.CodeForbidden:       http.StatusForbidden,
 		"unavailable":            http.StatusServiceUnavailable,
 		flow.CodeInvalid:         http.StatusBadRequest,
 		flow.CodeNotFound:        http.StatusNotFound,

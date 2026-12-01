@@ -77,7 +77,7 @@ func TestSetOwnerAPI(t *testing.T) {
 		actor, body string
 		status      int
 	}{
-		{"lee", `{"owner":"sam"}`, http.StatusConflict},
+		{"lee", `{"owner":"sam"}`, http.StatusForbidden},
 		{"pat", `{`, http.StatusBadRequest},
 		{"pat", `{"owner":"` + "\xff" + `"}`, http.StatusBadRequest},
 	} {
@@ -100,6 +100,31 @@ func TestSetOwnerAPI(t *testing.T) {
 		len(result.Events) != 1 || result.Events[0].Type != flow.EvItemOwnerChanged {
 		t.Fatal(result, err)
 	}
+}
+
+func TestIntakeOwnerRefusalAPI(t *testing.T) {
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"pat"}
+	eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	if _, err := eng.IntakeBacklog(t.Context(), "pat", "", "default", items); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/backlog/intake", strings.NewReader(`{"workstream":"default","items":[{"ref":"ACME-1","title":"Export","owner":"lee"}]}`))
+	req.Header.Set(api.HeaderActor, "lee")
+	res := httptest.NewRecorder()
+	api.Handler(eng).ServeHTTP(res, req)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "only the instance's intake or an operator can change owners; kept pat") {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	eng.View(func(s *flow.State) {
+		if item := s.ItemView("I1"); item.Owner != "pat" || item.SourceOwner != "pat" {
+			t.Fatal(item)
+		}
+	})
 }
 
 func TestReleaseAPI(t *testing.T) {

@@ -76,21 +76,22 @@ const (
 )
 
 type itemAdded struct {
-	Criteria      []string    `json:"criteria,omitempty"`
-	After         []string    `json:"after,omitempty"`
-	PRs           []string    `json:"prs,omitempty"`
-	Workstream    string      `json:"workstream,omitempty"`
-	ItemID        string      `json:"item_id"`
-	Ref           string      `json:"ref"`
-	Title         string      `json:"title"`
-	Intent        string      `json:"intent"`
-	Labels        []string    `json:"labels,omitempty"`
-	Owner         string      `json:"owner"`
-	Value         float64     `json:"value"`
-	PredictedTier int         `json:"predicted_tier"`
-	Rank          int         `json:"rank"`
-	Slices        []SliceSpec `json:"slices,omitempty"`
-	TierDefaulted bool        `json:"tier_defaulted,omitempty"`
+	Criteria       []string    `json:"criteria,omitempty"`
+	After          []string    `json:"after,omitempty"`
+	PRs            []string    `json:"prs,omitempty"`
+	Workstream     string      `json:"workstream,omitempty"`
+	ItemID         string      `json:"item_id"`
+	Ref            string      `json:"ref"`
+	Title          string      `json:"title"`
+	Intent         string      `json:"intent"`
+	Labels         []string    `json:"labels,omitempty"`
+	Owner          string      `json:"owner"`
+	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
+	Value          float64     `json:"value"`
+	PredictedTier  int         `json:"predicted_tier"`
+	Rank           int         `json:"rank"`
+	Slices         []SliceSpec `json:"slices,omitempty"`
+	TierDefaulted  bool        `json:"tier_defaulted,omitempty"`
 }
 
 type itemRef struct {
@@ -349,12 +350,16 @@ func (s *State) apply(e Event) error {
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
+		var sourceOwner string
+		if !p.OwnerDefaulted {
+			sourceOwner = p.Owner
+		}
 		s.Items[p.ItemID] = &Item{
 			Criteria:   slices.Clone(p.Criteria),
 			After:      slices.Clone(p.After),
 			Workstream: p.Workstream,
 			ID:         p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
-			SourceOwner: p.Owner,
+			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
 			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
