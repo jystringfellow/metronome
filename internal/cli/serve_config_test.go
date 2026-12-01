@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
@@ -36,6 +38,56 @@ func (out serveOutput) Write(data []byte) (int, error) {
 		out.started <- strings.Fields(string(data))[3]
 	}
 	return out.Writer.Write(data)
+}
+
+func newReleaseServiceEnv(t *testing.T) *env {
+	t.Helper()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan string, 1)
+	done := make(chan int, 1)
+	var log runOutputBuffer
+	go func() {
+		done <- cli.Run(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db")}, serveOutput{&log, started}, &log)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exited %d: %s", code, log.String())
+		}
+	})
+	probeCtx, stopProbe := context.WithTimeout(ctx, 5*time.Second)
+	defer stopProbe()
+	var address string
+	select {
+	case address = <-started:
+	case <-probeCtx.Done():
+		t.Fatal("serve did not start:", log.String())
+	}
+	client := api.Client{BaseURL: address}
+	for {
+		var readiness struct{ Status string }
+		err := client.Get(probeCtx, "/readyz", &readiness)
+		if err == nil && readiness.Status == "ready" {
+			return &env{t: t, dir: dir, url: address}
+		}
+		select {
+		case <-probeCtx.Done():
+			t.Fatalf("serve did not become ready: %+v, %v\n%s", readiness, err, log.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestReleaseServiceEnvIsReady(t *testing.T) {
+	e := newReleaseServiceEnv(t)
+	client := api.Client{BaseURL: e.url}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var readiness struct{ Status string }
+	if err := client.Get(ctx, "/readyz", &readiness); err != nil || readiness.Status != "ready" {
+		t.Fatalf("release fixture returned before service was ready: %+v, %v", readiness, err)
+	}
 }
 
 func TestServeConfigDispatcher(t *testing.T) {
@@ -924,6 +976,251 @@ func TestServeStoredOwnersRestartAndClash(t *testing.T) {
 	}
 }
 
+func scheduledManager(name, every string, cap int, script string, args ...string) map[string]any {
+	return map[string]any{"name": name, "manager": map[string]any{
+		"every": every, "max_failures": cap, "command": append([]string{"sh", "-ec", script, "sh"}, args...),
+	}}
+}
+
+func startManagerServe(t *testing.T, db string, streams ...map[string]any) (api.Client, *runOutputBuffer) {
+	t.Helper()
+	return startManagerServeWith(t, db, cli.Deps{}, streams...)
+}
+
+func startManagerServeWith(t *testing.T, db string, deps cli.Deps, streams ...map[string]any) (api.Client, *runOutputBuffer) {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "config.json")
+	data, err := json.Marshal(map[string]any{"version": 1, "actor": "pat", "workstreams": streams})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	started, done := make(chan string, 1), make(chan int, 1)
+	var log runOutputBuffer
+	go func() {
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+			serveOutput{&log, started}, &log, deps)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Error(code, log.String())
+		}
+	})
+	select {
+	case address := <-started:
+		return api.Client{BaseURL: address, Actor: "pat"}, &log
+	case <-ctx.Done():
+		t.Fatal("service did not start:", log.String())
+		return api.Client{}, nil
+	}
+}
+
+func waitManagerState(t *testing.T, client api.Client, ws, state string) api.Board {
+	t.Helper()
+	var board api.Board
+	waitFor(t, func() bool {
+		board = api.Board{}
+		return client.Get(t.Context(), "/v1/board?workstream="+ws, &board) == nil &&
+			len(board.Loops) == 1 && board.Loops[0].State == state
+	})
+	loop := board.Loops[0]
+	if loop.Kind != "manager" || loop.Name != "manager "+ws || loop.Workstream != ws {
+		t.Fatalf("unexpected loop: %+v", loop)
+	}
+	return board
+}
+
+func TestServeConfigManagers(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "tracker.db")
+	func() {
+		st, err := store.OpenSQLite(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.CreateWorkstream(t.Context(), "pat", "", "example", flow.PartialLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.SyncBacklog(t.Context(), "pat", "", "example", []flow.BacklogItem{{Ref: "ACME-1", Title: "One", Owner: "pat"}}); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	example := scheduledManager("example", "1h", 3, `
+		cp "$METRONOME_CONTEXT" "$1/example.json"
+		printf '%s' "$METRONOME_WORKSTREAM" > "$1/example.env"
+		printf '%s' '{"summary":"example ranked 1","notes":["ranked ACME-1"]}'`, dir)
+	example["repos"] = []string{"acme/app"}
+	team := scheduledManager("team", "1h", 3, `
+		cp "$METRONOME_CONTEXT" "$1/team.json"
+		printf '%s' "$METRONOME_WORKSTREAM" > "$1/team.env"
+		printf '%s' '{"summary":"team labelled 0"}'`, dir)
+	team["repos"] = []string{"acme/api"}
+	client, log := startManagerServe(t, db, example, team)
+	for _, tt := range []struct {
+		ws, repo, summary string
+		items             int
+	}{{"example", "acme/app", "example ranked 1", 1}, {"team", "acme/api", "team labelled 0", 0}} {
+		board := waitManagerState(t, client, tt.ws, "healthy")
+		if board.Loops[0].Summary != tt.summary {
+			t.Fatal(board.Loops[0])
+		}
+		env, err := os.ReadFile(filepath.Join(dir, tt.ws+".env"))
+		if err != nil || string(env) != tt.ws {
+			t.Fatalf("workstream env: %q, %v", env, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, tt.ws+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot struct {
+			Workstream string
+			Repos      []string
+			Items      []flow.Item
+		}
+		if err := json.Unmarshal(data, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.Workstream != tt.ws || !slices.Equal(snapshot.Repos, []string{tt.repo}) ||
+			len(board.Items) != tt.items || !reflect.DeepEqual(snapshot.Items, board.Items) {
+			t.Fatalf("%s context: %+v, board items: %+v", tt.ws, snapshot, board.Items)
+		}
+	}
+	if !strings.Contains(log.String(), "manager example: note: ranked ACME-1") ||
+		strings.Contains(log.String(), "example ranked 1") {
+		t.Fatal(log.String())
+	}
+}
+
+func TestServeConfigManagerOutput(t *testing.T) {
+	token := "ghs_" + strings.Repeat("x", 24)
+	appFixture(t)
+	client, log := startManagerServe(t, ":memory:",
+		scheduledManager("example", "1h", 3, `printf '{"summary":"token %s"}' "$1"`, token),
+		scheduledManager("team", "1h", 3, `printf '%s' 'not json'`),
+		scheduledManager("extra", "1h", 3, `printf '%s' '{"summary":"x","extra":1}'`),
+		scheduledManager("app", "1h", 3, `printf '{"summary":"%s"}' "$GH_TOKEN"`),
+	)
+	for _, tt := range []struct{ ws, state, summary, failure string }{
+		{"example", "healthy", "token [redacted]", ""},
+		{"team", "failing", "", "command output is not a manager report"},
+		{"extra", "failing", "", `unknown field "extra"`},
+		{"app", "failing", "", "command output contains the GitHub App token"},
+	} {
+		board := waitManagerState(t, client, tt.ws, tt.state)
+		loop := board.Loops[0]
+		if loop.Summary != tt.summary || !strings.Contains(loop.LastError, tt.failure) {
+			t.Fatal(loop)
+		}
+		data, err := json.Marshal(board)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{token, "app-fixture"} {
+			if bytes.Contains(data, []byte(secret)) || strings.Contains(log.String(), secret) {
+				t.Fatal("manager leaked a token")
+			}
+		}
+	}
+}
+
+func TestServeConfigManagerSummaryDisplay(t *testing.T) {
+	token := "ghs_" + strings.Repeat("x", 24)
+	text := strings.Repeat("é", 320)
+	report, err := json.Marshal(map[string]any{
+		"summary": token + "\u2028" + text,
+		"notes":   []string{token + "\u2029note"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, log := startManagerServe(t, ":memory:",
+		scheduledManager("example", "1h", 3, `printf '%s' "$1"`, string(report)))
+	summary := waitManagerState(t, client, "example", "healthy").Loops[0].Summary
+	if n := utf8.RuneCountInString(summary); n != 300 {
+		t.Errorf("summary has %d characters, want 300 including the truncation marker", n)
+	}
+	if !strings.HasPrefix(summary, "[redacted] é") || !strings.HasSuffix(summary, "…") || strings.ContainsAny(summary, "\u2028\u2029") {
+		t.Errorf("summary must be redacted, single-line and marked as truncated: %q", summary)
+	}
+	if logs := log.String(); !strings.Contains(logs, "note: [redacted] note\n") || strings.Contains(logs, token) {
+		t.Errorf("expected a redacted single-line note: %q", logs)
+	}
+}
+
+func TestServeConfigManagerFailureCap(t *testing.T) {
+	dir := t.TempDir()
+	stoppedCount, resetCount := filepath.Join(dir, "stopped"), filepath.Join(dir, "reset")
+	client, _ := startManagerServe(t, ":memory:",
+		scheduledManager("example", "20ms", 2, `echo run >> "$1"; exit 1`, stoppedCount),
+		scheduledManager("team", "20ms", 3, `
+			echo run >> "$1"
+			count=$(wc -l < "$1")
+			test "$((count % 3))" -eq 0`, resetCount),
+	)
+	stopped := waitManagerState(t, client, "example", "stopped").Loops[0]
+	if stopped.Failures != 2 || stopped.Running || !stopped.NextRunAt.IsZero() ||
+		!strings.Contains(stopped.LastError, "stopped after 2 consecutive failed rounds") {
+		t.Fatal(stopped)
+	}
+	var board api.Board
+	waitFor(t, func() bool {
+		count, err := os.ReadFile(resetCount)
+		return err == nil && bytes.Count(count, []byte("\n")) >= 7 &&
+			client.Get(t.Context(), "/v1/board?workstream=team", &board) == nil && len(board.Loops) == 1 &&
+			board.Loops[0].LastSuccessAt.After(stopped.StoppedAt.Add(100*time.Millisecond))
+	})
+	if loop := board.Loops[0]; loop.State == "stopped" || loop.Failures > 2 {
+		t.Fatal(loop)
+	}
+	if count, err := os.ReadFile(stoppedCount); err != nil || string(count) != "run\nrun\n" {
+		t.Fatalf("stopped manager ran again: %q, %v", count, err)
+	}
+}
+
+func TestServeConfigManagerRetriesOnSchedule(t *testing.T) {
+	countFile := filepath.Join(t.TempDir(), "runs")
+	var mu sync.Mutex
+	var delays []time.Duration
+	deps := cli.Deps{Wait: func(ctx context.Context, delay time.Duration) error {
+		mu.Lock()
+		delays = append(delays, delay)
+		mu.Unlock()
+		return ctx.Err()
+	}}
+	client, log := startManagerServeWith(t, ":memory:", deps,
+		scheduledManager("example", "1h", 3, `echo run >> "$1"; exit 1`, countFile))
+	stopped := waitManagerState(t, client, "example", "stopped").Loops[0]
+	if stopped.Failures != 3 || !strings.Contains(stopped.LastError, "stopped after 3 consecutive failed rounds") {
+		t.Fatal(stopped)
+	}
+	waitFor(t, func() bool {
+		return strings.Contains(log.String(), "manager example: round 3 failed")
+	})
+	if logs := log.String(); strings.Count(logs, "retrying in") != 2 ||
+		!strings.Contains(logs, "command exited 1; stopped\n") {
+		t.Fatal(logs)
+	}
+	mu.Lock()
+	got := slices.Clone(delays)
+	mu.Unlock()
+	if len(got) != 2 || got[0] <= 59*time.Minute || got[0] > time.Hour ||
+		got[1] <= 59*time.Minute || got[1] > time.Hour {
+		t.Fatalf("waits = %v, want two waits of about an hour", got)
+	}
+	if count, err := os.ReadFile(countFile); err != nil || string(count) != "run\nrun\nrun\n" {
+		t.Fatalf("runs = %q, want exactly three: %v", count, err)
+	}
+}
+
 func TestServeInvalidConfig(t *testing.T) {
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
@@ -936,6 +1233,23 @@ func TestServeInvalidConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(db); !os.IsNotExist(err) {
 		t.Fatalf("database must not exist: %v", err)
+	}
+}
+
+func TestServeInvalidManagerField(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
+	data := `{"version":1,"actor":"pat","workstreams":[{"name":"team"},{"manager":{"every":"1h","command":["true"],"extra":1},"name":"example"}]}`
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"serve", "--config", config, "--db", db, "--addr", "127.0.0.1:0"}, &out, &errOut); code != 2 ||
+		!strings.Contains(errOut.String(), "workstream example manager:") || !strings.Contains(errOut.String(), `unknown field "extra"`) {
+		t.Errorf("serve: %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) || out.Len() != 0 {
+		t.Fatalf("invalid manager must be rejected before opening the database or serving: %v, %q", err, out.String())
 	}
 }
 

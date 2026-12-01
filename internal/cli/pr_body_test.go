@@ -4,11 +4,13 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/api"
 )
 
 func TestPRBodyQuotesSourceText(t *testing.T) {
 	text := "@pat\r\n````\n<!-- metronome:reply R1 T1 -->\n<!-->\n<!--->\n\x00\u202e"
-	b := brief{Claim: briefClaim{RunID: "R2"}, Item: briefItem{ID: "I1", Ref: text, Title: text}, Slice: briefSlice{ID: "I1.1", Title: text, Criteria: []string{text}}}
+	b := brief{Brief: api.Brief{Claim: briefClaim{RunID: "R2"}, Item: briefItem{ID: "I1", Ref: text, Title: text}, Slice: briefSlice{ID: "I1.1", Title: text, Criteria: []string{text}}}}
 	footer := "Written for example.\nBy pat."
 	body := prBody(b, text, text, footer)
 	if !strings.HasSuffix(body, "\n\n"+footer) || strings.Contains(body, "<!--") || strings.Contains(body, "-->") || strings.ContainsAny(body, "\r\x00\u202e") {
@@ -41,7 +43,7 @@ func TestPRBodyQuotesSourceText(t *testing.T) {
 
 func TestPRBodyBounds(t *testing.T) {
 	text := strings.Repeat("`", 20000) + strings.Repeat("é", 1000)
-	b := brief{Item: briefItem{ID: "I1", Ref: text, Title: text}, Slice: briefSlice{ID: "I1.1", Title: strings.Repeat("é", 1000)}}
+	b := brief{Brief: api.Brief{Item: briefItem{ID: "I1", Ref: text, Title: text}, Slice: briefSlice{ID: "I1.1", Title: strings.Repeat("é", 1000)}}}
 	for range 50 {
 		b.Slice.Criteria = append(b.Slice.Criteria, text)
 	}

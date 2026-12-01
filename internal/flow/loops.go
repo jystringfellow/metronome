@@ -66,8 +66,8 @@ func (d DispatcherSettings) Validate(every string, executable bool) error {
 	switch {
 	case strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl):
 		return errors.New("runner must be nonempty without control characters")
-	case d.Stage != "execute" && d.Stage != "plan":
-		return errors.New("stage must be execute or plan")
+	case d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release":
+		return errors.New("stage must be execute, plan or release")
 	case !executable:
 		return errors.New("command must have a nonempty executable")
 	case d.Concurrency < 1 || d.Concurrency > 64:
@@ -80,8 +80,10 @@ func (d DispatcherSettings) Validate(every string, executable bool) error {
 		return errors.New("every must be a positive duration")
 	case d.Poll != "" && (!d.Remote || poll <= 0):
 		return errors.New("poll must be positive and requires remote")
-	case d.OpenPR && d.Stage == "plan":
+	case d.OpenPR && d.Stage != "execute":
 		return errors.New("open-pr requires stage execute")
+	case d.Remote && d.Stage == "release":
+		return errors.New("remote is not supported for stage release")
 	case !d.OpenPR && (d.Draft || d.PRBase != ""):
 		return errors.New("pr-base and draft require open-pr")
 	}

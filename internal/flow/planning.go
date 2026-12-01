@@ -44,7 +44,7 @@ func (s *State) planHistory(it *Item) PlanHistory {
 	return h
 }
 
-type planClaimed struct {
+type itemClaimed struct {
 	TokenHash  string    `json:"token_hash,omitempty"`
 	RunAs      string    `json:"run_as,omitempty"`
 	AssignedTo string    `json:"assigned_to,omitempty"`
@@ -56,7 +56,7 @@ type planClaimed struct {
 	LeaseUntil time.Time `json:"lease_until"`
 }
 
-type PlanClaim struct {
+type ItemClaim struct {
 	Stage      string    `json:"stage"`
 	RunAs      string    `json:"run_as"`
 	AssignedTo string    `json:"assigned_to"`
@@ -67,19 +67,25 @@ type PlanClaim struct {
 	LeaseUntil time.Time `json:"lease_until"`
 }
 
+type PlanClaim = ItemClaim
+
 func PlanClaimFrom(r Result) (PlanClaim, bool) {
+	return itemClaimFrom(r, EvPlanClaimed, "plan")
+}
+
+func itemClaimFrom(r Result, eventType, stage string) (ItemClaim, bool) {
 	for _, ev := range r.Events {
-		if ev.Type == EvPlanClaimed {
-			var p planClaimed
+		if ev.Type == eventType {
+			var p itemClaimed
 			if json.Unmarshal(ev.Data, &p) == nil {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return PlanClaim{Stage: "plan", RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
+				return ItemClaim{Stage: stage, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
 			}
 		}
 	}
-	return PlanClaim{}, false
+	return ItemClaim{}, false
 }
 
 func (e *Engine) ClaimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string) (Result, error) {
@@ -220,7 +226,7 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
-		d.emit(EvPlanClaimed, planClaimed{TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		d.emit(EvPlanClaimed, itemClaimed{TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
 		return nil
 	})
 }

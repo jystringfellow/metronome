@@ -123,6 +123,18 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
+func (s *Source) WebURL() string {
+	if s == nil || !s.enterprise {
+		return "https://github.com"
+	}
+	u, _ := url.Parse(s.apiURL) // Load already validated the URL.
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(host, "api.") && strings.HasSuffix(host, ".ghe.com") && len(host) > len("api..ghe.com") {
+		return u.Scheme + "://" + u.Host[len("api."):]
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func (s *Source) String() string {
 	if s.Discovering() {
 		return fmt.Sprintf("GitHub App %s, installations found per owner", Redact(s.appID))

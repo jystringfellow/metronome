@@ -92,6 +92,68 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestManagerConfig(t *testing.T) {
+	parse := func(fields string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","manager":{` + fields + `}}]}`))
+	}
+	const valid = `"every":"1h","command":["example"]`
+	for _, tt := range []struct {
+		extra, actor, owner string
+		limit               int
+	}{
+		{`,"actor":"bot","github_owner":"acme","max_failures":5`, "bot", "acme", 5},
+		{"", "pat", "", 3},
+	} {
+		cfg, err := parse(valid + tt.extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ResolveActors("pat"); err != nil {
+			t.Fatal(err)
+		}
+		m := cfg.Workstreams[0].Manager
+		if m == nil || m.Interval() != time.Hour || !reflect.DeepEqual(m.Command.Command, []string{"example"}) ||
+			m.Actor != tt.actor || m.GitHubOwner != tt.owner || m.MaxFailures != tt.limit {
+			t.Fatalf("unexpected manager config: %+v", m)
+		}
+	}
+	for _, tt := range []struct{ fields, message string }{
+		{valid + `,"max_failures":0`, "max_failures must be positive"},
+		{valid + `,"max_failures":-1`, "max_failures must be positive"},
+		{`"every":"bad","command":["example"]`, "every must be a positive duration"},
+		{`"command":["example"]`, "every must be a positive duration"},
+		{`"every":"1h","command":[]`, "command must have a nonempty executable"},
+		{`"every":"1h","command":[""]`, "command must have a nonempty executable"},
+		{valid + `,"unknown":1`, `unknown field "unknown"`},
+	} {
+		if _, err := parse(tt.fields); err == nil || !strings.Contains(err.Error(), tt.message) {
+			t.Errorf("%s: got %v, want %q", tt.fields, err, tt.message)
+		}
+	}
+}
+
+func TestConfigCombinesOwnersReleaseAndManager(t *testing.T) {
+	const fields = `"manager":{"every":"1h","command":["example"]},"owners":["pat"],"release":{"claim_tiers":"all"},"name":"example"`
+	parse := func(fields string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,"workstreams":[{` + fields + `}]}`))
+	}
+	cfg, err := parse(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveActors("operator"); err != nil {
+		t.Fatal(err)
+	}
+	ws := cfg.Workstreams[0]
+	if !reflect.DeepEqual(ws.Owners, []string{"pat"}) || ws.Release == nil || ws.Release.ClaimTiers != "all" ||
+		ws.Manager == nil || ws.Manager.Actor != "operator" || ws.Manager.Interval() != time.Hour {
+		t.Fatalf("unexpected workstream config: %+v", ws)
+	}
+	if _, err := parse(fields + `,"unknown":true`); err == nil || !strings.Contains(err.Error(), `unknown field "unknown"`) {
+		t.Fatalf("expected unknown field rejection, got %v", err)
+	}
+}
+
 func TestBrandingConfig(t *testing.T) {
 	data, err := os.ReadFile("../../docs/theming.md")
 	if err != nil {
@@ -150,7 +212,11 @@ func TestDispatcherConfig(t *testing.T) {
 	if got.Actor != "pat" || !got.Assigned || got.Concurrency != 1 || got.MaxFailures != 3 || got.Stage != "execute" || got.Interval() != 5*time.Minute || got.Idle != "30s" || got.MaxIdle != "5m" {
 		t.Fatal(got)
 	}
-	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
+	release, err := parse(base + `,"stage":"release"}`)
+	if err != nil || release.Workstreams[0].Dispatch[0].Stage != "release" {
+		t.Fatal(release, err)
+	}
+	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"release","open_pr":true`, `"stage":"release","remote":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
 		if _, err := parse(base + "," + extra + "}"); err == nil {
 			t.Fatal(extra)
 		}
@@ -158,6 +224,19 @@ func TestDispatcherConfig(t *testing.T) {
 	for _, invalid := range []string{base + "}," + base + "}", `{"name":"bad/name","runner":"example","command":["ok"]}`, `{"name":"build","runner":"bad\n","command":["ok"]}`, `{"name":"build","runner":"example"}`} {
 		if _, err := parse(invalid); err == nil {
 			t.Fatal(invalid)
+		}
+	}
+}
+
+func TestReleaseSettingsConfig(t *testing.T) {
+	for _, value := range []string{"all", "2_and_3", "unknown"} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","release":{"claim_tiers":"` + value + `"}}]}`))
+		if value == "unknown" {
+			if err == nil {
+				t.Fatal("accepted unknown claim tier setting")
+			}
+		} else if err != nil || cfg.Workstreams[0].Release.ClaimTiers != value {
+			t.Fatal(cfg, err)
 		}
 	}
 }

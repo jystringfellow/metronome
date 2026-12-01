@@ -60,7 +60,8 @@ of the form `mrt_<run-id>_<random-secret>`. Treat the entire value as a secret. 
 only its hash at issuance and a short token ID on authenticated actions, not the bearer. Run-token
 requests are attributed to the claimant, including their OIDC issuer and subject when available.
 
-The token can report, ask, submit, propose or drop on its own run, and read that run and its history.
+The token can report, ask, submit, propose, report a release outcome or drop on its own run, and read that
+run, its history and its brief (`GET /v1/runs/{id}/brief`).
 It cannot claim work, approve plans, change settings, use intake or act on another run. A valid token
 used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
 token gets 401 for reads and new commands. After closure or expiry, the same token and request ID

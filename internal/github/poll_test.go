@@ -251,7 +251,7 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 			if mode == "bot request" {
 				author, verdict = "example[bot]", github.ReviewChangesRequested
 			}
-			submittedSliceWithApprover(t, eng, author)
+			submittedSliceWithApprovers(t, eng, author)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
 			reviews := &fakeReviews{activity: github.Activity{Visibility: "PUBLIC"}, now: time.Now}
 			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
@@ -612,16 +612,17 @@ func intp(tier int) *int { return &tier }
 
 func submittedSlice(t *testing.T, eng *flow.Engine) {
 	t.Helper()
-	submittedSliceWithApprover(t, eng, "rev")
+	submittedSliceWithApprovers(t, eng, "rev")
 }
 
-func submittedSliceWithApprover(t *testing.T, eng *flow.Engine, approver string) {
+func submittedSliceWithApprovers(t *testing.T, eng *flow.Engine, approvers ...string) {
+	t.Helper()
 	ctx := context.Background()
 	r, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Add export", Owner: "pat", PredictedTier: intp(2)}})
 	must(t, r, err)
 	r, err = eng.StartPlan(ctx, "agent", "", "", "")
 	must(t, r, err)
-	r, err = eng.ProposePlan(ctx, "agent", "", "I1", []flow.SliceSpec{{Title: "API endpoint", Repo: "acme/app", Approvers: []string{approver}}}, "")
+	r, err = eng.ProposePlan(ctx, "agent", "", "I1", []flow.SliceSpec{{Title: "API endpoint", Repo: "acme/app", Approvers: approvers}}, "")
 	must(t, r, err)
 	r, err = eng.ApprovePlan(ctx, "pat", "", "I1", nil)
 	must(t, r, err)
@@ -772,11 +773,16 @@ func TestPollingCarriesASliceFromSubmitToMerge(t *testing.T) {
 
 func pollingApprovedSlice(t *testing.T) (*flow.Engine, *api.Client, *github.Snapshot, func() github.PollResult) {
 	t.Helper()
+	return pollingApprovedSliceWithApprovers(t, "rev")
+}
+
+func pollingApprovedSliceWithApprovers(t *testing.T, approvers ...string) (*flow.Engine, *api.Client, *github.Snapshot, func() github.PollResult) {
+	t.Helper()
 	eng, err := flow.NewEngine(context.Background(), flow.DefaultConfig(), store.NewMemory(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	submittedSlice(t, eng)
+	submittedSliceWithApprovers(t, eng, approvers...)
 	snap := &github.Snapshot{
 		Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess,
 		Reviews: []github.Review{{ID: "PRR_1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}},

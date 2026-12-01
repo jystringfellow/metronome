@@ -191,6 +191,13 @@ func (r *Reporter) Stopped(err error) {
 	r.record("", err, "stopped")
 }
 
+func (r *Reporter) isStopped() bool {
+	r.health.mu.Lock()
+	defer r.health.mu.Unlock()
+	i, ok := r.health.index[r.name]
+	return ok && r.health.generations[r.name] == r.generation && r.health.loops[i].State == "stopped"
+}
+
 func (r *Reporter) record(summary string, err error, state string) {
 	if r == nil || r.ctx.Err() != nil {
 		return

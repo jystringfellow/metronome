@@ -44,6 +44,54 @@ func TestSuperviseBackoff(t *testing.T) {
 	}
 }
 
+func TestSuperviseScheduledRetry(t *testing.T) {
+	const every = time.Hour
+	now := time.Unix(0, 0).UTC()
+	clock := func() time.Time { return now }
+	health := NewHealth(clock, nil)
+	failure := errors.New("example failure")
+	var errOut bytes.Buffer
+	var delays []time.Duration
+	var start time.Time
+	round := 0
+	Run(t.Context(), []Loop{{Name: "manager example", Every: every, RetryOnSchedule: true, Redact: func(message string) string {
+		return strings.ReplaceAll(message, failure.Error(), "[redacted]")
+	}, Round: func(ctx context.Context) error {
+		round++
+		start = now
+		now = now.Add(time.Second)
+		switch round {
+		case 3:
+			return nil
+		case 5:
+			ReporterFrom(ctx).Stopped(failure)
+		}
+		return failure
+	}}}, Options{Health: health, Err: &errOut, Now: clock, Wait: func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		if got := health.Snapshot().Loops[0].NextRunAt; got != start.Add(every) {
+			t.Errorf("round %d next run = %v, want %v", round, got, start.Add(every))
+		}
+		if round >= 5 {
+			return errors.New("unexpected wait after stop")
+		}
+		now = now.Add(delay)
+		return nil
+	}})
+	delay := every - time.Second
+	if want := []time.Duration{delay, delay, delay, delay}; !slices.Equal(delays, want) || round != 5 {
+		t.Fatalf("ran %d rounds with delays %v, want 5 rounds with delays %v", round, delays, want)
+	}
+	if logs := errOut.String(); strings.Contains(logs, failure.Error()) ||
+		strings.Count(logs, "[redacted]; retrying in 59m59s") != 3 ||
+		!strings.Contains(logs, "round 5 failed in 1s: [redacted]; stopped\n") {
+		t.Fatal(logs)
+	}
+	if got := health.Snapshot().Loops[0]; got.State != "stopped" || got.LastError != "[redacted]" {
+		t.Fatalf("unexpected stopped health: %+v", got)
+	}
+}
+
 func TestLoopHealthTransitions(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

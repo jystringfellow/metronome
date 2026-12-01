@@ -29,7 +29,7 @@ func TestRunCloseIgnoresBufferedCommandSignal(t *testing.T) {
 				signals <- sig
 				now := time.Now()
 				lease := now.Add(15 * time.Minute)
-				b := brief{Claim: briefClaim{RunID: "R1", SliceID: "I1.1", LeaseUntil: lease}}
+				b := brief{Brief: api.Brief{Claim: briefClaim{RunID: "R1", SliceID: "I1.1", LeaseUntil: lease}}}
 				var stderr bytes.Buffer
 				attempts := 0
 				client := &api.Client{BaseURL: "http://example.com", Actor: "laptop", HTTP: &http.Client{

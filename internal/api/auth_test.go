@@ -163,7 +163,7 @@ func TestLoopManagementAuthorization(t *testing.T) {
 	}
 }
 
-func TestLoopManagementRejectsRawCommands(t *testing.T) {
+func TestLoopManagementValidatesDefinitions(t *testing.T) {
 	st := store.NewMemory()
 	cfg := flow.DefaultConfig()
 	cfg.Loops = managementTestPolicy{}
@@ -187,6 +187,8 @@ func TestLoopManagementRejectsRawCommands(t *testing.T) {
 		{workstreams, `{"name":"example"}`},
 		{base + "/sources", `{"name":"alpha","command":"example"}`},
 		{base + "/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
+		{base + "/dispatchers", `{"name":"remote","command":"example","runner":"example","remote":true}`},
+		{base + "/dispatchers", `{"name":"release","command":"example","runner":"example","stage":"release"}`},
 	} {
 		if rec := post(setup.path, setup.body); rec.Code != http.StatusOK {
 			t.Fatalf("setup %s: %d: %s", setup.path, rec.Code, rec.Body)
@@ -200,6 +202,10 @@ func TestLoopManagementRejectsRawCommands(t *testing.T) {
 		{"dispatcher add", "/dispatchers", `{"name":"new","command":["printf"],"runner":"example"}`, raw},
 		{"dispatcher set", "/dispatchers/beta", `{"command":["printf"]}`, raw},
 		{"nested parameter", "/dispatchers", `{"name":"new","command":"example","runner":"example","params":{"command":[1]}}`, "invalid or unknown management fields"},
+		{"release with remote", "/dispatchers", `{"name":"new","command":"example","runner":"example","stage":"release","remote":true}`, "remote is not supported for stage release"},
+		{"release with open PR", "/dispatchers", `{"name":"new","command":"example","runner":"example","stage":"release","open_pr":true}`, "open-pr requires stage execute"},
+		{"remote changed to release", "/dispatchers/remote", `{"stage":"release"}`, "remote is not supported for stage release"},
+		{"open PR added to release", "/dispatchers/release", `{"open_pr":true}`, "open-pr requires stage execute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := eng.LastSeq()
@@ -211,6 +217,18 @@ func TestLoopManagementRejectsRawCommands(t *testing.T) {
 				t.Errorf("rejection changed the event sequence from %d to %d", before, got)
 			}
 		})
+	}
+	req := httptest.NewRequest(http.MethodGet, base+"/dispatchers", nil)
+	req.Header.Set(api.HeaderActor, "owner")
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, req)
+	var dispatchers []flow.StoredDispatcher
+	if err := json.Unmarshal(rec.Body.Bytes(), &dispatchers); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("list dispatchers: %d: %s (%v)", rec.Code, rec.Body, err)
+	}
+	if len(dispatchers) != 3 || dispatchers[1].Name != "release" || dispatchers[1].Stage != "release" || dispatchers[1].OpenPR ||
+		dispatchers[2].Name != "remote" || dispatchers[2].Stage != "execute" || !dispatchers[2].Remote {
+		t.Fatalf("unexpected stored dispatchers: %+v", dispatchers)
 	}
 }
 
@@ -256,7 +274,7 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		if rec.Code != want {
 			t.Errorf("%s %s: got %d, want %d", method, path, rec.Code, want)
 		}
-		if want == 401 && !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_token") {
+		if want == 401 && token != "" && !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_token") {
 			t.Error("missing invalid_token challenge")
 		}
 		if want != 200 && token != "" && strings.Contains(rec.Body.String(), token) {
@@ -319,6 +337,8 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"HEAD", "/v1/runs/R1", "", 200},
 		{"GET", "/v1/runs/R1/history", "", 404},
 		{"GET", "/v1/runs/R1/plan-history", "", 200},
+		{"GET", "/v1/runs/R1/brief", "", 200},
+		{"HEAD", "/v1/runs/R1/brief", "", 200},
 		{"POST", "/v1/runs/R1/heartbeat", `{"note":"working"}`, 200},
 		{"POST", "/v1/runs/R1/flag", "{", 400},
 		{"POST", "/v1/runs/R1/submit", "{", 400},
@@ -342,6 +362,13 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/runs/R2/heartbeat", "", 403},
 		{"POST", "/v1/runs/%521/heartbeat", "", 403},
 		{"GET", "/v1/runs/R1/history/", "", 403},
+		{"GET", "/v1/runs/R2/brief", "", 403},
+		{"GET", "/v1/runs/R2", "", 403},
+		{"GET", "/v1/runs/R1/brief/", "", 403},
+		{"GET", "/v1/runs/%521/brief", "", 403},
+		{"GET", "/v1/inbox/pat", "", 403},
+		{"GET", "/v1/workstreams", "", 403},
+		{"POST", "/v1/runs/R1/brief", "", 403},
 		{"DELETE", "/v1/runs/R1", "", 403},
 	} {
 		rec := request(s, tt.method, tt.path, token, tt.body, "", "", tt.want)
@@ -356,8 +383,21 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	request(open, "GET", "/v1/board", token, "", "", "", 403)
 	request(open, "GET", "/v1/runs/R1", "mrt_invalid", "", "", "", 401)
 	request(open, "GET", "/v1/runs/R1", token, "", "", "", 200)
+	ownBrief := request(s, "GET", "/v1/runs/R1/brief", token, "", "", "", 200)
+	if ordinary := request(s, "GET", "/v1/runs/R1/brief", userToken, "", "", "", 200); ordinary.Body.String() != ownBrief.Body.String() {
+		t.Errorf("run token and user brief differ:\n%s\n%s", ownBrief.Body.String(), ordinary.Body.String())
+	}
+	if ownBrief.Header().Get("Cache-Control") != "no-store" || !strings.Contains(ownBrief.Body.String(), `"stage":"plan"`) {
+		t.Errorf("run-token brief: %v %s", ownBrief.Header(), ownBrief.Body.String())
+	}
+	if anonymous := request(s, "GET", "/v1/runs/R1/brief", "", "", "", "", 401); anonymous.Header().Get("WWW-Authenticate") == "" {
+		t.Error("anonymous brief read got no challenge")
+	}
 	request(s, "POST", "/v1/runs/R1/release", token, "", "", "", 200)
 	request(s, "GET", "/v1/runs/R1", token, "", "", "", 401)
+	request(s, "GET", "/v1/runs/R1/brief", token, "", "", "", 401)
+	closedBrief := request(s, "GET", "/v1/runs/R1/brief", userToken, "", "", "", 200)
+	briefs := []string{ownBrief.Body.String(), closedBrief.Body.String()}
 
 	must := func(_ flow.Result, err error) {
 		t.Helper()
@@ -399,9 +439,30 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 			t.Fatal("refused submit appended an event")
 		}
 	}
+	executionBrief := request(s, "GET", runPath+"/brief", execution.RunToken, "", "", "", 200)
+	if !strings.Contains(executionBrief.Body.String(), `"slice_id":"I3.1"`) || !strings.Contains(executionBrief.Body.String(), `"assigned_to":"example"`) {
+		t.Errorf("execution brief: %s", executionBrief.Body.String())
+	}
+	briefs = append(briefs, executionBrief.Body.String())
+	request(s, "GET", runPath+"/brief", token, "", "", "", 401)
+	request(s, "GET", runPath+"/brief", other, "", "", "", 403)
 	request(s, "POST", runPath+"/release", execution.RunToken, "", "", "", 200)
+	request(s, "GET", runPath+"/brief", execution.RunToken, "", "", "", 401)
 
+	request(s, "GET", "/v1/runs/R2/brief", other, "", "", "", 200)
 	now = now.Add(cfg.Lease)
+	request(s, "GET", "/v1/runs/R2/brief", other, "", "", "", 401)
+	briefs = append(briefs, request(open, "GET", "/v1/runs/R2/brief", "", "", "", "", 200).Body.String())
+	for _, body := range briefs {
+		for _, secret := range []string{token, other, execution.RunToken} {
+			if strings.Contains(body, secret) || strings.Contains(body, fmt.Sprintf("%x", sha256.Sum256([]byte(secret)))[:16]) {
+				t.Fatal("brief contains a run token or its hash")
+			}
+		}
+		if flow.HoldsRunToken(body) || strings.Contains(body, "token") || strings.Contains(body, "pat-id") {
+			t.Fatalf("brief contains credential material: %s", body)
+		}
+	}
 	rec := request(s, "POST", "/v1/runs/R2/heartbeat", other, "", "", "", 401)
 	if !strings.Contains(rec.Body.String(), "lease has expired") {
 		t.Error("expected explicit lease expiry")
@@ -502,6 +563,45 @@ func TestRunTokenRetriesAfterCloseOrExpiry(t *testing.T) {
 				t.Fatal("retry or rejected request wrote events")
 			}
 		})
+	}
+}
+
+func TestReplacedRunTokenCannotReadTheBrief(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(res flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
+	must(eng.StartPlan(ctx, "pat", "", "", "I1"))
+	must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	first := must(eng.Claim(ctx, "pat", "claim", "example", "", "")).RunToken
+	replacement := must(eng.Claim(ctx, "pat", "claim", "example", "", "")).RunToken
+	if replacement == "" || replacement == first {
+		t.Fatal("claim replay did not replace the token")
+	}
+	svc := api.NewService()
+	svc.Ready(eng, st)
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{first, http.StatusUnauthorized}, {replacement, http.StatusOK}} {
+		r := httptest.NewRequest("GET", "/v1/runs/R1/brief", nil)
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, r)
+		if w.Code != tc.want || strings.Contains(w.Body.String(), first) || strings.Contains(w.Body.String(), replacement) {
+			t.Fatalf("brief with token got %d, want %d: %s", w.Code, tc.want, w.Body.String())
+		}
 	}
 }
 

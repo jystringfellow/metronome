@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -72,6 +71,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		reposChanged := false
 		reviewChanged := false
 		mergeChanged := false
+		releaseChanged := false
+		if ws.Release != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/release", "", ws.Release, &result); err != nil {
+				return err
+			}
+			releaseChanged = len(result.Events) > 0
+		}
 		if ws.Merge != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/merge", "", ws.Merge, &result); err != nil {
@@ -107,7 +114,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged:
+		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
@@ -118,6 +125,9 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		if reviewChanged {
 			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)
+		}
+		if releaseChanged {
+			fmt.Fprintf(a.out, "config: workstream %s release settings set\n", ws.Name)
 		}
 		if mergeChanged {
 			fmt.Fprintf(a.out, "config: workstream %s merge settings set\n", ws.Name)
@@ -145,24 +155,33 @@ func (w *prefixedOutput) text() string {
 	return w.pending.String()
 }
 
+func (w *prefixedOutput) writeLine(ending string) error {
+	prefix := w.prefix
+	if prefix != "" {
+		prefix += ": "
+	}
+	_, err := io.WriteString(w.writer, prefix+w.text()+ending)
+	w.pending.Reset()
+	return err
+}
+
 func (w *prefixedOutput) Write(data []byte) (int, error) {
 	for _, line := range bytes.SplitAfter(data, []byte("\n")) {
 		w.pending.Write(line)
 		if bytes.HasSuffix(line, []byte("\n")) {
-			if _, err := fmt.Fprintf(w.writer, "%s: %s", w.prefix, w.text()); err != nil {
+			if err := w.writeLine(""); err != nil {
 				return 0, err
 			}
-			w.pending.Reset()
 		}
 	}
 	return len(data), nil
 }
 
-func (w *prefixedOutput) flush() {
+func (w *prefixedOutput) flush() error {
 	if w.pending.Len() > 0 {
-		fmt.Fprintf(w.writer, "%s: %s\n", w.prefix, w.text())
-		w.pending.Reset()
+		return w.writeLine("\n")
 	}
+	return nil
 }
 
 func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round func(context.Context, *app) error) supervise.Loop {
@@ -178,9 +197,12 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 	errOut := &prefixedOutput{writer: a.errOut, prefix: loop.Name, redact: redact}
 	local.out, local.errOut = out, errOut
 	loop.Every = schedule.Interval()
-	loop.Round = func(ctx context.Context) error {
-		defer out.flush()
-		defer errOut.flush()
+	loop.Round = func(ctx context.Context) (roundErr error) {
+		defer func() {
+			if err := errors.Join(out.flush(), errOut.flush()); err != nil {
+				roundErr = errors.Join(roundErr, fmt.Errorf("%s", redact(err.Error())))
+			}
+		}()
 		if err := round(ctx, &local); err != nil {
 			if loop.Redact != nil {
 				return err
@@ -194,13 +216,8 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 
 func dispatcherRound(ws string, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
 	return func(ctx context.Context, local *app) error {
-		options := runOptions{args: dispatcher.Command, env: env, runner: dispatcher.Runner, assigned: dispatcher.Assigned, workstream: ws, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}
-		if dispatcher.Remote {
-			options.poll = 30 * time.Second
-			if dispatcher.Poll != "" {
-				options.poll, _ = time.ParseDuration(dispatcher.Poll)
-			}
-		}
+		options := dispatcherOptions(dispatcher, ws)
+		options.env = env
 		err := local.dispatchRuns(ctx, dispatcher, options, nil)
 		if errors.Is(err, errDispatchStopped) {
 			<-ctx.Done()
@@ -223,6 +240,23 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
+			})
+		}
+		if manager := ws.Manager; manager != nil {
+			failures := 0
+			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name, RetryOnSchedule: true}, manager.Schedule, func(ctx context.Context, local *app) error {
+				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.Command.Command, nil)
+				if err == nil {
+					failures = 0
+				} else if ctx.Err() == nil {
+					failures++
+					if failures >= manager.MaxFailures {
+						reporter := supervise.ReporterFrom(ctx)
+						reporter.Failed(err)
+						reporter.Stopped(fmt.Errorf("stopped after %d consecutive failed rounds; last: %w; fix the command and restart serve", failures, err))
+					}
+				}
+				return err
 			})
 		}
 		for _, dispatcher := range ws.Dispatch {

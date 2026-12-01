@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -69,7 +70,15 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string) (
 	cmd.WaitDelay = 5 * time.Second
 	var out remoteOutput
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, &out, a.errOut
+	var childStderr *prefixedOutput
+	if a.group {
+		childStderr = &prefixedOutput{writer: cmd.Stderr}
+		cmd.Stderr = childStderr
+	}
 	err := cmd.Run()
+	if childStderr != nil {
+		err = errors.Join(err, childStderr.flush())
+	}
 	if ctx.Err() != nil {
 		return "", "", ctx.Err()
 	}
@@ -269,7 +278,7 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 		return err
 	}
 	if run.ClosedReason == flow.CloseLeaseExpired {
-		if b.Plan != nil {
+		if b.Plan != nil || b.Release != nil {
 			a.reportExpired(b, runner, branch, run.LeaseUntil)
 			return exitStatus(1)
 		}

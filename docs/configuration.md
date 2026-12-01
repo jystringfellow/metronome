@@ -1,6 +1,6 @@
 # Running an instance from one file
 
-Declare the workstreams, dispatchers and intake, publish and GitHub polling schedules in a JSON file. Start the
+Declare the workstreams, dispatchers and intake, manager, publish and GitHub polling schedules in a JSON file. Start the
 service with `metronome serve --db metronome.db --config instance.json`.
 
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
@@ -21,6 +21,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
+      },
+      "manager": {
+        "every": "30m",
+        "command": ["./manage-example.sh"],
+        "github_owner": "acme"
       },
       "publish": [
         {"name": "board", "every": "1m", "batch": 100,
@@ -89,19 +94,24 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
   (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
+- `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
+  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release. The setting is evaluated at
+  final PR approval; omitting `release` leaves the existing setting unmanaged.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+- `manager`: optional single backlog manager, with `every`, `command`, `actor` and `github_owner` as for
+  intake. `max_failures` is positive and defaults to 3. See the [manager contract](manager.md).
 - `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty).
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
-  `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan`);
+  `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan` or `release`);
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
   also claim unassigned items, but never another runner's assignments.
   `concurrency` defaults to 1 (maximum 64). `every` is the lease renewal interval (5m), not a dispatch schedule.
-  Set `remote: true` to enable polling (`poll` defaults to 30s). `idle`, `max_idle` and `max_failures` default
+  Set `remote: true` to enable polling (`poll` defaults to 30s); release dispatchers run locally only. `idle`, `max_idle` and `max_failures` default
   to `30s`, `5m` and 3. `open_pr: true` enables execute PRs; `pr_base` and `draft` override their defaults.
   Dispatchers run continuously and stay stopped after the failure limit until restart. Children receive the
   real listening URL and the dispatcher's actor. See [Dispatch](runners.md#dispatch) for workspace and signal rules.
@@ -109,11 +119,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 ## Secrets and commands
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
-Alternatively configure a [GitHub App](github-app.md): intake and publish commands receive refreshed installation
+Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
 tokens through `GH_TOKEN`. Dispatch runner commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
 Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
-the service environment and the existing [intake and publish](intake.md) variables. Arguments are passed
+the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
@@ -128,14 +138,15 @@ applied; the next start can converge after the configuration is corrected.
 
 Each loop runs immediately and independently, with no overlapping rounds of that loop. On success the
 next round waits the configured interval minus the elapsed round time (at least zero). Errors and panics
-retry after one second, doubling on consecutive failures and capped at the configured interval. Success
-resets the backoff. Logs include the loop name, round number, elapsed time, status and retry delay on failure;
-command output is prefixed with its loop name. Metronome does not log the command arguments or environment.
+retry after one second, doubling on consecutive failures and capped at the configured interval, except for
+[manager loops](manager.md), which retry at the next scheduled round. Success resets the backoff. Logs include
+the loop name, round number, elapsed time, status and retry delay if applicable; command output is prefixed
+with its loop name. Metronome does not log the command arguments or environment.
 
 **Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show
 whether supervised loops are not run yet, healthy, failing or stopped. They show the last round,
 success or redacted failure since this service started, with no history across restarts. GitHub polling
-is instance-wide; it appears with every workstream on the web board. Standalone intake, publish,
+is instance-wide; it appears with every workstream on the web board. Standalone intake, `manage`, publish,
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
 
