@@ -2,6 +2,9 @@ package flow
 
 import (
 	"context"
+	"fmt"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -170,8 +173,95 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 	})
 }
 
+func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl := d.s.Slices[sliceID]
+		if sl == nil {
+			return errUnknown("slice", sliceID)
+		}
+		it := d.s.Items[sl.ItemID]
+		sub := Subject{Kind: SubjectSlice, ID: sl.ID}
+		if sl.Status == SliceMerged || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
+			switch {
+			case sl.Status == SliceMerged:
+				reason = "PR merged"
+			case it.Status == ItemDropped:
+				reason = "item dropped"
+			default:
+				reason = "slice parked"
+			}
+			d.closeOpenFlags(sub, AskMerge, reason)
+			return nil
+		}
+		if sl.PR == nil || sl.PR.Repo != repo || sl.PR.Number != number {
+			return fail(CodeConflict, "PR %s#%d is not the recorded PR for slice %s", repo, number, sliceID)
+		}
+		open := d.s.lastMergeAsk(sl.ID)
+		if ready {
+			reason = d.mergeReadinessBlocker(sl, it, headSHA)
+			if reason == "" {
+				if open == nil || open.Closed {
+					owner := it.Approver
+					if owner == "" {
+						owner = it.Owner
+					}
+					if owner == "" {
+						owner = d.actor
+					}
+					link := mergePRLink(link, d.cfg.GitHubWebURL, repo, number)
+					d.raiseFlag(sub, AskMerge, owner, fmt.Sprintf("%s#%d is ready to merge: approved, checks green and up to date with its base. %s", repo, number, link))
+				}
+				return nil
+			}
+		}
+		if reason == "" {
+			reason = "no longer ready to merge"
+		}
+		d.closeOpenFlags(sub, AskMerge, reason)
+		return nil
+	})
+}
+
+func mergePRLink(link, base, repo string, number int) string {
+	path := url.URL{Path: fmt.Sprintf("/%s/pull/%d", repo, number)}
+	if u, err := url.Parse(link); err == nil && (u.Scheme == "https" || u.Scheme == "http") &&
+		u.Hostname() != "" && u.User == nil && !u.ForceQuery && u.RawQuery == "" &&
+		!strings.Contains(link, "#") && strings.EqualFold(u.Path, path.Path) {
+		return link
+	}
+	if base == "" {
+		base = "https://github.com"
+	}
+	return base + path.String()
+}
+
+func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) string {
+	switch {
+	case sl.Status != SliceApproved || headSHA == "" || sl.PR.HeadSHA != headSHA || sl.PR.ApprovedSHA != headSHA:
+		return "no longer ready: the current head is not approved"
+	case !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen:
+		return "no longer ready: checks are not green"
+	}
+	for _, id := range it.Slices {
+		if status := d.s.Slices[id].Status; status != SliceApproved && status != SliceMerged {
+			return "no longer ready: not every slice of the item is approved"
+		}
+	}
+	if it.Status == ItemAwaitingRelease || (it.needsRelease() && (it.Status != ItemReleasing || !it.HoldsRelease)) {
+		return "no longer ready: waiting for a release slot"
+	}
+	return ""
+}
+
+func (d *decider) closeItemMergeAsks(it *Item, answer string) {
+	for _, id := range it.Slices {
+		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, AskMerge, answer)
+	}
+}
+
 func (d *decider) withdrawApproval(sl *Slice, headSHA string) {
 	releasing := d.s.Items[sl.ItemID].Status == ItemReleasing
+	d.closeItemMergeAsks(d.s.Items[sl.ItemID], "approval withdrawn")
 	d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sl.PR.ApprovedSHA, HeadSHA: headSHA})
 	if releasing {
 		d.fillReleaseSlot(sl.Workstream)

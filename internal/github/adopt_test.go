@@ -33,9 +33,13 @@ func TestParsePRRefAndSourceChoice(t *testing.T) {
 }
 
 func TestParseAdoptablePR(t *testing.T) {
-	pr, err := ParsePR("acme/app", []byte(`{"number":12,"state":"OPEN","headRefOid":"abc","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export","body":"Export data.\n## Acceptance criteria\n- CSV","labels":[{"name":"tier:2"}]}`))
+	const link = "https://git.example.com/acme/app/pull/12"
+	pr, err := ParsePR("acme/app", []byte(`{"number":12,"url":"`+link+`","state":"OPEN","headRefOid":"abc","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export","body":"Export data.\n## Acceptance criteria\n- CSV","labels":[{"name":"tier:2"}]}`))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if pr.URL != link || pr.WebURL != link {
+		t.Fatalf("PR URL = %q, snapshot URL = %q", pr.URL, pr.WebURL)
 	}
 	req, err := AdoptionFor(pr)
 	if err != nil || req.Branch != "feature-x" || req.Author != "pat" || req.Tier == nil || *req.Tier != 2 || req.Intent != "Export data." || !reflect.DeepEqual(req.Criteria, []string{"CSV"}) {
@@ -68,7 +72,7 @@ func TestLinkedPRsRejectIncompleteResponses(t *testing.T) {
 }
 
 func TestGHPRAndLabelledPRArguments(t *testing.T) {
-	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels,url"}
+	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
 	list := []string{"pr", "list", "--repo", "acme/app", "--label", "adopt", "--state", "open", "--limit", "1000", "--json", "number,isCrossRepository,labels"}
 	gh, check := exchanges(t, []ghExchange{
 		{args: view, response: `{"number":12,"state":"OPEN","headRefOid":"abc","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export"}`},

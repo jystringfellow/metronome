@@ -88,6 +88,13 @@ func (s *State) ItemView(id string) Item {
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
 	sl.ItemDependencies = s.ItemDependencies(id)
+	if f := s.lastMergeAsk(id); f != nil {
+		sl.LastMergeAskID = f.ID
+		if !f.Closed {
+			copy := *f
+			sl.MergeAsk = &copy
+		}
+	}
 	if sl.Status == SliceQueued || sl.Status == SliceStalled {
 		sl.WaitsOnItems = s.waitsOnItems(&sl)
 	}

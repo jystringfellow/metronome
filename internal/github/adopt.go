@@ -52,17 +52,17 @@ type PRSource interface {
 func ParsePR(repo string, data []byte) (*PullRequest, error) {
 	var raw struct {
 		ghPR
-		Title, Body, URL, HeadRefName string
-		Author                        struct{ Login string }
-		HeadRepository                struct{ Name string }
-		HeadRepositoryOwner           struct{ Login string }
-		IsCrossRepository             bool
-		Labels                        []struct{ Name string }
+		Title, Body, HeadRefName string
+		Author                   struct{ Login string }
+		HeadRepository           struct{ Name string }
+		HeadRepositoryOwner      struct{ Login string }
+		IsCrossRepository        bool
+		Labels                   []struct{ Name string }
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
-	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
+	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.ghPR.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
 	if raw.HeadRepository.Name != "" && raw.HeadRepositoryOwner.Login != "" {
 		pr.HeadRepo = raw.HeadRepositoryOwner.Login + "/" + raw.HeadRepository.Name
 	}
@@ -73,7 +73,7 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 }
 
 func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, error) {
-	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", prFields+",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels,url")
+	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", prFields+",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels")
 	if err != nil {
 		if strings.Contains(err.Error(), "Could not resolve to a PullRequest with the number of "+strconv.Itoa(number)+".") {
 			return nil, nil

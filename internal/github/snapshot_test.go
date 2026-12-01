@@ -4,11 +4,14 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
 )
 
 const prList = `[
   {"number": 3, "headRefOid": "old", "isDraft": false, "state": "CLOSED", "updatedAt": "2026-11-26T10:00:00Z", "reviews": [], "statusCheckRollup": []},
-  {"number": 7, "headRefOid": "aaa", "isDraft": true, "state": "OPEN", "updatedAt": "2026-11-26T09:00:00Z",
+  {"number": 7, "url": "https://git.example.com/acme/app/pull/7", "headRefOid": "aaa", "isDraft": true, "state": "OPEN", "updatedAt": "2026-11-26T09:00:00Z",
    "reviews": [
      {"id": "PRR_1", "author": {"login": "rev"}, "state": "APPROVED", "submittedAt": "2026-11-26T09:30:00Z", "commit": {"oid": "aaa"}},
      {"id": "", "author": {"login": "bot"}, "state": "COMMENTED", "submittedAt": "2026-11-26T09:31:00Z", "commit": {"oid": "aaa"}}
@@ -20,13 +23,16 @@ const prList = `[
    ]}
 ]`
 
-func TestParsePRListPrefersTheOpenPRAndKeepsReviewCommits(t *testing.T) {
+func TestParsePRListPrefersTheOpenPRAndKeepsURLAndReviewCommits(t *testing.T) {
 	snap, err := ParsePRList("acme/app", []byte(prList))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snap.Number != 7 || snap.HeadSHA != "aaa" || !snap.Draft || snap.State != PROpen || snap.HeadChecks != ChecksSuccess {
 		t.Fatalf("snapshot = %+v", snap)
+	}
+	if snap.WebURL != "https://git.example.com/acme/app/pull/7" {
+		t.Fatalf("snapshot URL = %q", snap.WebURL)
 	}
 	if len(snap.Reviews) != 2 || snap.Reviews[0].CommitSHA != "aaa" || snap.Reviews[0].Author != "rev" {
 		t.Fatalf("reviews = %+v", snap.Reviews)
@@ -36,11 +42,20 @@ func TestParsePRListPrefersTheOpenPRAndKeepsReviewCommits(t *testing.T) {
 	}
 }
 
-func TestParsePRListKeepsWhoMerged(t *testing.T) {
-	data := `[{"number":1,"headRefOid":"h","state":"MERGED","updatedAt":"2026-11-26T09:00:00Z","mergedBy":{"login":"pat","is_bot":false},"reviews":[],"statusCheckRollup":[]}]`
+func TestParsePRListKeepsMergeDetails(t *testing.T) {
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const at = "2026-11-26T09:00:00Z"
+	data := `[{"number":1,"headRefOid":"h","state":"MERGED","updatedAt":"` + at + `","mergedAt":"` + at + `","mergeCommit":{"oid":"` + commit + `"},"mergedBy":{"login":"pat","is_bot":false},"reviews":[],"statusCheckRollup":[]}]`
 	snap, err := ParsePRList("acme/app", []byte(data))
-	if err != nil || snap.MergedBy != "pat" {
+	if err != nil || snap.MergedBy != "pat" || snap.MergeCommit != commit || snap.MergedAt.Format(time.RFC3339) != at {
 		t.Fatalf("snapshot = %+v, err = %v", snap, err)
+	}
+	for _, status := range []flow.SliceStatus{flow.SliceApproved, flow.SliceInReview} {
+		sl := flow.Slice{ID: "I1.1", Status: status, PR: &flow.PR{Repo: "acme/app", Number: 1, HeadSHA: "h"}}
+		actions, notes := Reconcile(sl, snap)
+		if len(actions) != 1 || actions[0].Event != "merged" || actions[0].Request.MergeCommit != commit || !actions[0].Request.MergedAt.Equal(snap.MergedAt) {
+			t.Fatal(actions, notes)
+		}
 	}
 }
 

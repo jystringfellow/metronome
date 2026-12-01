@@ -405,3 +405,10 @@ type runTokenKey struct{}
 func useRunToken(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runTokenKey{}, true)
 }
+
+type heldRunTokenKey struct{}
+
+// withHeldRunToken sends token, a run token this process holds in memory, instead of the CLI credentials.
+func withHeldRunToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, heldRunTokenKey{}, token)
+}

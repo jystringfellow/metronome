@@ -87,14 +87,17 @@ func (a *app) parseRun(fs *flag.FlagSet, options *runOptions, args []string) err
 	if !options.remote {
 		options.poll = 0
 	}
-	if options.stage != "execute" && options.stage != "plan" {
-		return usagef("--stage must be execute or plan")
+	if options.stage != "execute" && options.stage != "plan" && options.stage != "release" {
+		return usagef("--stage must be execute, plan or release")
+	}
+	if options.remote && options.stage == "release" {
+		return usagef("--remote is not supported with --stage release")
 	}
 	if !options.openPR && (set["pr-base"] || set["draft"]) {
 		return usagef("--pr-base and --draft require --open-pr")
 	}
 	if options.openPR {
-		if options.stage == "plan" {
+		if options.stage != "execute" {
 			return usagef("--open-pr requires --stage execute")
 		}
 		return a.loadGitHubApp()
@@ -154,10 +157,14 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	briefPath, branchPath := filepath.Join(dir, "brief.json"), filepath.Join(dir, "branch")
 	if b.Plan != nil {
 		branchPath = filepath.Join(dir, "plan.json")
+	} else if b.Release != nil {
+		branchPath = filepath.Join(dir, "release.json")
 	}
 	repliesPath := filepath.Join(dir, "replies.json")
-	if err := os.WriteFile(repliesPath, nil, 0600); err != nil {
-		return err
+	if b.Plan == nil && b.Release == nil {
+		if err := os.WriteFile(repliesPath, nil, 0600); err != nil {
+			return err
+		}
 	}
 	var data bytes.Buffer
 	if err := writeJSON(&data, b); err != nil {
@@ -186,10 +193,20 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		cmd.Env = append(cmd.Env, "METRONOME_RUN_TOKEN="+b.runToken)
 	}
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
-		return strings.HasPrefix(entry, "METRONOME_SUMMARY_FILE=") || strings.HasPrefix(entry, "METRONOME_STAGE=") || strings.HasPrefix(entry, "METRONOME_ITEM_ID=") || strings.HasPrefix(entry, "METRONOME_PLAN_FILE=") || (b.Plan != nil && (strings.HasPrefix(entry, "METRONOME_BRANCH_FILE=") || strings.HasPrefix(entry, "METRONOME_REPLIES_FILE=") || strings.HasPrefix(entry, "METRONOME_TASK=")))
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "METRONOME_SUMMARY_FILE", "METRONOME_STAGE", "METRONOME_ITEM_ID", "METRONOME_PLAN_FILE", "METRONOME_RELEASE_FILE":
+			return true
+		case "METRONOME_BRANCH_FILE", "METRONOME_REPLIES_FILE", "METRONOME_TASK":
+			return b.Plan != nil || b.Release != nil
+		default:
+			return false
+		}
 	})
 	if b.Plan != nil {
 		cmd.Env = append(cmd.Env, "METRONOME_STAGE=plan", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_PLAN_FILE="+branchPath)
+	} else if b.Release != nil {
+		cmd.Env = append(cmd.Env, "METRONOME_STAGE=release", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_RELEASE_FILE="+branchPath)
 	} else {
 		summary, err := os.OpenFile(filepath.Join(dir, "summary"), os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0600)
 		if err != nil {
@@ -220,6 +237,13 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			}
 		}()
 	}
+	remoteErrOut := cmd.Stderr
+	var childStderr *prefixedOutput
+	if a.group {
+		// Keep child fragments separate from renewal and close diagnostics.
+		childStderr = &prefixedOutput{writer: cmd.Stderr}
+		cmd.Stderr = childStderr
+	}
 	var submitOutput remoteOutput
 	if poll > 0 {
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
@@ -242,12 +266,21 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	started = true
 	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
 	code := a.waitCommand(ctx, cmd, signals, terminal)
+	if childStderr != nil {
+		if err := childStderr.flush(); err != nil {
+			defer func() {
+				if runErr == nil {
+					runErr = err
+				}
+			}()
+		}
+	}
 	if a.group && ctx.Err() != nil && code == 0 {
 		code = 128 + int(syscall.SIGTERM)
 	}
 	if poll > 0 {
 		remote := *a
-		remote.errOut = cmd.Stderr
+		remote.errOut = remoteErrOut
 		return remote.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
 	lease := monitor.stop()
@@ -257,6 +290,9 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			if b.Plan != nil {
 				branch = branchPath
 				reason = "no plan in $METRONOME_PLAN_FILE"
+			} else if b.Release != nil {
+				branch = branchPath
+				reason = "invalid release report in $METRONOME_RELEASE_FILE"
 			} else {
 				var refused bool
 				branch, refused = a.readBranch(branchPath, b.runToken)
@@ -272,7 +308,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, result, repliesPath); err != nil && code == 0 {
 			code = 1
 		}
-	} else if b.Plan != nil && code == 0 {
+	} else if (b.Plan != nil || b.Release != nil) && code == 0 {
 		if err := a.remoteAlreadyClosed(ctx, b, runner, "", branchPath, lease); err != nil {
 			code = 1
 		}
@@ -559,7 +595,19 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	}()
 	operation := newRunClose(b.Claim.RunID, branch, reason)
 	var replyErr error
-	if b.Plan != nil {
+	if b.Release != nil {
+		operation = newRunClose(b.Claim.RunID, "", reason)
+		if branch != "" {
+			report, err := readReleaseReport(branch)
+			if err != nil {
+				replyErr = err
+				fmt.Fprintln(a.errOut, "metronome run: invalid release report:", err)
+			} else {
+				operation = runClose{runID: b.Claim.RunID, action: "release-report", target: b.Claim.RunID, wanted: "report release", message: "reported " + report.Outcome + " for " + b.Claim.ItemID, body: report}
+			}
+			branch = ""
+		}
+	} else if b.Plan != nil {
 		operation = newRunClose(b.Claim.RunID, "", reason)
 		if branch != "" {
 			specs, err := readPlan(branch)
@@ -616,6 +664,10 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code < http.StatusInternalServerError {
+			if operation.action == "release-report" && flow.CodeOf(err) == flow.CodeInvalid {
+				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid release report")
+				return err
+			}
 			if b.Plan != nil && operation.action == "propose" && flow.CodeOf(err) == flow.CodeInvalid {
 				a.reportPlanFailure(ctx, b.Claim.RunID, err)
 				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid plan")
@@ -628,7 +680,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				stopRead()
 				if readErr == nil && run.ClosedReason == flow.CloseLeaseExpired {
 					a.reportExpired(b, runner, branch, run.LeaseUntil)
-					if branch == "" {
+					if branch == "" && operation.action != "release-report" {
 						return nil
 					}
 					return err
@@ -657,7 +709,9 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		elapsed := a.now().Sub(started).Round(time.Second)
 		deadline := leaseUntil.UTC().Format(time.RFC3339)
-		if b.Plan != nil {
+		if b.Release != nil && operation.action == "release-report" {
+			fmt.Fprintf(a.errOut, "metronome run: gave up reporting release for %s after %s (%s); retry release report under run %s before %s\n", b.Claim.ItemID, elapsed, cause, b.Claim.RunID, deadline)
+		} else if b.Plan != nil {
 			if kept := a.copyPlan(branch); kept != "" {
 				fmt.Fprintf(a.errOut, "metronome run: gave up proposing plan for item %s under run %s after %s (%s); preserved plan at %s; until %s run metronome plan propose %s --run %s --slices %s; after that metronome next --stage plan --runner %s --item %s and metronome plan propose %s --run NEW --slices %s\n", b.Claim.ItemID, b.Claim.RunID, elapsed, cause, kept, deadline, b.Claim.ItemID, b.Claim.RunID, kept, runner, b.Claim.ItemID, b.Claim.ItemID, kept)
 			} else {
@@ -673,6 +727,10 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 }
 
 func (a *app) reportExpired(b brief, runner, branch string, leaseUntil time.Time) {
+	if b.Release != nil {
+		fmt.Fprintf(a.errOut, "metronome run: lease expired on %s; item %s remains in Release and can be claimed again\n", b.Claim.RunID, b.Claim.ItemID)
+		return
+	}
 	if b.Plan != nil {
 		a.preservePlan(b, runner, branch)
 		return

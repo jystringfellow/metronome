@@ -3,6 +3,43 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): leased release work
+
+- Release runners claim fully merged items that already hold a Release slot. A report emits
+  `release_reported` and closes the run as `reported`; the existing close reason `released` still means dropped.
+- Workstreams default to `claim_tiers: 2_and_3`; `all` is evaluated at final PR approval and does not
+  change the path of items already approved. Opted-in tiers 0 and 1 finish on `released` without sign-off.
+- At tiers 2 and 3, only the item owner, as a different actor from the runner, can sign off a report.
+  Failure keeps the slot and creates an ask that blocks automatic claims until answered; an explicit
+  `--item` claim supersedes that ask. Neither the sign-off nor the failure ask times out.
+- Drops and expired leases do not free the slot or park the item. `release-done` finishes by hand and
+  supersedes any open release run. The wrapper runs release commands locally only.
+- Earlier attempts are exposed in item release history. Old merge records use their event time when a
+  GitHub merge time is unavailable.
+- After merging I56.1, release brief types and projection live with the other briefs in `internal/api`.
+  `GET /v1/runs/{id}/brief` serves the same release JSON as `next --stage release --json` and accepts that
+  run's token. The CLI still reads `/v1/board` and `/v1/items/{id}/release-history` with the wrapper's
+  credentials.
+- On a duplicate release claim, the CLI reads the original run via `/v1/runs/{id}` for its latest
+  recorded lease deadline, matching the served brief even after renewal or closure. Replaying a claim
+  does not renew or reopen it. Execution and planning claim replay are unchanged.
+- Automatic release claims prefer retries, then first attempts, then items with two or more drops
+  or expired leases since the last report. Each band is ordered by rank, then item ID. Repeated
+  stalls demote rather than park an item so it keeps its Release slot. A report resets the count;
+  explicit claims are unchanged.
+- Sign-off requires `Signed off`, ignoring case and surrounding whitespace. Other answers are refused
+  and leave the verify ask open. Previously recorded answers replay unchanged.
+- The release history handler takes a snapshot under the engine lock and writes the response after
+  releasing it.
+
+## Open (2026-12-01): release follow-up
+
+- Should owners be able to reject a reported release instead of signing off or using the manual path?
+- Should opted-in tier 0 and 1 releases require sign-off?
+- How should remote release runners work?
+- Should failure asks time out or park the item?
+- Should repeatedly stalled release items raise an ask or park? Demoting them currently does neither.
+
 ## Agent decision (2026-11-30): building on Windows
 
 - The `metronome` binary builds for Windows, so people on Windows can sign in, read the board and assign
@@ -1491,3 +1528,216 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   are removed too, so an instance signed in as an App never hands a child a person's token. A command that
   needs GitHub but names no owner fails with its own authentication error; `github_owner` fixes it.
 - Conflicting owners still fail the round.
+
+## Decided by the maintainer (2026-12-01): a scheduled backlog manager (F70)
+
+- Workstreams can supply a backlog management command rather than adding Go code. It files, labels and
+  ranks source issues without overwriting human edits; intake still mirrors the source into the tracker.
+- `serve` supervises one `manager` loop per configured workstream. `max_failures` defaults to 3 and
+  stops the loop until restart after that many consecutive failures. Scheduled summaries go only
+  through the redacting loop health reporter.
+- `metronome manage` runs the same contract once. To preserve the single-writer rule it refuses if
+  the board lists a scheduled manager unless the operator passes `--force`.
+- The instance file change is additive; the version remains 1.
+
+## Agent decision (2026-12-01): implementing the manager contract
+
+- The context uses board item objects because ranking and labelling need more than the intake
+  snapshot's IDs and status. Repositories come from the board workstream view.
+- Managers use intake's installation selection and credential stripping, and expose the selected App
+  token as both `GH_TOKEN` and `GITHUB_TOKEN`. Other command environments are unchanged.
+- Empty stdout is a valid report. Notes are an array of strings and are printed as individual
+  redacted lines. One-shot output also prints a nonempty redacted summary.
+- A stopped loop still reserves the workstream's manager slot for the single-writer check.
+  Cancellation during shutdown does not count as a failure. The cap round records both failure and
+  stop so the board shows the full consecutive failure count.
+- Manager failures retry on `every` via an opt-in supervisor flag, so the cap counts scheduled rounds.
+  Other loops keep their backoff. The stopping round logs `stopped` instead of a retry delay.
+- Manager summaries are redacted before truncation, rendered on one line and capped at 300 Unicode
+  characters including the truncation marker. Manager decoding errors name the workstream and block.
+
+## Open (2026-12-01): manager follow-up
+
+- Filing reviewers' notes as backlog issues is a separate item.
+- Whether to impose a per-round timeout or explicitly supply `METRONOME_URL` to managers.
+- Whether to provide a way to restart a stopped manager without restarting `serve`.
+
+## Agent decision (2026-12-01): filing DECISIONS.md follow-ups
+
+- File only top-level bullets that end with an HTML comment containing `metronome:follow-up ID`
+  in an ATX heading section starting with `Open`, case-insensitively. Subheadings remain in the
+  section until a heading of the same or higher level. Indented text continues a bullet; markers
+  in fenced code are ignored. IDs start with an ASCII lowercase letter or digit and use at most
+  64 lowercase letters, digits, dots, underscores or hyphens. Report malformed and misplaced
+  markers; any duplicate ID outside fenced code blocks all copies.
+- Read the file at the default branch's head SHA and use the repository's HTML URL for immutable
+  line links. Deduplicate against all issues regardless of state or labels, excluding pull requests.
+  Never edit an existing issue.
+- Require an assignee and use the fixed labels `metronome` and `follow-up`. Collapse the bullet text,
+  cap the title at 100 characters and put the bullet text before the source link and hidden marker.
+  Escape paragraph prefixes that GitHub Issues intake would otherwise read as structure or directives.
+- Always read the project and its numeric field, even when there are no new issues. Set each new
+  item's rank to the project-wide maximum plus one (1 when nothing is ranked). Stop on the first
+  write failure. If a created issue fails to reach the project or receive its rank, name it for manual
+  repair; a later round skips its marker rather than trying to repair it.
+- Refuse with exit 1 if `METRONOME_CONTEXT` is empty. The file's contents are not needed.
+  GitHub App access to Contents is read-only.
+- Live-test follow-up (2026-12-01): when a body has the filed format (the immutable source link
+  and final marker), intake reads the first paragraph as literal intent, undoing the generated
+  escape and preserving inline HTML comments. Do not parse issue-body directives in this format:
+  stripping a comment can turn ordinary prose into a directive. Ordinary authored bodies and
+  PR links supplied separately by GitHub keep their existing interpretation. Double a literal
+  leading backslash in a newly filed body so it survives the round trip.
+- Review follow-up (2026-12-01): supersede the earlier continuation and block parsing rules. Require
+  a single-line bullet starting at column 0 with `- ` or `* `, nonempty text and exactly one trailing
+  marker. Recognise ATX headings indented up to three spaces; deeper subheadings still stay inside
+  the Open section. Refuse the whole section and name each offending line if it contains any other
+  HTML comment delimiter (including in code) or a setext heading. Setext headings do not start an Open
+  section. Count IDs in refused sections for duplicate detection, but not markers in fences.
+- Live-test correction (2026-12-01): carry unmatched HTML comment openers across non-fenced source
+  lines, even outside Open sections. A line starting inside a comment cannot change the active section
+  or contribute a bullet. Keep the per-section refusal rule and duplicate counting unchanged.
+- Review follow-up (2026-12-01): the marker is the only duplicate check against existing issues;
+  transfer, deletion or marker removal can cause a new filing. Match markers anywhere in issue
+  bodies, including fenced code, as a conservative superset of matching outside fences. Edits
+  above the marker cannot hide it from the duplicate scan. Do not backfill markers.
+
+## Open (2026-12-01): follow-ups manager follow-up
+
+- Should the manager repair Project membership or Rank for already-filed follow-ups?
+- Should the two follow-up labels be configurable?
+- Reviewers' notes remain a separate source, outside this command.
+
+## Agent decision (2026-12-01): serving the brief to a run
+
+- `GET /v1/runs/{id}/brief` returns the brief `next --json` prints, for execution and planning runs. The
+  types and builders moved from the CLI to `internal/api` so the CLI and the server share one projection;
+  the JSON is unchanged, including empty arrays, `pr: null` and the source notices.
+- The server builds it from the run: the slice or item as `/v1/board` serves them, the run's claim-time
+  history (`/history` or `/plan-history`) and the claim fields recorded on the run. `lease_until` is the
+  run's current lease, so it moves after a heartbeat; right after a claim it equals the CLI's value.
+- A run token may read its own run's brief and nothing more. Run grants, approval, dependency, slot and
+  lease rules are unchanged; another run, the board and other reads stay 403, and a closed, expired or
+  replaced token gets 401. The brief never contains the token or its hash.
+- Ordinary credentials can read any run's brief, including a closed run's, as they can read the run and its
+  history. This supersedes "no new endpoint is needed" in the 2026-11-27 slice-brief decision for this
+  read only.
+- The CLI still reads `/v1/board` and the history endpoints with the wrapper's credentials, so it keeps
+  working against older servers and its error and partial-brief behaviour does not change.
+
+## Open (2026-12-01): serving the brief follow-up
+
+- Should `next`, `run` and `dispatch` switch to `GET /v1/runs/{id}/brief` once older servers are gone?
+- Should a closed run's brief be refused to ordinary credentials too, or keep matching `/v1/runs/{id}`?
+
+## Agent decision (2026-12-01): runner profiles
+
+- `dispatch --profile FILE` loads strict version 1 JSON with a shared runner ID and one command and
+  optional dispatcher settings per configured stage. Omit unused stages. As with instance configuration,
+  add only optional fields compatibly within version 1; breaking changes require a new version.
+  Profiles are exclusive with other dispatch options and command arguments, and are validated before
+  claiming. The actor still comes from normal CLI resolution.
+- Stages run independently: a failure limit or fatal claim error stops only that stage. Signals fan out
+  to all stages using the existing drain, terminate and stop-retrying sequence. Stage output is prefixed
+  with the stage; child output also keeps its run ID. After all stages stop, exit 0 for a clean shutdown
+  or 1 for any failed stage. Invalid options or profiles exit 2.
+- Following the maintainer's answer to F81 (2026-12-01), the profile's `release` stage uses the
+  MET-52 release-claim contract (`dispatch --stage release`, dispatcher stage `release`). As with
+  `serve` dispatchers, release is local only and cannot open PRs. A recorded `released` or `failed`
+  report counts as success for the failure limit.
+- Agent test follow-up (2026-12-01): Dispatch frames child stderr separately from runner diagnostics.
+  An unterminated child line ends at process exit, including for remote submit and status commands.
+- 2026-12-01, run R126: merged main's stdio MCP server (MET-56, PR #110) and merge asks (PR #111);
+  profiles and stage contracts are unchanged, and `mcp` is not a profile stage.
+
+## Open (2026-12-01): runner profile follow-up
+
+- Should `serve` configuration accept runner profiles?
+- Should profiles allow multiple dispatchers per stage or a profile-wide actor?
+
+## Agent decision (2026-12-01): asking a person to merge
+
+- Only Metronome raises a `merge` ask. It closes itself, never times out, and cannot be answered.
+  The item's approver is responsible, falling back to its owner or the poll actor for ownerless items.
+- Readiness requires the approved head and green checks, a mergeable, open, non-draft PR that GitHub
+  reports as clean, unstable or having hooks, all sibling slices approved or merged, and a held Release
+  slot at tiers 2 and higher. Behind and blocked PRs are not ready. Unknown mergeability alone leaves the ask alone.
+- Reuse `flag_raised` and `flag_resolved` without changing the meaning of older events. Readiness on the
+  slice view is derived from these flags; merge asks are not runner handoff history.
+- 2026-12-01, run R123: merged main's release runs. Merge readiness still keys the Release-slot rule on the
+  item's tier; with `claim_tiers: all`, a tier-1 item waiting for a Release slot is not ready (`awaiting_release`),
+  and one holding the slot is. Sign-off (`verify`) asks stay answerable; merge asks still cannot be answered.
+
+## Open (2026-12-01): merge asks
+
+- Should the SPEC list `merge` separately or under `approve`?
+- Should PRs at tier 2 or higher be handed over before a Release slot is available?
+- Is a GitHub `BLOCKED` PR ever ready? Reporting `BLOCKED` instead of `BEHIND` and GHES
+  `mergeStateStatus` support remain unverified.
+
+## Agent decision (2026-12-01): live reviews and PR links for merge asks
+
+- Readiness also requires the latest verdicts, filtered by slice approvers as for approvals, to
+  contain no Request changes verdict and an approval on the current head. A review blocker keeps
+  the ask from opening or closes it even when mergeability is unknown. Recorded approval is not withdrawn.
+- The poller sends GitHub's PR URL, and the engine checks the URL against the tracked repo and number.
+  The configured or default web base is the fallback. `api.<sub>.ghe.com` maps to `<sub>.ghe.com`.
+
+## Open (2026-12-01): live reviews follow-up
+
+- Should an earlier head's Request changes verdict keep blocking the ask if someone else approves
+  the current head? It does until that verdict is dismissed or superseded.
+- Should a later Request changes review or dismissal withdraw recorded approval as well as closing the ask?
+
+## Agent decision (2026-12-01): local stdio MCP server
+
+- `metronome mcp` serves one MCP client over stdio from the same binary, using the official Go SDK
+  (`github.com/modelcontextprotocol/go-sdk` v1.9.0) rather than a hand-written JSON-RPC loop, so protocol
+  negotiation and schema validation follow the specification. Hosted transports are not served.
+- The tool surface is fixed and typed: `list_work`, `get_brief`, `next_work`, `renew`, `report`,
+  `ask_human`, `submit_work`, `drop_work` and `propose_plan`. There are no approval, answer, merge,
+  generic command or HTTP proxy tools. Tracker denials are returned as tool errors unchanged in meaning.
+- The server, actor and credentials resolve exactly as for other commands (`--server`, `METRONOME_TOKEN`,
+  the `login` cache, `METRONOME_CREDENTIALS=none` skipping the cache when no token is set). Stdout carries
+  only protocol messages; diagnostics go to stderr, and both tool results and diagnostics have run tokens
+  and the resolved credential removed.
+- Read-only tools work without a runner. Claims need `--runner NAME` or `METRONOME_RUNNER`; the flag wins.
+  Both `stage: execute` and `stage: plan` claims are supported.
+- Lifecycle tools act only on runs the session claimed, and are refused locally for any other run. They
+  use the run's token for HTTPS or loopback servers, as a `run` child does; renewal uses the wrapper's
+  credentials every `--every` (default 5m), as `run` does. A submit, drop, ask, proposal or a closed run
+  stops renewal. Disconnecting stops all renewal without dropping, reporting or replaying anything; the
+  tracker's normal lease expiry releases the work.
+- When a claim succeeds but its brief cannot be read, the error names the run and the session keeps
+  holding it, so `get_brief` can recover it without another slot. The planning claim's brief error now
+  names the run as the execution claim's already did.
+- `propose_plan` only proposes; the item owner still approves. `submit_work` checks review replies against
+  the run's history before submitting and leaves the run open when they are invalid.
+- The global `--request-id` is refused for `mcp`; each mutating tool takes a `request_id` instead, so one
+  key is never reused across calls.
+- `my_inbox` from SPEC §10 is left out of this slice.
+- A replayed `next_work` with the same `request_id` returns the same run, and the tracker issues a new run
+  token. The session keeps the new token and the existing renewal, so later lifecycle calls keep working.
+- 2026-12-01, run R106: kept R102's design and tool surface unchanged and tightened the tests. Lifecycle
+  tests count heartbeat requests, so they show no heartbeat follows a submit, drop, ask, proposal or
+  disconnect, and at most one follows the tracker closing a held run. A test has the server echo every
+  credential it has seen in its errors and checks that tool results and stderr hold none of them. A
+  subprocess test runs the real binary over its own stdin and stdout. No production fix was needed.
+- 2026-12-01, run R118: `next_work` calls that share a `request_id` are serialized within a session across
+  the claim, the brief read and the hold, so the session always keeps the run token the tracker issued
+  last, even when the earlier call's brief read finishes later. Calls with different request IDs, or none,
+  stay concurrent. Tool results redact JSON object keys as well as values, so a server cannot leak a
+  credential through a key in `get_brief`'s pass-through JSON. Replays across separate sessions remain the
+  caller's concern, as with the CLI.
+
+## Open (2026-12-01): hosted MCP
+
+- How should a hosted MCP transport authenticate callers and isolate requests between them?
+- Should a session's held runs and leases survive a reconnect, and should anything be replayed after one?
+- Should `my_inbox` be exposed, and with what scope?
+- Should `mcp` default to a shorter renewal interval than `run`, given that agents may idle between calls?
+
+## Open (2026-12-01): MCP context bundles
+
+- Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
+- Who resolves context for a bundle?

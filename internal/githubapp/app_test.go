@@ -71,6 +71,21 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestWebURL(t *testing.T) {
+	_, vars := fixture(t)
+	for _, tc := range []struct{ api, web string }{
+		{"", "https://github.com"},
+		{"https://ghe.example.com/api/v3", "https://ghe.example.com"},
+		{"https://api.acme.ghe.com", "https://acme.ghe.com"},
+		{"https://API.acme.GHE.COM", "https://acme.GHE.COM"},
+	} {
+		vars["METRONOME_GITHUB_API_URL"] = tc.api
+		if got := loadFixture(t, vars).WebURL(); got != tc.web {
+			t.Errorf("WebURL for API %q = %q, want %q", tc.api, got, tc.web)
+		}
+	}
+}
+
 func TestDiscoveryTwoOwners(t *testing.T) {
 	_, vars := fixture(t)
 	delete(vars, prefix+"INSTALLATION_ID")

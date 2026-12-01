@@ -12,6 +12,8 @@ type Loop struct {
 	Name, Kind, Workstream, Target, Stage string
 	Every                                 time.Duration
 	Round                                 func(context.Context) error
+	// RetryOnSchedule waits for the next scheduled round after failure instead of backing off.
+	RetryOnSchedule bool
 }
 
 type Options struct {
@@ -73,15 +75,19 @@ func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex) {
 		if err == nil {
 			backoff = 0
 			fmt.Fprintf(options.Out, "%s: round %d ok in %s\n", loop.Name, round, elapsed)
+		} else if reporter != nil && reporter.isStopped() {
+			fmt.Fprintf(options.Err, "%s: round %d failed in %s: %v; stopped\n", loop.Name, round, elapsed, err)
 		} else {
-			if backoff == 0 {
-				backoff = min(time.Second, loop.Every)
-			} else if backoff >= loop.Every-backoff {
-				backoff = loop.Every
-			} else {
-				backoff *= 2
+			if !loop.RetryOnSchedule {
+				if backoff == 0 {
+					backoff = min(time.Second, loop.Every)
+				} else if backoff >= loop.Every-backoff {
+					backoff = loop.Every
+				} else {
+					backoff *= 2
+				}
+				delay = backoff
 			}
-			delay = backoff
 			fmt.Fprintf(options.Err, "%s: round %d failed in %s: %v; retrying in %s\n", loop.Name, round, elapsed, err, delay)
 		}
 		mutex.Unlock()

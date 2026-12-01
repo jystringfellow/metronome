@@ -32,12 +32,13 @@ through `extraVolumes` and `extraVolumeMounts` and set the file variable.
 Metronome validates configuration before serving and mints an installation token on demand. Installation
 tokens normally last an hour; Metronome refreshes about ten minutes early (half the lifetime for shorter
 tokens). Transient request failures are retried with backoff. A still-valid cached token with more than a
-minute remaining can be used if refreshing fails. With an App, `gh`, intake and publisher commands receive
+minute remaining can be used if refreshing fails. With an App, `gh`, intake, manager and publisher commands receive
 the current token through `GH_TOKEN`, replacing inherited GitHub tokens, and never receive App key settings.
+Manager children also receive the same installation token as `GITHUB_TOKEN`.
 Runner commands do not receive App settings. With no App configured, existing `gh` authentication works
 as before. Token endpoint failures only report safe categories and HTTP statuses; known issued tokens and
-recognizable credentials are redacted from diagnostic output. Intake output and publisher state containing
-known issued tokens are refused instead of persisted. Each successful mint forgets expired token values;
+recognizable credentials are redacted from diagnostic output. Intake output, manager reports and publisher
+state containing known issued tokens are refused. Each successful mint forgets expired token values;
 recognizable token formats are still redacted from diagnostics. Commands must never print or persist credentials.
 
 ## Installation discovery and limits
@@ -56,14 +57,14 @@ Set `METRONOME_GITHUB_APP_INSTALLATION_ID` to opt into limit mode. All calls the
 installation, without discovery, even when commands name different owners.
 
 In discovery mode each in-process GitHub call selects its repository or Project owner's installation.
-An intake or publish child receives only one owner's token. Metronome infers that owner from the child's
+An intake, manager or publish child receives only one owner's token. Metronome infers that owner from the child's
 `--repo OWNER/NAME` and `--project OWNER/N` arguments (including `--flag=value`). For custom commands,
 or to override inference, set `github_owner` in instance configuration or `--github-owner OWNER` on
-`metronome intake` or `metronome publish`. A child that names no owner, such as an intake that reads
+`metronome intake`, `metronome manage` or `metronome publish`. A child that names no owner, such as an intake that reads
 Azure DevOps or another HTTP source, runs without a GitHub token: the App settings and any `GH_TOKEN`,
 `GITHUB_TOKEN` or enterprise token are removed from its environment, so a command that does need GitHub
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
-the round before syncing or advancing the publisher cursor. Split commands that need multiple owners;
+the round before the child starts. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
 Limit mode and authentication without an App do not require an owner.
 
@@ -85,13 +86,14 @@ are still unverified.
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
+| Follow-up filing | Contents: read; Issues: read/write; Metadata: read | Projects: read/write |
 
 Reading mergeability requires no additional permissions. The poller uses its own installation credentials for branch
 updates and failed-job reruns; non-Actions checks are not rerun and instead cause rework.
 
 The publisher needs `--assignee LOGIN` with an installation token, because there is no signed-in person.
 A GitHub App cannot reach a Project owned by a user account. Use an organisation-owned Project or run that
-intake or publisher using a person's token.
+intake, publisher or follow-ups manager without App configuration, using a person's token with Project access.
 
 ## Running on Kubernetes
 

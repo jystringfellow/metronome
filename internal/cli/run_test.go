@@ -46,6 +46,8 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "metronome":
+			return cli.Run(context.Background(), args[1:], os.Stdout, os.Stderr), nil
 		case "run-token":
 			return runWithClaimToken(args[1])
 		case "report":
@@ -84,6 +86,11 @@ func runHelper(args []string) (int, error) {
 			args = args[2:]
 		case "plan":
 			if err := os.WriteFile(os.Getenv("METRONOME_PLAN_FILE"), []byte(args[1]), 0o600); err != nil {
+				return 0, err
+			}
+			args = args[2:]
+		case "release-report":
+			if err := os.WriteFile(os.Getenv("METRONOME_RELEASE_FILE"), []byte(args[1]), 0o600); err != nil {
 				return 0, err
 			}
 			args = args[2:]
@@ -141,6 +148,89 @@ func runHelper(args []string) (int, error) {
 		}
 	}
 	return 0, nil
+}
+
+func TestRunReleaseProducesOwnerSignoff(t *testing.T) {
+	e := newReleaseServiceEnv(t)
+	seedRelease(e)
+	for _, key := range []string{"METRONOME_BRANCH_FILE", "METRONOME_REPLIES_FILE", "METRONOME_PLAN_FILE", "METRONOME_SUMMARY_FILE", "METRONOME_RELEASE_FILE"} {
+		t.Setenv(key, "stale")
+	}
+	path := filepath.Join(e.dir, "release-env.json")
+	args := append([]string{"run", "--stage", "release", "--runner", "laptop", "--"}, helper(t, "env", path, "release-report", `{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}`)...)
+	e.ok("releaser", args...)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen helperEnvironment
+	if err := json.Unmarshal(data, &seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Vars["METRONOME_STAGE"] != "release" || seen.Vars["METRONOME_ITEM_ID"] != "I1" || seen.Vars["METRONOME_RELEASE_FILE"] == "" || seen.Vars["METRONOME_RELEASE_FILE"] == "stale" || !strings.Contains(seen.Brief, releaseTestCommit) {
+		t.Fatal(seen)
+	}
+	for _, key := range []string{"METRONOME_BRANCH_FILE", "METRONOME_REPLIES_FILE", "METRONOME_PLAN_FILE", "METRONOME_SUMMARY_FILE"} {
+		if _, ok := seen.Vars[key]; ok {
+			t.Fatal(key)
+		}
+	}
+	board := e.board()
+	flag := board.Items[0].ReleaseSignoff
+	if flag == "" || len(board.ReleaseRuns) != 0 {
+		t.Fatal(board)
+	}
+	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "Deployment verified") || !strings.Contains(out, `Answer "Signed off" to finish`) {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "board"); !strings.Contains(out, "released, awaiting sign-off "+flag) {
+		t.Fatal(out)
+	}
+	e.ok("pat", "answer", flag, "Signed off")
+	item := e.board().Items[0]
+	if item.Status != flow.ItemDone || item.ReleaseSignoff != "" || item.LastRelease == nil ||
+		item.LastRelease.Outcome != "released" || item.LastRelease.Summary != "Deployment verified" ||
+		item.LastRelease.Evidence != "https://example.com/deployments/42" {
+		t.Fatalf("finished item lost its release outcome: %+v", item)
+	}
+}
+
+func TestRunReleaseDropsOnEmptyInvalidOrNonzeroExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"missing", nil, 1},
+		{"malformed", []string{"release-report", "{"}, 1},
+		{"invalid", []string{"release-report", `{"outcome":"released","summary":"No evidence"}`}, 1},
+		{"nonzero", []string{"release-report", `{"outcome":"failed","reason":"Unhealthy"}`, "exit", "3"}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			seedRelease(e)
+			args := append([]string{"run", "--stage", "release", "--runner", "laptop", "--"}, helper(t, tc.args...)...)
+			out, code := e.run("releaser", args...)
+			if code != tc.code || !strings.Contains(out, "dropped R2") {
+				t.Fatal(code, out)
+			}
+			board := e.board()
+			if len(board.ReleaseRuns) != 0 || len(board.Flags) != 0 || !board.Items[0].HoldsRelease || board.Items[0].LastRelease == nil || board.Items[0].LastRelease.Outcome != "dropped" {
+				t.Fatal(board)
+			}
+		})
+	}
+}
+
+func TestReleaseWrappersRefuseExecuteAndRemoteOptions(t *testing.T) {
+	e := newEnv(t)
+	for _, command := range []string{"run", "dispatch"} {
+		for _, opt := range []string{"--open-pr", "--remote"} {
+			if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", opt, "--", "true"); code != 2 {
+				t.Fatal(command, opt, code, out)
+			}
+		}
+	}
 }
 
 func helper(t *testing.T, args ...string) []string {
