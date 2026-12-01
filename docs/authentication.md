@@ -50,8 +50,9 @@ requests are attributed to the claimant, including their OIDC issuer and subject
 
 The token can report, ask, submit, propose, report a release outcome or drop on its own run, and read that
 run, its history and its brief (`GET /v1/runs/{id}/brief`).
-It cannot claim work, approve plans, change settings, use intake or act on another run. A valid token
-used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
+It cannot claim work, approve plans, change settings, use intake or act on another run, even through the
+trusted in-process HTTP transport. An explicit run bearer is authenticated before local trust applies.
+A valid token used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
 token gets 401 for reads and new commands. After closure or expiry, the same token and request ID
 can still retrieve that token's previously recorded command result without changing state.
 Renewing a lease extends the token's lifetime.
@@ -60,6 +61,7 @@ claimant identity issues a replacement and invalidates the previous token.
 
 Run tokens work even with OIDC off, where they are optional and clients without them retain their
 existing access. Run and dispatch pass the bearer to children over HTTPS or loopback configurations,
-not the person's credentials. See [runner credentials](runners.md#sign-in-and-child-credentials).
+not the person's credentials. Planning wrappers also use the fresh claim token to propose over those
+transports. See [runner credentials](runners.md#sign-in-and-child-credentials).
 Never write a run token to `METRONOME_BRANCH_FILE`. The wrapper and server refuse submitted branches
 containing a run-token or GitHub-token shape, whichever credential authenticates the submit.

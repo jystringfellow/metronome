@@ -236,7 +236,7 @@ func TestPlanningProposalClearsStallAndApprovalDoesNotResume(t *testing.T) {
 			}
 			switch end {
 			case "approve":
-				h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+				h.ok(h.eng.ApprovePlan(ctx(), "sam", "", "I1", nil))
 			case "drop":
 				h.ok(h.eng.DropPlan(ctx(), "pat", "", "I1"))
 			case "replace":
@@ -266,7 +266,7 @@ func TestPlanningTransitionsAndReplay(t *testing.T) {
 	h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", specs))
 	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 	claim, _ = flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I2")))
-	h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I2", specs, ""))
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I2", specs, ""))
 	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil))
 	h.claim("laptop")
 	transitions, _ := h.eng.Transitions("default", 0, 100)
@@ -325,6 +325,155 @@ func TestPlanningLegacyLogReplay(t *testing.T) {
 	}
 	if !reflect.DeepEqual(names, []string{"planning", "executing", "claimed", "planning", "plan_claimed"}) {
 		t.Fatal(names)
+	}
+}
+
+func TestPlanningOwnerApprovesOwnRunProposal(t *testing.T) {
+	for _, mode := range []string{"signed in", "no sign-in", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			ownerCtx := ctx()
+			if mode == "signed in" {
+				ownerCtx = flow.WithAuth(ownerCtx, "https://login.example.com", "pat-id")
+			}
+			result := h.ok(h.eng.ClaimPlan(ownerCtx, "pat", "claim", "laptop", "", "I1"))
+			claim, _ := flow.PlanClaimFrom(result)
+			proposalCtx := ctx()
+			if mode != "legacy" {
+				grant, err := h.eng.RunGrant(result.RunToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				proposalCtx = flow.WithRunGrant(proposalCtx, grant)
+			}
+			specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}, {Title: "Verify", Repo: "acme/app", After: []int{1}}}
+			h.ok(h.eng.ProposePlanForRun(proposalCtx, "pat", "propose", claim.RunID, "I1", specs))
+			for _, eng := range []*flow.Engine{h.eng, h.reload()} {
+				eng.View(func(s *flow.State) {
+					item, run, asks := s.Items["I1"], s.Runs[claim.RunID], s.Inbox("pat")
+					if item.ProposedBy != "pat" || item.ProposalRun != claim.RunID || len(s.Slices) != 0 ||
+						!run.Closed || run.ClosedReason != flow.CloseProposed || len(asks) != 1 || asks[0].Ask != flow.AskApprove || asks[0].Owner != "pat" {
+						t.Fatal("expected an owner ask and no slices after proposal")
+					}
+				})
+				_, err := eng.ApprovePlan(ctx(), "sam", "", "I1", nil)
+				wantCode(t, err, flow.CodeConflict)
+			}
+			h.eng = h.reload()
+			h.ok(h.eng.ApprovePlan(ownerCtx, "pat", "approve", "I1", intp(3)))
+			h.eng.View(func(s *flow.State) {
+				if s.Items["I1"].ConfirmedTier != 3 || !reflect.DeepEqual(s.Slices["I1.2"].After, []string{"I1.1"}) || len(s.Inbox("pat")) != 0 {
+					t.Fatal("approval did not confirm tier, preserve dependencies and resolve the ask")
+				}
+			})
+		})
+	}
+}
+
+func TestPlanningRunGrantCannotApprove(t *testing.T) {
+	for _, mode := range []string{"live", "closed", "expired", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			result := h.ok(h.eng.ClaimPlan(ctx(), "pat", "claim", "laptop", "", "I1"))
+			claim, _ := flow.PlanClaimFrom(result)
+			grant, err := h.eng.RunGrant(result.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scoped := flow.WithRunGrant(ctx(), grant)
+			want := flow.CodeUnauthenticated
+			specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}
+			switch mode {
+			case "live":
+				want = "forbidden"
+			case "closed":
+				h.ok(h.eng.ProposePlanForRun(scoped, "pat", "propose", claim.RunID, "I1", specs))
+			case "expired":
+				h.clock.advance(h.cfg.Lease)
+			case "replaced":
+				h.ok(h.eng.ClaimPlan(ctx(), "pat", "claim", "laptop", "", "I1"))
+			}
+			before := len(h.eng.EventsAfter(0, 100))
+			_, err = h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil)
+			wantCode(t, err, want)
+			if len(h.eng.EventsAfter(0, 100)) != before {
+				t.Fatal("run-scoped approval recorded events")
+			}
+			if mode == "live" {
+				_, err = h.eng.RunGrant("mrt_invalid")
+				wantCode(t, err, flow.CodeUnauthenticated)
+				h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-2", Title: "Other", Owner: "pat", Slices: specs}}))
+				h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I2"))
+				h.ok(h.eng.ApprovePlan(ctx(), "pat", "other-approval", "I2", nil))
+				replay, err := h.eng.ApprovePlan(scoped, "pat", "other-approval", "I2", nil)
+				wantCode(t, err, flow.CodeConflict)
+				if replay.Duplicate || len(replay.Events) != 0 {
+					t.Fatal("live grant replayed an owner's approval")
+				}
+			}
+			if mode == "expired" {
+				h.ok(h.eng.Tick(ctx()))
+				_, err = h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil)
+				wantCode(t, err, want)
+			}
+			if mode != "closed" {
+				h.ok(h.eng.ProposePlan(ctx(), "sam", "propose", "I1", specs, ""))
+			}
+			h.ok(h.eng.ApprovePlan(ctx(), "pat", "approve", "I1", nil))
+			if replay, err := h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil); err == nil || replay.Duplicate || len(replay.Events) != 0 {
+				t.Fatal("run grant replayed an owner's approval")
+			}
+		})
+	}
+}
+
+func TestPlanningHandProposerCannotSelfApprove(t *testing.T) {
+	for _, source := range []string{"none", "run", "backlog replacement", "authored", "legacy hand", "legacy backlog", "legacy backlog random IDs", "legacy separate requests"} {
+		t.Run(source, func(t *testing.T) {
+			h := newHarness(t, nil)
+			specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}
+			item := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"}
+			legacyBacklog := strings.HasPrefix(source, "legacy backlog")
+			if source == "backlog replacement" || source == "authored" || legacyBacklog || source == "legacy separate requests" {
+				item.Slices = specs
+			}
+			h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{item}))
+			if strings.HasPrefix(source, "legacy") {
+				startID, proposalID := "start/0", "start/1"
+				if source == "legacy separate requests" {
+					proposalID = "propose/0"
+				} else if source == "legacy backlog random IDs" {
+					startID, proposalID = "26d80098ba2e6542424f3ac0", "cd97afe97b7e1175e90cc796"
+				}
+				if _, err := h.store.Append(ctx(), []flow.Event{
+					{ID: startID, Type: flow.EvPlanStarted, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(`{"item_id":"I1"}`)},
+					{ID: proposalID, Type: flow.EvPlanProposed, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(`{"item_id":"I1","slices":[{"title":"Export","repo":"acme/app"}],"approver":"pat"}`)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else if source == "run" {
+				claim, _ := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "pat", "", "laptop", "", "I1")))
+				h.ok(h.eng.ProposePlanForRun(ctx(), "pat", "", claim.RunID, "I1", specs))
+			} else {
+				h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
+			}
+			if !strings.HasPrefix(source, "legacy") && source != "authored" {
+				h.ok(h.eng.ProposePlan(ctx(), "pat", "hand", "I1", specs, ""))
+			}
+			h.eng = h.reload()
+			if item := h.item("I1"); item.ProposedBy != "" || item.ProposalRun != "" {
+				t.Fatal("hand or authored proposal has public run attribution")
+			}
+			if source == "authored" || legacyBacklog {
+				h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+				return
+			}
+			_, err := h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil)
+			wantCode(t, err, flow.CodeConflict)
+			h.ok(h.eng.ApprovePlan(ctx(), "sam", "", "I1", nil))
+		})
 	}
 }
 

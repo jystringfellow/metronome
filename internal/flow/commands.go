@@ -483,7 +483,13 @@ func validateSpecs(slices []SliceSpec) error {
 
 func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver string, fromBacklog bool, runID string) {
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by a new proposal")
-	d.emit(EvPlanProposed, planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Approver: approver})
+	var source string
+	if fromBacklog {
+		source = proposalBacklog
+	} else if runID == "" {
+		source = proposalHand
+	}
+	d.emit(EvPlanProposed, planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Approver: approver, Source: source})
 	question := fmt.Sprintf("Approve the plan for %s (%d slices) and confirm tier %d?", it.Title, len(slices), it.PredictedTier)
 	if it.TierDefaulted {
 		question += " The backlog gave no tier, so tier 1 is the default."
@@ -557,6 +563,9 @@ func validateAfter(specs []SliceSpec) error {
 
 func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID string, confirmedTier *int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if d.runGrant.RunID != "" {
+			return fail("forbidden", "a run token cannot approve plans")
+		}
 		it, err := d.planningItem(itemID)
 		if err != nil {
 			return err
@@ -564,8 +573,11 @@ func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID strin
 		if len(it.Proposal) == 0 {
 			return fail(CodeConflict, "item %s has no proposed plan", it.ID)
 		}
-		if it.ProposalRun != "" && (actor == it.ProposedBy || actor != it.Owner) {
-			return fail(CodeConflict, "only the owner, as a different actor from the planner, can approve this plan")
+		if it.ProposalRun != "" && actor != it.Owner {
+			return fail(CodeConflict, "only the item owner can approve a plan proposed under run %s, from a request that does not use a run token", it.ProposalRun)
+		}
+		if it.ProposalSource == proposalHand && actor == it.HandProposer {
+			return fail(CodeConflict, "a plan proposed by hand needs a different actor to approve it")
 		}
 		tier := it.PredictedTier
 		if confirmedTier != nil {

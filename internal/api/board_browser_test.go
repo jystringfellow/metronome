@@ -60,7 +60,7 @@ func TestBoardPage(t *testing.T) {
 	for _, id := range []string{"I1", "I2"} {
 		ok(eng.StartPlan(ctx, "pat", "", "example", id))
 		if id == "I2" {
-			ok(eng.ProposePlan(ctx, "pat", "", id, items[1].Slices, "merger"))
+			ok(eng.ProposePlan(ctx, "planner", "", id, items[1].Slices, "merger"))
 		}
 		ok(eng.ApprovePlan(ctx, "pat", "", id, nil))
 	}

@@ -119,8 +119,9 @@ Known references are skipped in their entirety, including any new slices or tier
 `backlog sync` also skips and reports items with `claimed_by` set. For an actual mirror rather than
 add-only refill, use [intake](intake.md), which requires an explicit workstream and a non-null `items` array.
 The built-in `metronome github issues` and `metronome ado items` commands produce this contract; see [intake](intake.md).
-`plan start` proposes pre-planned slices and raises an approval ask for the owner. A person can replace
-the proposal with `plan propose`. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
+`plan start` proposes authored backlog slices and raises an approval ask for the owner, who can approve
+even if they started the plan. A person can replace the proposal with `plan propose`, but a hand proposal
+needs a different actor to approve it. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
 without `--tier`, the predicted tier is confirmed.
 
 ## Example

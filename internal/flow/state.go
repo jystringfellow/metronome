@@ -68,6 +68,9 @@ type Item struct {
 	LastReleaseRun  string          `json:"-"`
 	ReleaseReporter string          `json:"-"`
 
+	ProposalSource string `json:"-"`
+	HandProposer   string `json:"-"`
+
 	Assignment    *Assignment      `json:"assignment,omitempty"`
 	Criteria      []string         `json:"criteria,omitempty"`
 	PlanRunID     string           `json:"plan_run_id,omitempty"`
@@ -305,9 +308,10 @@ type State struct {
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
 
-	seen    map[string]struct{}
-	lastSeq int64
-	counter int
+	seen      map[string]struct{}
+	lastSeq   int64
+	lastEvent Event
+	counter   int
 }
 
 func NewState() *State {

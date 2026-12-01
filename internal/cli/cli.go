@@ -477,7 +477,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		if address.IP.IsUnspecified() {
 			local.childURL = fmt.Sprintf("http://127.0.0.1:%d", address.Port)
 		}
-		local.client = &api.Client{BaseURL: "http://example.com", Actor: cfg.Actor, HTTP: api.LocalHTTP(svc)}
+		local.client = &api.Client{BaseURL: "http://127.0.0.1", Actor: cfg.Actor, HTTP: api.LocalHTTP(svc), Token: func(ctx context.Context) (string, error) {
+			token, _ := ctx.Value(heldRunTokenKey{}).(string)
+			return token, nil
+		}}
 		local.requestID = ""
 		local.out, local.errOut = synchronizedOutputs(a.out, a.errOut)
 		if local.auth != nil {

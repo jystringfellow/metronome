@@ -3,7 +3,10 @@ package flow
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -118,11 +121,18 @@ type itemShelved struct {
 	ClaimedBy string `json:"claimed_by,omitempty"`
 }
 
+const (
+	proposalRun     = "run"
+	proposalHand    = "hand"
+	proposalBacklog = "backlog"
+)
+
 type planProposed struct {
 	RunID    string      `json:"run_id,omitempty"`
 	ItemID   string      `json:"item_id"`
 	Slices   []SliceSpec `json:"slices"`
 	Approver string      `json:"approver"`
+	Source   string      `json:"source,omitempty"`
 }
 
 type planApproved struct {
@@ -228,6 +238,7 @@ func (s *State) Apply(e Event) error {
 		return fmt.Errorf("apply %s %s: %w", e.Type, e.ID, err)
 	}
 	s.seen[e.ID] = struct{}{}
+	s.lastEvent = e
 	if e.Seq > s.lastSeq {
 		s.lastSeq = e.Seq
 	}
@@ -433,8 +444,19 @@ func (s *State) apply(e Event) error {
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
+		it.ProposalSource, it.HandProposer = p.Source, ""
 		if p.RunID != "" {
-			it.ProposedBy = e.Actor
+			it.ProposalSource, it.ProposedBy = proposalRun, e.Actor
+		} else {
+			if it.ProposalSource == "" {
+				it.ProposalSource = proposalHand
+				if legacyBacklogProposal(s.lastEvent, e, it, p.Slices) {
+					it.ProposalSource = proposalBacklog
+				}
+			}
+			if it.ProposalSource == proposalHand {
+				it.HandProposer = e.Actor
+			}
 		}
 	case EvPlanApproved:
 		var p planApproved
@@ -470,12 +492,14 @@ func (s *State) apply(e Event) error {
 			it.Slices = append(it.Slices, id)
 		}
 		it.Proposal = nil
+		it.ProposalSource, it.HandProposer = "", ""
 	case EvPlanDropped:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.ProposalSource, it.HandProposer = "", ""
 		it.PlanStalledAt = time.Time{}
 	case EvItemParked:
 		it, err := s.itemFor(e.Data)
@@ -487,6 +511,7 @@ func (s *State) apply(e Event) error {
 			it.PlanResume = ResumeAskTimedOut
 		}
 		it.PlanRunID, it.ProposalRun, it.ProposedBy, it.PlanStalledAt = "", "", "", time.Time{}
+		it.ProposalSource, it.HandProposer = "", ""
 	case EvFlagRaised:
 		var p flagRaised
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -928,6 +953,28 @@ func (s *State) apply(e Event) error {
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}
 	return nil
+}
+
+func legacyBacklogProposal(previous, proposed Event, item *Item, specs []SliceSpec) bool {
+	if previous.Type != EvPlanStarted || previous.Actor != proposed.Actor || !previous.At.Equal(proposed.At) ||
+		len(item.PlannedSlices) == 0 || !reflect.DeepEqual(item.PlannedSlices, specs) {
+		return false
+	}
+	var started itemRef
+	if json.Unmarshal(previous.Data, &started) != nil || started.ItemID != item.ID {
+		return false
+	}
+	startRequest, proposalRequest := eventRequestPrefix(previous.ID), eventRequestPrefix(proposed.ID)
+	return startRequest == "" || proposalRequest == "" || startRequest == proposalRequest
+}
+
+func eventRequestPrefix(id string) string {
+	if separator := strings.LastIndexByte(id, '/'); separator > 0 {
+		if _, err := strconv.Atoi(id[separator+1:]); err == nil {
+			return id[:separator]
+		}
+	}
+	return ""
 }
 
 func (s *State) itemFor(data json.RawMessage) (*Item, error) {

@@ -52,7 +52,11 @@ func (a *app) reportPlanFailure(ctx context.Context, runID string, err error) {
 }
 
 func (a *app) preservePlan(b brief, runner, path string) {
-	fmt.Fprintf(a.errOut, "metronome run: lease expired on %s; claim item %s again with metronome next --stage plan --runner %s --item %s\n", b.Claim.RunID, b.Claim.ItemID, runner, b.Claim.ItemID)
+	a.recoverPlan(b, runner, path, "lease expired on "+b.Claim.RunID)
+}
+
+func (a *app) recoverPlan(b brief, runner, path, reason string) {
+	fmt.Fprintf(a.errOut, "metronome run: %s; claim item %s again with metronome next --stage plan --runner %s --item %s\n", reason, b.Claim.ItemID, runner, b.Claim.ItemID)
 	kept := a.copyPlan(path)
 	if kept != "" {
 		fmt.Fprintf(a.errOut, "preserved plan at %s; metronome plan propose %s --run NEW --slices %s\n", kept, b.Claim.ItemID, kept)

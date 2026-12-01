@@ -186,17 +186,19 @@ Planning runs share run IDs, reporting, asks and lease semantics with slice runs
 stage and item subject. Use `--stage plan` and prefer items holding Plan slots; pull eligible Ready items
 when capacity allows, skipping pre-planned and PR-bearing items. Expiry and release retain the Plan slot
 until the stall timeout parks the item. Proposals close the run as `proposed`; a human proposal or drop
-supersedes it. Only the owner's distinct actor can approve a planner proposal. The lease fences proposals;
-workstream repository settings optionally fence repo names. Item criteria and slice notes travel in briefs;
-source text is data and is quoted in planner text output. Planning transitions are distinct from slice
-transitions and built-in publishers ignore them. Existing slice event meanings are unchanged.
+supersedes it. The original distinct-actor approval rule is superseded by F84 (2026-12-01) below.
+The lease fences proposals; workstream repository settings optionally fence repo names. Item criteria
+and slice notes travel in briefs; source text is data and is quoted in planner text output. Planning
+transitions are distinct from slice transitions and built-in publishers ignore them. Existing slice event
+meanings are unchanged.
 
 Agent decision (2026-11-29): retain a nonempty plan in a private temporary file if a close cannot be
 confirmed, whether the lease expired or retries stopped before expiry. Recovery uses the planning claim
 and proposal commands, never the execute branch command. A timed-out planning ask is recorded as
 `ask_timed_out`; completing or superseding a proposal clears the planning stall timestamp. A new planning
 claim moves the item's resume reason into the run's history. Approval also clears any reason remaining
-on the item, including when the owner proposed a plan without a new claim.
+on the item, including when the owner proposed a plan by hand without a new claim (which now needs another
+actor to approve).
 
 ## Open (2026-11-29): planning follow-up
 
@@ -1288,12 +1290,33 @@ These are implementation decisions beyond the backlog's run-token criteria:
   a replaced token cannot replay results.
 - Return the secret in the API claim response, not in `next` output or the brief. Run and dispatch
   pass it to local and remote adapters only for HTTPS or loopback URLs. The wrapper keeps using its
-  own credentials. With OIDC off, run tokens still work but are not required.
+  own credentials except for wrapped plan proposals, as decided in F84 below. With OIDC off, run tokens
+  still work but are not required by the API.
 
 **Open (2026-11-29):** whether intake and publish need scoped credentials; whether to offer explicit
-revocation or reissue; whether wrappers should use the run token; whether to hide token hashes from
-anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
+revocation or reissue; whether other wrapper commands should use the run token; whether to hide token
+hashes from anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
 credentials for cloud runners.
+
+## F84 maintainer decisions (2026-12-01): planning approval and wrapper credentials
+
+- On signed-in and unsigned boards, only the item owner can approve a run-backed proposal, from a separate
+  non-run request. The owner may have claimed the run. Run bearers never approve, including on trusted
+  in-process HTTP. Hand proposers cannot approve their own proposals; authored backlog plans may still be
+  approved by the actor who started the plan. Public `proposed_by` still names only the run proposal actor.
+  Provenance stays internal apart from an additive `source` discriminator on new hand and backlog events.
+- Wrappers use the fresh claim token for the plan proposal on HTTPS or loopback, not for other wrapper
+  commands. On 401, read the run using the wrapper's credentials and preserve any unconfirmed plan privately;
+  never retry the proposal with the person's bearer. On unsigned non-loopback HTTP, propose without a bearer.
+  This resolves the planning-wrapper portion of the run token question; other wrapper commands are unchanged.
+
+Agent decisions (2026-12-01): a legacy proposal without a run or source is authored only if it immediately
+follows a start for the same item, actor and timestamp, reproduces the authored slices, and matches the request
+prefix when both events have one. A start alone never supplies a proposal. A credential-safe claim missing
+its token preserves nonempty plan output privately, drops the run and exits nonzero without proposing.
+
+Open for human confirmation (2026-12-01): the slice predicted Tier 2, but run-bearer handling on trusted
+in-process HTTP changes authentication, a Tier 3 signal under SPEC.md §6.
 
 ## Agent decision (2026-11-30): credential-bearing branches
 
