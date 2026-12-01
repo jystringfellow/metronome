@@ -41,11 +41,21 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		return cmp.Compare(left.Number, right.Number)
 	})
 	items := make([]flow.BacklogItem, 0, len(issues))
+	after := make([][]string, len(issues))
 	seen := map[string]string{}
 	var problems []error
-	for _, issue := range issues {
+	for index, issue := range issues {
 		id := fmt.Sprintf("%s#%d", repo, issue.Number)
-		ref := bodyRef(issue.Body)
+		body := issue.Body
+		intent := filedFollowUpIntent(body)
+		if intent != "" {
+			// A filed bullet is prose, even if removing HTML comments would expose a directive.
+			body = ""
+		} else {
+			intent = bodyIntent(body)
+		}
+		after[index] = bodyAfter(body)
+		ref := bodyRef(body)
 		if ref == "" {
 			ref = id
 		}
@@ -77,7 +87,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 			}
 		}
 		slices.Sort(claims)
-		prs, err := bodyPRs(issue.Body)
+		prs, err := bodyPRs(body)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
@@ -86,7 +96,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: bodyIntent(issue.Body), Owner: owner, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(issue.Body), Approvers: []string{}}}})
+		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Owner: owner, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(body), Approvers: []string{}}}})
 	}
 	var notes []string
 	refs := map[string]string{}
@@ -98,10 +108,9 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		refs[ref] = ref
 	}
 	for index, issue := range issues {
-		after := bodyAfter(issue.Body)
 		id := fmt.Sprintf("%s#%d", repo, issue.Number)
 		seenAfter := map[string]bool{}
-		for _, token := range after {
+		for _, token := range after[index] {
 			ref, ok := issueRefs[strings.ToLower(token)]
 			if !ok {
 				ref, ok = refs[token]

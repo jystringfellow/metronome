@@ -106,6 +106,8 @@ a release still in progress in Metronome.
 Configure a `manager` in `serve` to run a workstream's backlog maintenance command on a schedule,
 or run it once with `metronome manage`. The command files, labels or ranks issues at the source without
 overwriting human edits. See the [manager contract](docs/manager.md).
+The built-in [`metronome github follow-ups`](docs/manager.md#filing-decisionsmd-follow-ups) manager files
+explicitly marked Open questions from `DECISIONS.md` as GitHub issues.
 
 `metronome github issues` is a read-only intake source for open labelled GitHub issues. It uses `gh`,
 optionally ranks issues by a GitHub Project's numeric field, and supplies one pre-planned slice per issue.

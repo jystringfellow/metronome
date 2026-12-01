@@ -77,3 +77,53 @@ metronome manage --workstream example -- sh -ec '
   printf "%s\n" "{\"summary\":\"read example backlog\",\"notes\":[\"No changes made\"]}"
 '
 ```
+
+## Filing DECISIONS.md follow-ups
+
+```text
+metronome github follow-ups --repo OWNER/NAME --project OWNER/N --assignee LOGIN [--rank-field Rank] [--path DECISIONS.md]
+```
+
+Run this command only under `metronome manage` or a scheduled manager; it refuses to run without
+`METRONOME_CONTEXT`. For example, set the workstream's `manager.command` to:
+
+```json
+["metronome", "github", "follow-ups", "--repo", "acme/app", "--project", "acme/3", "--assignee", "pat"]
+```
+
+The command reads `DECISIONS.md` at the default branch's head commit, not from a local checkout.
+Use `--path` for a different repository-relative file. An ATX heading such as
+`## Open (2026-12-01): questions`, indented by at most three spaces, starts an Open section.
+Subheadings stay in the section until a heading of the same or higher level ends it.
+An underlined (setext) `Open` heading does not start a section. Outside fenced code, an unmatched
+HTML comment opener prevents headings and bullets from being recognised until the comment closes.
+
+Write each follow-up on one line, starting at column 0 with `- ` or `* ` and ending with exactly
+one hidden marker. Continuation lines are not included in the filed text:
+
+```markdown
+- Should the manager include links in its report? <!-- metronome:follow-up manager-links -->
+```
+
+An ID is 1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter
+or digit. Keep it stable. If an Open section contains any other `<!--` or `-->` (even in code)
+or a setext heading, nothing is filed from that section and a note names the section and line.
+Unmarked bullets are not filed. Misplaced or malformed markers outside Open sections and
+duplicate IDs outside fenced code are reported in notes; neither copy of a duplicate is filed.
+
+The hidden marker is the only duplicate check against existing issues: if an issue is transferred
+or deleted, or its marker is edited out, the next round files it again. A marker anywhere in an
+open or closed issue body, including in code, counts regardless of labels.
+
+Each new issue gets the `metronome` and `follow-up` labels, the required assignee and a link to the
+source line at the exact commit read. GitHub Issues intake reads the filed bullet as intent, not
+as issue-body directives. The command adds the issue to the Project and sets the numeric
+`Rank` field (or `--rank-field`) to one more than the highest value across the entire Project,
+starting at 1 if no items are ranked. It never edits existing issues or their Project items.
+If filing succeeds but adding or ranking fails, the round fails and names the new issue. Fix its
+Project membership or rank manually; subsequent rounds see its marker and do not retry those writes.
+
+A GitHub App cannot access a user-owned Project. Use an organisation-owned Project, or run this
+manager without App configuration and use a person's `gh` credentials with access to the repository
+and Project. In App discovery mode, set `manager.github_owner` (or `manage --github-owner`) if the
+repository and Project name different owners; the selected installation must have the needed access.
