@@ -14,3 +14,6 @@ func tryLockFile(file *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// Windows refuses to delete a file that the held lock handle still has open.
+func removeLockFile(string) error { return nil }

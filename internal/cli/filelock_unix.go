@@ -15,3 +15,7 @@ func tryLockFile(file *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
+
+func removeLockFile(path string) error {
+	return os.Remove(path)
+}

@@ -100,7 +100,13 @@ func readToken(path, server string) (cachedToken, error) {
 	if err != nil {
 		return token, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	private := info.Mode().IsRegular()
+	if private {
+		if private, err = ownerOnly(file, info); err != nil {
+			return token, err
+		}
+	}
+	if !private {
 		return token, errors.New("unsafe credential file permissions; log out and sign in again")
 	}
 	const max = 128 << 10
@@ -121,7 +127,10 @@ func writeToken(path string, token cachedToken) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(token)
+	err = restrictToOwner(file.Name())
+	if err == nil {
+		err = json.NewEncoder(file).Encode(token)
+	}
 	if err == nil {
 		err = file.Sync()
 	}
@@ -278,7 +287,7 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if lockErr := os.Remove(path + ".lock"); lockErr != nil {
+		if lockErr := removeLockFile(path + ".lock"); lockErr != nil {
 			return lockErr
 		}
 		if err != nil {
