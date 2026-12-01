@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -145,24 +144,33 @@ func (w *prefixedOutput) text() string {
 	return w.pending.String()
 }
 
+func (w *prefixedOutput) writeLine(ending string) error {
+	prefix := w.prefix
+	if prefix != "" {
+		prefix += ": "
+	}
+	_, err := io.WriteString(w.writer, prefix+w.text()+ending)
+	w.pending.Reset()
+	return err
+}
+
 func (w *prefixedOutput) Write(data []byte) (int, error) {
 	for _, line := range bytes.SplitAfter(data, []byte("\n")) {
 		w.pending.Write(line)
 		if bytes.HasSuffix(line, []byte("\n")) {
-			if _, err := fmt.Fprintf(w.writer, "%s: %s", w.prefix, w.text()); err != nil {
+			if err := w.writeLine(""); err != nil {
 				return 0, err
 			}
-			w.pending.Reset()
 		}
 	}
 	return len(data), nil
 }
 
-func (w *prefixedOutput) flush() {
+func (w *prefixedOutput) flush() error {
 	if w.pending.Len() > 0 {
-		fmt.Fprintf(w.writer, "%s: %s\n", w.prefix, w.text())
-		w.pending.Reset()
+		return w.writeLine("\n")
 	}
+	return nil
 }
 
 func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
@@ -197,14 +205,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 		for _, dispatcher := range ws.Dispatch {
 			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, func(ctx context.Context, local *app) error {
-				options := runOptions{args: dispatcher.Command, runner: dispatcher.Runner, assigned: dispatcher.Assigned, workstream: ws.Name, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}
-				if dispatcher.Remote {
-					options.poll = 30 * time.Second
-					if dispatcher.Poll != "" {
-						options.poll, _ = time.ParseDuration(dispatcher.Poll)
-					}
-				}
-				err := local.dispatchRuns(ctx, dispatcher, options, nil)
+				err := local.dispatchRuns(ctx, dispatcher, dispatcherOptions(dispatcher, ws.Name), nil)
 				if errors.Is(err, errDispatchStopped) {
 					<-ctx.Done()
 					return ctx.Err()

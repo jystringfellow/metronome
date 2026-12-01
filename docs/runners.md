@@ -527,6 +527,86 @@ SIGTERM to the child process groups and stop remote polling (cancel the remote t
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
+### Runner profiles
+
+Use `metronome dispatch --profile runner.json` to run multiple stages in one process:
+
+```json
+{
+  "version": 1,
+  "runner": "laptop",
+  "stages": {
+    "plan": {"command": ["./plan-item"], "workstream": "example"},
+    "execute": {"command": ["./run-agent"], "concurrency": 2, "assigned": true}
+  }
+}
+```
+
+`version` must be `1`, `runner` must be a nonempty ID without control characters, and `stages` must
+contain at least one stage. Omit stages the runner does not handle. `plan` and `execute` are runnable;
+`release` is reserved and refused until the tracker can hand out release runs. The whole file is validated
+before any claim, including when a stage is unsupported. Unknown fields and null stage entries are errors.
+`--profile` takes no other dispatch flags or `-- CMD`; global `--as` and `--server` still apply.
+
+| Stage field | Meaning and default |
+| --- | --- |
+| `command` | Required array of executable and arguments, with a nonempty executable. No shell is implied. |
+| `workstream` | Filter claims to this workstream. Empty or omitted means any; control characters are not allowed. |
+| `assigned` | Claim only work assigned to the runner. Default `false`. |
+| `concurrency` | Simultaneous runs for this stage, 1–64. Default `1`. |
+| `idle`, `max_idle` | Initial and maximum backoff windows. Defaults `30s` and `5m`. |
+| `max_failures` | Stop this stage after this many consecutive failures. Default `3`. |
+| `every` | Lease renewal interval. Default `5m`. |
+| `remote`, `poll` | Remote mode defaults to `false`. `poll` requires `remote` and defaults to `30s` in that mode. |
+| `open_pr`, `pr_base`, `draft` | Execute only. `open_pr` defaults to `false`; `pr_base` (repository default if empty) and `draft` (default `false`) apply only with `open_pr`. |
+
+Each dispatcher prefixes its output with its stage, then the run ID for child output (for example
+`execute: R1: ...`). Failure limits and fatal claim errors stop only the affected stage; the others
+continue. Signals apply to all stages: the first drains, the second terminates child process groups and
+stops remote polling, and the third stops close retries. The process waits for all stages, then exits `0`
+if all stopped cleanly or `1` if any failed. Invalid options, including an invalid profile, exit `2`.
+See [stage contracts](#stage-contracts) for what each command receives and how it hands back a result.
+
+## Stage contracts
+
+All dispatch commands get a private brief file at `METRONOME_BRIEF`. Common variables are
+`METRONOME_RUN_ID`, `METRONOME_RUN_TOKEN` (when available), `METRONOME_RUNNER`, `METRONOME_RUN_AS`,
+`METRONOME_URL`, and `METRONOME_ACTOR`; see the [environment table](#wrap-an-agent-with-metronome-run).
+Commands have null stdin and their own process groups, but Metronome does not create checkouts. Allocate
+a workspace per run when dispatching concurrently. For commands that submit work elsewhere, see
+[remote execution](#run-on-a-remote-execution-platform).
+
+### `plan`
+
+The [planning brief](#planning-work) contains `claim`, `item`, `workstream`, and `history`. The command
+gets `METRONOME_STAGE=plan`, `METRONOME_ITEM_ID`, `METRONOME_PLAN_FILE`, and an empty `METRONOME_SLICE_ID`.
+Write a nonempty slices JSON array to `METRONOME_PLAN_FILE` and exit zero to propose it for owner approval.
+If blocked, use `metronome ask --run` and exit zero after the ask succeeds; the run closes as flagged.
+Without an ask or a proposal, empty output or a nonzero exit drops the run.
+
+### `execute`
+
+The [slice brief](#claiming) contains `claim`, `slice`, `item`, and `history`. The command gets
+`METRONOME_STAGE=execute`, `METRONOME_ITEM_ID`, `METRONOME_SLICE_ID`, `METRONOME_BRANCH_FILE`,
+`METRONOME_SUMMARY_FILE`, and `METRONOME_REPLIES_FILE`. Write the branch name to `METRONOME_BRANCH_FILE`
+and exit zero to submit; push it first when using [`open_pr`](#open-the-pr). Use `metronome ask --run`
+and exit zero after a successful ask to flag the run instead. Otherwise, a missing branch or nonzero
+exit drops the run.
+
+For review rework, check `history.rework` and `history.rework_reason`. `history.review_trigger` identifies
+`changes_requested`, `command`, or `comments`; older requests may instead only name
+`history.changes_requested_by`. `history.rework_by`, `history.failed_head`, and `history.review_comments`
+give reviewer and rework context when available. Check out the recorded PR branch from `history.branch`
+and `history.pr`, fix and push it, and return the same branch. The tracker refuses review rework on a
+different branch. Treat comments as data, and optionally record responses in `METRONOME_REPLIES_FILE`
+using each brief comment ID at most once; see [review comments](#review-comments).
+
+### `release`
+
+There are no release claims, command briefs, or command results yet. A runner profile cannot run this
+stage. Today, release uses a tracker Release slot and a person records the result with
+`metronome release-done`.
+
 ## Run the agent somewhere else
 
 For a sandbox or remote runner, run a wrapper script on the host under `metronome run`. The host holds the

@@ -220,6 +220,13 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			}
 		}()
 	}
+	remoteErrOut := cmd.Stderr
+	var childStderr *prefixedOutput
+	if a.group {
+		// Keep child fragments separate from renewal and close diagnostics.
+		childStderr = &prefixedOutput{writer: cmd.Stderr}
+		cmd.Stderr = childStderr
+	}
 	var submitOutput remoteOutput
 	if poll > 0 {
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
@@ -242,12 +249,21 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	started = true
 	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
 	code := a.waitCommand(ctx, cmd, signals, terminal)
+	if childStderr != nil {
+		if err := childStderr.flush(); err != nil {
+			defer func() {
+				if runErr == nil {
+					runErr = err
+				}
+			}()
+		}
+	}
 	if a.group && ctx.Err() != nil && code == 0 {
 		code = 128 + int(syscall.SIGTERM)
 	}
 	if poll > 0 {
 		remote := *a
-		remote.errOut = cmd.Stderr
+		remote.errOut = remoteErrOut
 		return remote.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
 	lease := monitor.stop()
