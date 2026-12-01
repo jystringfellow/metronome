@@ -30,7 +30,8 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				Commands: []instance.RegisteredCommand{{Name: "example", Kind: "dispatch", Command: []string{"true"}}},
 				Connectors: []instance.Connector{
 					{Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}},
-					{Name: "feed", Kind: "http", AllowedPrefixes: []string{"https://example.com/feed/"}},
+					{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://example.com/acme", Assignee: "owner@example.com", Projects: []string{"team"}},
+					{Name: "feed", Kind: "http", AllowedPrefixes: []string{"https://example.com/feed/"}, TokenEnvs: []string{"EXAMPLE_BEARER"}},
 				},
 			}).LoopPolicy(nil)
 			if err != nil {
@@ -169,14 +170,40 @@ func TestLoopManagementAuthorization(t *testing.T) {
 					post(workstreams+"/team"+op.path, op.body, "other", id, 403)
 				})
 			}
-			post(base+"/owners/remove", `{"actor":"owner"}`, "operator", "", 200)
-			post(base+"/owners/add", `{"actor":"alternate"}`, "owner", "manage-0", 403)
-			post(base+"/sources", `{"name":"alpha","command":"issues","params":{"repo":"acme/app","project":"acme/3"}}`, "operator", "", 200)
+			const pairedSource = `{"name":"alpha","command":"issues","params":{"repo":"acme/app","project":"acme/3"}}`
+			post(base+"/sources", pairedSource, "operator", "", 200)
+			for _, test := range []struct{ name, command, params string }{
+				{"instance override", "issues", `{"repo":"acme/app","project":"acme/3","instance":"other"}`},
+				{"organization override", "boards", `{"project":"team","query":"12345678-1234-1234-1234-123456789abc","org":"https://example.com/other"}`},
+				{"raw WIQL path", "boards", `{"project":"team","wiql":"/example/query.wiql"}`},
+				{"prefix override", "feed", `{"url":"https://example.com/feed/items","allow_prefix":"https://example.com/"}`},
+				{"flag-like value", "issues", `{"repo":"acme/app","project":"acme/3","label":"--example"}`},
+				{"unapproved project", "issues", `{"repo":"acme/app","project":"acme/4"}`},
+				{"unapproved URL", "feed", `{"url":"https://example.com/private/items"}`},
+				{"unapproved bearer name", "feed", `{"url":"https://example.com/feed/items","token_env":"EXAMPLE_UNAPPROVED"}`},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					before := events()
+					post(base+"/sources", fmt.Sprintf(`{"name":"new","command":%q,"params":%s}`, test.command, test.params), "owner", "", 400)
+					post(base+"/sources/alpha", fmt.Sprintf(`{"command":%q,"params":%s}`, test.command, test.params), "owner", "", 400)
+					if events() != before {
+						t.Fatal("invalid source definition changed the event log")
+					}
+				})
+			}
+			before := events()
+			post(base+"/dispatchers", `{"name":"new","command":"issues","runner":"example"}`, "owner", "", 400)
 			for _, authActor := range []string{"owner", "operator", "member"} {
 				request("GET", base+"/sources/alpha/publisher/batch", "", authActor, tokens[authActor], "", 403)
 				post(base+"/sources/alpha/publisher/advance", `{"after":0,"seq":1}`, authActor, "", 403)
 			}
+			request("GET", base+"/sources/alpha/publisher/batch", "", "", ownRun, "", 403)
 			request("POST", base+"/sources/alpha/publisher/advance", `{"after":0,"seq":1}`, "", ownRun, "", 403)
+			if events() != before {
+				t.Fatal("refused dispatcher or publisher request changed the event log")
+			}
+			post(base+"/owners/remove", `{"actor":"owner"}`, "operator", "", 200)
+			post(base+"/owners/add", `{"actor":"alternate"}`, "owner", "manage-0", 403)
 		})
 	}
 }

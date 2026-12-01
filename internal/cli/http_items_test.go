@@ -20,20 +20,36 @@ import (
 
 func TestHTTPItemsRedirectAndTimeout(t *testing.T) {
 	const bearer = "example-bearer-value"
-	var outside atomic.Int32
-	other := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { outside.Add(1) }))
+	var outside, crossOrigin, chain atomic.Int32
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		crossOrigin.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Referer") != "" {
+			t.Error("cross-origin request leaked Authorization or Referer")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"items":[]}`)
+	}))
 	defer other.Close()
 	insecure := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { outside.Add(1) }))
 	defer insecure.Close()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/private/items" {
+			outside.Add(1)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+bearer || r.Header.Get("Accept") != "application/json" {
 			t.Error("HTTP connector did not send the configured headers")
 		}
 		switch r.URL.Path {
 		case "/feed/inside":
 			http.Redirect(w, r, "/feed/items", http.StatusFound)
-		case "/feed/outside":
+		case "/feed/other-origin", "/feed/allowed-origin":
 			http.Redirect(w, r, other.URL+"/feed/items", http.StatusFound)
+		case "/feed/outside-path":
+			http.Redirect(w, r, "/private/items", http.StatusFound)
+		case "/feed/chain":
+			chain.Add(1)
+			http.Redirect(w, r, "/feed/chain", http.StatusFound)
 		case "/feed/downgrade":
 			http.Redirect(w, r, insecure.URL+"/feed/items", http.StatusFound)
 		case "/feed/timeout":
@@ -49,7 +65,9 @@ func TestHTTPItemsRedirectAndTimeout(t *testing.T) {
 		path, env string
 		want      bool
 	}{
-		{"inside", "EXAMPLE_BEARER", true}, {"outside", "EXAMPLE_BEARER", false},
+		{"inside", "EXAMPLE_BEARER", true}, {"other-origin", "EXAMPLE_BEARER", false},
+		{"outside-path", "EXAMPLE_BEARER", false}, {"allowed-origin", "EXAMPLE_BEARER", true},
+		{"chain", "EXAMPLE_BEARER", false},
 		{"downgrade", "EXAMPLE_BEARER", false},
 		{"timeout", "EXAMPLE_BEARER", false}, {"items", "EXAMPLE_MISSING", false},
 	} {
@@ -59,8 +77,15 @@ func TestHTTPItemsRedirectAndTimeout(t *testing.T) {
 				client.Timeout = 100 * time.Millisecond
 			}
 			var out, notes bytes.Buffer
-			code := cli.RunWithDeps(t.Context(), []string{"http", "items", "--url=" + server.URL + "/feed/" + tc.path,
-				"--allow-prefix=" + server.URL + "/feed/", "--allow-prefix=" + insecure.URL + "/feed/", "--token-env=" + tc.env}, &out, &notes, cli.Deps{HTTP: &client, Getenv: func(name string) string {
+			before := crossOrigin.Load()
+			args := []string{"http", "items", "--url=" + server.URL + "/feed/" + tc.path,
+				"--allow-prefix=" + server.URL + "/feed/", "--allow-prefix=" + insecure.URL + "/feed/", "--token-env=" + tc.env}
+			wantCrossOrigin := before
+			if tc.path == "allowed-origin" {
+				args = append(args, "--allow-prefix="+other.URL+"/feed/")
+				wantCrossOrigin++
+			}
+			code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{HTTP: &client, Getenv: func(name string) string {
 				if name == "EXAMPLE_BEARER" {
 					return bearer
 				}
@@ -69,8 +94,14 @@ func TestHTTPItemsRedirectAndTimeout(t *testing.T) {
 			if tc.want && (code != 0 || out.String() != `{"items":[]}`) || !tc.want && (code == 0 || out.Len() != 0) {
 				t.Fatalf("unexpected status %d, output bytes %d, error %q", code, out.Len(), notes.String())
 			}
-			if strings.Contains(notes.String(), bearer) || outside.Load() != 0 {
-				t.Fatal("request left the allowed origin or error exposed bearer")
+			if strings.Contains(notes.String(), bearer) || strings.Contains(out.String(), bearer) {
+				t.Fatal("HTTP connector output exposed bearer")
+			}
+			if outside.Load() != 0 || crossOrigin.Load() != wantCrossOrigin {
+				t.Fatal("request did not follow redirect policy")
+			}
+			if tc.path == "chain" && chain.Load() != 10 {
+				t.Fatalf("handled %d requests in redirect chain, want 10", chain.Load())
 			}
 		})
 	}
