@@ -186,15 +186,19 @@ runtime with `metronome workstream set NAME --plan-approval VALUE`:
 
 The equivalent API is `POST /v1/workstreams/{name}/plan-gate` with `{"approval":"always"}`,
 `{"approval":"never"}` or `{"approval":"human_from_tier","human_from_tier":2}`. The board shows the
-setting. Only plans proposed under a planning run can be approved automatically, and only at their predicted
-tier. A plan needs a person if its tier was defaulted, if the item has an unanswered question (including
-timed-out or tracker-closed questions), or if an earlier automatic approval was sent back.
+setting. Only plans submitted with their planning run's own token can be approved automatically, and only at
+their predicted tier. Use `METRONOME_RUN_TOKEN` with `metronome plan propose --run`, or use MCP `propose_plan`
+over HTTPS or loopback. `metronome run --stage plan` currently submits proposals under the runner's login,
+so they wait for a person. A plan also needs a person if its tier was defaulted, if the item has an unanswered
+question, or if an earlier automatic approval was sent back. Timed-out questions, questions closed without an
+answer, and questions answered by the proposer or any planner of the item do not count as answered.
 
 The item owner receives a verify ask identifying the gate and tier. They may acknowledge or ignore it; it
 does not block claims. Before any slice is claimed, only the item owner can withdraw the approval with
-`metronome plan send-back ITEM --reason TEXT`. This returns the item to planning and gives the next planner
-the reason. The first slice claim closes any outstanding notice. Run tokens cannot set the gate or send plans
-back. This setting does not change merge, execution or release gates.
+`metronome plan send-back ITEM --reason TEXT`. This closes asks on the withdrawn slices and returns the item to
+planning. If Plan is at its limit, the item goes to the front of Ready instead of taking a Plan slot. The next
+planner receives the reason either way. The first slice claim closes any outstanding notice. Run tokens cannot
+set the gate or send plans back. This setting does not change merge, execution or release gates.
 
 ## Merge readiness
 

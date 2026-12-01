@@ -1782,12 +1782,27 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   is unanswered if open, timed out or closed by the tracker. Any such question or earlier send-back
   requires human approval.
 - The verify notice can be acknowledged or ignored and is closed on the first slice claim. Before that
-  claim only the item owner can send back the plan. The veto retakes a Plan slot even if it exceeds the
-  limit, and a new approval reuses slice IDs because none of the withdrawn slices were claimed.
+  claim only the item owner can send back the plan. A new approval reuses slice IDs because none of the
+  withdrawn slices were claimed. The original rule that a veto retakes a Plan slot even at the limit is
+  superseded by the plan gate review decision below.
 - Board history identifies automatic approvals by the `plan_approved`, verify notice and
   `plan_auto_approved` sequence, not the actor name. Ask resolutions record whether someone answered or
   the tracker closed the ask without an answer. On replay, unmarked closures are treated as park closures
   only when the item, actor, timestamp and standard park answer match a recorded park.
+
+## Agent decision (2026-12-01): plan gate review fixes (I69.1)
+
+- Only a proposal authenticated with its planning run's own token can be approved automatically.
+  Tokenless proposals still go to the owner for approval, even when submitted through a run.
+- A question answered by the proposer or any planning-run claimant for the item does not count as answered
+  for automatic approval.
+- Send-back closes open asks on withdrawn slices and excludes all their asks from the histories of future
+  slices that reuse those IDs.
+- Send-back retakes a Plan slot only if there is room. At the limit, the item moves to the front of Ready;
+  its next planning claim still carries the send-back reason.
+- The automatic approval and related ask events are attributed to Metronome without the proposer's auth.
+  The proposal events retain their original auth for audit and idempotent retries.
+- A release claim that supersedes a release-failure ask records it as closed without an answer.
 
 ## Open (2026-12-01): plan gate follow-up
 
@@ -1796,3 +1811,4 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - The plan gate cannot be set in the instance configuration file.
 - Merge, execution and release gates are separate items.
 - There is no hold window before an automatically approved plan's slices can be claimed.
+- `metronome run` plan proposals are approved automatically only after they send the run token (PR #124).

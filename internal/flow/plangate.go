@@ -105,6 +105,7 @@ type planSentBack struct {
 	ItemID   string   `json:"item_id"`
 	Reason   string   `json:"reason"`
 	SliceIDs []string `json:"slice_ids"`
+	Queued   bool     `json:"queued,omitempty"`
 }
 
 func (e *Engine) SetPlanGate(ctx context.Context, actor, requestID, workstream string, gate PlanGate) (Result, error) {
@@ -119,11 +120,22 @@ func (e *Engine) SetPlanGate(ctx context.Context, actor, requestID, workstream s
 	})
 }
 
-func (d *decider) planGateAllows(it *Item) (PlanGate, bool) {
+func (d *decider) planningClaimants(itemID string) map[string]bool {
+	claimants := make(map[string]bool)
+	for _, run := range d.s.Runs {
+		if run.Stage == "plan" && run.ItemID == itemID {
+			claimants[run.Claimant] = true
+		}
+	}
+	return claimants
+}
+
+func (d *decider) planGateAllows(it *Item, runID string) (PlanGate, bool) {
 	gate := d.s.Workstreams[it.Workstream].PlanGateSetting()
-	if gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
+	if runID == "" || d.runGrant.RunID != runID || gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
 		return gate, false
 	}
+	claimants := d.planningClaimants(it.ID)
 	subject := Subject{Kind: SubjectItem, ID: it.ID}
 	for _, flag := range d.s.Flags {
 		if flag.Subject != subject {
@@ -131,7 +143,8 @@ func (d *decider) planGateAllows(it *Item) (PlanGate, bool) {
 		}
 		switch flag.Ask {
 		case AskDecide, AskAnswer, AskVerify:
-			if !flag.Closed || flag.Outcome == "timed_out" || flag.resolution == flagClosedWithoutAnswer {
+			if !flag.Closed || flag.Outcome == "timed_out" || flag.resolution == flagClosedWithoutAnswer ||
+				flag.AnsweredBy == d.actor || claimants[flag.AnsweredBy] {
 				return gate, false
 			}
 		}
@@ -140,13 +153,14 @@ func (d *decider) planGateAllows(it *Item) (PlanGate, bool) {
 }
 
 func (d *decider) applyPlanGate(it *Item, sliceCount int, runID string) {
-	gate, allowed := d.planGateAllows(it)
+	gate, allowed := d.planGateAllows(it, runID)
 	if !allowed {
 		return
 	}
 	actor := d.actor
 	d.actor = planGateActor
 	defer func() { d.actor = actor }()
+	first := len(d.events)
 	tier := it.PredictedTier
 	evidence := fmt.Sprintf("approved automatically by the workstream's plan gate (%s) at tier %d", gate, tier)
 	d.emit(EvFlagResolved, flagResolved{FlagID: d.lastFlagID(), Answer: evidence, Resolution: flagClosedWithoutAnswer})
@@ -159,6 +173,10 @@ func (d *decider) applyPlanGate(it *Item, sliceCount int, runID string) {
 		fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed: metronome plan send-back %s --reason TEXT.",
 			it.Title, sliceCount, evidence, d.s.Runs[runID].RunnerID, runID, it.ID))
 	d.emit(EvPlanAutoApproved, planAutoApproved{ItemID: it.ID, RunID: runID, Gate: gate, Tier: tier, NoticeID: d.lastFlagID()})
+	d.gateEvents = make(map[int]bool, len(d.events)-first)
+	for index := first; index < len(d.events); index++ {
+		d.gateEvents[index] = true
+	}
 }
 
 func (d *decider) lastFlagID() string {
@@ -213,7 +231,11 @@ func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, rea
 			return err
 		}
 		d.closePlanGateNotice(it, reason)
-		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices})
+		for _, id := range it.Slices {
+			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, "", "closed: the plan was sent back")
+		}
+		full := d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan
+		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full})
 		return nil
 	})
 }

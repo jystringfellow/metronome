@@ -171,7 +171,15 @@ func TestReleaseAPI(t *testing.T) {
 }
 
 func TestPlanGateAPI(t *testing.T) {
-	server := testServer(t, store.NewMemory())
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	server := httptest.NewServer(svc)
+	t.Cleanup(server.Close)
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
 	post := func(path string, body, result any) {
 		t.Helper()
@@ -183,11 +191,20 @@ func TestPlanGateAPI(t *testing.T) {
 	gate := flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}
 	post("/v1/workstreams/example/plan-gate", gate, nil)
 	tier := 1
-	post("/v1/backlog/sync", api.BacklogRequest{Workstream: "example", Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier}}}, nil)
+	post("/v1/backlog/sync", api.BacklogRequest{Workstream: "example", Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Import", Owner: "pat", PredictedTier: &tier},
+	}}, nil)
 	client.Actor = "planner"
 	var result flow.Result
 	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &result)
+	token := result.RunToken
+	if token == "" {
+		t.Fatal("planning claim returned no token")
+	}
+	client.Token = func(context.Context) (string, error) { return token, nil }
 	post("/v1/runs/R1/propose", api.RunProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+	client.Token = nil
 	var board api.Board
 	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || board.Workstreams[1].PlanGate != gate || board.Items[0].AutoApproval == nil {
 		t.Fatal(board, err)
@@ -202,6 +219,19 @@ func TestPlanGateAPI(t *testing.T) {
 	post(sendBack, request, &result)
 	if len(result.Events) != 2 || result.Events[1].Type != flow.EvPlanSentBack {
 		t.Fatal(result)
+	}
+	post("/v1/workstreams/example/plan-gate", flow.PlanGate{Approval: "never"}, nil)
+	client.Actor = "planner"
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I2"}, nil)
+	client.Actor = "other"
+	post("/v1/runs/R2/propose", api.RunProposeRequest{Slices: []flow.SliceSpec{{Title: "Import", Repo: "acme/app"}}}, nil)
+	board = api.Board{}
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+		t.Fatal(err)
+	}
+	if item := board.Items[1]; item.ID != "I2" || item.AutoApproval != nil || item.Status != flow.ItemPlanning ||
+		len(board.Flags) != 1 || board.Flags[0].Subject.ID != "I2" || board.Flags[0].Ask != flow.AskApprove {
+		t.Fatal(item, board.Flags)
 	}
 }
 

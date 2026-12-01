@@ -449,11 +449,11 @@ func TestMCPPlanningProposal(t *testing.T) {
 }
 
 func TestMCPPlanningProposalAutomaticallyApproved(t *testing.T) {
-	e := newEnv(t)
+	e := newServiceEnv(t, store.NewMemory())
 	e.ok("pat", "workstream", "create", "example")
 	e.ok("pat", "workstream", "set", "example", "--plan-approval", "never")
 	e.ok("pat", "backlog", "sync", "--workstream", "example", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(1)}}}))
-	p := startMCP(t, e.deps(), mcpArgs("planner", "--runner", "laptop")...)
+	p := startMCP(t, e.deps(), "--server", e.serverURL(), "--as", "planner", "mcp", "--runner", "laptop")
 	var claimed mcpBrief
 	p.ok("next_work", map[string]any{"stage": "plan", "item": "I1"}, &claimed)
 	var proposed mcpChange

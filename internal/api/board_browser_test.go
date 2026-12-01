@@ -434,8 +434,13 @@ func TestBoardPagePlanGate(t *testing.T) {
 	ok(eng.ProposePlan(ctx, "metronome", "", "I2", []flow.SliceSpec{{Title: "Import CSV", Repo: "acme/app"}}, "metronome"))
 	ok(eng.ApprovePlan(ctx, "metronome", "", "I2", nil))
 	ok(eng.SetPlanGate(ctx, "pat", "", "example", flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}))
-	ok(eng.ClaimPlan(ctx, "planner", "", "laptop", "example", "I1"))
-	ok(eng.ProposePlanForRun(ctx, "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}))
+	claim, err := eng.ClaimPlan(ctx, "planner", "", "laptop", "example", "I1")
+	ok(claim, err)
+	grant, err := eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}))
 	server := httptest.NewServer(api.Handler(eng))
 	t.Cleanup(server.Close)
 	page := newBoardBrowser(t, browser, server.URL)

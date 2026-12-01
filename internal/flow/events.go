@@ -523,6 +523,19 @@ func (s *State) apply(e Event) error {
 		if err := s.checkPlanSendBack(it); err != nil {
 			return err
 		}
+		var withdrawn []*Flag
+		for _, flag := range s.Flags {
+			if flag.Subject.Kind != SubjectSlice || !slices.Contains(p.SliceIDs, flag.Subject.ID) {
+				continue
+			}
+			if !flag.Closed {
+				return fmt.Errorf("send-back for %s leaves slice ask %s open", it.ID, flag.ID)
+			}
+			withdrawn = append(withdrawn, flag)
+		}
+		for _, flag := range withdrawn {
+			flag.withdrawn = true
+		}
 		for _, id := range p.SliceIDs {
 			delete(s.Slices, id)
 		}
@@ -531,6 +544,9 @@ func (s *State) apply(e Event) error {
 		it.AutoApproval = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
+		if p.Queued {
+			it.Status, it.HoldsPlan, it.Front, it.PlanStalledAt = ItemReady, false, true, time.Time{}
+		}
 	case EvPlanDropped:
 		it, err := s.itemFor(e.Data)
 		if err != nil {

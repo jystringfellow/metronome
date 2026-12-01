@@ -152,7 +152,7 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 		}
 		runID := d.nextRunID()
 		if f := d.s.Flags[it.ReleaseFailure]; f != nil && !f.Closed {
-			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: "superseded by release claim " + runID})
+			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: "superseded by release claim " + runID, Resolution: flagClosedWithoutAnswer})
 		}
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
 		d.emit(EvReleaseClaimed, itemClaimed{TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: req.Runner, LeaseUntil: d.now.Add(d.cfg.Lease)})

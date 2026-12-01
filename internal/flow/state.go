@@ -286,6 +286,7 @@ const (
 
 type Flag struct {
 	resolution flagResolution
+	withdrawn  bool
 	ID         string    `json:"id"`
 	Subject    Subject   `json:"subject"`
 	Ask        AskType   `json:"ask"`
@@ -339,7 +340,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge {
+		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge {
 			flags = append(flags, flag)
 		}
 	}
