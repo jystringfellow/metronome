@@ -606,6 +606,18 @@ SIGTERM to the child process groups and stop remote polling (cancel the remote t
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
+Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
+--runner RUNNER` (on one shell line), `dispatcher set WS NAME`, `dispatcher list WS --json`, or
+`dispatcher remove WS NAME`. `--stage` accepts `plan`, `execute` or `release`, with the same restrictions
+as standalone dispatch: release is local only, and `--open-pr` requires execute. Add and set use the same
+assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
+`--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
+registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
+As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
+commands to exit; it does not force-kill them.
+Remote work may still need cancellation at its platform. Changing a stopped definition
+restarts it; an unchanged set does not.
+
 ### Runner profiles
 
 Use `metronome dispatch --profile runner.json` to run multiple stages in one process:

@@ -23,9 +23,10 @@ type Service struct {
 }
 
 type readyService struct {
-	eng     *flow.Engine
-	store   Pinger
-	handler http.Handler
+	starting bool
+	eng      *flow.Engine
+	store    Pinger
+	handler  http.Handler
 }
 
 func NewService(options ...AuthOptions) *Service {
@@ -40,6 +41,10 @@ func (s *Service) Ready(eng *flow.Engine, store Pinger) {
 	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load())})
 }
 
+func (s *Service) Bootstrap(eng *flow.Engine, store Pinger) {
+	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load())})
+}
+
 func (s *Service) Brand(assets *brand.Assets) {
 	s.brand.Store(assets)
 }
@@ -51,12 +56,20 @@ func (s *Service) Health(h *supervise.Health) {
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ready := s.ready.Load()
 	var eng *flow.Engine
+	bootstrapping := false
 	if ready != nil {
-		eng = ready.eng
+		if ready.starting && r.Context().Value(localRequest{}) != true {
+			ready = nil
+			bootstrapping = true
+		} else {
+			eng = ready.eng
+		}
 	}
-	r = s.authenticate(w, r, eng)
-	if r == nil {
-		return
+	if !bootstrapping {
+		r = s.authenticate(w, r, eng)
+		if r == nil {
+			return
+		}
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {
@@ -66,7 +79,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/readyz":
 			w.Header().Set("Cache-Control", "no-store")
-			if ready == nil {
+			if ready == nil || ready.starting {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 				return
 			}

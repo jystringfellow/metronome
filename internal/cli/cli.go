@@ -66,6 +66,13 @@ Workstreams:
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework
   workstream list [--json]        limits and usage per workstream
+  workstream owners list|add|remove WORKSTREAM [ACTOR]
+  source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
+  source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
+  dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--param KEY=VALUE ... | --no-params]
+             [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
+             [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
+  dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
 
 Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)
@@ -360,6 +367,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.publish(ctx, args)
 	case "workstream":
 		return a.workstream(ctx, args)
+	case "source", "dispatcher":
+		return a.manageLoop(ctx, cmd, args)
 	case "plan":
 		return a.plan(ctx, args)
 	case "release":
@@ -469,8 +478,17 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		stop()
 		<-shutdownDone
 	}()
+	registry, err := cfg.LoopPolicy(a.redact)
+	if err != nil {
+		return usagef("config %s: %v", *configPath, err)
+	}
+	engineConfig := flow.DefaultConfig()
+	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
+	if a.auth != nil {
+		engineConfig.GitHubWebURL = a.auth.source.WebURL()
+	}
 	var loops []supervise.Loop
-	if *configPath != "" {
+	{
 		local := *a
 		address := ln.Addr().(*net.TCPAddr)
 		local.childURL = "http://" + address.String()
@@ -487,14 +505,12 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			}
 		}
 		a = &local
+	}
+	if *configPath != "" {
 		loops = a.instanceLoops(cfg)
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
 	} else {
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
-	}
-	engineConfig := flow.DefaultConfig()
-	if a.auth != nil {
-		engineConfig.GitHubWebURL = a.auth.source.WebURL()
 	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
@@ -503,18 +519,38 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	health.Register(loops)
-	svc.Ready(eng, st)
+	svc.Bootstrap(eng, st)
 	if *configPath != "" {
 		if err := a.applyInstance(ctx, cfg); err != nil {
 			stop()
 			<-served
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
+		seeds := map[string][]string{}
+		for _, ws := range cfg.Workstreams {
+			if ws.Owners != nil {
+				seeds[ws.Name] = ws.Owners
+			}
+		}
+		if _, err := eng.SeedOwners(ctx, cfg.Actor, seeds); err != nil {
+			stop()
+			<-served
+			return fmt.Errorf("seed owners: %w", err)
+		}
 	}
+	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
+	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}}
+	changed := stored.reconcile(eng)
+	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
 	go func() {
 		defer close(loopsDone)
-		supervise.Run(ctx, loops, supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait})
+		supervise.Run(ctx, loops, options)
+	}()
+	storedDone := make(chan struct{})
+	go func() {
+		defer close(storedDone)
+		stored.run(ctx, eng, changed)
 	}()
 	tickDone := make(chan struct{})
 	go func() {
@@ -536,6 +572,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	stop()
 	<-tickDone
 	<-loopsDone
+	<-storedDone
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -1420,9 +1457,12 @@ func mergeSource(source github.Source) github.MergeSource {
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list")
+		return usagef("usage: workstream create|set|list|owners")
 	}
 	sub := args[0]
+	if sub == "owners" {
+		return a.workstreamOwners(ctx, args[1:])
+	}
 	fs := newFlags("workstream " + sub)
 	if sub == "list" {
 		asJSON := fs.Bool("json", false, "")

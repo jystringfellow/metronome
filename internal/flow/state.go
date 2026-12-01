@@ -59,49 +59,49 @@ type Assignment struct {
 }
 
 type Item struct {
-	ReleaseRunID    string          `json:"release_run,omitempty"`
-	ReleaseAttempts int             `json:"release_attempts,omitempty"`
-	ReleaseStalls   int             `json:"release_stalls,omitempty"`
-	LastRelease     *ReleaseOutcome `json:"last_release,omitempty"`
-	ReleaseSignoff  string          `json:"release_signoff,omitempty"`
-	ReleaseFailure  string          `json:"release_failure,omitempty"`
-	LastReleaseRun  string          `json:"-"`
-	ReleaseReporter string          `json:"-"`
-
-	Assignment    *Assignment      `json:"assignment,omitempty"`
-	Criteria      []string         `json:"criteria,omitempty"`
-	PlanRunID     string           `json:"plan_run_id,omitempty"`
-	LastPlanRunID string           `json:"last_plan_run_id,omitempty"`
-	PlanResume    string           `json:"plan_resume,omitempty"`
-	PlanStalledAt time.Time        `json:"plan_stalled_at,omitzero"`
-	ProposalRun   string           `json:"proposal_run,omitempty"`
-	ProposedBy    string           `json:"proposed_by,omitempty"`
-	After         []string         `json:"after,omitempty"`
-	Dependencies  []ItemDependency `json:"dependencies,omitempty"`
-	PRs           []string         `json:"prs,omitempty"`
-	Workstream    string           `json:"workstream"`
-	ID            string           `json:"id"`
-	Ref           string           `json:"ref"`
-	Title         string           `json:"title"`
-	Intent        string           `json:"intent"`
-	Labels        []string         `json:"labels"`
-	Owner         string           `json:"owner"`
-	Value         float64          `json:"value"`
-	PredictedTier int              `json:"predicted_tier"`
-	TierDefaulted bool             `json:"tier_defaulted,omitempty"`
-	PlannedSlices []SliceSpec      `json:"planned_slices,omitempty"`
-	ConfirmedTier int              `json:"confirmed_tier"`
-	Rank          int              `json:"rank"`
-	Status        ItemStatus       `json:"status"`
-	ShelvedReason string           `json:"shelved_reason,omitempty"`
-	ClaimedBy     string           `json:"claimed_by,omitempty"`
-	HoldsPlan     bool             `json:"holds_plan"`
-	HoldsRelease  bool             `json:"holds_release"`
-	Front         bool             `json:"front"`
-	Proposal      []SliceSpec      `json:"proposal,omitempty"`
-	Approver      string           `json:"approver,omitempty"`
-	Slices        []string         `json:"slices"`
-	AddedAt       time.Time        `json:"added_at"`
+	ReleaseRunID    string           `json:"release_run,omitempty"`
+	ReleaseAttempts int              `json:"release_attempts,omitempty"`
+	ReleaseStalls   int              `json:"release_stalls,omitempty"`
+	LastRelease     *ReleaseOutcome  `json:"last_release,omitempty"`
+	ReleaseSignoff  string           `json:"release_signoff,omitempty"`
+	ReleaseFailure  string           `json:"release_failure,omitempty"`
+	LastReleaseRun  string           `json:"-"`
+	ReleaseReporter string           `json:"-"`
+	Source          string           `json:"source,omitempty"`
+	Assignment      *Assignment      `json:"assignment,omitempty"`
+	Criteria        []string         `json:"criteria,omitempty"`
+	PlanRunID       string           `json:"plan_run_id,omitempty"`
+	LastPlanRunID   string           `json:"last_plan_run_id,omitempty"`
+	PlanResume      string           `json:"plan_resume,omitempty"`
+	PlanStalledAt   time.Time        `json:"plan_stalled_at,omitzero"`
+	ProposalRun     string           `json:"proposal_run,omitempty"`
+	ProposedBy      string           `json:"proposed_by,omitempty"`
+	After           []string         `json:"after,omitempty"`
+	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
+	PRs             []string         `json:"prs,omitempty"`
+	Workstream      string           `json:"workstream"`
+	ID              string           `json:"id"`
+	Ref             string           `json:"ref"`
+	Title           string           `json:"title"`
+	Intent          string           `json:"intent"`
+	Labels          []string         `json:"labels"`
+	Owner           string           `json:"owner"`
+	Value           float64          `json:"value"`
+	PredictedTier   int              `json:"predicted_tier"`
+	TierDefaulted   bool             `json:"tier_defaulted,omitempty"`
+	PlannedSlices   []SliceSpec      `json:"planned_slices,omitempty"`
+	ConfirmedTier   int              `json:"confirmed_tier"`
+	Rank            int              `json:"rank"`
+	Status          ItemStatus       `json:"status"`
+	ShelvedReason   string           `json:"shelved_reason,omitempty"`
+	ClaimedBy       string           `json:"claimed_by,omitempty"`
+	HoldsPlan       bool             `json:"holds_plan"`
+	HoldsRelease    bool             `json:"holds_release"`
+	Front           bool             `json:"front"`
+	Proposal        []SliceSpec      `json:"proposal,omitempty"`
+	Approver        string           `json:"approver,omitempty"`
+	Slices          []string         `json:"slices"`
+	AddedAt         time.Time        `json:"added_at"`
 }
 
 func (it *Item) needsRelease() bool {
@@ -559,16 +559,19 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
-	Release *ReleaseSettings `json:"release,omitempty"`
-
-	Repos      []string        `json:"repos,omitempty"`
-	Merge      *MergeSettings  `json:"merge,omitempty"`
-	Review     *ReviewSettings `json:"review,omitempty"`
-	RunAs      string          `json:"run_as,omitempty"`
-	AdoptLabel string          `json:"adopt_label,omitempty"`
-	Name       string          `json:"name"`
-	Limits     StageLimits     `json:"limits"`
-	CreatedAt  time.Time       `json:"created_at,omitzero"`
+	Owners       []string                     `json:"owners,omitempty"`
+	OwnersSeeded bool                         `json:"-"`
+	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
+	Dispatchers  map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
+	Release      *ReleaseSettings             `json:"release,omitempty"`
+	Repos        []string                     `json:"repos,omitempty"`
+	Merge        *MergeSettings               `json:"merge,omitempty"`
+	Review       *ReviewSettings              `json:"review,omitempty"`
+	RunAs        string                       `json:"run_as,omitempty"`
+	AdoptLabel   string                       `json:"adopt_label,omitempty"`
+	Name         string                       `json:"name"`
+	Limits       StageLimits                  `json:"limits"`
+	CreatedAt    time.Time                    `json:"created_at,omitzero"`
 }
 
 type StageUsage = StageLimits
@@ -579,22 +582,22 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
-	Release ReleaseSettings `json:"release"`
-
-	Repos      []string       `json:"repos,omitempty"`
-	Merge      MergeSettings  `json:"merge"`
-	Review     ReviewSettings `json:"review"`
-	RunAs      string         `json:"run_as,omitempty"`
-	AdoptLabel string         `json:"adopt_label,omitempty"`
-	Name       string         `json:"name"`
-	Limits     StageLimits    `json:"limits"`
-	Usage      StageUsage     `json:"usage"`
+	Owners     []string        `json:"owners,omitempty"`
+	Release    ReleaseSettings `json:"release"`
+	Repos      []string        `json:"repos,omitempty"`
+	Merge      MergeSettings   `json:"merge"`
+	Review     ReviewSettings  `json:"review"`
+	RunAs      string          `json:"run_as,omitempty"`
+	AdoptLabel string          `json:"adopt_label,omitempty"`
+	Name       string          `json:"name"`
+	Limits     StageLimits     `json:"limits"`
+	Usage      StageUsage      `json:"usage"`
 }
 
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings()})
+		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

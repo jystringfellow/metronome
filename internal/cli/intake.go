@@ -59,7 +59,7 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	}
 	command := args[separator+1:]
 	round := func(ctx context.Context) error {
-		if err := a.intakeOnce(ctx, *ws, *owner, command); err != nil {
+		if err := a.intakeOnce(ctx, *ws, *owner, command, intakeOptions{}); err != nil {
 			return fmt.Errorf("%w; nothing synced", err)
 		}
 		return nil
@@ -84,13 +84,21 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string) error {
+type intakeOptions struct {
+	source string
+	env    []string
+}
+
+func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, options intakeOptions) error {
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board?workstream="+url.QueryEscape(ws), &board); err != nil {
 		return err
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
 	for _, it := range board.Items {
+		if it.Source != options.source {
+			continue
+		}
 		snapshot.Items = append(snapshot.Items, intakeItem{Ref: it.Ref, ID: it.ID, Status: it.Status})
 	}
 	file, err := os.CreateTemp("", "metronome-items-*.json")
@@ -112,6 +120,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string) e
 	if err != nil {
 		return err
 	}
+	cmd.Env = withLoopEnv(cmd.Env, options.env)
 	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
 	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
@@ -137,6 +146,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string) e
 	if err != nil {
 		return fmt.Errorf("command output is not a backlog: %w", err)
 	}
+	req.Source = options.source
 	res, err := a.postResult(ctx, "/v1/backlog/intake", req)
 	if reporter := supervise.ReporterFrom(ctx); err == nil && reporter != nil {
 		reporter.Summarize(intakeSummary(res))

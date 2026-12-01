@@ -87,7 +87,7 @@ func releaseClaimBand(it *Item) int {
 }
 
 func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req ReleaseClaimRequest) (Result, error) {
-	return e.executeClaim(ctx, actor, requestID, EvReleaseClaimed, func(d *decider) error {
+	return e.executeClaim(ctx, actor, requestID, req.Workstream, EvReleaseClaimed, func(d *decider) error {
 		if req.Runner == "" {
 			return fail(CodeInvalid, "runner ID is required")
 		}
