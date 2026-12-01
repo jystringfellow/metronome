@@ -1527,11 +1527,20 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - `my_inbox` from SPEC §10 is left out of this slice.
 - A replayed `next_work` with the same `request_id` returns the same run, and the tracker issues a new run
   token. The session keeps the new token and the existing renewal, so later lifecycle calls keep working.
+- 2026-12-01, run R106: kept R102's design and tool surface unchanged and tightened the tests. Lifecycle
+  tests count heartbeat requests, so they show no heartbeat follows a submit, drop, ask, proposal or
+  disconnect, and at most one follows the tracker closing a held run. A test has the server echo every
+  credential it has seen in its errors and checks that tool results and stderr hold none of them. A
+  subprocess test runs the real binary over its own stdin and stdout. No production fix was needed.
 
-## Open (2026-12-01): hosted MCP and context bundles
+## Open (2026-12-01): hosted MCP
 
 - How should a hosted MCP transport authenticate callers and isolate requests between them?
 - Should a session's held runs and leases survive a reconnect, and should anything be replayed after one?
-- Should `get_brief` become or sit beside SPEC §9's `get_bundle`, and who resolves context for a bundle?
 - Should `my_inbox` be exposed, and with what scope?
 - Should `mcp` default to a shorter renewal interval than `run`, given that agents may idle between calls?
+
+## Open (2026-12-01): MCP context bundles
+
+- Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
+- Who resolves context for a bundle?

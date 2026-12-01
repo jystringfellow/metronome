@@ -498,10 +498,10 @@ stderr with run tokens and credentials removed. Configure it as a local command:
 
 `--server` and `METRONOME_URL` choose the service as for any other command. Credentials follow the
 CLI's rules: `METRONOME_TOKEN` if set, otherwise the cache written by `metronome login --server URL`.
-`METRONOME_CREDENTIALS=none` skips the cache when `METRONOME_TOKEN` is not set; it does not override that token. Sign in before starting the client, and do not put a token in
-the client's `args`, where it would be visible to other processes and often committed with the
-configuration. `--as` and `METRONOME_ACTOR` work as elsewhere. The global `--request-id` is refused; each
-mutating tool takes its own `request_id` instead.
+`METRONOME_CREDENTIALS=none` skips the cache when `METRONOME_TOKEN` is not set; it does not override that
+token. Sign in before starting the client, and do not put a token in the client's `args`, where it would
+be visible to other processes and often committed with the configuration. `--as` and `METRONOME_ACTOR` work
+as elsewhere. The global `--request-id` is refused; each mutating tool takes its own `request_id` instead.
 
 `--runner NAME`, or `METRONOME_RUNNER` when the flag is absent, names the runner that claims work. Without
 either, only the read-only tools work and `next_work` explains how to set one. The flag wins over the

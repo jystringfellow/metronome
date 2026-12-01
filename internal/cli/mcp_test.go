@@ -502,26 +502,113 @@ func TestMCPBriefFailureKeepsClaim(t *testing.T) {
 	}
 }
 
+// heartbeatCounter counts the heartbeat requests sent for each run. While a test holds gate, heartbeats wait.
+type heartbeatCounter struct {
+	next   http.RoundTripper
+	gate   sync.Mutex
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func countHeartbeats(next http.RoundTripper) *heartbeatCounter {
+	return &heartbeatCounter{next: next, counts: map[string]int{}}
+}
+
+func (hc *heartbeatCounter) RoundTrip(r *http.Request) (*http.Response, error) {
+	id, ok := strings.CutPrefix(r.URL.Path, "/v1/runs/")
+	if id, isHeartbeat := strings.CutSuffix(id, "/heartbeat"); ok && isHeartbeat && r.Method == http.MethodPost {
+		hc.gate.Lock()
+		defer hc.gate.Unlock()
+		hc.mu.Lock()
+		hc.counts[id]++
+		hc.mu.Unlock()
+	}
+	return hc.next.RoundTrip(r)
+}
+
+func (hc *heartbeatCounter) count(id string) int {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	return hc.counts[id]
+}
+
+// assertNoMoreHeartbeats fails if more than slack heartbeats for id follow the count at the call.
+func (hc *heartbeatCounter) assertNoMoreHeartbeats(t *testing.T, id string, slack int, after string) {
+	t.Helper()
+	n := hc.count(id)
+	time.Sleep(150 * time.Millisecond)
+	if got := hc.count(id); got > n+slack {
+		t.Fatalf("%d heartbeats for %s after %s, want at most %d", got-n, id, after, slack)
+	}
+}
+
+func TestMCPTerminalToolsStopRenewal(t *testing.T) {
+	planning := func(t *testing.T) *env { e := newEnv(t); seedPlanning(e); return e }
+	for _, tc := range []struct {
+		tool  string
+		setup func(*testing.T) *env
+		claim map[string]any
+		args  map[string]any
+	}{
+		{"submit_work", newBriefEnv, map[string]any{"slice": "I1.1"}, map[string]any{"run_id": "R1", "branch": "acme/export"}},
+		{"drop_work", newBriefEnv, map[string]any{"slice": "I1.1"}, map[string]any{"run_id": "R1"}},
+		{"ask_human", newBriefEnv, map[string]any{"slice": "I1.1"}, map[string]any{"run_id": "R1", "type": "answer", "question": "CSV or JSON?"}},
+		{"propose_plan", planning, map[string]any{"stage": "plan", "item": "I1"},
+			map[string]any{"run_id": "R1", "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app"}}}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			e := tc.setup(t)
+			deps := e.deps()
+			counter := countHeartbeats(e.http.Transport)
+			deps.HTTP = &http.Client{Transport: counter}
+			p := startMCP(t, deps, mcpArgs("agent", "--runner", "laptop", "--every", "20ms")...)
+			p.ok("next_work", tc.claim, nil)
+			waitFor(t, func() bool { return counter.count("R1") >= 2 })
+			p.ok(tc.tool, tc.args, nil)
+			counter.assertNoMoreHeartbeats(t, "R1", 0, tc.tool)
+			if run := e.runRecord("R1"); !run.Closed {
+				t.Fatalf("%s left the run open: %+v", tc.tool, run)
+			}
+			if code := p.close(); code != 0 {
+				t.Fatal(code, p.stderr.String())
+			}
+		})
+	}
+}
+
 func TestMCPLeaseLifecycle(t *testing.T) {
 	clock := newRunClock()
 	e := newBriefEnvWithClock(t, clock)
-	p := startMCP(t, e.deps(), mcpArgs("agent", "--runner", "laptop", "--every", "20ms")...)
+	deps := e.deps()
+	counter := countHeartbeats(e.http.Transport)
+	deps.HTTP = &http.Client{Transport: counter}
+	p := startMCP(t, deps, mcpArgs("agent", "--runner", "laptop", "--every", "20ms")...)
 	p.ok("next_work", map[string]any{"slice": "I1.1"}, nil)
-	waitFor(t, func() bool { return countKind(e.runEventKinds("R1"), flow.EvHeartbeat) >= 2 })
-	p.ok("submit_work", map[string]any{"run_id": "R1", "branch": "acme/export"}, nil)
-	stopped := e.runEventKinds("R1")
-	time.Sleep(150 * time.Millisecond)
-	if after := e.runEventKinds("R1"); !slices.Equal(stopped, after) {
-		t.Fatalf("renewal continued after submit: %v", after)
+	waitFor(t, func() bool { return counter.count("R1") >= 2 })
+
+	// The tracker closes the held run itself; renewal stops after the heartbeat that learns of it.
+	counter.gate.Lock()
+	clock.advance(16 * time.Minute)
+	e.ok("pat", "tick")
+	if run := e.runRecord("R1"); !run.Closed || run.ClosedReason != flow.CloseLeaseExpired {
+		counter.gate.Unlock()
+		t.Fatalf("lease did not expire: %+v", run)
 	}
+	expired := counter.count("R1")
+	counter.gate.Unlock()
+	waitFor(t, func() bool { return strings.Contains(p.stderr.String(), "run R1 is closed; stopped renewing") })
+	if got := counter.count("R1"); got > expired+1 {
+		t.Fatalf("%d heartbeats after the tracker closed the run, want at most 1", got-expired)
+	}
+	counter.assertNoMoreHeartbeats(t, "R1", 0, "the conflict")
 
 	p.ok("next_work", map[string]any{"slice": "I1.2"}, nil)
-	waitFor(t, func() bool { return countKind(e.runEventKinds("R2"), flow.EvHeartbeat) >= 1 })
+	waitFor(t, func() bool { return counter.count("R2") >= 1 })
 	if code := p.close(); code != 0 {
 		t.Fatal(code, p.stderr.String())
 	}
 	disconnected := e.runEventKinds("R2")
-	time.Sleep(150 * time.Millisecond)
+	counter.assertNoMoreHeartbeats(t, "R2", 0, "disconnect")
 	if after := e.runEventKinds("R2"); !slices.Equal(disconnected, after) || countKind(after, flow.EvRunClosed) != 0 {
 		t.Fatalf("disconnect renewed, dropped or replayed: %v", after)
 	}
@@ -555,6 +642,8 @@ type credentialServer struct {
 	url, userToken, refreshToken string
 	mu                           sync.Mutex
 	requests                     []recordedRequest
+	// echo, while set, makes every request fail with a tracker error quoting each credential the server has seen.
+	echo atomic.Pointer[string]
 }
 
 func (cs *credentialServer) recorded() []recordedRequest {
@@ -606,7 +695,19 @@ func newCredentialServer(t *testing.T) *credentialServer {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cs.mu.Lock()
 		cs.requests = append(cs.requests, recordedRequest{r.URL.Path, r.Header.Get("Authorization")})
+		var seen []string
+		for _, req := range cs.requests {
+			if req.auth != "" && !slices.Contains(seen, req.auth) {
+				seen = append(seen, req.auth)
+			}
+		}
 		cs.mu.Unlock()
+		if extra := cs.echo.Load(); extra != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(flow.Error{Code: "unavailable", Message: "echo " + strings.Join(append(seen, *extra), " | ")})
+			return
+		}
 		svc.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -717,5 +818,51 @@ func TestMCPClaimReplayKeepsRunTokenCurrent(t *testing.T) {
 	p.ok("drop_work", map[string]any{"run_id": "R1"}, nil)
 	if code := p.close(); code != 0 {
 		t.Fatalf("exit %d: %s", code, p.stderr.String())
+	}
+}
+
+func TestMCPRedactsEchoedCredentials(t *testing.T) {
+	for _, mode := range []string{"token", "cached"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("METRONOME_ACTOR", "")
+			t.Setenv("METRONOME_RUN_TOKEN", "")
+			t.Setenv("METRONOME_RUNNER", "")
+			t.Setenv("METRONOME_CREDENTIALS", "")
+			cs := newCredentialServer(t)
+			deps := cli.Deps{ConfigDir: t.TempDir()}
+			t.Setenv("METRONOME_TOKEN", cs.userToken)
+			// The CLI only knows the refresh token when it signed in itself.
+			extra := "no refresh token"
+			if mode == "cached" {
+				t.Setenv("METRONOME_TOKEN", "")
+				login := deps
+				login.Wait = func(context.Context, time.Duration) error { return nil }
+				var output bytes.Buffer
+				if code := cli.RunWithDeps(t.Context(), []string{"login", "--server", cs.url}, &output, &output, login); code != 0 {
+					t.Fatalf("device sign-in failed: %s", output.String())
+				}
+				extra = cs.refreshToken
+			}
+			p := startMCP(t, deps, "--server", cs.url, "mcp", "--runner", "example", "--every", "20ms")
+			p.ok("next_work", nil, nil)
+			p.ok("report", map[string]any{"run_id": "R1", "note": "example"}, nil)
+			cs.echo.Store(&extra)
+			p.fails("list_work", nil, "echo Bearer [", " | Bearer [")
+			p.fails("report", map[string]any{"run_id": "R1", "note": "example"}, "echo Bearer [", " | Bearer [")
+			waitFor(t, func() bool {
+				return strings.Contains(p.stderr.String(), "renew R1: unavailable: echo Bearer [REDACTED]")
+			})
+			cs.echo.Store(nil)
+			p.ok("drop_work", map[string]any{"run_id": "R1"}, nil)
+			if code := p.close(); code != 0 {
+				t.Fatalf("exit %d: %s", code, p.stderr.String())
+			}
+			p.assertProtocolStdout()
+			for _, output := range append([]string{p.stdout.String(), p.stderr.String()}, p.results...) {
+				if strings.Contains(output, cs.userToken) || strings.Contains(output, cs.refreshToken) || strings.Contains(output, "mrt_") || flow.HoldsRunToken(output) {
+					t.Fatalf("echoed credential in tool output or diagnostics: %.300s", output)
+				}
+			}
+		})
 	}
 }
