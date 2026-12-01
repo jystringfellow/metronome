@@ -70,6 +70,7 @@ type Item struct {
 	ReleaseFailure  string           `json:"release_failure,omitempty"`
 	LastReleaseRun  string           `json:"-"`
 	ReleaseReporter string           `json:"-"`
+	ReleaseVerified bool             `json:"-"`
 	Source          string           `json:"source,omitempty"`
 	Assignment      *Assignment      `json:"assignment,omitempty"`
 	Criteria        []string         `json:"criteria,omitempty"`
@@ -78,6 +79,7 @@ type Item struct {
 	PlanResume      string           `json:"plan_resume,omitempty"`
 	PlanStalledAt   time.Time        `json:"plan_stalled_at,omitzero"`
 	ProposalRun     string           `json:"proposal_run,omitempty"`
+	ProposalRunner  string           `json:"proposal_runner,omitempty"`
 	ProposedBy      string           `json:"proposed_by,omitempty"`
 	After           []string         `json:"after,omitempty"`
 	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
@@ -105,6 +107,9 @@ type Item struct {
 	Approver        string           `json:"approver,omitempty"`
 	Slices          []string         `json:"slices"`
 	AddedAt         time.Time        `json:"added_at"`
+
+	ProposalSource string `json:"-"`
+	HandProposer   string `json:"-"`
 }
 
 func (it *Item) needsRelease() bool {
@@ -310,9 +315,10 @@ type State struct {
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
 
-	seen    map[string]struct{}
-	lastSeq int64
-	counter int
+	seen      map[string]struct{}
+	lastSeq   int64
+	lastEvent Event
+	counter   int
 }
 
 func NewState() *State {

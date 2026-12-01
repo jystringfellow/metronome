@@ -258,7 +258,7 @@ func TestWorkstreamsFromCommandLine(t *testing.T) {
 	}
 	e.ok("pat", "plan", "start", "--workstream", "acme")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "example", Repo: "acme/app", Approvers: []string{"rev"}}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1")
 	if out := e.ok("pat", "next", "--runner", "laptop", "--workstream", "acme"); !strings.Contains(out, "workstream: acme") {
 		t.Fatal(out)
@@ -1163,7 +1163,7 @@ func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
 	e.ok("pat", "backlog", "sync", backlog)
 	e.ok("pat", "plan", "start")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "Docs", Repo: "acme/app"}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1", "--tier", "1")
 	e.ok("laptop", "next", "--runner", "laptop")
 	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
@@ -1214,7 +1214,7 @@ func TestLowTierNonFinalMergeFreesReviewFromTheCommandLine(t *testing.T) {
 			e.ok("pat", "backlog", "sync", backlog)
 			e.ok("pat", "plan", "start")
 			slices := e.file("slices.json", []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}})
-			e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+			e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 			e.ok("pat", "plan", "approve", "I1", "--tier", tier)
 			for _, slice := range []struct{ id, run, number string }{{"I1.1", "R1", "41"}, {"I1.2", "R2", "42"}} {
 				e.ok("laptop", "next", "--runner", "laptop", "--slice", slice.id)
@@ -1251,7 +1251,7 @@ func TestRequestIDMakesARepeatedClaimSafe(t *testing.T) {
 	e.ok("pat", "backlog", "sync", backlog)
 	e.ok("pat", "plan", "start")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "a", Repo: "acme/app"}, {Title: "b", Repo: "acme/app"}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1")
 	first := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop")
 	again := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop")

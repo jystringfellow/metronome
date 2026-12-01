@@ -87,6 +87,17 @@ func proposeWithToken(h *harness, claim gatePlanClaim) flow.Result {
 	return h.ok(h.eng.ProposePlanForRun(flow.WithRunGrant(ctx(), grant), grant.Actor, "", claim.RunID, claim.ItemID, gateTestSlices))
 }
 
+func wantPlanProposalSource(t *testing.T, event flow.Event, source, runner string) {
+	t.Helper()
+	var proposal struct {
+		Source   string `json:"source"`
+		RunnerID string `json:"runner_id"`
+	}
+	if err := json.Unmarshal(event.Data, &proposal); err != nil || proposal.Source != source || proposal.RunnerID != runner {
+		t.Fatalf("proposal provenance = %+v, error = %v; want source %q, runner %q", proposal, err, source, runner)
+	}
+}
+
 func TestPlanGateApprovesRunBackedPlansByTier(t *testing.T) {
 	for _, value := range []string{"always", "never", "human-from-tier:1", "human-from-tier:2", "human-from-tier:3"} {
 		for tier := range 4 {
@@ -109,6 +120,7 @@ func TestPlanGateApprovesRunBackedPlansByTier(t *testing.T) {
 					want = append(want, flow.EvFlagResolved, flow.EvPlanApproved, flow.EvFlagRaised, flow.EvPlanAutoApproved)
 				}
 				wantEventTypes(t, result, want...)
+				wantPlanProposalSource(t, result.Events[1], "run", "laptop")
 				if automatic {
 					approval := result.Events[4]
 					var payload struct {
@@ -180,7 +192,13 @@ func TestPlanGateNeverApprovesAutomatically(t *testing.T) {
 			case "tokenless own run":
 				result = h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", gateTestSlices))
 			case "another person through the run":
-				result = h.ok(h.eng.ProposePlanForRun(ctx(), "other", "", claim.RunID, "I1", gateTestSlices))
+				result, err := h.eng.ProposePlanForRun(ctx(), "other", "", claim.RunID, "I1", gateTestSlices)
+				wantCode(t, err, flow.CodeForbidden)
+				wantEventTypes(t, result)
+				if item := h.item("I1"); item.Status != flow.ItemPlanning || item.AutoApproval != nil || item.PlanRunID != claim.RunID || len(item.Proposal) != 0 {
+					t.Fatal(item)
+				}
+				return
 			case "open question", "tracker closed", "legacy tracker closed":
 				_, err := h.store.Append(ctx(), []flow.Event{{ID: "ask", Type: flow.EvFlagRaised, At: h.clock.Now(), Actor: "planner", Data: json.RawMessage(`{"flag_id":"F1","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Which format?","owner":"pat"}`)}})
 				if err != nil {
@@ -240,6 +258,11 @@ func TestPlanGateNeverApprovesAutomatically(t *testing.T) {
 					t.Fatal(item, inbox)
 				}
 			})
+			if scenario == "tokenless own run" {
+				wantPlanProposalSource(t, result.Events[1], "claimant", "")
+				approval := h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+				wantEventTypes(t, approval, flow.EvFlagResolved, flow.EvPlanApproved)
+			}
 		})
 	}
 }

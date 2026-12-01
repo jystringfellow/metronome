@@ -130,9 +130,9 @@ func (d *decider) planningClaimants(itemID string) map[string]bool {
 	return claimants
 }
 
-func (d *decider) planGateAllows(it *Item, runID string) (PlanGate, bool) {
+func (d *decider) planGateAllows(it *Item, source string) (PlanGate, bool) {
 	gate := d.s.Workstreams[it.Workstream].PlanGateSetting()
-	if runID == "" || d.runGrant.RunID != runID || gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
+	if source != proposalRun || gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
 		return gate, false
 	}
 	claimants := d.planningClaimants(it.ID)
@@ -152,8 +152,8 @@ func (d *decider) planGateAllows(it *Item, runID string) (PlanGate, bool) {
 	return gate, true
 }
 
-func (d *decider) applyPlanGate(it *Item, sliceCount int, runID string) {
-	gate, allowed := d.planGateAllows(it, runID)
+func (d *decider) applyPlanGate(it *Item, sliceCount int, runID, source string) {
+	gate, allowed := d.planGateAllows(it, source)
 	if !allowed {
 		return
 	}

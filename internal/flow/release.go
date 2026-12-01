@@ -196,6 +196,7 @@ type releaseReported struct {
 	RunID  string `json:"run_id"`
 	ItemID string `json:"item_id"`
 	FlagID string `json:"flag_id,omitempty"`
+	Source string `json:"source,omitempty"`
 	ReleaseReport
 }
 
@@ -239,7 +240,11 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 		if flag.Ask != "" {
 			flag.FlagID, flag.Subject, flag.Owner = d.nextFlagID(), Subject{Kind: SubjectItem, ID: it.ID}, it.Owner
 		}
-		d.emit(EvReleaseReported, releaseReported{RunID: r.ID, ItemID: it.ID, FlagID: flag.FlagID, ReleaseReport: report})
+		source := proposalClaimant
+		if d.runGrant.RunID == r.ID {
+			source = proposalRun
+		}
+		d.emit(EvReleaseReported, releaseReported{RunID: r.ID, ItemID: it.ID, FlagID: flag.FlagID, Source: source, ReleaseReport: report})
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReported})
 		if flag.Ask != "" {
 			d.emit(EvFlagRaised, flag)
@@ -316,6 +321,7 @@ func (s *State) applyReleaseReported(e Event) error {
 		it.ReleaseFailure, run.ReleaseFailure = p.FlagID, p.FlagID
 	} else {
 		it.ReleaseSignoff, it.ReleaseReporter = p.FlagID, e.Actor
+		it.ReleaseVerified = p.Source == proposalRun || p.Source == ""
 	}
 	return nil
 }
