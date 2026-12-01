@@ -153,9 +153,18 @@ type flagRaised struct {
 	TimeoutAt time.Time `json:"timeout_at"`
 }
 
+type flagResolution string
+
+const (
+	flagAnswered            flagResolution = "answered"
+	flagClosedWithoutAnswer flagResolution = "closed_without_answer"
+	itemParkedAnswer                       = "item parked"
+)
+
 type flagResolved struct {
-	FlagID string `json:"flag_id"`
-	Answer string `json:"answer"`
+	FlagID     string         `json:"flag_id"`
+	Answer     string         `json:"answer"`
+	Resolution flagResolution `json:"resolution,omitempty"`
 }
 
 type flagRef struct {
@@ -318,6 +327,18 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		s.Workstreams[p.Workstream].Merge = &p.Settings
+	case EvWorkstreamPlanGateSet:
+		var p planGateSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		if s.Workstreams[p.Workstream] == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		if err := p.Gate.Validate(); err != nil {
+			return err
+		}
+		s.Workstreams[p.Workstream].PlanGate = &p.Gate
 	case EvWorkstreamReviewSet:
 		var p reviewSettingsSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -507,6 +528,58 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal = nil
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
+	case EvPlanAutoApproved:
+		var p planAutoApproved
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if it.Status != ItemExecuting {
+			return fmt.Errorf("automatic plan approval for %s requires an executing item", it.ID)
+		}
+		it.AutoApproval = &AutoApproval{RunID: p.RunID, Gate: p.Gate, Tier: p.Tier, NoticeID: p.NoticeID, At: e.At}
+	case EvPlanSentBack:
+		var p planSentBack
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if it.AutoApproval == nil || !slices.Equal(it.Slices, p.SliceIDs) {
+			return fmt.Errorf("send-back for %s does not match an automatically approved plan", it.ID)
+		}
+		if err := s.checkPlanSendBack(it); err != nil {
+			return err
+		}
+		var withdrawn []*Flag
+		for _, flag := range s.Flags {
+			if flag.Subject.Kind != SubjectSlice || !slices.Contains(p.SliceIDs, flag.Subject.ID) {
+				continue
+			}
+			if !flag.Closed {
+				return fmt.Errorf("send-back for %s leaves slice ask %s open", it.ID, flag.ID)
+			}
+			withdrawn = append(withdrawn, flag)
+		}
+		for _, flag := range withdrawn {
+			flag.withdrawn = true
+		}
+		for _, id := range p.SliceIDs {
+			delete(s.Slices, id)
+		}
+		it.Slices = []string{}
+		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
+		it.AutoApproval = nil
+		it.PlanSentBack, it.SendBackReason = true, p.Reason
+		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
+		if p.Queued {
+			it.Status, it.HoldsPlan, it.Front, it.PlanStalledAt = ItemReady, false, true, time.Time{}
+		}
 	case EvPlanDropped:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
@@ -526,6 +599,13 @@ func (s *State) apply(e Event) error {
 		}
 		it.PlanRunID, it.ProposalRun, it.ProposedBy, it.PlanStalledAt = "", "", "", time.Time{}
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
+		subject := Subject{Kind: SubjectItem, ID: it.ID}
+		for _, flag := range s.Flags {
+			if flag.Subject == subject && flag.Outcome == "resolved" && flag.resolution == "" && flag.Answer == itemParkedAnswer &&
+				flag.AnsweredBy == e.Actor && flag.AnsweredAt.Equal(e.At) {
+				flag.resolution = flagClosedWithoutAnswer
+			}
+		}
 	case EvFlagRaised:
 		var p flagRaised
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -546,6 +626,7 @@ func (s *State) apply(e Event) error {
 		}
 		f.Closed, f.Outcome, f.Answer = true, "resolved", p.Answer
 		f.AnsweredBy, f.AnsweredAt = e.Actor, e.At
+		f.resolution = p.Resolution
 		if f.Subject.Kind == SubjectSlice {
 			if sl := s.Slices[f.Subject.ID]; sl != nil && sl.Status == SliceFlagged && len(s.openFlagsFor(f.Subject)) == 0 {
 				sl.Status, sl.StalledAt = SliceStalled, e.At

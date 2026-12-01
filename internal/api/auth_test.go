@@ -247,6 +247,11 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				return result.RunToken
 			}
 			ownRun, otherRun := claim("example", "owner"), claim("team", "other")
+			post(base+"/plan-gate", `{"approval":"never"}`, "owner", "", 200)
+			post(base+"/plan-gate", `{"approval":"human_from_tier","human_from_tier":2}`, "operator", "", 200)
+			post(base+"/plan-gate", `{"approval":"always"}`, "member", "", 403)
+			post(base+"/plan-gate", `{"approval":"always"}`, "other", "", 403)
+			request("POST", base+"/plan-gate", `{"approval":"always"}`, "", ownRun, "", 403)
 			request("POST", workstreams, `{"name":"run"}`, "", ownRun, "", 403)
 			request("POST", workstreams, `{"name":"run"}`, "", otherRun, "", 403)
 			if mode == "oidc" {

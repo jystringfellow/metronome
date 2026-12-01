@@ -526,11 +526,29 @@ func newRunClose(runID, branch, reason string) runClose {
 func (a *app) closeAttempt(ctx context.Context, close runClose, requestID string) error {
 	ctx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
 	defer cancel()
-	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, nil)
+	var result flow.Result
+	var response any
+	if close.action == "propose" {
+		response = &result
+	}
+	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, response)
 	if err == nil {
-		fmt.Fprintln(a.errOut, "metronome run: "+close.message)
+		message := close.message
+		if planApprovedAutomatically(result) {
+			message += " (approved automatically by the workstream's plan gate)"
+		}
+		fmt.Fprintln(a.errOut, "metronome run: "+message)
 	}
 	return err
+}
+
+func planApprovedAutomatically(result flow.Result) bool {
+	for _, event := range result.Events {
+		if event.Type == flow.EvPlanAutoApproved {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) reportCloseError(close runClose, err error) error {

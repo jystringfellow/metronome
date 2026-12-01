@@ -1813,3 +1813,53 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
 - Who resolves context for a bundle?
+
+## Agent decision (2026-12-01): per-workstream plan gate (I69.1)
+
+- This relaxes SPEC §2's human plan approval only for workstreams that opt in. The runtime setting is
+  `always` (the default), `never`, or `human_from_tier` with a threshold from 1 through 3. Changing it
+  uses workstream management permissions: owner or instance operator, never a run token. Old logs replay
+  unchanged and show the default gate.
+- For eligible run-backed proposals the tracker closes the newly raised approval ask and emits the existing
+  approval event as `metronome`, with a `plan_auto_approved` marker recording the gate, tier, run and notice.
+  Direct proposals and defaulted tiers require a person. An item question (`decide`, `answer` or `verify`)
+  is unanswered if open, timed out or closed by the tracker. Any such question or earlier send-back
+  requires human approval.
+- The verify notice can be acknowledged or ignored and is closed on the first slice claim. Before that
+  claim only the item owner can send back the plan. A new approval reuses slice IDs because none of the
+  withdrawn slices were claimed. The original rule that a veto retakes a Plan slot even at the limit is
+  superseded by the plan gate review decision below.
+- Board history identifies automatic approvals by the `plan_approved`, verify notice and
+  `plan_auto_approved` sequence, not the actor name. Ask resolutions record whether someone answered or
+  the tracker closed the ask without an answer. On replay, unmarked closures are treated as park closures
+  only when the item, actor, timestamp and standard park answer match a recorded park.
+
+## Agent decision (2026-12-01): plan gate review fixes (I69.1)
+
+- Only a proposal authenticated with its planning run's own token can be approved automatically.
+  Tokenless proposals still go to the owner for approval, even when submitted through a run.
+- A question answered by the proposer or any planning-run claimant for the item does not count as answered
+  for automatic approval.
+- Send-back closes open asks on withdrawn slices and excludes all their asks from the histories of future
+  slices that reuse those IDs.
+- Send-back retakes a Plan slot only if there is room. At the limit, the item moves to the front of Ready;
+  its next planning claim still carries the send-back reason.
+- The automatic approval and related ask events are attributed to Metronome without the proposer's auth.
+  The proposal events retain their original auth for audit and idempotent retries.
+- A release claim that supersedes a release-failure ask records it as closed without an answer.
+
+## Agent decision (2026-12-01): plan gate after MET-69 merge (I69.1)
+
+- The gate uses `plan_proposed` provenance: only `run` (verified with the planning run's own token) is
+  eligible for automatic approval. `claimant`, `hand`, `backlog` and historical proposals without a source
+  are never approved automatically. `ApprovePlan` keeps MET-69's human approval rules.
+- With PR #124 merged, `metronome run --stage plan` sends the run token on HTTPS and loopback HTTP, so its
+  proposals can qualify there. On non-loopback HTTP the proposal waits for a person.
+
+## Open (2026-12-01): plan gate follow-up
+
+- Publishers dedupe by item, slice and transition; a second `planning` transition after send-back may not
+  reach GitHub or Azure DevOps boards.
+- The plan gate cannot be set in the instance configuration file.
+- Merge, execution and release gates are separate items.
+- There is no hold window before an automatically approved plan's slices can be claimed.
