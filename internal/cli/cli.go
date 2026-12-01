@@ -61,6 +61,7 @@ Workstreams:
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --release-claim-tiers 2_and_3|all  choose which tiers require release
+  workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
@@ -88,6 +89,7 @@ Backlog and plan:
   plan propose ITEM --slices FILE [--approver WHO]
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N]
+  plan send-back ITEM --reason TEXT
   plan drop ITEM
 
 Runners (the connector operations):
@@ -652,7 +654,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 	}
 	for _, ws := range b.Workstreams {
 		l, u := ws.Limits, ws.Usage
-		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release)
+		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d  plan gate %s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, ws.PlanGate)
 		for _, loop := range b.Loops {
 			if loop.Workstream == ws.Name {
 				fmt.Fprintln(a.out, "  "+loopHealthLine(loop, now))
@@ -756,6 +758,9 @@ func sliceStatus(sl flow.Slice) string {
 
 func itemStatus(it flow.Item, releaseRun flow.Run) string {
 	var parts, waits []string
+	if it.Status == flow.ItemExecuting && it.AutoApproval != nil {
+		parts = append(parts, "approved automatically")
+	}
 	if it.Status == flow.ItemPlanning {
 		if it.PlanRunID != "" {
 			parts = append(parts, "planner run "+it.PlanRunID)
@@ -878,7 +883,7 @@ func (a *app) backlog(ctx context.Context, args []string) error {
 
 func (a *app) plan(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: plan start|propose|approve|drop")
+		return usagef("usage: plan start|propose|approve|send-back|drop")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -937,10 +942,20 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			req.Tier = tier
 		}
 		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/approve", req)
+	case "send-back":
+		fs := newFlags("plan send-back")
+		reason := fs.String("reason", "", "")
+		if err := parse(fs, args, 1); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*reason) == "" {
+			return usagef("--reason TEXT is required")
+		}
+		return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/send-back", api.SendBackRequest{Reason: *reason})
 	case "drop":
 		return a.itemOnly(ctx, args, "plan drop", "/plan/drop")
 	}
-	return usagef("usage: plan start|propose|approve|drop")
+	return usagef("usage: plan start|propose|approve|send-back|drop")
 }
 
 func (a *app) assign(ctx context.Context, cmd string, args []string) error {
@@ -1477,10 +1492,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			return writeJSON(a.out, views)
 		}
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE")
+		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval}, ","))
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval}, ","), ws.PlanGate)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -1501,9 +1516,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers *string
+	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers, planApproval *string
 	if sub == "set" {
 		releaseTiers = fs.String("release-claim-tiers", "", "")
+		planApproval = fs.String("plan-approval", "", "")
 		for name := range mergeValues {
 			mergeFlags[name] = fs.String(name, "", "")
 		}
@@ -1527,11 +1543,22 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet := false, false
+		reposSet, releaseSet, planGateSet := false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
+			planGateSet = planGateSet || f.Name == "plan-approval"
 		})
+		if planGateSet {
+			if fs.NFlag() != 1 {
+				return usagef("--plan-approval cannot be combined with other settings")
+			}
+			gate, err := flow.ParsePlanGate(*planApproval)
+			if err != nil {
+				return usagef("%s", err)
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/plan-gate", gate)
+		}
 		if releaseSet {
 			if fs.NFlag() != 1 {
 				return usagef("--release-claim-tiers cannot be combined with other settings")

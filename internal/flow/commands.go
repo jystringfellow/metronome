@@ -700,12 +700,12 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 				if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
 					return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 				}
-				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
 				d.finishRelease(it, it.LastReleaseRun, f.ID)
 				return nil
 			}
 		}
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
 		return nil
 	})
 }
@@ -831,6 +831,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
+		d.closePlanGateNotice(d.s.Items[chosen.ItemID], "a slice was claimed; the plan can no longer be sent back")
 		d.emit(EvSliceClaimed, sliceClaimed{
 			TokenHash:  d.issueRunToken(runID),
 			RunAs:      runAs,
@@ -1219,7 +1220,7 @@ func (d *decider) tick() {
 	parkItem := func(it *Item) {
 		if !parked[it.ID] {
 			parked[it.ID] = true
-			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item parked")
+			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", itemParkedAnswer)
 			d.emit(EvItemParked, itemRef{ItemID: it.ID})
 		}
 	}
@@ -1278,7 +1279,7 @@ func (d *decider) tick() {
 		case SubjectItem:
 			if it := d.s.Items[f.Subject.ID]; it != nil && it.Status == ItemPlanning && !parked[it.ID] {
 				parked[it.ID] = true
-				d.closeOpenFlags(f.Subject, "", "item parked")
+				d.closeOpenFlags(f.Subject, "", itemParkedAnswer)
 				d.emit(EvItemParked, itemRef{ItemID: it.ID})
 			}
 		}
@@ -1298,7 +1299,7 @@ func (d *decider) closeOpenFlags(subject Subject, ask AskType, answer string) {
 			continue
 		}
 		d.markClosed(f.ID)
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagClosedWithoutAnswer})
 	}
 }
 

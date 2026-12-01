@@ -408,6 +408,50 @@ func TestBoardPage(t *testing.T) {
 	}
 }
 
+func TestBoardPagePlanGate(t *testing.T) {
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	ctx := t.Context()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok(eng.CreateWorkstream(ctx, "pat", "", "example", flow.PartialLimits{}))
+	tier := 1
+	ok(eng.SyncBacklog(ctx, "pat", "", "example", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Import", Owner: "metronome", PredictedTier: &tier},
+	}))
+	ok(eng.StartPlan(ctx, "metronome", "", "example", "I2"))
+	ok(eng.ProposePlan(ctx, "metronome", "", "I2", []flow.SliceSpec{{Title: "Import CSV", Repo: "acme/app"}}, "metronome"))
+	ok(eng.ApprovePlan(ctx, "metronome", "", "I2", nil))
+	ok(eng.SetPlanGate(ctx, "pat", "", "example", flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}))
+	ok(eng.ClaimPlan(ctx, "planner", "", "laptop", "example", "I1"))
+	ok(eng.ProposePlanForRun(ctx, "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}))
+	server := httptest.NewServer(api.Handler(eng))
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.open("/")
+	page.check(`document.querySelector('.overview-card[data-workstream="example"]').innerText.includes('Plan gate: a person approves tier 2 and above')`)
+	page.open("/?workstream=example&item=I1")
+	page.check(`document.querySelector('.stream-header').innerText.includes('Plan gate: a person approves tier 2 and above') &&
+		document.querySelector('#detail').innerText.includes('plan send-back I1') &&
+		document.querySelector('#detail').innerText.includes('Claim the next available slice.') &&
+		Array.from(document.querySelectorAll('#detail .activity li')).filter(row =>
+			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
+	page.open("/?workstream=example&item=I2")
+	page.check(`document.querySelector('#detail .activity').innerText.includes('metronome approved the plan for ACME-2') &&
+		!document.querySelector('#detail .activity').innerText.includes('approved automatically')`)
+}
+
 func TestBoardPageMergeHandoff(t *testing.T) {
 	ctx := t.Context()
 	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)

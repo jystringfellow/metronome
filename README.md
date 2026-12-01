@@ -33,7 +33,8 @@ Metronome is a design and an early proof of concept.
 ## What runs today
 
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
-and propose slices from a plan file. The item owner approves separately; implementers receive item criteria,
+and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
+[automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
@@ -95,7 +96,8 @@ that must be done first (including release at tiers 2 and 3). See [backlog](docs
 [intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
-owner to approve. If the backlog supplies no predicted tier, tier 1 is proposed for confirmation.
+owner to approve, even in workstreams that opt in to automatic approval for run-backed plans. If the backlog
+supplies no predicted tier, tier 1 is proposed for confirmation and the plan always needs a person.
 
 `metronome intake` runs a source command once or on a schedule and mirrors its ranked backlog into a
 workstream's Ready queue. The command owns source access and reports claims held by other instances.

@@ -448,6 +448,21 @@ func TestMCPPlanningProposal(t *testing.T) {
 	}
 }
 
+func TestMCPPlanningProposalAutomaticallyApproved(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "workstream", "set", "example", "--plan-approval", "never")
+	e.ok("pat", "backlog", "sync", "--workstream", "example", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(1)}}}))
+	p := startMCP(t, e.deps(), mcpArgs("planner", "--runner", "laptop")...)
+	var claimed mcpBrief
+	p.ok("next_work", map[string]any{"stage": "plan", "item": "I1"}, &claimed)
+	var proposed mcpChange
+	p.ok("propose_plan", map[string]any{"run_id": claimed.Brief.Claim.RunID, "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app"}}}, &proposed)
+	if !strings.Contains(proposed.Status, "approved automatically by the workstream's plan gate") || e.board().Items[0].AutoApproval == nil {
+		t.Fatal(proposed)
+	}
+}
+
 type briefFailureTransport struct {
 	next  http.RoundTripper
 	armed atomic.Bool

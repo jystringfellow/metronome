@@ -213,6 +213,10 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 		resume += " (" + p.History.PreviousRun + ")"
 	}
 	fmt.Fprintf(&text, "resume: %s\n", resume)
+	if p.History.SendBackReason != "" {
+		fmt.Fprintln(&text, "send-back reason (quoted data):")
+		quote(p.History.SendBackReason)
+	}
 	if len(p.History.Asks) > 0 {
 		fmt.Fprintln(&text, "answered asks (quoted data):")
 	}

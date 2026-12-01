@@ -1,0 +1,219 @@
+package flow
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	EvWorkstreamPlanGateSet = "workstream_plan_gate_set"
+	EvPlanAutoApproved      = "plan_auto_approved"
+	EvPlanSentBack          = "plan_sent_back"
+	ResumeSentBack          = "sent_back"
+	planGateActor           = "metronome"
+)
+
+type PlanGate struct {
+	Approval      string `json:"approval"`
+	HumanFromTier int    `json:"human_from_tier,omitempty"`
+}
+
+func DefaultPlanGate() PlanGate { return PlanGate{Approval: "always"} }
+
+func (ws Workstream) PlanGateSetting() PlanGate {
+	if ws.PlanGate == nil {
+		return DefaultPlanGate()
+	}
+	return *ws.PlanGate
+}
+
+func (g PlanGate) Validate() error {
+	switch g.Approval {
+	case "always", "never":
+		if g.HumanFromTier != 0 {
+			return fail(CodeInvalid, "human_from_tier is only valid with human_from_tier approval")
+		}
+	case "human_from_tier":
+		if g.HumanFromTier < 1 || g.HumanFromTier > 3 {
+			return fail(CodeInvalid, "human_from_tier must be between 1 and 3")
+		}
+	default:
+		return fail(CodeInvalid, "invalid plan approval %q; use always, never, or human-from-tier:N", g.Approval)
+	}
+	return nil
+}
+
+func (g PlanGate) String() string {
+	switch g.Approval {
+	case "human_from_tier":
+		return fmt.Sprintf("human-from-tier:%d", g.HumanFromTier)
+	case "never":
+		return "never"
+	default:
+		return "always"
+	}
+}
+
+func ParsePlanGate(value string) (PlanGate, error) {
+	gate := PlanGate{Approval: value}
+	if tier, ok := strings.CutPrefix(value, "human-from-tier:"); ok {
+		number, err := strconv.Atoi(tier)
+		if err != nil {
+			return PlanGate{}, fail(CodeInvalid, "invalid plan approval tier %q", tier)
+		}
+		gate = PlanGate{Approval: "human_from_tier", HumanFromTier: number}
+	}
+	return gate, gate.Validate()
+}
+
+func (g PlanGate) needsHuman(tier int) bool {
+	switch g.Approval {
+	case "never":
+		return false
+	case "human_from_tier":
+		return tier >= g.HumanFromTier
+	default:
+		return true
+	}
+}
+
+type planGateSet struct {
+	Workstream string   `json:"workstream"`
+	Gate       PlanGate `json:"gate"`
+}
+
+type planAutoApproved struct {
+	ItemID   string   `json:"item_id"`
+	RunID    string   `json:"run_id"`
+	Gate     PlanGate `json:"gate"`
+	Tier     int      `json:"tier"`
+	NoticeID string   `json:"notice_id"`
+}
+
+type AutoApproval struct {
+	RunID    string    `json:"run_id"`
+	Gate     PlanGate  `json:"gate"`
+	Tier     int       `json:"tier"`
+	NoticeID string    `json:"notice_id"`
+	At       time.Time `json:"at"`
+}
+
+type planSentBack struct {
+	ItemID   string   `json:"item_id"`
+	Reason   string   `json:"reason"`
+	SliceIDs []string `json:"slice_ids"`
+}
+
+func (e *Engine) SetPlanGate(ctx context.Context, actor, requestID, workstream string, gate PlanGate) (Result, error) {
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
+		if err := gate.Validate(); err != nil {
+			return err
+		}
+		if gate != ws.PlanGateSetting() {
+			d.emit(EvWorkstreamPlanGateSet, planGateSet{Workstream: workstream, Gate: gate})
+		}
+		return nil
+	})
+}
+
+func (d *decider) planGateAllows(it *Item) (PlanGate, bool) {
+	gate := d.s.Workstreams[it.Workstream].PlanGateSetting()
+	if gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
+		return gate, false
+	}
+	subject := Subject{Kind: SubjectItem, ID: it.ID}
+	for _, flag := range d.s.Flags {
+		if flag.Subject != subject {
+			continue
+		}
+		switch flag.Ask {
+		case AskDecide, AskAnswer, AskVerify:
+			if !flag.Closed || flag.Outcome == "timed_out" || flag.resolution == flagClosedWithoutAnswer {
+				return gate, false
+			}
+		}
+	}
+	return gate, true
+}
+
+func (d *decider) applyPlanGate(it *Item, sliceCount int, runID string) {
+	gate, allowed := d.planGateAllows(it)
+	if !allowed {
+		return
+	}
+	actor := d.actor
+	d.actor = planGateActor
+	defer func() { d.actor = actor }()
+	tier := it.PredictedTier
+	evidence := fmt.Sprintf("approved automatically by the workstream's plan gate (%s) at tier %d", gate, tier)
+	d.emit(EvFlagResolved, flagResolved{FlagID: d.lastFlagID(), Answer: evidence, Resolution: flagClosedWithoutAnswer})
+	ids := make([]string, sliceCount)
+	for index := range ids {
+		ids[index] = fmt.Sprintf("%s.%d", it.ID, index+1)
+	}
+	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids})
+	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskVerify, it.Owner,
+		fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed: metronome plan send-back %s --reason TEXT.",
+			it.Title, sliceCount, evidence, d.s.Runs[runID].RunnerID, runID, it.ID))
+	d.emit(EvPlanAutoApproved, planAutoApproved{ItemID: it.ID, RunID: runID, Gate: gate, Tier: tier, NoticeID: d.lastFlagID()})
+}
+
+func (d *decider) lastFlagID() string {
+	return fmt.Sprintf("F%d", len(d.s.Flags)+d.newFlags)
+}
+
+func (d *decider) closePlanGateNotice(it *Item, answer string) {
+	if it.AutoApproval == nil {
+		return
+	}
+	if flag := d.s.Flags[it.AutoApproval.NoticeID]; flag != nil && !flag.Closed {
+		d.markClosed(flag.ID)
+		d.emit(EvFlagResolved, flagResolved{FlagID: flag.ID, Answer: answer, Resolution: flagClosedWithoutAnswer})
+	}
+}
+
+func (s *State) checkPlanSendBack(it *Item) error {
+	if it.Status != ItemExecuting {
+		return fail(CodeConflict, "the plan for %s is no longer executing", it.ID)
+	}
+	for _, id := range it.Slices {
+		slice := s.Slices[id]
+		if slice == nil || slice.Status != SliceQueued || slice.LastRunID != "" {
+			return fail(CodeConflict, "slice %s has been claimed; the plan can no longer be sent back", id)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, reason string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if d.runGrant.RunID != "" {
+			return fail(CodeForbidden, "a run token cannot send back a plan")
+		}
+		it := d.s.Items[itemID]
+		if it == nil {
+			return errUnknown("item", itemID)
+		}
+		if it.AutoApproval == nil {
+			return fail(CodeConflict, "the plan for %s was not approved automatically", it.ID)
+		}
+		if actor != it.Owner {
+			return fail(CodeForbidden, "only the item owner can send back an automatically approved plan")
+		}
+		if err := d.s.checkPlanSendBack(it); err != nil {
+			return err
+		}
+		if strings.TrimSpace(reason) == "" {
+			return fail(CodeInvalid, "a send-back reason is required")
+		}
+		if err := ValidateReplyNotes([]ReviewReply{{Note: reason}}); err != nil {
+			return err
+		}
+		d.closePlanGateNotice(it, reason)
+		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices})
+		return nil
+	})
+}

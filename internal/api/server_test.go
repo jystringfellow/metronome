@@ -170,6 +170,41 @@ func TestReleaseAPI(t *testing.T) {
 	}
 }
 
+func TestPlanGateAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	post := func(path string, body, result any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/workstreams", map[string]string{"name": "example"}, nil)
+	gate := flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}
+	post("/v1/workstreams/example/plan-gate", gate, nil)
+	tier := 1
+	post("/v1/backlog/sync", api.BacklogRequest{Workstream: "example", Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier}}}, nil)
+	client.Actor = "planner"
+	var result flow.Result
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &result)
+	post("/v1/runs/R1/propose", api.RunProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+	var board api.Board
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || board.Workstreams[1].PlanGate != gate || board.Items[0].AutoApproval == nil {
+		t.Fatal(board, err)
+	}
+	const sendBack = "/v1/items/I1/plan/send-back"
+	request := api.SendBackRequest{Reason: "Split the export"}
+	var status *api.StatusError
+	if err := client.Post(t.Context(), sendBack, "", request, nil); !errors.As(err, &status) || status.Code != http.StatusForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "pat"
+	post(sendBack, request, &result)
+	if len(result.Events) != 2 || result.Events[1].Type != flow.EvPlanSentBack {
+		t.Fatal(result)
+	}
+}
+
 func TestPlanningAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}

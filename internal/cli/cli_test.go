@@ -304,6 +304,70 @@ func TestSliceDependenciesFromTheCommandLine(t *testing.T) {
 	}
 }
 
+func TestPlanGateFromTheCommandLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	storage, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	e := newEnvWithStore(t, storage)
+	e.ok("pat", "workstream", "create", "example")
+	for _, gate := range []string{"never", "always", "human-from-tier:2"} {
+		e.ok("pat", "workstream", "set", "example", "--plan-approval", gate)
+		if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "PLAN GATE") || !strings.Contains(out, gate) {
+			t.Fatal(out)
+		}
+	}
+	for _, flags := range [][]string{{"human-from-tier:0"}, {"sometimes"}, {"never", "--plan", "2"}} {
+		if out, code := e.run("pat", append([]string{"workstream", "set", "example", "--plan-approval"}, flags...)...); code != 2 {
+			t.Fatal(out, code)
+		}
+	}
+	if out, code := e.run("other", "workstream", "set", "example", "--plan-approval", "never"); code == 0 || !strings.Contains(out, "requires an owner or operator") {
+		t.Fatal(out, code)
+	}
+	e.ok("pat", "backlog", "sync", "--workstream", "example", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(1)},
+		{Ref: "ACME-2", Title: "Import", Owner: "pat", PredictedTier: intp(1)},
+	}}))
+	slices := e.file("plan.json", []flow.SliceSpec{{Title: "Convert CSV", Repo: "acme/app"}})
+	e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1")
+	e.ok("planner", "plan", "propose", "I1", "--run", "R1", "--slices", slices)
+	if out := e.ok("pat", "board"); !strings.Contains(out, "plan gate human-from-tier:2") || !strings.Contains(out, "executing (approved automatically)") {
+		t.Fatal(out)
+	}
+	board := e.board()
+	if board.Workstreams[1].PlanGate.HumanFromTier != 2 || board.Items[0].AutoApproval == nil || board.Items[0].AutoApproval.Tier != 1 {
+		t.Fatal(board)
+	}
+	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "verify") || !strings.Contains(out, "plan send-back I1") {
+		t.Fatal(out)
+	}
+	e.ok("pat", "plan", "send-back", "I1", "--reason", "Split the export")
+	e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I2")
+	e.ok("planner", "plan", "propose", "I2", "--run", "R2", "--slices", slices)
+	e.ok("runner", "next", "--runner", "laptop", "--slice", "I2.1")
+	if out, code := e.run("pat", "plan", "send-back", "I2", "--reason", "Split the import"); code == 0 || !strings.Contains(out, "has been claimed") {
+		t.Fatal(out, code)
+	}
+	board = e.board()
+	if board.Items[0].Status != flow.ItemPlanning || board.Items[0].SendBackReason != "Split the export" || len(board.Flags) != 0 {
+		t.Fatal(board)
+	}
+	if err := storage.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if replayed := newEnvWithStore(t, reopened).board(); !reflect.DeepEqual(board, replayed) {
+		t.Fatalf("board after replay: %+v; want %+v", replayed, board)
+	}
+}
+
 func TestPrePlannedBacklogFromTheCommandLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "metronome.db")
 	db, err := store.OpenSQLite(context.Background(), path)

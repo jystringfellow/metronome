@@ -59,6 +59,9 @@ type Assignment struct {
 }
 
 type Item struct {
+	AutoApproval    *AutoApproval    `json:"auto_approval,omitempty"`
+	PlanSentBack    bool             `json:"plan_sent_back,omitempty"`
+	SendBackReason  string           `json:"send_back_reason,omitempty"`
 	ReleaseRunID    string           `json:"release_run,omitempty"`
 	ReleaseAttempts int              `json:"release_attempts,omitempty"`
 	ReleaseStalls   int              `json:"release_stalls,omitempty"`
@@ -282,6 +285,7 @@ const (
 )
 
 type Flag struct {
+	resolution flagResolution
 	ID         string    `json:"id"`
 	Subject    Subject   `json:"subject"`
 	Ask        AskType   `json:"ask"`
@@ -559,6 +563,7 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
+	PlanGate     *PlanGate                    `json:"plan_gate,omitempty"`
 	Owners       []string                     `json:"owners,omitempty"`
 	OwnersSeeded bool                         `json:"-"`
 	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
@@ -582,6 +587,7 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
+	PlanGate   PlanGate        `json:"plan_gate"`
 	Owners     []string        `json:"owners,omitempty"`
 	Release    ReleaseSettings `json:"release"`
 	Repos      []string        `json:"repos,omitempty"`
@@ -597,7 +603,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings()})
+		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings(), PlanGate: ws.PlanGateSetting()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
