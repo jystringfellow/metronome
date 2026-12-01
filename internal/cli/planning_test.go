@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -125,6 +126,33 @@ func TestNextPlanningBriefTextAndJSON(t *testing.T) {
 	if len(brief) != 4 || brief["claim"]["run_id"] != "R2" || brief["history"]["previous_run"] != "R1" || !reflect.DeepEqual(brief["workstream"]["known_repos"], []any{"acme/docs"}) {
 		t.Fatal(brief)
 	}
+	out := e.ok("planner", "--request-id", "planning-brief", "next", "--stage", "plan", "--runner", "laptop", "--json")
+	e.requireServedBrief(out, e.claimToken("planner", "/v1/plan/claims", "planning-brief", api.PlanClaimRequest{RunnerID: "laptop"}))
+}
+
+func TestServedPlanningBriefKeepsEmptyCollectionsAndDependencies(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}))
+	out := e.ok("planner", "--request-id", "empty", "next", "--stage", "plan", "--runner", "laptop", "--json")
+	brief := decodeBrief(t, out)
+	for section, key := range map[string]string{"workstream": "repos", "item": "dependencies", "history": "asks"} {
+		if !reflect.DeepEqual(brief[section][key], []any{}) {
+			t.Fatal(section, key, out)
+		}
+	}
+	if !reflect.DeepEqual(brief["workstream"]["known_repos"], []any{}) || !reflect.DeepEqual(brief["item"]["labels"], []any{}) || !reflect.DeepEqual(brief["item"]["criteria"], []any{}) {
+		t.Fatal(out)
+	}
+	e.requireServedBrief(out, e.claimToken("planner", "/v1/plan/claims", "empty", api.PlanClaimRequest{RunnerID: "laptop"}))
+
+	e = newEnv(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Library", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Release", Repo: "acme/library"}}}, {Ref: "ACME-2", Title: "Adopt", Owner: "pat", After: []string{"ACME-1"}}}
+	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": items}))
+	out = e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I2", "--json")
+	if deps, _ := decodeBrief(t, out)["item"]["dependencies"].([]any); len(deps) != 1 {
+		t.Fatal(out)
+	}
+	e.requireServedBrief(out)
 }
 
 func TestPlanningFlagUsageAndDirectProposal(t *testing.T) {

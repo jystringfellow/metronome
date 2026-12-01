@@ -106,6 +106,13 @@ func TestReleaseAPI(t *testing.T) {
 	if err := json.Unmarshal(post("/v1/release/claims", `{"runner_id":"release"}`).Body.Bytes(), &result); err != nil || result.RunToken == "" {
 		t.Fatal(result, err)
 	}
+	request(http.MethodGet, "/v1/runs/R1/brief", "", result.RunToken, "", 403)
+	rec := request(http.MethodGet, "/v1/runs/R2/brief", "", result.RunToken, "", 200)
+	var brief api.ReleaseBrief
+	if err := json.Unmarshal(rec.Body.Bytes(), &brief); err != nil || brief.Claim.Stage != "release" || len(brief.PRs) != 1 ||
+		brief.PRs[0].MergeCommit != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || brief.History.Attempts == nil || len(brief.History.Attempts) != 0 {
+		t.Fatal(rec.Body.String(), err)
+	}
 	getBoard := func() api.Board {
 		var board api.Board
 		if err := json.Unmarshal(request(http.MethodGet, "/v1/board", "", "", "", 200).Body.Bytes(), &board); err != nil {

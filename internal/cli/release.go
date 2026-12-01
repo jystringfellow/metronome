@@ -16,27 +16,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-type releaseItem struct {
-	briefItem
-	Tier int `json:"tier"`
-}
-
-type releasePR struct {
-	SliceID     string    `json:"slice_id"`
-	Repo        string    `json:"repo"`
-	Number      int       `json:"number"`
-	URL         string    `json:"url"`
-	MergeCommit string    `json:"merge_commit"`
-	MergedAt    time.Time `json:"merged_at"`
-}
-
-type releaseBrief struct {
-	Claim   flow.ReleaseClaim   `json:"claim"`
-	Item    releaseItem         `json:"item"`
-	PRs     []releasePR         `json:"prs"`
-	History flow.ReleaseHistory `json:"history"`
-}
-
 func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigned bool) (brief, error) {
 	var res flow.Result
 	if err := a.client.Post(ctx, "/v1/release/claims", a.requestID, api.ReleaseClaimRequest{Runner: runner, Workstream: ws, Item: item, Assigned: assigned}, &res); err != nil {
@@ -47,47 +26,32 @@ func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigne
 	if !ok {
 		return brief{}, fmt.Errorf("the claim returned no release run")
 	}
-	b := brief{runToken: res.RunToken, Claim: briefClaim{Stage: claim.Stage, ItemID: claim.ItemID, RunID: claim.RunID, Workstream: claim.Workstream, RunAs: claim.RunAs, AssignedTo: claim.AssignedTo, AssignedBy: claim.AssignedBy, LeaseUntil: claim.LeaseUntil}}
+	b := brief{Brief: api.ReleaseBriefClaim(claim), runToken: res.RunToken}
+	if res.Duplicate {
+		var run flow.Run
+		if err := a.client.Get(ctx, "/v1/runs/"+claim.RunID, &run); err != nil {
+			return b, err
+		}
+		claim.LeaseUntil = run.LeaseUntil.UTC()
+		b.Claim.LeaseUntil = claim.LeaseUntil
+	}
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board?workstream="+url.QueryEscape(claim.Workstream), &board); err != nil {
 		return b, err
 	}
-	p := releaseBrief{Claim: claim, PRs: []releasePR{}}
-	slices := make(map[string]flow.Slice, len(board.Slices))
-	for _, sl := range board.Slices {
-		slices[sl.ID] = sl
-	}
-	for _, it := range board.Items {
-		if it.ID != claim.ItemID {
-			continue
-		}
-		p.Item = releaseItem{briefItem: makeBriefItem(it), Tier: it.ConfirmedTier}
-		for _, id := range it.Slices {
-			pr := slices[id].PR
-			if pr == nil {
-				return b, fmt.Errorf("release slice %s has no PR", id)
-			}
-			p.PRs = append(p.PRs, releasePR{SliceID: id, Repo: pr.Repo, Number: pr.Number, URL: fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repo, pr.Number), MergeCommit: pr.MergeCommit, MergedAt: pr.MergedAt.UTC()})
-		}
-		break
-	}
-	if p.Item.ID == "" {
-		return b, fmt.Errorf("claimed release item %s was not on the board", claim.ItemID)
-	}
-	if err := a.client.Get(ctx, "/v1/items/"+claim.ItemID+"/release-history", &p.History); err != nil {
+	var history flow.ReleaseHistory
+	if err := a.client.Get(ctx, "/v1/items/"+claim.ItemID+"/release-history", &history); err != nil {
 		return b, err
 	}
-	for i, attempt := range p.History.Attempts {
-		if attempt.RunID == claim.RunID {
-			p.History.Attempts = p.History.Attempts[:i]
-			break
-		}
+	p, err := api.ReleaseContext(claim, board.Items, board.Slices, history)
+	if err != nil {
+		return b, err
 	}
-	b.Release = &p
+	b.Brief = b.WithRelease(p)
 	return b, nil
 }
 
-func (p releaseBrief) writeText(w io.Writer) error {
+func writeReleaseText(w io.Writer, p releaseBrief) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "run %s claimed item %s for release; lease until %s\n", p.Claim.RunID, p.Item.ID, p.Claim.LeaseUntil.Local().Format("3:04PM"))
 	fmt.Fprintf(&text, "workstream: %s\nowner: %s\ntier: %d\n", p.Claim.Workstream, sourceMetadata(p.Item.Owner), p.Item.Tier)

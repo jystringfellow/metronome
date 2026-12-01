@@ -485,12 +485,15 @@ Run `metronome login --server URL` before using a hosted instance that requires 
 export the signed-in actor to their children.
 
 The wrapper keeps its own credentials for claims, heartbeats and closing work. Run and dispatch
-give the child `METRONOME_RUN_TOKEN` for `report`, `ask --run`, `submit`, `drop` and `plan propose --run`.
+give the child `METRONOME_RUN_TOKEN` for `report`, `ask --run`, `submit`, `drop`, `plan propose --run`
+and `release report --run`.
 It only works on that run until the lease expires or the run closes. If a response was lost,
 retry the same command with the same token and `--request-id` to retrieve its recorded result,
 even after closure or expiry. The token is not in the brief
 or `next` output. Do not copy it into logs or work artifacts. The wrapper only passes it for HTTPS
-or loopback service URLs; unauthenticated runners do not need it.
+or loopback service URLs; unauthenticated runners do not need it. `GET /v1/runs/{id}/brief` returns the same
+JSON as `next --json` for an execution, planning or release run, read with that run's token while the run is open or
+with the wrapper's credentials.
 
 Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` and get
 `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and publish get no run token.
@@ -698,8 +701,10 @@ An item must hold a Release slot and have all slices merged. Use `--item I1` to 
 The brief identifies the claim and lease, item owner, confirmed tier, intent, acceptance criteria and
 labels; it lists each merged PR with its repository, number, URL, merge commit and merge time, plus
 earlier release attempts and any resolved failure asks. Earlier attempts are also available at
-`GET /v1/items/{id}/release-history`. For old merge records without metadata the commit is empty and the
-time is when Metronome recorded the merge. Manual `github merged` accepts `--merge-commit SHA` and
+`GET /v1/items/{id}/release-history`. Repeating a release claim with the same `--request-id` reports
+that run's latest recorded lease deadline, even if the run has since closed. It does not renew or
+reopen the run. For old merge records without metadata the commit is empty and the time is when
+Metronome recorded the merge. Manual `github merged` accepts `--merge-commit SHA` and
 `--merged-at TIME` (RFC 3339).
 
 The local wrapper renews the lease and sets `METRONOME_STAGE=release`, `METRONOME_ITEM_ID`,

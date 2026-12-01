@@ -260,6 +260,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("GET /v1/events", s.events)
 	mux.HandleFunc("GET /v1/runs/{id}", s.run)
 	mux.HandleFunc("GET /v1/runs/{id}/history", s.history)
+	mux.HandleFunc("GET /v1/runs/{id}/brief", s.brief)
 	mux.HandleFunc("POST /v1/tick", s.tick)
 	mux.HandleFunc("POST /v1/backlog/sync", command(func(r *http.Request, c call, req BacklogRequest) (flow.Result, error) {
 		return eng.SyncBacklog(r.Context(), c.actor, c.requestID, req.Workstream, req.Items)
@@ -560,6 +561,109 @@ func (s *server) planHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, history)
+}
+
+// brief serves the run's brief in the shape `next --json` prints, built from the same projection.
+func (s *server) brief(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var b *Brief
+	var err error
+	s.eng.View(func(st *flow.State) {
+		run := st.Runs[id]
+		if run == nil {
+			err = &flow.Error{Code: flow.CodeNotFound, Message: "unknown run " + strconv.Quote(id)}
+			return
+		}
+		switch run.Stage {
+		case "plan":
+			b, err = planBrief(st, run)
+		case "release":
+			b, err = releaseRunBrief(st, run)
+		default:
+			b, err = executionBrief(st, run)
+		}
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+func executionBrief(st *flow.State, run *flow.Run) (*Brief, error) {
+	sl := st.Slices[run.SliceID]
+	if sl == nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "slice " + run.SliceID + " missing from board"}
+	}
+	if st.Items[sl.ItemID] == nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + sl.ItemID + " missing from board"}
+	}
+	var after []flow.Slice
+	for _, dep := range sl.After {
+		if other := st.Slices[dep]; other != nil {
+			after = append(after, *other)
+		}
+	}
+	claim := flow.Claim{RunID: run.ID, SliceID: run.SliceID, Workstream: sl.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil}
+	if claim.Workstream == "" {
+		claim.Workstream = flow.DefaultWorkstream
+	}
+	b := ExecutionBrief(claim, st.SliceView(sl.ID), after, st.ItemView(sl.ItemID), run.History)
+	return &b, nil
+}
+
+func planBrief(st *flow.State, run *flow.Run) (*Brief, error) {
+	it := st.Items[run.ItemID]
+	if it == nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + run.ItemID + " missing from board"}
+	}
+	claim := flow.PlanClaim{Stage: "plan", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
+	if claim.Workstream == "" {
+		claim.Workstream = flow.DefaultWorkstream
+	}
+	items := make([]flow.Item, 0, len(st.Items))
+	for _, other := range st.Items {
+		if other.ID == it.ID {
+			items = append(items, st.ItemView(it.ID))
+		} else {
+			items = append(items, *other)
+		}
+	}
+	slices := make([]flow.Slice, 0, len(st.Slices))
+	for _, sl := range st.Slices {
+		slices = append(slices, *sl)
+	}
+	p, err := PlanningContext(claim, items, slices, st.WorkstreamViews())
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: err.Error()}
+	}
+	p.History = run.PlanHistory
+	b := PlanBriefClaim(claim).WithPlan(p)
+	return &b, nil
+}
+
+func releaseRunBrief(st *flow.State, run *flow.Run) (*Brief, error) {
+	if st.Items[run.ItemID] == nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + run.ItemID + " missing from board"}
+	}
+	it := st.ItemView(run.ItemID)
+	claim := flow.ReleaseClaim{Stage: "release", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
+	if claim.Workstream == "" {
+		claim.Workstream = flow.DefaultWorkstream
+	}
+	slices := make([]flow.Slice, 0, len(it.Slices))
+	for _, id := range it.Slices {
+		if st.Slices[id] != nil {
+			slices = append(slices, st.SliceView(id))
+		}
+	}
+	history, _ := st.ReleaseHistoryOf(it.ID)
+	p, err := ReleaseContext(claim, []flow.Item{it}, slices, history)
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: err.Error()}
+	}
+	b := ReleaseBriefClaim(claim).WithRelease(p)
+	return &b, nil
 }
 
 func (s *server) inbox(w http.ResponseWriter, r *http.Request) {
