@@ -15,6 +15,7 @@ type LoopStatus struct {
 	Name          string    `json:"name"`
 	Kind          string    `json:"kind"`
 	Origin        string    `json:"origin"`
+	Revision      int64     `json:"revision,omitempty"`
 	Workstream    string    `json:"workstream,omitempty"`
 	Target        string    `json:"target,omitempty"`
 	Stage         string    `json:"stage,omitempty"`
@@ -40,6 +41,7 @@ type Report struct {
 type Health struct {
 	mu          sync.Mutex
 	since       time.Time
+	now         func() time.Time
 	redact      func(string) string
 	loops       []LoopStatus
 	index       map[string]int
@@ -51,7 +53,7 @@ func NewHealth(now func() time.Time, redact func(string) string) *Health {
 	if now == nil {
 		now = time.Now
 	}
-	return &Health{since: now().UTC(), redact: redact, index: make(map[string]int), generations: make(map[string]uint64)}
+	return &Health{since: now().UTC(), now: now, redact: redact, index: make(map[string]int), generations: make(map[string]uint64)}
 }
 
 func (h *Health) Register(loops []Loop) {
@@ -70,7 +72,7 @@ func (h *Health) register(loop Loop) uint64 {
 	h.generations[loop.Name] = h.next
 	h.index[loop.Name] = len(h.loops)
 	h.loops = append(h.loops, LoopStatus{
-		Name: loop.Name, Kind: loop.Kind, Origin: loop.Origin, Workstream: loop.Workstream, Target: loop.Target,
+		Name: loop.Name, Kind: loop.Kind, Origin: loop.Origin, Revision: loop.Revision, Workstream: loop.Workstream, Target: loop.Target,
 		Stage: loop.Stage, EverySeconds: loop.Every.Seconds(), State: "never_run",
 	})
 	return h.next
@@ -98,7 +100,7 @@ func (h *Health) Disable(loop Loop, reason string) {
 	generation := h.register(loop)
 	r := Reporter{health: h, name: loop.Name, generation: generation}
 	r.update(func(s *LoopStatus) {
-		now := time.Now().UTC()
+		now := h.now().UTC()
 		s.State, s.StoppedAt, s.LastErrorAt, s.LastError = "stopped", now, now, h.sanitize(reason)
 	})
 }

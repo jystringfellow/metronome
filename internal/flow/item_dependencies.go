@@ -226,7 +226,7 @@ func validateItemGraph(graph map[string][]string) error {
 	return nil
 }
 
-func (d *decider) prepareDependencies(ws string, items []BacklogItem, update bool) ([]BacklogItem, error) {
+func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool) ([]BacklogItem, error) {
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
 	claimed := map[string]bool{}
@@ -236,14 +236,15 @@ func (d *decider) prepareDependencies(ws string, items []BacklogItem, update boo
 	}
 	if update {
 		for _, it := range d.s.Items {
-			if it.Workstream == ws && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+			if it.Workstream == ws && it.Source == sourceName && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
 				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
 			}
 		}
 	}
 	for index, bi := range items {
 		known := d.s.itemByRef(bi.Ref)
-		if known != nil && (!update || known.Workstream != ws || bi.ClaimedBy != "" || (known.Status != ItemReady && known.Status != ItemShelved)) {
+		if known != nil && (!update || known.Workstream != ws || known.Source != sourceName ||
+			bi.ClaimedBy != "" || (known.Status != ItemReady && known.Status != ItemShelved)) {
 			continue
 		}
 		noted := map[string]bool{}

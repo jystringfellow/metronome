@@ -56,16 +56,20 @@ func (s *Service) Health(h *supervise.Health) {
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ready := s.ready.Load()
 	var eng *flow.Engine
+	bootstrapping := false
 	if ready != nil {
 		if ready.starting && r.Context().Value(localRequest{}) != true {
 			ready = nil
+			bootstrapping = true
 		} else {
 			eng = ready.eng
 		}
 	}
-	r = s.authenticate(w, r, eng)
-	if r == nil {
-		return
+	if !bootstrapping {
+		r = s.authenticate(w, r, eng)
+		if r == nil {
+			return
+		}
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {

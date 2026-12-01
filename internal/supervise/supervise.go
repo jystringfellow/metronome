@@ -11,6 +11,7 @@ import (
 type Loop struct {
 	Name, Kind, Workstream, Target, Stage, Origin string
 	Every                                         time.Duration
+	Revision                                      int64
 	Round                                         func(context.Context) error
 	Redact                                        func(string) string
 }
@@ -109,9 +110,6 @@ func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex, gen
 			roundCtx = context.WithValue(ctx, reporterKey{}, reporter)
 		}
 		err := invoke(roundCtx, loop.Round)
-		if err != nil && loop.Redact != nil {
-			err = fmt.Errorf("%s", loop.Redact(err.Error()))
-		}
 		now := options.Now()
 		elapsed := now.Sub(start)
 		if ctx.Err() != nil {
@@ -134,7 +132,11 @@ func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex, gen
 				backoff *= 2
 			}
 			delay = backoff
-			fmt.Fprintf(options.Err, "%s: round %d failed in %s: %v; retrying in %s\n", loop.Name, round, elapsed, err, delay)
+			message := err.Error()
+			if loop.Redact != nil {
+				message = loop.Redact(message)
+			}
+			fmt.Fprintf(options.Err, "%s: round %d failed in %s: %s; retrying in %s\n", loop.Name, round, elapsed, message, delay)
 		}
 		mutex.Unlock()
 		if reporter != nil && reporter.finish(now, delay, err) {

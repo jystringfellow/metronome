@@ -17,6 +17,151 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+func TestLoopManagementAuthorization(t *testing.T) {
+	for _, mode := range []string{"off", "oidc"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now()
+			st := store.NewMemory()
+			cfg := flow.DefaultConfig()
+			cfg.Operators = []string{"operator"}
+			cfg.Loops = managementTestPolicy{}
+			eng, err := flow.NewEngine(ctx, cfg, st, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens := map[string]string{}
+			options := api.AuthOptions{AnonymousReads: true}
+			if mode == "oidc" {
+				issuer := oidctest.New(t)
+				options.Authenticator = oidc.Issuers{issuer.URL: {
+					Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+				}}
+				for _, actor := range []string{"owner", "operator", "member", "other"} {
+					tokens[actor] = oidctest.Sign(t, "RS256", "first", map[string]any{
+						"iss": issuer.URL, "aud": "metronome", "exp": now.Add(time.Hour).Unix(),
+						"sub": actor + "-id", "preferred_username": actor,
+					})
+				}
+			}
+			svc := api.NewService(options)
+			svc.Ready(eng, st)
+			request := func(method, path, body, actor, token, id string, want int) flow.Result {
+				t.Helper()
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				req.Header.Set(api.HeaderActor, actor)
+				req.Header.Set(api.HeaderRequestID, id)
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				rec := httptest.NewRecorder()
+				svc.ServeHTTP(rec, req)
+				if rec.Code != want {
+					t.Fatalf("%s %s as %s: %d != %d: %s", method, path, actor, rec.Code, want, rec.Body.String())
+				}
+				var result flow.Result
+				if method == "POST" && json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+					t.Fatal(rec.Body.String())
+				}
+				if want != 200 && len(result.Events) != 0 {
+					t.Fatalf("rejected request returned events: %s", rec.Body.String())
+				}
+				return result
+			}
+			post := func(path, body, actor, id string, want int) flow.Result {
+				return request("POST", path, body, actor, tokens[actor], id, want)
+			}
+			const workstreams = "/v1/workstreams"
+			const base = workstreams + "/example"
+			post(workstreams, `{"name":"example"}`, "owner", "create", 200)
+			post(workstreams, `{"name":"team"}`, "other", "", 200)
+			if !post(workstreams, `{"name":"example"}`, "owner", "create", 200).Duplicate {
+				t.Fatal("creator retry is not a duplicate")
+			}
+			post(workstreams, `{"name":"example"}`, "member", "create", 403)
+			post(base+"/owners/add", `{"actor":"member"}`, "owner", "create", 403)
+			claim := func(ws, actor string) string {
+				t.Helper()
+				if _, err := eng.SyncBacklog(ctx, actor, "", ws, []flow.BacklogItem{{Ref: ws + "-1", Title: "Example", Owner: actor}}); err != nil {
+					t.Fatal(err)
+				}
+				result := post("/v1/plan/claims", fmt.Sprintf(`{"runner_id":"example","workstream":%q}`, ws), actor, "", 200)
+				if result.RunToken == "" {
+					t.Fatal("missing real run token")
+				}
+				return result.RunToken
+			}
+			ownRun, otherRun := claim("example", "owner"), claim("team", "other")
+			request("POST", workstreams, `{"name":"run"}`, "", ownRun, "", 403)
+			request("POST", workstreams, `{"name":"run"}`, "", otherRun, "", 403)
+			if mode == "oidc" {
+				request("GET", base+"/sources", "", "", "", "", 401)
+				request("GET", base+"/dispatchers", "", "", "", "", 401)
+				request("GET", base+"/owners", "", "", "", "", 401)
+			}
+			request("GET", base+"/sources", "", "", ownRun, "", 403)
+			post(base+"/sources", `{"name":"alpha","command":["printf"]}`, "owner", "", 400)
+			post(base+"/sources", `{"name":"alpha","command":"example","unknown":true}`, "owner", "", 400)
+			post(base+"/owners/add", `{"actor":"restored"}`, "operator", "", 200)
+			events := func() int {
+				t.Helper()
+				log, err := st.Load(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(log)
+			}
+			for i, op := range []struct{ path, body string }{
+				{"/owners/add", `{"actor":"alternate"}`},
+				{"/owners/remove", `{"actor":"alternate"}`},
+				{"/sources", `{"name":"alpha","command":"example"}`},
+				{"/sources/alpha", `{"every":"1m"}`},
+				{"/sources/alpha/remove", `{}`},
+				{"/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
+				{"/dispatchers/beta", `{"runner":"team"}`},
+				{"/dispatchers/beta/remove", `{}`},
+			} {
+				t.Run(op.path, func(t *testing.T) {
+					id := fmt.Sprintf("manage-%d", i)
+					path := base + op.path
+					refuse := func(id string) {
+						t.Helper()
+						before := events()
+						post(path, op.body, "member", id, 403)
+						post(path, op.body, "other", id, 403)
+						request("POST", path, op.body, "", ownRun, id, 403)
+						request("POST", path, op.body, "", otherRun, id, 403)
+						if mode == "oidc" {
+							request("POST", path, op.body, "owner", tokens["member"], id, 403)
+						}
+						if events() != before {
+							t.Fatal("refusal changed the event log")
+						}
+					}
+					refuse("")
+					res := post(path, op.body, "owner", id, 200)
+					if len(res.Events) != 1 || res.Events[0].Actor != "owner" {
+						t.Fatalf("owner write: %+v", res)
+					}
+					if !post(path, op.body, "owner", id, 200).Duplicate {
+						t.Fatal("owner retry is not a duplicate")
+					}
+					refuse(id)
+					post("/v1/tick", `{}`, "owner", id, 403)
+					post(workstreams, `{"name":"example"}`, "owner", id, 403)
+					post(workstreams+"/team"+op.path, op.body, "other", id, 403)
+				})
+			}
+			post(base+"/owners/remove", `{"actor":"owner"}`, "operator", "", 200)
+			post(base+"/owners/add", `{"actor":"alternate"}`, "owner", "manage-0", 403)
+		})
+	}
+}
+
+type managementTestPolicy struct{}
+
+func (managementTestPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
+
 func TestRunTokenScopeAndAttribution(t *testing.T) {
 	st := store.NewMemory()
 	now := time.Now()
@@ -390,7 +535,7 @@ func TestAnonymousBoardAndLocalCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	events, err := st.Load(t.Context())
-	if err != nil || len(events) != 1 || events[0].Actor != "pat" || events[0].Auth != nil {
+	if err != nil || len(events) != 2 || events[1].Type != flow.EvOwnerAdded || events[1].Actor != "pat" || events[1].Auth != nil {
 		t.Fatalf("local attribution: %+v, %v", events, err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/v1/whoami", nil)

@@ -50,7 +50,7 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if !e.canManage(e.state.Workstreams[name], actor) {
 		scope = ""
 	}
-	return e.executeScoped(ctx, actor, requestID, scope, func(d *decider) error {
+	return e.executeScoped(ctx, actor, requestID, scope, true, func(d *decider) error {
 		if !ValidWorkstreamName(name) {
 			return fail(CodeInvalid, "invalid workstream name %q", name)
 		}
@@ -108,7 +108,7 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 		if err != nil {
 			return err
 		}
-		items, err = d.prepareDependencies(workstream, items, false)
+		items, err = d.prepareDependencies(workstream, "", items, false)
 		if err != nil {
 			return err
 		}
@@ -230,11 +230,12 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 	defer e.mu.Unlock()
 	if source != "" {
 		ws := e.state.Workstreams[workstream]
+		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
+			(rev.name != source || rev.workstream != workstream || ws == nil || ws.Sources[source] == nil || rev.seq != ws.Sources[source].Revision) {
+			return Result{}, fail(CodeConflict, "source definition was replaced")
+		}
 		if ws == nil || ws.Sources[source] == nil {
 			return Result{}, errUnknown("source", source)
-		}
-		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok && (rev.name != source || rev.workstream != workstream || rev.seq != ws.Sources[source].Revision) {
-			return Result{}, fail(CodeConflict, "source definition was replaced")
 		}
 	}
 	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
@@ -256,7 +257,7 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			}
 			positions[bi.Ref] = i + 1
 		}
-		items, err = d.prepareDependencies(workstream, items, true)
+		items, err = d.prepareDependencies(workstream, source, items, true)
 		if err != nil {
 			return err
 		}

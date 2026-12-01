@@ -38,6 +38,34 @@ func TestProbesBeforeReady(t *testing.T) {
 	}
 }
 
+func TestBootstrapKeepsManagementLocal(t *testing.T) {
+	ctx := t.Context()
+	db := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Bootstrap(eng, db)
+	httpServer := httptest.NewServer(svc)
+	defer httpServer.Close()
+	checkProbe(t, httpServer, "/readyz", 503, `"status":"starting"`)
+	const path = "/v1/workstreams"
+	remote := api.Client{BaseURL: httpServer.URL, Actor: "owner"}
+	if err := remote.Post(ctx, path, "", api.WorkstreamCreateRequest{Name: "outside"}, nil); err == nil || eng.LastSeq() != 0 {
+		t.Fatalf("outside request ran during bootstrap: %v", err)
+	}
+	local := api.Client{BaseURL: httpServer.URL, Actor: "owner", HTTP: api.LocalHTTP(svc)}
+	if err := local.Post(ctx, path, "", api.WorkstreamCreateRequest{Name: "inside"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	svc.Ready(eng, db)
+	checkProbe(t, httpServer, "/readyz", 200, `"last_seq":2`)
+	if err := remote.Post(ctx, path, "", api.WorkstreamCreateRequest{Name: "outside"}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProbesAfterReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "metronome.db")
 	db, err := store.OpenSQLite(t.Context(), path)

@@ -33,6 +33,31 @@ func (h *harness) claimIn(ws string) flow.Claim {
 	return claim
 }
 
+func TestDispatcherRevisionFencesClaims(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+	h.workstream("example", flow.PartialLimits{})
+	h.backlogIn("example", "ACME-1", "ACME-2")
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Stage, spec.Runner = "alpha", "worker", "plan", "first"
+	old := h.ok(h.eng.AddDispatcher(ctx(), "pat", "", "example", spec)).Events[0].Seq
+	runner := "second"
+	current := h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "example", "alpha", flow.DispatcherPatch{Runner: &runner})).Events[0].Seq
+	refuse := func(revision int64, id string) {
+		t.Helper()
+		before := h.eng.LastSeq()
+		res, err := h.eng.ClaimPlan(flow.WithLoopRevision(ctx(), "example", "alpha", revision), "pat", id, "first", "example", "")
+		wantCode(t, err, flow.CodeConflict)
+		if len(res.Events) != 0 || before != h.eng.LastSeq() {
+			t.Fatal("stale dispatcher changed the log")
+		}
+	}
+	refuse(old, "")
+	h.ok(h.eng.ClaimPlan(flow.WithLoopRevision(ctx(), "example", "alpha", current), "pat", "claim", runner, "example", ""))
+	h.ok(h.eng.RemoveDispatcher(ctx(), "pat", "", "example", "alpha"))
+	refuse(current, "claim")
+	refuse(current, "")
+}
+
 func TestWorkstreamLimitsAndReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.workstream("acme", flow.PartialLimits{Execute: intp(1), Review: intp(1)})

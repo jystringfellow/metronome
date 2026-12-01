@@ -257,7 +257,7 @@ func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn f
 	if !e.canManage(ws, actor) {
 		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
 	}
-	return e.executeScoped(ctx, actor, requestID, name, func(d *decider) error { return fn(d, ws) })
+	return e.executeScoped(ctx, actor, requestID, name, false, func(d *decider) error { return fn(d, ws) })
 }
 
 func (e *Engine) SeedOwners(ctx context.Context, actor string, seeds map[string][]string) (Result, error) {

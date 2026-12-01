@@ -3,6 +3,38 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Decided by the maintainer (2026-11-30): F78 managing workstream loops
+
+The wording below follows I57.1's acceptance criteria; confirm against the original F78 text.
+
+- Only workstream owners and configured operators can change owners, sources or dispatchers. Run tokens
+  never authorize these writes, even when the claimant is an owner.
+- OIDC uses the verified actor. Auth-off trusts the asserted actor and belongs only on loopback or behind
+  an authenticating proxy that strips client-supplied `X-Metronome-Actor` and sets the verified actor.
+- Operators own the executable, allowable parameters, execution actor and credentials.
+
+## Agent decision (2026-12-01): implementing runtime loop management
+
+- Replay `workstream_owner_added`, `workstream_owner_removed`, `workstream_owners_seeded`,
+  `workstream_source_set`, `workstream_source_removed`, `workstream_dispatcher_set` and
+  `workstream_dispatcher_removed`. The creator owns the new workstream and owner names are visible on
+  the board, like the actors already visible on items. Config seeding does not undo later revocation.
+- Use the setting event's sequence as the definition revision. Fence intake and claims under the engine
+  lock. Stop replaced or removed dispatcher children using existing shutdown and lease semantics: send
+  SIGTERM to local process groups and wait for the commands to exit, without force-killing them.
+- Pass validated parameters only as `METRONOME_PARAM_*` environment variables, never as argv.
+  Configured loops win a later name clash; show the stored loop as stopped.
+- Store item source provenance separately from its ref; legacy intake and each stored source reconcile
+  only their own items and continue sharing ref uniqueness and workstream limits. Dependency validation
+  retains other sources' stored edges and ignores their incoming duplicates.
+- Roll back across the event format change by restoring a pre-upgrade backup before opening the log
+  with an older binary.
+
+## Open (2026-12-01): runtime loop follow-up
+
+Built-in ADO, GitHub and HTTP connectors, loop origin in the browser board, a backward replay compatibility
+shim, stored publishers and per-action roles are outside this slice.
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,

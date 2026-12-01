@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -344,13 +348,476 @@ func TestServeConfigLoopHealth(t *testing.T) {
 		for _, event := range events {
 			types = append(types, event.Type)
 		}
-		if !slices.Equal(types, []string{flow.EvWorkstreamCreated, flow.EvWorkstreamCreated, flow.EvItemAdded, flow.EvItemAdded}) {
+		if !slices.Equal(types, []string{flow.EvWorkstreamCreated, flow.EvOwnerAdded, flow.EvWorkstreamCreated, flow.EvOwnerAdded, flow.EvItemAdded, flow.EvItemAdded}) {
 			t.Fatal(types)
 		}
 	}
 	now := time.Now().UTC()
 	start(now, "added 2 items")
 	start(now.Add(time.Minute), "found nothing new")
+}
+
+func startStoredLoopService(t *testing.T, db, config string, data map[string]any, deps cli.Deps) (api.Client, *runOutputBuffer, func()) {
+	t.Helper()
+	body, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	started, done := make(chan string, 1), make(chan int, 1)
+	var log runOutputBuffer
+	go func() {
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+			serveOutput{&log, started}, &log, deps)
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exit %d: %s", code, log.String())
+		}
+	})
+	t.Cleanup(stop)
+	select {
+	case address := <-started:
+		client := api.Client{BaseURL: address, Actor: "owner"}
+		waitFor(t, func() bool { return client.Get(ctx, "/v1/board", new(api.Board)) == nil })
+		return client, &log, stop
+	case code := <-done:
+		done <- code
+		t.Fatalf("service did not start: %s", log.String())
+		return api.Client{}, nil, nil
+	case <-time.After(10 * time.Second):
+		t.Fatalf("service did not start: %s", log.String())
+		return api.Client{}, nil, nil
+	}
+}
+
+func runLoopCLI(t *testing.T, client api.Client, want int, args ...string) string {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	if code := cli.Run(t.Context(), append([]string{"--server", client.BaseURL, "--as", client.Actor}, args...), &out, &errOut); code != want {
+		t.Fatalf("%v: exit %d != %d: %s%s", args, code, want, out.String(), errOut.String())
+	}
+	return out.String() + errOut.String()
+}
+
+func TestServeStoredSource(t *testing.T) {
+	dir := t.TempDir()
+	data := map[string]any{
+		"version": 1, "actor": "operator", "operators": []string{"operator"},
+		"commands": []any{map[string]any{"name": "backlog", "kind": "intake",
+			"command": []string{"sh", "-ec", `
+				test -z "${METRONOME_PARAM_INHERITED-}"
+				dataset="$METRONOME_PARAM_SET"
+				case "$dataset" in
+					beta) echo run >> "$1/beta.calls" ;;
+					*) echo run >> "$1/alpha.calls" ;;
+				esac
+				case "$METRONOME_PARAM_SET" in
+					fail) printf '%s\n' "$METRONOME_PARAM_SET" >&2; exit 1 ;;
+					bad) printf 'not JSON' ;;
+					changed) if [ -f "$1/alpha.next" ]; then read -r dataset < "$1/alpha.next"; fi ;;
+				esac
+				printf '{"items":[{"ref":"LEGACY-1","title":"Collision","owner":"owner"},{"ref":"%s-1","title":"Source","owner":"owner"}]}' "$dataset"`,
+				"sh", dir},
+			"params": []any{map[string]any{"name": "set", "pattern": "[a-z]+", "required": true}}}},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}, "limits": map[string]int{"ready": 3},
+			"intake": map[string]any{"every": "20ms", "command": []string{"printf", "%s", `{"items":[{"ref":"LEGACY-1","title":"Legacy","owner":"owner"}]}`}}}},
+	}
+	t.Setenv("METRONOME_PARAM_INHERITED", "not for a stored child")
+	client, log, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
+	ctx := t.Context()
+	const path = "/v1/workstreams/default/sources"
+	post := func(path string, value any) {
+		t.Helper()
+		if err := client.Post(ctx, path, "", value, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() api.Board {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(ctx, "/v1/board", &board); err != nil {
+			t.Fatal(err)
+		}
+		ready := 0
+		for _, item := range board.Items {
+			if item.Workstream == "default" && item.Status == flow.ItemReady {
+				ready++
+			}
+		}
+		if ready > 3 {
+			t.Fatalf("default exceeded its Ready limit: %d", ready)
+		}
+		return board
+	}
+	health := func(name, state string, after int64) int64 {
+		t.Helper()
+		var revision int64
+		waitFor(t, func() bool {
+			for _, row := range read().Loops {
+				if row.Target == name && row.Origin == "stored" && row.State == state && row.Revision > after {
+					revision = row.Revision
+					return state != "failing" || strings.Contains(row.LastError, "nothing synced")
+				}
+			}
+			return false
+		})
+		return revision
+	}
+	waitFor(t, func() bool { return len(read().Items) == 1 })
+	runLoopCLI(t, client, 2, "source", "add", "default", "alpha", "--", "printf")
+	runLoopCLI(t, client, 2, "source", "add", "default", "alpha", "--command", "backlog", "--param", "set=alpha", "--no-params")
+	runLoopCLI(t, client, 1, "source", "add", "default", "alpha", "--command", "missing")
+	post(path, flow.SourceSpec{Name: "alpha", Command: "backlog", Every: "20ms", Params: map[string]string{"set": "alpha"}})
+	rev := health("alpha", "healthy", 0)
+	runLoopCLI(t, client, 0, "source", "add", "default", "beta", "--command", "backlog", "--param", "set=beta", "--every", "20ms")
+	health("beta", "healthy", 0)
+	runLoopCLI(t, client, 0, "source", "set", "default", "alpha", "--param", "set=changed")
+	rev = health("alpha", "healthy", rev)
+	var list []flow.StoredSource
+	if err := client.Get(ctx, path, &list); err != nil || len(list) != 2 || list[0].Revision != rev || list[0].Params["set"] != "changed" {
+		t.Fatalf("stored source list = %+v, %v", list, err)
+	}
+	for _, args := range [][]string{{"source", "list", "default"}, {"source", "list", "default", "--json"}} {
+		if got := runLoopCLI(t, client, 0, args...); !strings.Contains(got, "alpha") || !strings.Contains(got, "beta") {
+			t.Fatal(got)
+		}
+	}
+	beforeFailures := read()
+	type itemState struct {
+		source string
+		status flow.ItemStatus
+	}
+	items := map[string]itemState{}
+	for _, item := range beforeFailures.Items {
+		if _, ok := items[item.Ref]; ok {
+			t.Fatalf("duplicate ref %s", item.Ref)
+		}
+		items[item.Ref] = itemState{item.Source, item.Status}
+	}
+	want := map[string]itemState{
+		"LEGACY-1":  {"", flow.ItemReady},
+		"alpha-1":   {"alpha", flow.ItemShelved},
+		"changed-1": {"alpha", flow.ItemReady},
+		"beta-1":    {"beta", flow.ItemReady},
+	}
+	if !maps.Equal(items, want) {
+		t.Fatalf("unexpected provenance or status: %v", items)
+	}
+	for _, value := range []string{"fail", "bad"} {
+		post(path+"/alpha", map[string]any{"params": map[string]string{"set": value}})
+		rev = health("alpha", "failing", rev)
+		var events []flow.Event
+		if err := client.Get(ctx, "/v1/events", &events); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			if ev.Seq > rev {
+				t.Fatalf("failed round synced: %+v", ev)
+			}
+		}
+	}
+	if strings.Contains(log.String(), "stored source default/alpha: fail\n") {
+		t.Fatal("command logged a parameter verbatim")
+	}
+	post(path+"/alpha", map[string]any{"params": map[string]string{"set": "changed"}})
+	health("alpha", "healthy", rev)
+	runLoopCLI(t, client, 0, "source", "remove", "default", "alpha")
+	waitFor(t, func() bool {
+		for _, row := range read().Loops {
+			if row.Origin == "stored" && row.Target == "alpha" {
+				return false
+			}
+		}
+		return true
+	})
+	calls := func(name string) int {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(dir, name+".calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Count(body, []byte("run\n"))
+	}
+	alphaCalls, betaCalls := calls("alpha"), calls("beta")
+	var beforeRemovalProbe []flow.Event
+	if err := client.Get(ctx, "/v1/events", &beforeRemovalProbe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alpha.next"), []byte("removed-probe\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return calls("beta") >= betaCalls+4 })
+	if got := calls("alpha"); got != alphaCalls {
+		t.Fatalf("removed source invoked again: %d to %d calls", alphaCalls, got)
+	}
+	var afterRemovalProbe []flow.Event
+	if err := client.Get(ctx, "/v1/events", &afterRemovalProbe); err != nil || len(beforeRemovalProbe) != len(afterRemovalProbe) {
+		t.Fatalf("new events after source removal: %d to %d, %v", len(beforeRemovalProbe), len(afterRemovalProbe), err)
+	}
+	for _, item := range read().Items {
+		if item.Ref == "removed-probe-1" {
+			t.Fatal("removed source imported its new dataset")
+		}
+	}
+}
+
+func TestServeStoredDispatcher(t *testing.T) {
+	dir := t.TempDir()
+	data := map[string]any{
+		"version": 1, "actor": "operator",
+		"commands": []any{
+			map[string]any{"name": "worker", "kind": "dispatch", "actor": "builder", "command": []string{"sh", "-ec", `
+				test "$METRONOME_ACTOR" = builder
+				test "$METRONOME_STAGE" = plan
+				test "$METRONOME_PARAM_MODE" = live
+				printf '%s\n' "$$" > "$2/$METRONOME_RUN_ID.pid"
+				exec "$1" trap "$2/$METRONOME_RUN_ID.ready" "$2/$METRONOME_RUN_ID.signal"`, "sh", helper(t)[0], dir},
+				"params": []any{map[string]any{"name": "mode", "pattern": "live", "required": true}}},
+			map[string]any{"name": "remote-worker", "kind": "dispatch", "actor": "builder", "command": []string{helper(t)[0], "remote-submit", dir}},
+		},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+	}
+	client, _, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
+	ctx := t.Context()
+	const path = "/v1/workstreams/default/dispatchers"
+	post := func(path string, value any) {
+		t.Helper()
+		if err := client.Post(ctx, path, "", value, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "One", Owner: "owner"},
+		{Ref: "ACME-2", Title: "Two", Owner: "owner"},
+		{Ref: "ACME-3", Title: "Three", Owner: "owner"},
+		{Ref: "ACME-4", Title: "Four", Owner: "owner"},
+	}})
+	assign := func(id, runner string) {
+		post("/v1/items/"+id+"/assign", api.AssignRequest{Runner: runner})
+	}
+	assign("I1", "first")
+	assign("I2", "first")
+	assign("I3", "second")
+	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "alpha", "--command", "worker",
+		"--param", "mode=live", "--every", "17s", "--runner", "first", "--stage", "plan",
+		"--assigned", "--concurrency", "2", "--idle", "5ms", "--max-idle", "10ms", "--max-failures", "2")
+	got := runLoopCLI(t, client, 0, "dispatcher", "list", "default", "--json")
+	var list []flow.StoredDispatcher
+	if err := json.Unmarshal([]byte(got), &list); err != nil || len(list) != 1 {
+		t.Fatalf("dispatcher list = %s; %v", got, err)
+	}
+	first := list[0]
+	if first.Name != "alpha" || first.Command != "worker" || first.Every != "17s" || first.Params["mode"] != "live" ||
+		first.DispatcherSettings != (flow.DispatcherSettings{Runner: "first", Stage: "plan", Assigned: true,
+			Concurrency: 2, Idle: "5ms", MaxIdle: "10ms", MaxFailures: 2}) {
+		t.Fatalf("dispatcher settings did not round-trip: %+v", first)
+	}
+	ready := func(id string) bool { return fileExists(filepath.Join(dir, id+".ready")) }
+	waitFor(t, func() bool { return ready("R1") && ready("R2") })
+	assertRun := func(id, runner string, closed bool) {
+		t.Helper()
+		var run flow.Run
+		if err := client.Get(ctx, "/v1/runs/"+id, &run); err != nil || run.Closed != closed || run.RunnerID != runner {
+			t.Fatalf("run %s = %+v, %v", id, run, err)
+		}
+	}
+	assertStopped := func(id, runner string) {
+		t.Helper()
+		assertRun(id, runner, true)
+		signal, err := os.ReadFile(filepath.Join(dir, id+".signal"))
+		if err != nil || string(signal) != syscall.SIGTERM.String() {
+			t.Fatalf("run %s did not exit on TERM: %q, %v", id, signal, err)
+		}
+		var pid int
+		body, err := os.ReadFile(filepath.Join(dir, id+".pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Sscan(string(body), &pid); err != nil || pid <= 1 || syscall.Kill(pid, 0) != syscall.ESRCH {
+			t.Fatalf("old child %s still exists: pid=%d err=%v", id, pid, err)
+		}
+	}
+	assertRun("R1", "first", false)
+	assertRun("R2", "first", false)
+	post(path+"/alpha", map[string]string{"runner": "second"})
+	waitFor(t, func() bool { return ready("R3") })
+	assertStopped("R1", "first")
+	assertStopped("R2", "first")
+	assertRun("R3", "second", false)
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Loops) != 1 || board.Loops[0].Revision <= first.Revision ||
+		board.Loops[0].Origin != "stored" || board.Loops[0].EverySeconds != 17 || board.Loops[0].Stage != "plan" {
+		t.Fatalf("replacement health = %+v, %v", board.Loops, err)
+	}
+	runLoopCLI(t, client, 0, "dispatcher", "remove", "default", "alpha")
+	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
+	assertStopped("R3", "second")
+	assign("I4", "second")
+	time.Sleep(45 * time.Millisecond)
+	var events []flow.Event
+	if err := client.Get(ctx, "/v1/events", &events); err != nil {
+		t.Fatal(err)
+	}
+	claims := 0
+	for _, ev := range events {
+		if ev.Type == flow.EvPlanClaimed {
+			claims++
+			if ev.Actor != "builder" {
+				t.Fatalf("claim used the wrong actor: %+v", ev)
+			}
+		}
+	}
+	if claims != 3 {
+		t.Fatalf("got %d claims, want exactly 3", claims)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state"), []byte("failed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "remote", "--command", "remote-worker",
+		"--runner", "second", "--stage", "plan", "--assigned", "--remote", "--poll", "5ms", "--max-failures", "1")
+	waitFor(t, func() bool {
+		return fileExists(filepath.Join(dir, "polls")) && client.Get(ctx, "/v1/board", &board) == nil &&
+			len(board.Loops) == 1 && board.Loops[0].State == "stopped"
+	})
+	post(path+"/remote/remove", struct{}{})
+	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
+}
+
+func TestServeStoredDispatcherOpensPR(t *testing.T) {
+	dir := t.TempDir()
+	data := map[string]any{
+		"version": 1, "actor": "operator",
+		"commands": []any{map[string]any{"name": "worker", "kind": "dispatch", "actor": "builder",
+			"command": []string{helper(t)[0], "remote-submit", dir}}},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+	}
+	pr := new(recordingPR)
+	client, log, stop := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data,
+		cli.Deps{GitHub: pr, PROpener: pr})
+	ctx := t.Context()
+	const path = "/v1/workstreams/default/dispatchers"
+	readEvents := func() []flow.Event {
+		t.Helper()
+		var events []flow.Event
+		if err := client.Get(ctx, "/v1/events", &events); err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	for _, invalid := range []struct {
+		args  string
+		patch map[string]any
+		want  string
+	}{
+		{"--poll 1s", map[string]any{"poll": "1s"}, "requires remote"},
+		{"--pr-base stable", map[string]any{"pr_base": "stable"}, "require open-pr"},
+		{"--draft", map[string]any{"draft": true}, "require open-pr"},
+		{"--open-pr --stage plan", map[string]any{"open_pr": true, "stage": "plan"}, "requires stage execute"},
+		{"--idle 2s --max-idle 1s", map[string]any{"idle": "2s", "max_idle": "1s"}, "idle <= max-idle"},
+		{"--concurrency 65", map[string]any{"concurrency": 65}, "concurrency must be 1 to 64"},
+		{"--max-failures 0", map[string]any{"max_failures": 0}, "max-failures must be positive"},
+	} {
+		body := map[string]any{"name": "invalid", "runner": "builder", "command": "worker"}
+		maps.Copy(body, invalid.patch)
+		before := len(readEvents())
+		err := client.Post(ctx, path, "", body, nil)
+		var status *api.StatusError
+		if !errors.As(err, &status) || status.Code != 400 || !strings.Contains(err.Error(), invalid.want) {
+			t.Fatalf("add %s returned %v", invalid.args, err)
+		}
+		args := slices.Concat([]string{"dispatcher", "add", "default", "invalid", "--command", "worker", "--runner", "builder"}, strings.Fields(invalid.args))
+		if got := runLoopCLI(t, client, 2, args...); !strings.Contains(got, invalid.want) {
+			t.Fatalf("CLI %s returned %q", invalid.args, got)
+		}
+		if after := len(readEvents()); after != before {
+			t.Fatalf("invalid dispatcher %s changed the log: %d to %d", invalid.args, before, after)
+		}
+	}
+	for _, step := range []struct {
+		path string
+		body any
+	}{
+		{"/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{
+			Ref: "ACME-1", Title: "Example", Owner: "owner", Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}},
+		}}}},
+		{"/v1/plan/start", api.PlanStartRequest{ItemID: "I1"}},
+		{"/v1/items/I1/plan/approve", api.ApproveRequest{}},
+		{"/v1/items/I1/assign", api.AssignRequest{Runner: "builder"}},
+	} {
+		if err := client.Post(ctx, step.path, "", step.body, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, value := range map[string]string{"state": "succeeded", "branch": "example-branch\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "pr", "--command", "worker",
+		"--runner", "builder", "--assigned", "--remote", "--poll", "7ms", "--every", "17s",
+		"--open-pr", "--pr-base", "stable", "--draft")
+	got := runLoopCLI(t, client, 0, "dispatcher", "list", "default", "--json")
+	var list []flow.StoredDispatcher
+	if err := json.Unmarshal([]byte(got), &list); err != nil || len(list) != 1 || !list[0].OpenPR || !list[0].Draft ||
+		list[0].PRBase != "stable" || !list[0].Remote || list[0].Poll != "7ms" || list[0].Stage != "execute" || list[0].Every != "17s" {
+		t.Fatalf("remote and PR settings did not round-trip: %s; %v", got, err)
+	}
+	waitFor(t, func() bool { return strings.Contains(log.String(), "opened PR acme/app#4") })
+	var run flow.Run
+	if err := client.Get(ctx, "/v1/runs/R1", &run); err != nil || !run.Closed || run.ClosedReason != flow.CloseSubmitted ||
+		!fileExists(filepath.Join(dir, "polls")) {
+		t.Fatalf("stored remote dispatcher did not poll and submit: %+v, %v", run, err)
+	}
+	if err := client.Post(ctx, path+"/pr/remove", "", struct{}{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if pr.creates != 1 || pr.defaults != 0 || pr.repo != "acme/app" || pr.pr.Head != "example-branch" || pr.pr.Base != "stable" || !pr.pr.Draft {
+		t.Fatalf("unexpected stored dispatcher PR: %+v", pr)
+	}
+}
+
+func TestServeStoredOwnersRestartAndClash(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	ws := map[string]any{"name": "default", "owners": []string{"owner"}}
+	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "workstreams": []any{ws},
+		"commands": []any{map[string]any{"name": "backlog", "kind": "intake", "command": []string{"printf", "%s", `{"items":[]}`}}}}
+	client, _, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+	runLoopCLI(t, client, 0, "source", "add", "default", "alpha", "--command", "backlog")
+	runLoopCLI(t, client, 0, "workstream", "owners", "remove", "default", "owner")
+	stop()
+	ws["owners"] = []string{"owner", "new"}
+	ws["publish"] = []any{
+		map[string]any{"name": "alpha", "every": "1h", "command": []string{"false"}},
+		map[string]any{"name": "beta", "every": "1h", "command": []string{"false"}},
+	}
+	client, log, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+	ctx := t.Context()
+	const base = "/v1/workstreams/default"
+	var owners api.OwnersResponse
+	if err := client.Get(ctx, base+"/owners", &owners); err != nil || len(owners.Owners) != 0 {
+		t.Fatalf("revoked owner was reseeded: %+v, %v", owners, err)
+	}
+	runLoopCLI(t, client, 1, "source", "remove", "default", "alpha")
+	client.Actor = "operator"
+	runLoopCLI(t, client, 0, "workstream", "owners", "add", "default", "owner")
+	runLoopCLI(t, client, 1, "source", "add", "default", "beta", "--command", "backlog")
+	var board api.Board
+	waitFor(t, func() bool {
+		return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 3 &&
+			board.Loops[0].State == "healthy" && board.Loops[1].State == "healthy"
+	})
+	row := board.Loops[2]
+	if row.Origin != "stored" || row.State != "stopped" || !strings.Contains(row.LastError, "a configured loop named alpha") ||
+		!row.LastRunAt.IsZero() || strings.Contains(log.String(), "stored source default/alpha started") {
+		t.Fatalf("stored clash ran or lost its explanation: %+v\n%s", row, log.String())
+	}
 }
 
 func TestServeInvalidConfig(t *testing.T) {

@@ -8,6 +8,40 @@ import (
 	"time"
 )
 
+func TestRegisteredLoopValidation(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{
+		"version":1,"actor":"owner","operators":["operator"],
+		"workstreams":[{"name":"default","owners":["owner"],"publish":[{"name":"reserved","every":"1m","command":["false"]}]}],
+		"commands":[{"name":"backlog","kind":"intake","command":["example"],"params":[{"name":"project","pattern":"[a-zA-Z0-9_]+","required":true}]}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := cfg.LoopPolicy(func(s string) string { return strings.ReplaceAll(s, "localSecret", "[redacted]") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, kind, cmd string, params map[string]string, want string) {
+		t.Helper()
+		err := policy.ValidateLoop("default", name, kind, cmd, params)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s %s: got %v, want %q", name, cmd, err, want)
+		}
+	}
+	good := map[string]string{"project": "team"}
+	check("alpha", "intake", "backlog", good, "")
+	check("INVALID", "intake", "backlog", good, "invalid loop")
+	check("reserved", "intake", "backlog", good, "configured loop")
+	check("alpha", "intake", "missing", good, "not registered")
+	check("alpha", "dispatch", "backlog", good, "not registered for dispatch")
+	check("alpha", "intake", "backlog", nil, "requires parameter")
+	check("alpha", "intake", "backlog", map[string]string{"extra": "team"}, "undeclared")
+	for _, value := range []string{"team && example", "team\n", "\xff", "localSecret",
+		strings.Repeat("x", 257), "ghs_" + strings.Repeat("x", 30), "mrt_R1_" + strings.Repeat("x", 43)} {
+		check("alpha", "intake", "backlog", map[string]string{"project": value}, "invalid parameter")
+	}
+}
+
 func TestConfig(t *testing.T) {
 	cfg, err := Parse(strings.NewReader(`{"version":1,"actor":"pat","workstreams":[{"name":"example","limits":{"execute":0},"adopt_label":"adopt","intake":{"every":"2s","command":["cat","backlog.json"]},"publish":[{"name":"board","every":"1m","command":["cat"],"actor":"github"}]}],"github_poll":{"every":"3s","adopt_repos":["acme/app"]}}`))
 	if err != nil {

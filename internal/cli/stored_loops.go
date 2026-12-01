@@ -84,13 +84,13 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		s.current[name] = entry.revision
 		spec := entry.spec
 		schedule := instance.Schedule{Every: spec.Every}
-		loop := supervise.Loop{Name: name, Origin: "stored", Kind: "intake", Workstream: entry.ws, Target: spec.Name, Every: schedule.Interval()}
+		loop := supervise.Loop{Name: name, Origin: "stored", Revision: entry.revision, Kind: "intake", Workstream: entry.ws, Target: spec.Name, Every: schedule.Interval()}
 		if entry.dispatcher != nil {
 			loop.Kind, loop.Stage = "dispatch", entry.dispatcher.Stage
 		}
 		cmd, err := s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
 		if err != nil {
-			s.health.Disable(loop, err.Error())
+			s.health.Disable(loop, s.app.loopRedactor(nil, spec.Params)(err.Error()))
 			continue
 		}
 		schedule.Actor = cmd.Actor

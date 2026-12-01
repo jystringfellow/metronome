@@ -182,6 +182,9 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 		defer out.flush()
 		defer errOut.flush()
 		if err := round(ctx, &local); err != nil {
+			if loop.Redact != nil {
+				return err
+			}
 			return fmt.Errorf("%s", redact(err.Error()))
 		}
 		return nil

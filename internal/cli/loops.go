@@ -145,6 +145,9 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	if kind == "source" {
 		return a.post(ctx, path, spec.SourceSpec)
 	}
+	if err := spec.DispatcherSettings.Validate(spec.Every, true); err != nil {
+		return usagef("%s", err)
+	}
 	return a.post(ctx, path, spec)
 }
 

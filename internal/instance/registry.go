@@ -106,7 +106,7 @@ func (p *LoopRegistry) safe(value string) bool {
 }
 
 func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[string]string) error {
-	if !p.safe(name) || !p.safe(command) {
+	if !flow.ValidWorkstreamName(name) || !flow.ValidWorkstreamName(command) || !p.safe(name) || !p.safe(command) {
 		return fmt.Errorf("invalid loop or registered command name")
 	}
 	if p.file[ws+"/"+name] != "" {

@@ -96,7 +96,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
 	for _, it := range board.Items {
-		if options.source != "" && it.Source != options.source {
+		if it.Source != options.source {
 			continue
 		}
 		snapshot.Items = append(snapshot.Items, intakeItem{Ref: it.Ref, ID: it.ID, Status: it.Status})

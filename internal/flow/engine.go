@@ -164,10 +164,10 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 }
 
 func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
-	return e.executeScoped(ctx, actor, requestID, "", fn)
+	return e.executeScoped(ctx, actor, requestID, "", false, fn)
 }
 
-func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, fn func(d *decider) error) (Result, error) {
+func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, fn func(d *decider) error) (Result, error) {
 	now := e.clock()
 	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
 	var lifetimeErr error
@@ -189,7 +189,8 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			ev := e.events[j]
-			if ws := managementWorkstream(ev); ws != "" && ws != managementWS {
+			if ws := managementWorkstream(ev); ws != "" &&
+				(ws != managementWS || creating != (e.events[i].Type == EvWorkstreamCreated)) {
 				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
 			}
 			prior = append(prior, ev)
