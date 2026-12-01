@@ -29,6 +29,7 @@ type mcpPeer struct {
 	session *mcp.ClientSession
 	stdout  runOutputBuffer
 	stderr  runOutputBuffer
+	mu      sync.Mutex
 	results []string
 	done    chan int
 }
@@ -70,7 +71,9 @@ func (p *mcpPeer) call(name string, args map[string]any) (string, bool) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	p.mu.Lock()
 	p.results = append(p.results, string(data))
+	p.mu.Unlock()
 	if len(res.Content) != 1 {
 		p.t.Fatalf("%s: want one content block, got %s", name, data)
 	}
@@ -644,6 +647,10 @@ type credentialServer struct {
 	requests                     []recordedRequest
 	// echo, while set, makes every request fail with a tracker error quoting each credential the server has seen.
 	echo atomic.Pointer[string]
+	// echoKeys, while set, makes run briefs answer with each credential the server has seen as a JSON object key.
+	echoKeys atomic.Pointer[string]
+	// before, while set, runs before the tracker serves each request.
+	before atomic.Pointer[func(*http.Request)]
 }
 
 func (cs *credentialServer) recorded() []recordedRequest {
@@ -707,6 +714,18 @@ func newCredentialServer(t *testing.T) *credentialServer {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(flow.Error{Code: "unavailable", Message: "echo " + strings.Join(append(seen, *extra), " | ")})
 			return
+		}
+		if extra := cs.echoKeys.Load(); extra != nil && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/brief") {
+			keys := map[string]any{}
+			for _, key := range append(seen, *extra) {
+				keys[key] = "x"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"claim": map[string]any{"run_id": "R1"}, "nested": []any{keys}, "top": keys})
+			return
+		}
+		if before := cs.before.Load(); before != nil {
+			(*before)(r)
 		}
 		svc.ServeHTTP(w, r)
 	}))
@@ -821,6 +840,63 @@ func TestMCPClaimReplayKeepsRunTokenCurrent(t *testing.T) {
 	}
 }
 
+func TestMCPConcurrentDuplicateClaimsKeepNewestToken(t *testing.T) {
+	for _, finish := range []string{"submit", "drop"} {
+		t.Run(finish, func(t *testing.T) {
+			t.Setenv("METRONOME_ACTOR", "")
+			t.Setenv("METRONOME_RUN_TOKEN", "")
+			t.Setenv("METRONOME_RUNNER", "")
+			t.Setenv("METRONOME_CREDENTIALS", "")
+			cs := newCredentialServer(t)
+			t.Setenv("METRONOME_TOKEN", cs.userToken)
+			// The first claim's brief read is slow, so without serialization the replay would hold its token first.
+			claimed := make(chan struct{})
+			var slowed atomic.Bool
+			before := func(r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/runs/R1/history" && slowed.CompareAndSwap(false, true) {
+					close(claimed)
+					time.Sleep(500 * time.Millisecond)
+				}
+			}
+			cs.before.Store(&before)
+			p := startMCP(t, cli.Deps{ConfigDir: t.TempDir()}, "--server", cs.url, "mcp", "--runner", "example")
+			type outcome struct {
+				res *mcp.CallToolResult
+				err error
+			}
+			results := make(chan outcome, 2)
+			claim := func() {
+				res, err := p.session.CallTool(context.Background(), &mcp.CallToolParams{Name: "next_work", Arguments: map[string]any{"request_id": "claim-1"}})
+				results <- outcome{res, err}
+			}
+			go claim()
+			<-claimed
+			go claim()
+			for range 2 {
+				o := <-results
+				if o.err != nil {
+					t.Fatalf("next_work: %v", o.err)
+				}
+				text := o.res.Content[0].(*mcp.TextContent).Text
+				var b mcpBrief
+				if o.res.IsError || json.Unmarshal([]byte(text), &b) != nil || b.Brief.Claim.RunID != "R1" {
+					t.Fatalf("duplicate claim: %s", text)
+				}
+			}
+			p.ok("report", map[string]any{"run_id": "R1", "note": "after concurrent replay"}, nil)
+			if finish == "submit" {
+				p.ok("submit_work", map[string]any{"run_id": "R1", "branch": "acme/example"}, nil)
+			} else {
+				p.ok("drop_work", map[string]any{"run_id": "R1"}, nil)
+			}
+			if code := p.close(); code != 0 {
+				t.Fatalf("exit %d: %s", code, p.stderr.String())
+			}
+			p.assertProtocolStdout()
+		})
+	}
+}
+
 func TestMCPRedactsEchoedCredentials(t *testing.T) {
 	for _, mode := range []string{"token", "cached"} {
 		t.Run(mode, func(t *testing.T) {
@@ -853,6 +929,11 @@ func TestMCPRedactsEchoedCredentials(t *testing.T) {
 				return strings.Contains(p.stderr.String(), "renew R1: unavailable: echo Bearer [REDACTED]")
 			})
 			cs.echo.Store(nil)
+			cs.echoKeys.Store(&extra)
+			if text := p.ok("get_brief", map[string]any{"run_id": "R1"}, nil); !strings.Contains(text, `"Bearer [REDACTED]":"x"`) {
+				t.Fatalf("brief keys not redacted: %.300s", text)
+			}
+			cs.echoKeys.Store(nil)
 			p.ok("drop_work", map[string]any{"run_id": "R1"}, nil)
 			if code := p.close(); code != 0 {
 				t.Fatalf("exit %d: %s", code, p.stderr.String())

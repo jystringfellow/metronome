@@ -1532,6 +1532,12 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   disconnect, and at most one follows the tracker closing a held run. A test has the server echo every
   credential it has seen in its errors and checks that tool results and stderr hold none of them. A
   subprocess test runs the real binary over its own stdin and stdout. No production fix was needed.
+- 2026-12-01, run R118: `next_work` calls that share a `request_id` are serialized within a session across
+  the claim, the brief read and the hold, so the session always keeps the run token the tracker issued
+  last, even when the earlier call's brief read finishes later. Calls with different request IDs, or none,
+  stay concurrent. Tool results redact JSON object keys as well as values, so a server cannot leak a
+  credential through a key in `get_brief`'s pass-through JSON. Replays across separate sessions remain the
+  caller's concern, as with the CLI.
 
 ## Open (2026-12-01): hosted MCP
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,7 +37,14 @@ type mcpSession struct {
 	every  time.Duration
 	mu     sync.Mutex
 	runs   map[string]*heldRun
+	claims map[string]*claimLock
 	closed bool
+}
+
+// claimLock serializes next_work calls that share a request ID, so the session stores the token the tracker issued last.
+type claimLock struct {
+	sem  chan struct{}
+	refs int
 }
 
 type heldRun struct {
@@ -76,7 +84,7 @@ func (a *app) mcp(ctx context.Context, args []string) error {
 	session := *a
 	session.out = io.Discard
 	session.errOut = lockedOutput{mu: &diagnosticsMu, w: diagnostics}
-	s := &mcpSession{app: &session, runner: *runner, every: *every, runs: map[string]*heldRun{}}
+	s := &mcpSession{app: &session, runner: *runner, every: *every, runs: map[string]*heldRun{}, claims: map[string]*claimLock{}}
 	defer func() {
 		s.stopAll()
 		diagnosticsMu.Lock()
@@ -120,7 +128,8 @@ func (s *mcpSession) hold(b brief) {
 	if s.closed {
 		return
 	}
-	// A replayed claim rotates the run token at the tracker; keep the new one and the existing renewal.
+	// A replayed claim rotates the run token at the tracker. Claims sharing a request ID are serialized through
+	// hold, so the last token stored is the last one issued: keep it and the existing renewal.
 	if h := s.runs[id]; h != nil {
 		if b.runToken != "" {
 			h.token = b.runToken
@@ -133,6 +142,39 @@ func (s *mcpSession) hold(b brief) {
 	}
 	s.runs[id] = &heldRun{stage: stage, itemID: b.Claim.ItemID, token: b.runToken,
 		monitor: s.app.startRenewal(context.Background(), id, s.every, b.Claim.LeaseUntil, false)}
+}
+
+// lockClaim waits until no other call in this session is claiming with requestID. Without a request ID the
+// tracker never replays, so nothing is serialized.
+func (s *mcpSession) lockClaim(ctx context.Context, requestID string) (func(), error) {
+	if requestID == "" {
+		return func() {}, nil
+	}
+	s.mu.Lock()
+	if s.claims == nil {
+		s.claims = map[string]*claimLock{}
+	}
+	l := s.claims[requestID]
+	if l == nil {
+		l = &claimLock{sem: make(chan struct{}, 1)}
+		s.claims[requestID] = l
+	}
+	l.refs++
+	s.mu.Unlock()
+	release := func() {
+		s.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.claims, requestID)
+		}
+		s.mu.Unlock()
+	}
+	select {
+	case l.sem <- struct{}{}:
+		return func() { <-l.sem; release() }, nil
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	}
 }
 
 func (s *mcpSession) forget(id string) {
@@ -204,9 +246,16 @@ func (s *mcpSession) cleanJSON(value any) any {
 			v[i] = s.cleanJSON(v[i])
 		}
 	case map[string]any:
+		keys := make([]string, 0, len(v))
 		for key := range v {
-			v[key] = s.cleanJSON(v[key])
+			keys = append(keys, key)
 		}
+		sort.Strings(keys)
+		clean := make(map[string]any, len(v))
+		for _, key := range keys {
+			clean[s.clean(key)] = s.cleanJSON(v[key])
+		}
+		return clean
 	}
 	return value
 }
@@ -441,6 +490,11 @@ func (s *mcpSession) nextWork(ctx context.Context, _ *mcp.CallToolRequest, in ne
 	if stage == "" {
 		stage = "execute"
 	}
+	unlock, err := s.lockClaim(ctx, in.RequestID)
+	if err != nil {
+		return s.fail(err)
+	}
+	defer unlock()
 	b, err := s.call(in.RequestID).claimWork(ctx, stage, s.runner, in.Slice, in.Workstream, in.Item, in.Assigned)
 	if b.Claim.RunID != "" {
 		s.hold(b)
