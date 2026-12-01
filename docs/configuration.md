@@ -1,6 +1,6 @@
 # Running an instance from one file
 
-Declare the workstreams, dispatchers and intake, publish and GitHub polling schedules in a JSON file. Start the
+Declare the workstreams, dispatchers and intake, manager, publish and GitHub polling schedules in a JSON file. Start the
 service with `metronome serve --db metronome.db --config instance.json`.
 
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
@@ -21,6 +21,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
+      },
+      "manager": {
+        "every": "30m",
+        "command": ["./manage-example.sh"],
+        "github_owner": "acme"
       },
       "publish": [
         {"name": "board", "every": "1m", "batch": 100,
@@ -81,6 +86,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+- `manager`: optional single backlog manager, with `every`, `command`, `actor` and `github_owner` as for
+  intake. `max_failures` is positive and defaults to 3. See the [manager contract](manager.md).
 - `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
@@ -98,11 +105,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 ## Secrets and commands
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
-Alternatively configure a [GitHub App](github-app.md): intake and publish commands receive refreshed installation
+Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
 tokens through `GH_TOKEN`. Dispatch runner commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
 Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
-the service environment and the existing [intake and publish](intake.md) variables. Arguments are passed
+the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
@@ -124,7 +131,7 @@ command output is prefixed with its loop name. Metronome does not log the comman
 **Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show
 whether supervised loops are not run yet, healthy, failing or stopped. They show the last round,
 success or redacted failure since this service started, with no history across restarts. GitHub polling
-is instance-wide; it appears with every workstream on the web board. Standalone intake, publish,
+is instance-wide; it appears with every workstream on the web board. Standalone intake, `manage`, publish,
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
 

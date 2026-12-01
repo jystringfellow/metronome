@@ -47,6 +47,46 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestManagerConfig(t *testing.T) {
+	parse := func(fields string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","manager":{` + fields + `}}]}`))
+	}
+	const valid = `"every":"1h","command":["example"]`
+	for _, tt := range []struct {
+		extra, actor, owner string
+		limit               int
+	}{
+		{`,"actor":"bot","github_owner":"acme","max_failures":5`, "bot", "acme", 5},
+		{"", "pat", "", 3},
+	} {
+		cfg, err := parse(valid + tt.extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ResolveActors("pat"); err != nil {
+			t.Fatal(err)
+		}
+		m := cfg.Workstreams[0].Manager
+		if m == nil || m.Interval() != time.Hour || !reflect.DeepEqual(m.Command.Command, []string{"example"}) ||
+			m.Actor != tt.actor || m.GitHubOwner != tt.owner || m.MaxFailures != tt.limit {
+			t.Fatalf("unexpected manager config: %+v", m)
+		}
+	}
+	for _, tt := range []struct{ fields, message string }{
+		{valid + `,"max_failures":0`, "max_failures must be positive"},
+		{valid + `,"max_failures":-1`, "max_failures must be positive"},
+		{`"every":"bad","command":["example"]`, "every must be a positive duration"},
+		{`"command":["example"]`, "every must be a positive duration"},
+		{`"every":"1h","command":[]`, "command must have a nonempty executable"},
+		{`"every":"1h","command":[""]`, "command must have a nonempty executable"},
+		{valid + `,"unknown":1`, `unknown field "unknown"`},
+	} {
+		if _, err := parse(tt.fields); err == nil || !strings.Contains(err.Error(), tt.message) {
+			t.Errorf("%s: got %v, want %q", tt.fields, err, tt.message)
+		}
+	}
+}
+
 func TestBrandingConfig(t *testing.T) {
 	data, err := os.ReadFile("../../docs/theming.md")
 	if err != nil {

@@ -195,6 +195,23 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 				return nil
 			})
 		}
+		if manager := ws.Manager; manager != nil {
+			failures := 0
+			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name}, manager.Schedule, func(ctx context.Context, local *app) error {
+				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.Command.Command, nil)
+				if err == nil {
+					failures = 0
+				} else if ctx.Err() == nil {
+					failures++
+					if failures >= manager.MaxFailures {
+						reporter := supervise.ReporterFrom(ctx)
+						reporter.Failed(err)
+						reporter.Stopped(fmt.Errorf("stopped after %d consecutive failed rounds; last: %w; fix the command and restart serve", failures, err))
+					}
+				}
+				return err
+			})
+		}
 		for _, dispatcher := range ws.Dispatch {
 			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, func(ctx context.Context, local *app) error {
 				options := runOptions{args: dispatcher.Command, runner: dispatcher.Runner, assigned: dispatcher.Assigned, workstream: ws.Name, stage: dispatcher.Stage, every: dispatcher.Interval(), openPR: dispatcher.OpenPR, prBase: dispatcher.PRBase, draft: dispatcher.Draft}

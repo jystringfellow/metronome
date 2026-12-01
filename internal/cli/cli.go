@@ -72,6 +72,7 @@ Backlog and plan:
                          items may carry "criteria", "labels", "prs", "after" item refs, "slices" (as plan propose) and an optional "predicted_tier" (default 1); see docs/backlog.md
   intake --workstream NAME [--github-owner OWNER] [--every D] -- CMD [ARGS...]  mirror Ready from a source command; see docs/intake.md
                          a predecessor that disappears from the source still blocks while held in Plan, Execute or Release, including for successors that enter later
+  manage --workstream NAME [--github-owner OWNER] [--force] -- CMD [ARGS...]  run a backlog manager once; see docs/manager.md
   publish --workstream NAME [--github-owner OWNER] --name PUBLISHER [--every D] [--batch N] -- CMD [ARGS...]
                          mirror transitions to a publisher command; see docs/intake.md
   plan start [--workstream NAME] [ITEM]  pull the top ready item with capacity
@@ -312,7 +313,7 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
-	if cmd == "serve" || cmd == "intake" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish")) {
+	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
 		}
@@ -338,6 +339,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.backlog(ctx, args)
 	case "intake":
 		return a.intake(ctx, args)
+	case "manage":
+		return a.manage(ctx, args)
 	case "publish":
 		return a.publish(ctx, args)
 	case "workstream":

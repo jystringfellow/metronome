@@ -1475,3 +1475,34 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
   are removed too, so an instance signed in as an App never hands a child a person's token. A command that
   needs GitHub but names no owner fails with its own authentication error; `github_owner` fixes it.
 - Conflicting owners still fail the round.
+
+## Decided by the maintainer (2026-12-01): a scheduled backlog manager (F70)
+
+- Workstreams can supply a backlog management command rather than adding Go code. It files, labels and
+  ranks source issues without overwriting human edits; intake still mirrors the source into the tracker.
+- `serve` supervises one `manager` loop per configured workstream. `max_failures` defaults to 3 and
+  stops the loop until restart after that many consecutive failures. Scheduled summaries go only
+  through the redacting loop health reporter.
+- `metronome manage` runs the same contract once. To preserve the single-writer rule it refuses if
+  the board lists a scheduled manager unless the operator passes `--force`.
+- The instance file change is additive; the version remains 1.
+
+## Agent decision (2026-12-01): implementing the manager contract
+
+- The context uses board item objects because ranking and labelling need more than the intake
+  snapshot's IDs and status. Repositories come from the board workstream view.
+- Managers use intake's installation selection and credential stripping, and expose the selected App
+  token as both `GH_TOKEN` and `GITHUB_TOKEN`. Other command environments are unchanged.
+- Empty stdout is a valid report. Notes are an array of strings and are printed as individual
+  redacted lines. One-shot output also prints a nonempty redacted summary.
+- A stopped loop still reserves the workstream's manager slot for the single-writer check.
+  Cancellation during shutdown does not count as a failure. The cap round records both failure and
+  stop so the board shows the full consecutive failure count.
+- Manager summaries are redacted before truncation, rendered on one line and capped at 300 Unicode
+  characters including the truncation marker. Manager decoding errors name the workstream and block.
+
+## Open (2026-12-01): manager follow-up
+
+- Filing reviewers' notes as backlog issues is a separate item.
+- Whether to impose a per-round timeout or explicitly supply `METRONOME_URL` to managers.
+- Whether to provide a way to restart a stopped manager without restarting `serve`.

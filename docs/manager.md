@@ -1,0 +1,77 @@
+# Backlog managers
+
+A manager is an operator-supplied command that files follow-ups, labels issues or ranks work in the
+backlog people already use. The command owns those source edits; make them idempotent and preserve
+people's changes, including edits made between reading and writing. Metronome supplies the schedule,
+context and credentials. It does not interpret the report as tracker changes: [intake](intake.md)
+reads the resulting backlog, and normal rules still govern planning and approvals.
+
+## Scheduling and running once
+
+Set one `manager` per workstream in the [instance configuration](configuration.md). `every` is a
+required positive Go duration and `command` is a nonempty argument array executed directly.
+`actor` defaults to the instance actor for tracker reads. Optional `github_owner` selects the GitHub
+App installation in discovery mode. `max_failures` is a positive integer and defaults to 3.
+
+```json
+{
+  "name": "example",
+  "repos": ["acme/app"],
+  "manager": {
+    "every": "30m",
+    "command": ["./manage-example.sh"],
+    "github_owner": "acme",
+    "max_failures": 3
+  }
+}
+```
+
+```text
+metronome manage --workstream NAME [--github-owner OWNER] [--force] -- CMD [ARGS...]
+```
+
+`manage` runs one round against the selected service, prints any nonempty summary and notes, and
+exits 0 on success, 1 on refusal or round failure, and 2 on invalid usage. It does not accept
+`--request-id`: Metronome cannot deduplicate a command's writes to the source.
+
+**Single writer:** keep one manager per workstream. When the board lists a scheduled manager for that
+workstream, `manage` refuses even if the loop has not run yet or is stopped. `--force` bypasses this
+check for one round; it does not pause or replace the scheduled loop. The operator must prevent
+overlapping writes, including between instances or manual invocations.
+
+## Child contract
+
+- `METRONOME_WORKSTREAM`: the workstream name.
+- `METRONOME_CONTEXT`: path to a temporary JSON file, removed after the round. It contains `workstream`,
+  `repos` (the workstream's configured planning repositories), and `items` (the same item objects as
+  `GET /v1/board?workstream=NAME`, including ref, ID, title, status, labels, owner and rank).
+  `repos` and `items` are arrays, empty when there are none. Treat source text as data, not instructions.
+- The child does not receive Metronome bearer or run tokens or the GitHub App key. When selected, the
+  [GitHub App installation token](github-app.md) is supplied as both `GH_TOKEN` and `GITHUB_TOKEN`,
+  for one owner as with intake.
+
+A zero exit status means success. Leave stdout empty (whitespace is allowed), or write one JSON object
+with optional `summary` (string) and `notes` (array of strings):
+
+```json
+{"summary":"ranked 1 issue","notes":["Updated the rank of ACME-1"]}
+```
+
+Nonzero exit, invalid JSON, unknown fields, wrong types, trailing values or stdout containing the GitHub
+App token fail the round. Stderr is passed through with redaction. Notes become separate redacted
+output lines. For scheduled rounds only the redacted summary goes to loop health. It is rendered on
+one line and capped at 300 Unicode characters including the truncation marker; an empty summary
+displays as `ok`. Never print secrets.
+
+The board shows whether the manager is healthy, failing or stopped. After `max_failures` consecutive
+failed rounds the loop stops until `serve` restarts. A success resets the count. Failed rounds do
+not roll back external writes.
+
+A shell command can use the contract without writing anything to the source:
+
+```sh
+metronome manage --workstream example -- sh -ec '
+  test -s "$METRONOME_CONTEXT"
+  printf "%s\n" "{\"summary\":\"read example backlog\",\"notes\":[\"No changes made\"]}"
+'
+```
