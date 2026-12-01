@@ -1,12 +1,15 @@
 package api_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,155 @@ import (
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestTrustedLocalBearerlessClaimantProposalAfterReplay(t *testing.T) {
+	st := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}})
+	svc.Ready(eng, st)
+	client := api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(svc), Actor: "pat", ExplicitActor: true}
+	post := func(path string, body, result any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}, nil)
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, nil)
+	var proposal flow.Result
+	post("/v1/runs/R1/propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, &proposal)
+	for _, event := range proposal.Events {
+		if event.Auth != nil {
+			t.Fatal("bearerless LocalHTTP proposal acquired auth metadata")
+		}
+	}
+	replayed, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ready(replayed, st)
+	const approve = "/v1/items/I1/plan/approve"
+	if err := client.Post(t.Context(), approve, "", api.ApproveRequest{}, nil); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("trusted local claimant could approve their own unverified proposal", err)
+	}
+	client.Actor = "sam"
+	post(approve, api.ApproveRequest{}, nil)
+}
+
+func TestRunBearerCannotApprovePlans(t *testing.T) {
+	for _, board := range []string{"signed in", "no sign-in", "trusted local"} {
+		for _, credential := range []string{"live", "closed", "expired", "replaced", "invalid"} {
+			t.Run(board+"/"+credential, func(t *testing.T) {
+				ctx := t.Context()
+				st := store.NewMemory()
+				now, cfg := time.Now(), flow.DefaultConfig()
+				var offset atomic.Int64
+				clock := func() time.Time { return now.Add(time.Duration(offset.Load())) }
+				eng, err := flow.NewEngine(ctx, cfg, st, clock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				auth := api.AuthOptions{}
+				var personToken, otherToken string
+				if board != "no sign-in" {
+					issuer := oidctest.New(t)
+					auth.Authenticator = oidc.Issuers{issuer.URL: {
+						Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+					}}
+					if board == "signed in" {
+						personToken = oidctest.Sign(t, "RS256", "first", map[string]any{
+							"iss": issuer.URL, "aud": "metronome", "exp": now.Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+						})
+						otherToken = oidctest.Sign(t, "RS256", "first", map[string]any{
+							"iss": issuer.URL, "aud": "metronome", "exp": now.Add(time.Hour).Unix(), "sub": "sam-id", "preferred_username": "sam",
+						})
+					}
+				}
+				svc := api.NewService(auth)
+				svc.Ready(eng, st)
+				client := api.Client{BaseURL: "http://127.0.0.1", Actor: "pat", ExplicitActor: true}
+				if board == "trusted local" {
+					client.HTTP = api.LocalHTTP(svc)
+				} else {
+					server := httptest.NewServer(svc)
+					defer server.Close()
+					client.BaseURL, client.HTTP = server.URL, server.Client()
+				}
+				bearer := personToken
+				client.Token = func(context.Context) (string, error) { return bearer, nil }
+				post := func(path, id string, body, result any) {
+					t.Helper()
+					if err := client.Post(ctx, path, id, body, result); err != nil {
+						t.Fatal(err)
+					}
+				}
+				post("/v1/backlog/sync", "", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}, nil)
+				claimRequest := api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}
+				var claim flow.Result
+				post("/v1/plan/claims", "claim", claimRequest, &claim)
+				token := claim.RunToken
+				if token == "" {
+					t.Fatal("missing claim token")
+				}
+				want := http.StatusUnauthorized
+				switch credential {
+				case "live":
+					want = http.StatusForbidden
+				case "closed":
+					bearer = token
+					post("/v1/runs/R1/propose", "propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+					if board == "trusted local" {
+						replayed, err := flow.NewEngine(ctx, cfg, st, clock)
+						if err != nil {
+							t.Fatal(err)
+						}
+						svc.Ready(replayed, st)
+						eng = replayed
+					}
+					client.Actor, bearer = "sam", otherToken
+					if err := client.Post(ctx, "/v1/items/I1/plan/approve", "", api.ApproveRequest{}, nil); flow.CodeOf(err) != flow.CodeConflict {
+						t.Fatal("non-owner was not rejected", err)
+					}
+					client.Actor = "pat"
+				case "expired":
+					offset.Store(int64(cfg.Lease))
+				case "replaced":
+					post("/v1/plan/claims", "claim", claimRequest, &claim)
+					if claim.RunToken == "" || claim.RunToken == token {
+						t.Fatal("claim did not replace its token")
+					}
+				case "invalid":
+					token = "mrt_invalid"
+				}
+				const approve = "/v1/items/I1/plan/approve"
+				bearer = token
+				before := len(eng.EventsAfter(0, 100))
+				var status *api.StatusError
+				err = client.Post(ctx, approve, "approve", api.ApproveRequest{}, nil)
+				if !errors.As(err, &status) || status.Code != want || len(eng.EventsAfter(0, 100)) != before {
+					t.Fatalf("expected status %d and no events, got %v", want, err)
+				}
+				if credential == "live" && board == "trusted local" {
+					err := client.Post(ctx, "/v1/runs/R2/propose", "", api.RunProposeRequest{}, nil)
+					if !errors.As(err, &status) || status.Code != http.StatusForbidden {
+						t.Fatal("trusted local run bearer was not scoped to its run", err)
+					}
+				}
+				if credential == "closed" {
+					bearer = personToken
+					post(approve, "approve", api.ApproveRequest{}, nil)
+					bearer = token
+					if err := client.Post(ctx, approve, "approve", api.ApproveRequest{}, nil); !errors.As(err, &status) || status.Code != http.StatusUnauthorized {
+						t.Fatal("run token replayed the owner's approval", err)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestLoopManagementAuthorization(t *testing.T) {
 	for _, mode := range []string{"off", "oidc"} {
@@ -95,6 +247,11 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				return result.RunToken
 			}
 			ownRun, otherRun := claim("example", "owner"), claim("team", "other")
+			post(base+"/plan-gate", `{"approval":"never"}`, "owner", "", 200)
+			post(base+"/plan-gate", `{"approval":"human_from_tier","human_from_tier":2}`, "operator", "", 200)
+			post(base+"/plan-gate", `{"approval":"always"}`, "member", "", 403)
+			post(base+"/plan-gate", `{"approval":"always"}`, "other", "", 403)
+			request("POST", base+"/plan-gate", `{"approval":"always"}`, "", ownRun, "", 403)
 			request("POST", workstreams, `{"name":"run"}`, "", ownRun, "", 403)
 			request("POST", workstreams, `{"name":"run"}`, "", otherRun, "", 403)
 			if mode == "oidc" {

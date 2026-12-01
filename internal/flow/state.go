@@ -59,6 +59,9 @@ type Assignment struct {
 }
 
 type Item struct {
+	AutoApproval    *AutoApproval    `json:"auto_approval,omitempty"`
+	PlanSentBack    bool             `json:"plan_sent_back,omitempty"`
+	SendBackReason  string           `json:"send_back_reason,omitempty"`
 	ReleaseRunID    string           `json:"release_run,omitempty"`
 	ReleaseAttempts int              `json:"release_attempts,omitempty"`
 	ReleaseStalls   int              `json:"release_stalls,omitempty"`
@@ -67,6 +70,7 @@ type Item struct {
 	ReleaseFailure  string           `json:"release_failure,omitempty"`
 	LastReleaseRun  string           `json:"-"`
 	ReleaseReporter string           `json:"-"`
+	ReleaseVerified bool             `json:"-"`
 	Source          string           `json:"source,omitempty"`
 	Assignment      *Assignment      `json:"assignment,omitempty"`
 	Criteria        []string         `json:"criteria,omitempty"`
@@ -75,6 +79,7 @@ type Item struct {
 	PlanResume      string           `json:"plan_resume,omitempty"`
 	PlanStalledAt   time.Time        `json:"plan_stalled_at,omitzero"`
 	ProposalRun     string           `json:"proposal_run,omitempty"`
+	ProposalRunner  string           `json:"proposal_runner,omitempty"`
 	ProposedBy      string           `json:"proposed_by,omitempty"`
 	After           []string         `json:"after,omitempty"`
 	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
@@ -104,6 +109,9 @@ type Item struct {
 	Approver        string           `json:"approver,omitempty"`
 	Slices          []string         `json:"slices"`
 	AddedAt         time.Time        `json:"added_at"`
+
+	ProposalSource string `json:"-"`
+	HandProposer   string `json:"-"`
 }
 
 func (it *Item) needsRelease() bool {
@@ -284,6 +292,8 @@ const (
 )
 
 type Flag struct {
+	resolution flagResolution
+	withdrawn  bool
 	ID         string    `json:"id"`
 	Subject    Subject   `json:"subject"`
 	Ask        AskType   `json:"ask"`
@@ -307,9 +317,10 @@ type State struct {
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
 
-	seen    map[string]struct{}
-	lastSeq int64
-	counter int
+	seen      map[string]struct{}
+	lastSeq   int64
+	lastEvent Event
+	counter   int
 }
 
 func NewState() *State {
@@ -337,7 +348,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge {
+		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge {
 			flags = append(flags, flag)
 		}
 	}
@@ -561,6 +572,7 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
+	PlanGate     *PlanGate                    `json:"plan_gate,omitempty"`
 	Owners       []string                     `json:"owners,omitempty"`
 	OwnersSeeded bool                         `json:"-"`
 	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
@@ -584,6 +596,7 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
+	PlanGate   PlanGate        `json:"plan_gate"`
 	Owners     []string        `json:"owners,omitempty"`
 	Release    ReleaseSettings `json:"release"`
 	Repos      []string        `json:"repos,omitempty"`
@@ -599,7 +612,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings()})
+		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits, Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings(), PlanGate: ws.PlanGateSetting()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

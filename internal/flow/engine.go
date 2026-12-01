@@ -247,7 +247,9 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	}
 	if auth := AuthFrom(ctx); auth != nil {
 		for i := range d.events {
-			d.events[i].Auth = auth
+			if !d.gateEvents[i] {
+				d.events[i].Auth = auth
+			}
 		}
 	}
 	stored, err := e.store.Append(ctx, d.events)
@@ -300,6 +302,7 @@ type decider struct {
 	runGrant  RunGrant
 
 	closedFlags map[string]bool
+	gateEvents  map[int]bool
 }
 
 func (d *decider) note(format string, args ...any) {

@@ -35,9 +35,6 @@ func invalidRunToken(w http.ResponseWriter, err error) {
 }
 
 func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow.Engine) *http.Request {
-	if r.Context().Value(localRequest{}) == true {
-		return r
-	}
 	auth := r.Header.Values("Authorization")
 	for _, header := range auth {
 		fields := strings.Fields(header)
@@ -50,7 +47,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 			return authenticateRun(w, r, eng, fields[1])
 		}
 	}
-	if s.auth.Authenticator == nil {
+	if r.Context().Value(localRequest{}) == true || s.auth.Authenticator == nil {
 		return r
 	}
 	w.Header().Set("Cache-Control", "no-store")

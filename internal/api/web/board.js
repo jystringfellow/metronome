@@ -118,6 +118,20 @@ function indexByID(values) {
   return new Map(values.map(value => [value.id, value]));
 }
 
+function automaticPlanApprovals(events) {
+  const approvals = new Set();
+  for (let index = 2; index < events.length; index++) {
+    const marker = events[index], notice = events[index - 1], approval = events[index - 2];
+    if (marker.type === 'plan_auto_approved' && notice.type === 'flag_raised' && approval.type === 'plan_approved' &&
+        notice.data?.ask === 'verify' && marker.data?.notice_id && marker.data.notice_id === notice.data.flag_id &&
+        notice.data.subject?.kind === 'item' && marker.data.item_id === notice.data.subject.id &&
+        marker.data.item_id === approval.data?.item_id && marker.data.tier === approval.data.confirmed_tier) {
+      approvals.add(approval.id);
+    }
+  }
+  return approvals;
+}
+
 function lookupBoard(board, index = eventIndex) {
   const items = indexByID(board.items);
   const slices = indexByID(board.slices);
@@ -130,7 +144,8 @@ function lookupBoard(board, index = eventIndex) {
     }
     return groups;
   };
-  const lookup = {items, slices, ...index, workstreams: new Map(board.workstreams.map(ws => [ws.name, ws])),
+  const lookup = {items, slices, ...index, automaticApprovals: automaticPlanApprovals(recent),
+    workstreams: new Map(board.workstreams.map(ws => [ws.name, ws])),
     itemSlices: grouped(board.slices, slice => slice.item_id),
     openRuns: new Map(board.runs.map(run => [run.slice_id, run])),
     openPlans: new Map((board.plan_runs || []).map(run => [run.item_id, run])),
@@ -441,7 +456,7 @@ function itemCard(item, lookup, slice) {
     if (item.status === 'planning') {
       const run = lookup.openPlans.get(item.id);
       if (run) node.append(runView(run, node, 'planning'));
-      else if (item.proposal) node.append(element('p', `${item.proposal.length} proposed slices · awaiting ${item.approver || 'approval'}`));
+      else if (item.proposal) node.append(element('p', proposalText(item)));
       else if (item.plan_resume) node.append(element('p', statusText(item.plan_resume), 'muted'));
     } else if (item.status === 'shelved' && item.shelved_reason) {
       node.append(element('p', statusText(item.shelved_reason), 'muted'));
@@ -476,6 +491,14 @@ function activityLine(ws, lookup) {
   return line;
 }
 
+function planGateText(gate) {
+  switch (gate?.approval) {
+    case 'never': return 'no person approves plans';
+    case 'human_from_tier': return `a person approves tier ${gate.human_from_tier} and above`;
+    default: return 'a person approves every plan';
+  }
+}
+
 function overview(streams, selection, lookup, mine, query) {
   const grid = element('div', undefined, 'overview');
   for (const {ws, mineCount, runs, asks} of streams) {
@@ -485,7 +508,7 @@ function overview(streams, selection, lookup, mine, query) {
     const heading = element('h2');
     heading.append(scopeLink(ws.name, {...selection, workstream: ws.name, item: ''}, `overview:${ws.name}`));
     header.append(heading, star(ws.name, 'overview'));
-    node.append(header, strip(ws),
+    node.append(header, strip(ws), element('p', `Plan gate: ${planGateText(ws.plan_gate)}`, 'muted'),
       element('p', `${ws.usage.ready} ready · ${runs} running · ${asks} ${asks === 1 ? 'ask' : 'asks'}${identity ? ` · ${mineCount} mine` : ''}`, 'muted'),
       activityLine(ws, lookup));
     grid.append(node);
@@ -607,7 +630,7 @@ function workstreamView(ws, full, view, selection, lookup) {
   const header = element('section', undefined, 'stream-header');
   const name = element('div', undefined, 'stream-name');
   name.append(title, star(ws.name, 'header'));
-  header.append(name, strip(ws), element('p',
+  header.append(name, strip(ws), element('p', `Plan gate: ${planGateText(ws.plan_gate)}`, 'muted'), element('p',
     `${full.items.filter(item => item.status === 'done').length} done · ${full.items.filter(item => item.status === 'dropped').length} dropped · ${full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown`, 'muted'),
     activityLine(ws, lookup));
   const loops = workstreamLoops(ws);
@@ -718,8 +741,14 @@ function eventSentence(event, lookup) {
       case 'item_restored': text = `${name} returned to Ready`; break;
       case 'plan_started': text = `${actor} started planning ${name}`; break;
       case 'plan_claimed': text = `${data.runner_id} claimed ${name} for planning as run ${run}`; break;
-      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = `${actor} proposed ${data.slices.length} slices for ${name}${run ? ` under run ${run}` : ''} for ${data.approver} to approve`; break;
-      case 'plan_approved': if (Array.isArray(data.slice_ids) && Number.isInteger(data.confirmed_tier)) text = `${actor} approved the plan for ${name} at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}`; break;
+      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = data.runner_id
+        ? `${data.slices.length} slices for ${name} proposed by runner ${data.runner_id}, launched by ${actor}, under run ${run} for ${data.approver} to approve`
+        : `${actor} proposed ${data.slices.length} slices for ${name}${run ? ` under run ${run}` : ''} for ${data.approver} to approve`; break;
+      case 'plan_approved': if (Array.isArray(data.slice_ids) && Number.isInteger(data.confirmed_tier)) text = lookup.automaticApprovals.has(event.id) ?
+        `The plan for ${name} was approved automatically by the workstream's plan gate at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}` :
+        `${actor} approved the plan for ${name} at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}`; break;
+      case 'plan_auto_approved': text = `Plan for ${name} approved automatically by the workstream's plan gate (${planGateText(data.gate)}) at tier ${data.tier}`; break;
+      case 'plan_sent_back': text = `${actor} sent the plan for ${name} back to planning: “${data.reason}”`; break;
       case 'plan_dropped': text = `${actor} dropped the plan for ${name}`; break;
       case 'item_parked': text = `${name} went back to the front of Ready`; break;
       case 'item_awaits_release': text = `${name} is awaiting release`; break;
@@ -750,6 +779,7 @@ function eventSentence(event, lookup) {
   switch (event.type) {
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
+    case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits[stage.toLowerCase()]}`).join(', ')}`; break;
     case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'merge' ?
       `${data.subject.id} ready to merge, asked ${data.owner}` : `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
@@ -807,11 +837,17 @@ function shellArg(value) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+function proposalText(item) {
+  const author = item.proposal_runner ? ` · proposed by runner ${item.proposal_runner}, launched by ${item.proposed_by}` : '';
+  return `${item.proposal.length} proposed slices${author} · awaiting ${item.approver || 'approval'}`;
+}
+
 function nextStep(item, slices, flags, lookup) {
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
-  const answerable = flags.find(flag => flag.ask !== 'merge' && (flag.ask !== 'approve' || flag.subject.kind !== 'item'));
+  const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && flag.ask !== 'merge' &&
+    (flag.ask !== 'approve' || flag.subject.kind !== 'item'));
   if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
     if (item.release_signoff) return [`metronome answer ${shellArg(item.release_signoff)} "Signed off"`, `Waiting for ${item.owner} to sign off ${item.release_signoff}.`, manual];
@@ -911,7 +947,15 @@ function detailView(selection, lookup) {
       nodes.push(detailSection('Acceptance criteria', criteria));
     }
     if (item.proposal?.length) nodes.push(detailSection('Proposed plan',
-      element('p', `${item.proposal.length} proposed slices · awaiting ${item.approver || 'approval'}`)));
+      element('p', proposalText(item))));
+    if (item.auto_approval) {
+      const {gate, tier} = item.auto_approval;
+      const approval = detailSection('Plan approval', element('p', `Approved automatically by the workstream's plan gate (${planGateText(gate)}) at tier ${tier}.`));
+      if (item.status === 'executing' && slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id)) {
+        approval.append(element('code', `metronome plan send-back ${shellArg(item.id)} --reason TEXT`));
+      }
+      nodes.push(approval);
+    }
     const planRun = lookup.openPlans.get(item.id);
     if (planRun) {
       const planning = detailSection('Planning run');

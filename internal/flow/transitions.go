@@ -126,7 +126,7 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		case EvPlanClaimed:
 			t.Transition, t.Runner = "plan_claimed", run.RunnerID
 		case EvPlanProposed:
-			t.Transition = "plan_proposed"
+			t.Transition, t.Runner = "plan_proposed", run.RunnerID
 		case EvRunClosed:
 			switch run.ClosedReason {
 			case CloseLeaseExpired, CloseReleased:

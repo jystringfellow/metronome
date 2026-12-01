@@ -47,6 +47,22 @@ func newEnvWithStore(t *testing.T, events flow.Store) *env {
 	return newEnvWithClock(t, events, nil)
 }
 
+func newServiceEnv(t *testing.T, events interface {
+	flow.Store
+	api.Pinger
+}) *env {
+	t.Helper()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), events, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, events)
+	server := httptest.NewServer(svc)
+	t.Cleanup(server.Close)
+	return &env{t: t, http: server.Client(), dir: t.TempDir(), url: server.URL}
+}
+
 func newEnvWithClock(t *testing.T, events flow.Store, clock *runClock) *env {
 	t.Helper()
 	return newEnvWithConfig(t, events, clock, flow.DefaultConfig())
@@ -247,7 +263,7 @@ func TestWorkstreamsFromCommandLine(t *testing.T) {
 	}
 	e.ok("pat", "plan", "start", "--workstream", "acme")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "example", Repo: "acme/app", Approvers: []string{"rev"}}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1")
 	if out := e.ok("pat", "next", "--runner", "laptop", "--workstream", "acme"); !strings.Contains(out, "workstream: acme") {
 		t.Fatal(out)
@@ -306,6 +322,82 @@ func TestSliceDependenciesFromTheCommandLine(t *testing.T) {
 	}
 	if out := e.ok("pat", "help"); !strings.Contains(out, `"after"`) {
 		t.Fatal(out)
+	}
+}
+
+func TestPlanGateFromTheCommandLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	storage, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	e := newServiceEnv(t, storage)
+	t.Setenv("METRONOME_RUN_TOKEN", "")
+	e.ok("pat", "workstream", "create", "example")
+	for _, gate := range []string{"never", "always", "human-from-tier:2"} {
+		e.ok("pat", "workstream", "set", "example", "--plan-approval", gate)
+		if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "PLAN GATE") || !strings.Contains(out, gate) {
+			t.Fatal(out)
+		}
+	}
+	for _, flags := range [][]string{{"human-from-tier:0"}, {"sometimes"}, {"never", "--plan", "2"}} {
+		if out, code := e.run("pat", append([]string{"workstream", "set", "example", "--plan-approval"}, flags...)...); code != 2 {
+			t.Fatal(out, code)
+		}
+	}
+	if out, code := e.run("other", "workstream", "set", "example", "--plan-approval", "never"); code == 0 || !strings.Contains(out, "requires an owner or operator") {
+		t.Fatal(out, code)
+	}
+	e.ok("pat", "backlog", "sync", "--workstream", "example", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(1)},
+		{Ref: "ACME-2", Title: "Import", Owner: "pat", PredictedTier: intp(1)},
+		{Ref: "ACME-3", Title: "Convert", Owner: "pat", PredictedTier: intp(1)},
+	}}))
+	slices := e.file("plan.json", []flow.SliceSpec{{Title: "Convert CSV", Repo: "acme/app"}})
+	propose := func(itemID, runID string) {
+		t.Helper()
+		e.ok("planner", "--request-id", runID, "next", "--stage", "plan", "--runner", "laptop", "--item", itemID)
+		token := e.claimToken("planner", "/v1/plan/claims", runID, api.PlanClaimRequest{RunnerID: "laptop", ItemID: itemID})
+		t.Setenv("METRONOME_RUN_TOKEN", token)
+		e.ok("planner", "plan", "propose", itemID, "--run", runID, "--slices", slices)
+		t.Setenv("METRONOME_RUN_TOKEN", "")
+	}
+	propose("I1", "R1")
+	if out := e.ok("pat", "board"); !strings.Contains(out, "plan gate human-from-tier:2") || !strings.Contains(out, "executing (approved automatically)") {
+		t.Fatal(out)
+	}
+	board := e.board()
+	if board.Workstreams[1].PlanGate.HumanFromTier != 2 || board.Items[0].AutoApproval == nil || board.Items[0].AutoApproval.Tier != 1 {
+		t.Fatal(board)
+	}
+	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "verify") || !strings.Contains(out, "plan send-back I1") {
+		t.Fatal(out)
+	}
+	e.ok("pat", "plan", "send-back", "I1", "--reason", "Split the export")
+	propose("I2", "R2")
+	e.ok("runner", "next", "--runner", "laptop", "--slice", "I2.1")
+	if out, code := e.run("pat", "plan", "send-back", "I2", "--reason", "Split the import"); code == 0 || !strings.Contains(out, "has been claimed") {
+		t.Fatal(out, code)
+	}
+	e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I3")
+	e.ok("planner", "plan", "propose", "I3", "--run", "R4", "--slices", slices)
+	board = e.board()
+	if board.Items[0].Status != flow.ItemPlanning || board.Items[0].SendBackReason != "Split the export" ||
+		board.Items[2].AutoApproval != nil || board.Items[2].Status != flow.ItemPlanning ||
+		len(board.Flags) != 1 || board.Flags[0].Subject.ID != "I3" || board.Flags[0].Ask != flow.AskApprove {
+		t.Fatal(board)
+	}
+	if err := storage.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if replayed := newEnvWithStore(t, reopened).board(); !reflect.DeepEqual(board, replayed) {
+		t.Fatalf("board after replay: %+v; want %+v", replayed, board)
 	}
 }
 
@@ -1098,7 +1190,7 @@ func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
 	e.ok("pat", "backlog", "sync", backlog)
 	e.ok("pat", "plan", "start")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "Docs", Repo: "acme/app"}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1", "--tier", "1")
 	e.ok("laptop", "next", "--runner", "laptop")
 	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
@@ -1149,7 +1241,7 @@ func TestLowTierNonFinalMergeFreesReviewFromTheCommandLine(t *testing.T) {
 			e.ok("pat", "backlog", "sync", backlog)
 			e.ok("pat", "plan", "start")
 			slices := e.file("slices.json", []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}})
-			e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+			e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 			e.ok("pat", "plan", "approve", "I1", "--tier", tier)
 			for _, slice := range []struct{ id, run, number string }{{"I1.1", "R1", "41"}, {"I1.2", "R2", "42"}} {
 				e.ok("laptop", "next", "--runner", "laptop", "--slice", slice.id)
@@ -1186,7 +1278,7 @@ func TestRequestIDMakesARepeatedClaimSafe(t *testing.T) {
 	e.ok("pat", "backlog", "sync", backlog)
 	e.ok("pat", "plan", "start")
 	slices := e.file("slices.json", []flow.SliceSpec{{Title: "a", Repo: "acme/app"}, {Title: "b", Repo: "acme/app"}})
-	e.ok("pat", "plan", "propose", "I1", "--slices", slices)
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
 	e.ok("pat", "plan", "approve", "I1")
 	first := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop")
 	again := e.ok("laptop", "--request-id", "q1", "next", "--runner", "laptop")

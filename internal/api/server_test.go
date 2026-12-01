@@ -166,7 +166,7 @@ func TestReleaseAPI(t *testing.T) {
 	post("/v1/workstreams/default/release", `{"claim_tiers":"all"}`)
 	post("/v1/plan/start", `{"item_id":"I1"}`)
 	post(item+"/plan/propose", `{"slices":[{"title":"Export","repo":"acme/app"}]}`)
-	post(item+"/plan/approve", `{}`)
+	request(http.MethodPost, item+"/plan/approve", "pat", "", `{}`, http.StatusOK)
 	post("/v1/claims", `{"runner_id":"builder"}`)
 	post("/v1/runs/R1/submit", `{"branch":"feature"}`)
 	post("/v1/github/pr-opened", `{"slice_id":"I1.1","repo":"acme/app","number":42,"head_sha":"abc"}`)
@@ -233,6 +233,76 @@ func TestReleaseAPI(t *testing.T) {
 	}
 }
 
+func TestPlanGateAPI(t *testing.T) {
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	server := httptest.NewServer(svc)
+	t.Cleanup(server.Close)
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	post := func(path string, body, result any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/workstreams", map[string]string{"name": "example"}, nil)
+	gate := flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}
+	post("/v1/workstreams/example/plan-gate", gate, nil)
+	tier := 1
+	post("/v1/backlog/sync", api.BacklogRequest{Workstream: "example", Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Import", Owner: "pat", PredictedTier: &tier},
+	}}, nil)
+	client.Actor = "planner"
+	var result flow.Result
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &result)
+	token := result.RunToken
+	if token == "" {
+		t.Fatal("planning claim returned no token")
+	}
+	client.Token = func(context.Context) (string, error) { return token, nil }
+	post("/v1/runs/R1/propose", api.RunProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+	client.Token = nil
+	var board api.Board
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || board.Workstreams[1].PlanGate != gate || board.Items[0].AutoApproval == nil {
+		t.Fatal(board, err)
+	}
+	const sendBack = "/v1/items/I1/plan/send-back"
+	request := api.SendBackRequest{Reason: "Split the export"}
+	var status *api.StatusError
+	if err := client.Post(t.Context(), sendBack, "", request, nil); !errors.As(err, &status) || status.Code != http.StatusForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "pat"
+	post(sendBack, request, &result)
+	if len(result.Events) != 2 || result.Events[1].Type != flow.EvPlanSentBack {
+		t.Fatal(result)
+	}
+	post("/v1/workstreams/example/plan-gate", flow.PlanGate{Approval: "never"}, nil)
+	client.Actor = "planner"
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I2"}, nil)
+	proposal := api.RunProposeRequest{Slices: []flow.SliceSpec{{Title: "Import", Repo: "acme/app"}}}
+	client.Actor = "other"
+	if err := client.Post(t.Context(), "/v1/runs/R2/propose", "", proposal, nil); !errors.As(err, &status) || status.Code != http.StatusForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "planner"
+	post("/v1/runs/R2/propose", proposal, nil)
+	board = api.Board{}
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+		t.Fatal(err)
+	}
+	if item := board.Items[1]; item.ID != "I2" || item.AutoApproval != nil || item.Status != flow.ItemPlanning ||
+		len(board.Flags) != 1 || board.Flags[0].Subject.ID != "I2" || board.Flags[0].Ask != flow.AskApprove {
+		t.Fatal(item, board.Flags)
+	}
+}
+
 func TestPlanningAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
@@ -245,7 +315,9 @@ func TestPlanningAPI(t *testing.T) {
 	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Plan export", Owner: "pat"}, {Ref: "ACME-2", Title: "Execute export", Owner: "pat"}}}, nil)
 	post("/v1/workstreams/default/repos", api.ReposRequest{Repos: []string{"Acme/App"}}, nil)
 	post("/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}, nil)
+	client.Actor = "planner"
 	post("/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+	client.Actor = "pat"
 	post("/v1/items/I2/plan/approve", api.ApproveRequest{}, nil)
 	post("/v1/claims", api.ClaimRequest{RunnerID: "runner"}, nil)
 	client.Actor = "planner"
@@ -297,7 +369,9 @@ func TestMergeReadyAPI(t *testing.T) {
 	}
 	post("/v1/backlog/sync", "", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}})
 	post("/v1/plan/start", "", api.PlanStartRequest{ItemID: "I1"})
+	client.Actor = "planner"
 	post("/v1/items/I1/plan/propose", "", api.ProposeRequest{Approver: "merger", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}})
+	client.Actor = "github"
 	post("/v1/items/I1/plan/approve", "", api.ApproveRequest{})
 	post("/v1/claims", "", api.ClaimRequest{RunnerID: "runner"})
 	post("/v1/runs/R1/submit", "", api.SubmitRequest{Branch: "export"})
@@ -383,7 +457,7 @@ func TestRunLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{{Title: "CSV export", Repo: "acme/app"}}, "")
+	_, err = eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "CSV export", Repo: "acme/app"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +543,7 @@ func TestResumedBriefOverHTTP(t *testing.T) {
 	}
 	run("pat", "backlog", "sync", backlog)
 	run("pat", "plan", "start")
-	run("pat", "plan", "propose", "I1", "--slices", slices)
+	run("planner", "plan", "propose", "I1", "--slices", slices)
 	run("pat", "plan", "approve", "I1")
 	run("laptop", "next", "--runner", "laptop")
 	run("laptop", "ask", "--run", "R1", "--type", "answer", "--question", "CSV or JSON?")
@@ -824,7 +898,7 @@ func TestBoardData(t *testing.T) {
 	}
 	run("pat", "backlog", "sync", backlog)
 	run("pat", "plan", "start")
-	run("pat", "plan", "propose", "I1", "--slices", slices)
+	run("planner", "plan", "propose", "I1", "--slices", slices)
 	run("pat", "plan", "approve", "I1")
 	run("laptop", "next", "--runner", "laptop")
 	run("pat", "ask", "--item", "I1", "--type", "answer", "--question", "CSV or JSON?")

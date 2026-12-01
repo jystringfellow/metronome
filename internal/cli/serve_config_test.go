@@ -126,7 +126,7 @@ func TestServeConfigDispatcher(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
 	items := []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Unassigned", Owner: "pat", PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: "Unassigned", Repo: "acme/app"}}},
-		{Ref: "ACME-2", Title: "Assigned", Owner: "pat", PredictedTier: intp(1)},
+		{Ref: "ACME-2", Title: "Assigned", Owner: "pat", PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}},
 	}
 	for _, step := range []struct {
 		path string
@@ -137,7 +137,6 @@ func TestServeConfigDispatcher(t *testing.T) {
 		{"/v1/items/I1/plan/approve", api.ApproveRequest{}},
 		{"/v1/items/I2/assign", api.AssignRequest{Runner: "example"}},
 		{"/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}},
-		{"/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}}},
 		{"/v1/items/I2/plan/approve", api.ApproveRequest{}},
 	} {
 		if err := client.Post(ctx, step.path, "", step.body, nil); err != nil {
@@ -182,6 +181,97 @@ func TestServeConfigDispatcher(t *testing.T) {
 	}
 	if reports != 2 || !slices.Equal(reasons, []string{flow.CloseSubmitted, flow.CloseReleased}) {
 		t.Fatal(reports, reasons, log.String())
+	}
+}
+
+func TestServeConfigPlanningDispatcher(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		signIn bool
+	}{
+		{"no sign-in", false},
+		{"signed in", true},
+	} {
+		t.Run(test.name, func(t *testing.T) { testServeConfigPlanningDispatcher(t, test.signIn) })
+	}
+}
+
+func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
+	t.Helper()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "tracker.db")
+	config := filepath.Join(dir, "config.json")
+	argv, err := json.Marshal(helper(t, "plan", `[{"title":"Export","repo":"acme/app"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config}
+	client := api.Client{Actor: "pat"}
+	var ownerAuth *flow.EventAuth
+	if signIn {
+		issuer := oidctest.New(t)
+		ownerAuth = &flow.EventAuth{Issuer: issuer.URL, Subject: "pat-id"}
+		token := oidctest.Sign(t, "RS256", "first", map[string]any{
+			"iss": ownerAuth.Issuer, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
+			"sub": ownerAuth.Subject, "preferred_username": client.Actor,
+		})
+		client.Token = func(context.Context) (string, error) { return token, nil }
+		args = append(args, "--auth-issuer", issuer.URL, "--auth-audience", "metronome",
+			"--auth-client-id", "example-cli", "--auth-actor-claim", "preferred_username")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	started, done := make(chan string, 1), make(chan struct{})
+	var log runOutputBuffer
+	var code int
+	go func() {
+		defer close(done)
+		code = cli.Run(ctx, args, serveOutput{&log, started}, &log)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case client.BaseURL = <-started:
+	case <-ctx.Done():
+		t.Fatal(log.String())
+	}
+	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
+	if err := client.Post(ctx, "/v1/backlog/sync", "", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return strings.Contains(log.String(), "proposed plan for I1") })
+	if err := client.Post(ctx, "/v1/items/I1/plan/approve", "approve", api.ApproveRequest{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-done
+	if code != 0 {
+		t.Fatal(code, log.String())
+	}
+	database, err := store.OpenSQLite(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	events, err := database.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePlanProposalAudit(t, events, "R1", "example", "pat", flow.EventAuth{}, true)
+	approved := 0
+	for _, event := range events {
+		if event.Type != flow.EvPlanApproved {
+			continue
+		}
+		approved++
+		if event.Actor != client.Actor || !reflect.DeepEqual(event.Auth, ownerAuth) {
+			t.Fatal("plan approval did not record the owner's non-run identity")
+		}
+	}
+	if approved != 1 {
+		t.Fatalf("got %d plan approval events, want 1", approved)
 	}
 }
 

@@ -11,9 +11,10 @@ import (
 )
 
 type PlanHistory struct {
-	Reason      string       `json:"reason"`
-	PreviousRun string       `json:"previous_run"`
-	Asks        []HistoryAsk `json:"asks"`
+	SendBackReason string       `json:"send_back_reason,omitempty"`
+	Reason         string       `json:"reason"`
+	PreviousRun    string       `json:"previous_run"`
+	Asks           []HistoryAsk `json:"asks"`
 }
 
 func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
@@ -24,7 +25,7 @@ func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
 }
 
 func (s *State) planHistory(it *Item) PlanHistory {
-	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}}
+	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason}
 	flags := sortedFlags(s)
 	sort.Slice(flags, func(i, j int) bool {
 		left, right := flags[i], flags[j]
@@ -292,6 +293,12 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 		if it.PlanRunID != r.ID {
 			return fail(CodeConflict, "planning run %s no longer holds item %s", r.ID, it.ID)
 		}
+		source := proposalClaimant
+		if d.runGrant.RunID == r.ID {
+			source = proposalRun
+		} else if d.actor != r.Claimant {
+			return fail(CodeForbidden, "only run %s's claimant or its run token can propose through it", r.ID)
+		}
 		if err := d.validateProposal(it, specs); err != nil {
 			return err
 		}
@@ -302,7 +309,8 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 			}
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseProposed})
-		d.proposePlan(it, specs, it.Owner, false, r.ID)
+		d.proposePlan(it, specs, it.Owner, source, r.ID)
+		d.applyPlanGate(it, len(specs), r.ID, source)
 		return nil
 	})
 }
