@@ -89,7 +89,6 @@ func TestSourcePublisherIdentityAndRevision(t *testing.T) {
 	if err != nil || legacy.Cursor != 0 || legacy.State != nil || len(legacy.Transitions) != 2 {
 		t.Fatalf("legacy publisher was scoped or shared state: %+v, %v", legacy, err)
 	}
-	h.ok(h.eng.AdvancePublisher(ctx(), "operator", ws, app.Name, 0, h.eng.LastSeq(), nil))
 	if _, err := h.eng.AdvancePublisher(ctx(), "operator", ws, "app@github acme/app instance=hosted project=acme/3", 0, seq, nil); flow.CodeOf(err) != flow.CodeInvalid {
 		t.Fatalf("legacy route could address pair namespace: %v", err)
 	}
@@ -104,6 +103,19 @@ func TestSourcePublisherIdentityAndRevision(t *testing.T) {
 	batch, err = h.eng.SourcePublisherBatch(ctx(), ws, app.Name, 10)
 	if err != nil || batch.Cursor != seq || !reflect.DeepEqual(batch.State, state) || len(batch.Transitions) != 0 {
 		t.Fatalf("same target failed to resume: %+v, %v", batch, err)
+	}
+	legacySeq := h.eng.LastSeq()
+	legacyState := json.RawMessage(`{"marker":"legacy"}`)
+	h.ok(h.eng.AdvancePublisher(ctx(), "operator", ws, app.Name, 0, legacySeq, legacyState))
+	for _, engine := range []*flow.Engine{h.eng, h.reload()} {
+		legacy, err := engine.PublisherBatch(ws, app.Name, 10)
+		if err != nil || legacy.Cursor != legacySeq || !reflect.DeepEqual(legacy.State, legacyState) {
+			t.Fatalf("legacy publisher failed to advance independently: %+v, %v", legacy, err)
+		}
+		paired, err := engine.SourcePublisherBatch(ctx(), ws, app.Name, 10)
+		if err != nil || !reflect.DeepEqual(paired, batch) {
+			t.Fatalf("legacy advance changed the recreated pair batch: got %+v, %v; want %+v", paired, err, batch)
+		}
 	}
 	h.ok(h.eng.SetSource(ctx(), "operator", "", ws, app.Name, flow.SourcePatch{Params: &lib.Params}))
 	if h.item("I1").Status != flow.ItemPlanning || h.item("I2").Status != flow.ItemShelved || h.item("I3").Status != flow.ItemPlanning {

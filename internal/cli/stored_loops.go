@@ -52,7 +52,6 @@ type storedLoops struct {
 	super    *supervise.Supervisor
 	health   *supervise.Health
 	current  map[string]int64
-	previous *instance.LoopRegistry
 }
 
 func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
@@ -73,11 +72,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			}
 		}
 	})
-	configChanged := s.previous != s.registry
-	s.previous = s.registry
 	replaced := map[string]bool{}
 	for name, revision := range s.current {
-		if entry, ok := desired[name]; !ok || entry.revision != revision || configChanged {
+		if entry, ok := desired[name]; !ok || entry.revision != revision {
 			s.super.Stop(name)
 			s.health.Unregister(name)
 			delete(s.current, name)

@@ -99,6 +99,43 @@ func TestConnectorProfiles(t *testing.T) {
 	}
 }
 
+func TestPairedConnectorConfiguredLoopCollision(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{
+		"version":1,"actor":"owner",
+		"workstreams":[
+			{"name":"acme","dispatch":[{"name":"pair","runner":"example","command":["example"]}]},
+			{"name":"team","publish":[{"name":"pair","every":"1m","command":["example"]}]},
+			{"name":"example"}
+		],
+		"connectors":[{"name":"issues","kind":"github","instance":"hosted","repos":["acme/app"],"projects":["acme/3"]}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := cfg.LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]string{"repo": "acme/app", "project": "acme/3"}
+	for _, tc := range []struct{ kind, workstream string }{{"dispatch", "acme"}, {"publish", "team"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			want := "configured loop named pair runs in workstream " + tc.workstream
+			resolved, err := policy.ResolveSource(tc.workstream, "pair", "issues", params)
+			if err == nil || !strings.Contains(err.Error(), want) || len(resolved.Intake.Command) != 0 || len(resolved.Publish) != 0 {
+				t.Errorf("ResolveSource: got %+v, %v; want no commands and %q", resolved, err, want)
+			}
+			target, paired, err := policy.SourceTarget(tc.workstream, "pair", "issues", params)
+			if err == nil || !strings.Contains(err.Error(), want) || target != "" || paired {
+				t.Errorf("SourceTarget: got %q, paired %t, %v; want no target and %q", target, paired, err, want)
+			}
+		})
+	}
+	target, paired, err := policy.SourceTarget("example", "pair", "issues", params)
+	if err != nil || target != "github acme/app instance=hosted project=acme/3" || !paired {
+		t.Fatalf("pair should resolve in another workstream: target %q, paired %t, %v", target, paired, err)
+	}
+}
+
 func TestRegisteredLoopValidation(t *testing.T) {
 	cfg, err := Parse(strings.NewReader(`{
 		"version":1,"actor":"owner","operators":["operator"],

@@ -30,6 +30,7 @@ open.
 
 - Should removing a source shelve its Ready items? Should an HTTP URL edit orphan previously imported
   items? Should GitHub accept multiple labels or OR selection? The distributed-claim race is unchanged.
+- Should a workstream refuse two stored sources that resolve to the same target? Today each publisher acts only on its own items.
 - The hosted CI matrix and PostgreSQL job execution on the reviewed head remain pending. Local
   PostgreSQL was unavailable; package and container registry downloads returned HTTP 403.
 - Tier-3 gate evidence remains pending: staged UAT against approved targets, rollback rehearsal,
