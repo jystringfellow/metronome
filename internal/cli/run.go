@@ -177,7 +177,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	if err := os.WriteFile(branchPath, nil, 0o600); err != nil {
 		return err
 	}
-	cmd := exec.Command(args[0], args[1:]...)
+	cmd := runnerCommand(args[0], args[1:]...)
 	cmd.Env = append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(os.Environ())),
 		"METRONOME_RUN_ID="+runID,
 		"METRONOME_RUN_AS="+b.Claim.RunAs,
@@ -259,7 +259,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		signals = local
 	} else {
 		cmd.Stdin = nil
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		startInOwnGroup(cmd)
 	}
 	terminal := !a.group && a.terminal()
 	if err := cmd.Start(); err != nil {
@@ -352,9 +352,17 @@ func (a *app) runnerURL() string {
 
 func (a *app) signalCommand(cmd *exec.Cmd, sig os.Signal) error {
 	if a.group {
-		return syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal))
+		return signalGroup(cmd, sig)
 	}
-	return cmd.Process.Signal(sig)
+	return signalProcess(cmd, sig)
+}
+
+const childOutputWait = 5 * time.Second
+
+func runnerCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.WaitDelay = childOutputWait
+	return cmd
 }
 
 func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal, terminal bool) int {
@@ -372,6 +380,10 @@ func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.
 			cancelled = nil
 		case err := <-waited:
 			if err == nil {
+				return 0
+			}
+			if errors.Is(err, exec.ErrWaitDelay) {
+				fmt.Fprintf(a.errOut, "metronome run: command exited; stopped waiting after %s for processes it left holding its output\n", childOutputWait)
 				return 0
 			}
 			if cmd.ProcessState != nil {
