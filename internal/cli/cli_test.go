@@ -459,12 +459,14 @@ func TestItemDependencyBoardBriefAndReplay(t *testing.T) {
 			} `json:"item_dependencies"`
 		}
 	}
-	if err := json.Unmarshal([]byte(e.ok("laptop", "next", "--runner", "laptop", "--json")), &brief); err != nil || brief.Slice.ID != "I2.1" || !reflect.DeepEqual(brief.Slice.ItemDependencies, []struct {
+	out := e.ok("laptop", "next", "--runner", "laptop", "--json")
+	if err := json.Unmarshal([]byte(out), &brief); err != nil || brief.Slice.ID != "I2.1" || !reflect.DeepEqual(brief.Slice.ItemDependencies, []struct {
 		Ref    string
 		Status string
 	}{{"ACME-1", "done"}}) {
 		t.Fatal(brief, err)
 	}
+	e.requireServedBrief(out)
 	if out := e.ok("laptop", append([]string{"run", "--runner", "laptop", "--slice", "I2.2", "--"}, helper(t, "stdout", "worked")...)...); !strings.Contains(out, "after:     ACME-1 (done)") || !strings.Contains(out, "worked") {
 		t.Fatal(out)
 	}
@@ -491,6 +493,49 @@ func decodeBrief(t *testing.T, out string) map[string]map[string]any {
 	return brief
 }
 
+// requireServedBrief checks that GET /v1/runs/{id}/brief returns the brief `next --json` printed, read with the
+// wrapper's credentials and with each run token given.
+func (e *env) requireServedBrief(out string, tokens ...string) {
+	e.t.Helper()
+	want := decodeBrief(e.t, out)
+	runID, _ := want["claim"]["run_id"].(string)
+	for _, token := range append([]string{""}, tokens...) {
+		req, err := http.NewRequest(http.MethodGet, "http://metronome.test/v1/runs/"+runID+"/brief", nil)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := e.http.Do(req)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK {
+			e.t.Fatalf("GET brief for %s: %d %s %v", runID, res.StatusCode, data, err)
+		}
+		if got := decodeBrief(e.t, string(data)); !reflect.DeepEqual(got, want) {
+			e.t.Fatalf("served brief differs from next --json:\n%s\n%s", data, out)
+		}
+		if flow.HoldsRunToken(string(data)) {
+			e.t.Fatal("served brief contains a run token")
+		}
+	}
+}
+
+// claimToken replays a claim with its request ID and returns the run token it issues.
+func (e *env) claimToken(actor, path, requestID string, body any) string {
+	e.t.Helper()
+	client := &api.Client{BaseURL: "http://metronome.test", Actor: actor, HTTP: e.http}
+	var res flow.Result
+	if err := client.Post(e.t.Context(), path, requestID, body, &res); err != nil || !res.Duplicate || res.RunToken == "" {
+		e.t.Fatalf("claim replay: %+v %v", res, err)
+	}
+	return res.RunToken
+}
+
 func TestNextJSONPrintsTheBrief(t *testing.T) {
 	e := newBriefEnv(t)
 	start := time.Now()
@@ -513,6 +558,7 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 	if !reflect.DeepEqual(brief, want) || !strings.Contains(out, `"asks": []`) || !strings.Contains(out, `"pr": null`) || !strings.Contains(out, `"labels": []`) {
 		t.Fatalf("brief = %#v, want %#v", brief, want)
 	}
+	e.requireServedBrief(out)
 	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
 	out = e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.2", "--json")
 	brief = decodeBrief(t, out)
@@ -521,6 +567,33 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 	if !reflect.DeepEqual(brief, want) || !strings.Contains(out, `"approvers": []`) {
 		t.Fatalf("second brief = %s, want %#v", out, want)
 	}
+	e.requireServedBrief(out)
+}
+
+func TestServedBriefMatchesReviewCommentsAndPrerequisites(t *testing.T) {
+	e := reviewReworkEnv(t)
+	out := e.ok("laptop", "--request-id", "review", "next", "--runner", "laptop", "--json")
+	history := decodeBrief(t, out)["history"]
+	if comments, _ := history["review_comments"].([]any); len(comments) != 2 || history["review_comments_notice"] == "" {
+		t.Fatal(out)
+	}
+	e.requireServedBrief(out, e.claimToken("laptop", "/v1/claims", "review", api.ClaimRequest{RunnerID: "laptop"}))
+
+	e = newEnv(t)
+	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", Labels: []string{"export"}, Criteria: []string{"Records exported"}},
+		[]flow.SliceSpec{{Title: "Schema", Repo: "acme/app"}, {Title: "Backfill", Repo: "acme/app", Notes: "Run after the schema", After: []int{1}}})
+	e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.1")
+	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "abc")
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc", "--success")
+	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat")
+	out = e.ok("laptop", "--request-id", "after", "next", "--runner", "laptop", "--slice", "I1.2", "--json")
+	brief := decodeBrief(t, out)
+	if !reflect.DeepEqual(brief["slice"]["after"], []any{map[string]any{"slice_id": "I1.1", "title": "Schema", "status": "merged"}}) || brief["slice"]["notes"] != "Run after the schema" {
+		t.Fatal(out)
+	}
+	e.requireServedBrief(out, e.claimToken("laptop", "/v1/claims", "after", api.ClaimRequest{RunnerID: "laptop", SliceID: "I1.2"}))
 }
 
 func TestWorkstreamRunAs(t *testing.T) {
@@ -675,7 +748,9 @@ func (e *env) resumedBrief(requestID string, wantText ...string) map[string]any 
 			e.t.Errorf("next missing %q:\n%s", want, text)
 		}
 	}
-	return decodeBrief(e.t, e.ok("cloud", append(args, "--json")...))["history"]
+	out := e.ok("cloud", append(args, "--json")...)
+	e.requireServedBrief(out, e.claimToken("cloud", "/v1/claims", requestID, api.ClaimRequest{RunnerID: "cloud"}))
+	return decodeBrief(e.t, out)["history"]
 }
 
 func TestNextResumesAnsweredAsk(t *testing.T) {
