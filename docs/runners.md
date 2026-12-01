@@ -478,6 +478,63 @@ Source text is length-limited and quoted. The host reads `review.pr_footer` at o
 it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
 the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.
 
+## Connect an agent over MCP
+
+`metronome mcp` serves the delivery tools below to one MCP client over stdio, so an agent that speaks MCP
+can find work, read its brief, keep its claim alive, ask a person and hand work back without a wrapper
+script. The client starts the binary itself; stdout carries only MCP messages, and diagnostics go to
+stderr with run tokens and credentials removed. Configure it as a local command:
+
+```json
+{
+  "mcpServers": {
+    "metronome": {
+      "command": "metronome",
+      "args": ["--server", "https://metronome.example.com", "mcp", "--runner", "laptop"]
+    }
+  }
+}
+```
+
+`--server` and `METRONOME_URL` choose the service as for any other command. Credentials follow the
+CLI's rules: `METRONOME_TOKEN` if set, otherwise the cache written by `metronome login --server URL`.
+`METRONOME_CREDENTIALS=none` skips the cache when `METRONOME_TOKEN` is not set; it does not override that
+token. Sign in before starting the client, and do not put a token in the client's `args`, where it would
+be visible to other processes and often committed with the configuration. `--as` and `METRONOME_ACTOR` work
+as elsewhere. The global `--request-id` is refused; each mutating tool takes its own `request_id` instead.
+Repeating `next_work` with the same `request_id`, even concurrently, returns the same run.
+
+`--runner NAME`, or `METRONOME_RUNNER` when the flag is absent, names the runner that claims work. Without
+either, only the read-only tools work and `next_work` explains how to set one. The flag wins over the
+environment.
+
+| Tool | Does |
+| --- | --- |
+| `list_work` | Workstreams with limits and usage, open items and slices, and open asks. Read-only. |
+| `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
+| `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
+| `renew` | Renews the lease of a held run. |
+| `report` | Records a progress note and renews the lease. |
+| `ask_human` | Asks a person; the run closes as flagged, like `ask --run`. |
+| `submit_work` | Submits a pushed branch. Review replies are checked against the run's history first; invalid ones leave the run open. |
+| `drop_work` | Gives up a held run. |
+| `propose_plan` | Proposes slices for a held planning run. The plan stays unapproved until the item owner approves it. |
+
+There are no approval, merge, answer or command-execution tools: people still approve plans and PRs, and
+every tracker denial comes back as a tool error. The lifecycle tools only act on runs this session
+claimed; any other run ID is refused before a request is sent. They use the run's token for HTTPS or
+loopback service URLs, as a `run` child would, and the token never appears in tool results.
+
+While the client stays connected, the session renews each held lease every `--every` (default 5m) with
+the wrapper's credentials, as `run` does. Renewal stops when the run is submitted, dropped, flagged or
+proposed, or when the tracker reports it closed. When the client disconnects, renewal stops: nothing is
+dropped, reported or replayed. The lease then expires on the tracker's normal schedule and the work
+becomes claimable again under the usual rules.
+
+If a claim succeeds but its brief cannot be read, `next_work` fails with an error that names the run.
+The session still holds and renews that run, so call `get_brief` with that `run_id` to fetch the brief
+without taking another slot, or `drop_work` to give it back.
+
 ## Sign-in and child credentials
 
 Run `metronome login --server URL` before using a hosted instance that requires OIDC. An explicit
@@ -759,6 +816,7 @@ merge to finish by hand and close any open release run and item asks.
 ## See also
 
 - `metronome help` for commands and flags.
+- [Connect an agent over MCP](#connect-an-agent-over-mcp) for `metronome mcp`.
 - [README.md](../README.md) for building and starting the service.
 - [DECISIONS.md](../DECISIONS.md) for current choices and open questions.
 - [SPEC.md](../SPEC.md) for the design and principles.

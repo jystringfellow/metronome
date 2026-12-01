@@ -100,6 +100,8 @@ Runners (the connector operations):
            [--every 5m] [--remote [--poll 30s]] [--open-pr [--pr-base BRANCH] [--draft]] -- CMD [ARGS...]
       --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
+  mcp [--runner ID] [--every 5m]  serve list_work, get_brief, next_work, renew, report, ask_human, submit_work, drop_work
+                         and propose_plan over stdio MCP; --runner (or METRONOME_RUNNER) enables claims; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
@@ -255,6 +257,9 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		}
 	})
 	a.client.Token = func(ctx context.Context) (string, error) {
+		if token, _ := ctx.Value(heldRunTokenKey{}).(string); token != "" {
+			return token, nil
+		}
 		if ctx.Value(runTokenKey{}) == true {
 			if token := a.credentials.getenv("METRONOME_RUN_TOKEN"); token != "" {
 				return token, nil
@@ -360,6 +365,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.run(ctx, args)
 	case "dispatch":
 		return a.dispatchCommand(ctx, args)
+	case "mcp":
+		return a.mcp(ctx, args)
 	case "report":
 		return a.report(ctx, args)
 	case "ask":
@@ -951,16 +958,18 @@ func (a *app) claim(ctx context.Context, runner, slice, workstream string, assig
 		return brief{}, fmt.Errorf("the claim returned no run")
 	}
 	b, err := a.readBrief(ctx, c)
+	b.runToken, b.notes = res.RunToken, res.Notes
 	if err != nil {
-		return brief{Brief: api.Brief{Claim: api.NewBriefClaim(c)}}, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
+		b.Brief = api.Brief{Claim: api.NewBriefClaim(c)}
+		return b, fmt.Errorf("run %s claimed slice %s, but its brief could not be read: %w", c.RunID, c.SliceID, err)
 	}
-	b.runToken = res.RunToken
 	return b, nil
 }
 
 type brief struct {
 	api.Brief
 	runToken string
+	notes    []string
 }
 
 type (

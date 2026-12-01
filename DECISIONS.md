@@ -1567,3 +1567,56 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `next`, `run` and `dispatch` switch to `GET /v1/runs/{id}/brief` once older servers are gone?
 - Should a closed run's brief be refused to ordinary credentials too, or keep matching `/v1/runs/{id}`?
+
+## Agent decision (2026-12-01): local stdio MCP server
+
+- `metronome mcp` serves one MCP client over stdio from the same binary, using the official Go SDK
+  (`github.com/modelcontextprotocol/go-sdk` v1.9.0) rather than a hand-written JSON-RPC loop, so protocol
+  negotiation and schema validation follow the specification. Hosted transports are not served.
+- The tool surface is fixed and typed: `list_work`, `get_brief`, `next_work`, `renew`, `report`,
+  `ask_human`, `submit_work`, `drop_work` and `propose_plan`. There are no approval, answer, merge,
+  generic command or HTTP proxy tools. Tracker denials are returned as tool errors unchanged in meaning.
+- The server, actor and credentials resolve exactly as for other commands (`--server`, `METRONOME_TOKEN`,
+  the `login` cache, `METRONOME_CREDENTIALS=none` skipping the cache when no token is set). Stdout carries
+  only protocol messages; diagnostics go to stderr, and both tool results and diagnostics have run tokens
+  and the resolved credential removed.
+- Read-only tools work without a runner. Claims need `--runner NAME` or `METRONOME_RUNNER`; the flag wins.
+  Both `stage: execute` and `stage: plan` claims are supported.
+- Lifecycle tools act only on runs the session claimed, and are refused locally for any other run. They
+  use the run's token for HTTPS or loopback servers, as a `run` child does; renewal uses the wrapper's
+  credentials every `--every` (default 5m), as `run` does. A submit, drop, ask, proposal or a closed run
+  stops renewal. Disconnecting stops all renewal without dropping, reporting or replaying anything; the
+  tracker's normal lease expiry releases the work.
+- When a claim succeeds but its brief cannot be read, the error names the run and the session keeps
+  holding it, so `get_brief` can recover it without another slot. The planning claim's brief error now
+  names the run as the execution claim's already did.
+- `propose_plan` only proposes; the item owner still approves. `submit_work` checks review replies against
+  the run's history before submitting and leaves the run open when they are invalid.
+- The global `--request-id` is refused for `mcp`; each mutating tool takes a `request_id` instead, so one
+  key is never reused across calls.
+- `my_inbox` from SPEC §10 is left out of this slice.
+- A replayed `next_work` with the same `request_id` returns the same run, and the tracker issues a new run
+  token. The session keeps the new token and the existing renewal, so later lifecycle calls keep working.
+- 2026-12-01, run R106: kept R102's design and tool surface unchanged and tightened the tests. Lifecycle
+  tests count heartbeat requests, so they show no heartbeat follows a submit, drop, ask, proposal or
+  disconnect, and at most one follows the tracker closing a held run. A test has the server echo every
+  credential it has seen in its errors and checks that tool results and stderr hold none of them. A
+  subprocess test runs the real binary over its own stdin and stdout. No production fix was needed.
+- 2026-12-01, run R118: `next_work` calls that share a `request_id` are serialized within a session across
+  the claim, the brief read and the hold, so the session always keeps the run token the tracker issued
+  last, even when the earlier call's brief read finishes later. Calls with different request IDs, or none,
+  stay concurrent. Tool results redact JSON object keys as well as values, so a server cannot leak a
+  credential through a key in `get_brief`'s pass-through JSON. Replays across separate sessions remain the
+  caller's concern, as with the CLI.
+
+## Open (2026-12-01): hosted MCP
+
+- How should a hosted MCP transport authenticate callers and isolate requests between them?
+- Should a session's held runs and leases survive a reconnect, and should anything be replayed after one?
+- Should `my_inbox` be exposed, and with what scope?
+- Should `mcp` default to a shorter renewal interval than `run`, given that agents may idle between calls?
+
+## Open (2026-12-01): MCP context bundles
+
+- Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
+- Who resolves context for a bundle?
