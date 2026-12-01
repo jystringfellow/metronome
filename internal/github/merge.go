@@ -25,6 +25,41 @@ func (snap *Snapshot) behind() bool {
 	return snap.Mergeable == "MERGEABLE" && snap.MergeState == "BEHIND"
 }
 
+func (snap *Snapshot) readyToMerge() bool {
+	return snap.notReadyReason() == ""
+}
+
+func (snap *Snapshot) notReadyReason() string {
+	switch {
+	case snap.State == PRMerged:
+		return "PR merged"
+	case snap.State == PRClosed:
+		return "PR closed without merging"
+	case snap.State != PROpen:
+		return "no longer ready: PR is not open"
+	case snap.Draft || snap.MergeState == "DRAFT":
+		return "no longer ready: PR is a draft"
+	case snap.conflicting() || snap.MergeState == "DIRTY":
+		return "no longer ready: merge conflict"
+	case snap.MergeState == "BEHIND":
+		return "no longer ready: behind its base"
+	case snap.MergeState == "BLOCKED":
+		return "no longer ready: GitHub blocks the merge"
+	case snap.Mergeable != "MERGEABLE":
+		return "no longer ready: PR is not mergeable"
+	case snap.HeadChecks == ChecksFailure:
+		return "no longer ready: checks failed"
+	case snap.HeadChecks != ChecksSuccess:
+		return "no longer ready: checks are not green"
+	}
+	switch snap.MergeState {
+	case "CLEAN", "HAS_HOOKS", "UNSTABLE":
+		return ""
+	default:
+		return "no longer ready: merge state unavailable"
+	}
+}
+
 type MergeSource interface {
 	UpdateBranch(context.Context, string, int, string) error
 	RerunFailedChecks(context.Context, string, string) error

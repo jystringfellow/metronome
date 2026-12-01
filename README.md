@@ -74,8 +74,9 @@ explicit allowlist because they can quote text they did not write. Set `--reply-
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
 branches GitHub marks as behind are updated automatically. Failed checks after approval are rerun once before rework.
-An update that moves the head withdraws approval. See [merge readiness](docs/runners.md#merge-readiness) for the
-workstream settings.
+An update that moves the head withdraws approval. When a PR is ready, the poller puts a merge ask in the
+item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
+A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.

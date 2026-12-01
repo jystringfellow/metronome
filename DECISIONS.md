@@ -1497,3 +1497,20 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `next`, `run` and `dispatch` switch to `GET /v1/runs/{id}/brief` once older servers are gone?
 - Should a closed run's brief be refused to ordinary credentials too, or keep matching `/v1/runs/{id}`?
+
+## Agent decision (2026-12-01): asking a person to merge
+
+- Only Metronome raises a `merge` ask. It closes itself, never times out, and cannot be answered.
+  The item's approver is responsible, falling back to its owner or the poll actor for ownerless items.
+- Readiness requires the approved head and green checks, a mergeable, open, non-draft PR that GitHub
+  reports as clean, unstable or having hooks, all sibling slices approved or merged, and a held Release
+  slot at tiers 2 and higher. Behind and blocked PRs are not ready. Unknown mergeability leaves the ask alone.
+- Reuse `flag_raised` and `flag_resolved` without changing the meaning of older events. Readiness on the
+  slice view is derived from these flags; merge asks are not runner handoff history.
+
+## Open (2026-12-01): merge asks
+
+- Should the SPEC list `merge` separately or under `approve`?
+- Should PRs at tier 2 or higher be handed over before a Release slot is available?
+- Is a GitHub `BLOCKED` PR ever ready? Reporting `BLOCKED` instead of `BEHIND` and GHES
+  `mergeStateStatus` support remain unverified.

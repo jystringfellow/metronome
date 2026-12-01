@@ -973,6 +973,35 @@ func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
 	}
 }
 
+func TestBoardAndInboxShowMergeAsk(t *testing.T) {
+	e := newEnv(t)
+	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
+		[]flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
+	e.ok("runner", "next", "--runner", "runner")
+	e.ok("runner", "submit", "R1", "--branch", "export")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "abc")
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc", "--success")
+	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+	e.ok("github", "github", "approved", "--slice", "I1.1", "--head", "abc", "--by", "rev")
+	client := api.Client{BaseURL: "http://metronome.test", HTTP: e.http, Actor: "github"}
+	if err := client.Post(t.Context(), "/v1/github/merge-ready", "", api.GitHubRequest{
+		SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "abc", Success: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	board, inbox := e.ok("pat", "board"), e.ok("pat", "inbox", "pat")
+	if !strings.Contains(board, "approved (ready to merge)") {
+		t.Fatal(board)
+	}
+	for _, out := range []string{board, inbox} {
+		for _, want := range []string{"merge", "pat", "acme/app#7", "https://github.com/acme/app/pull/7"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q in:\n%s", want, out)
+			}
+		}
+	}
+}
+
 func TestLowTierNonFinalMergeFreesReviewFromTheCommandLine(t *testing.T) {
 	for _, tier := range []string{"0", "1"} {
 		t.Run("tier "+tier, func(t *testing.T) {

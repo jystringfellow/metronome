@@ -59,6 +59,9 @@ func TestBoardPage(t *testing.T) {
 	ok(eng.SyncBacklog(ctx, "pat", "", "example", items))
 	for _, id := range []string{"I1", "I2"} {
 		ok(eng.StartPlan(ctx, "pat", "", "example", id))
+		if id == "I2" {
+			ok(eng.ProposePlan(ctx, "pat", "", id, items[1].Slices, "merger"))
+		}
 		ok(eng.ApprovePlan(ctx, "pat", "", id, nil))
 	}
 	items = items[:32]
@@ -70,6 +73,8 @@ func TestBoardPage(t *testing.T) {
 	ok(eng.PROpened(ctx, "pat", "", "I2.1", "acme/app", 7, "abcdef0"))
 	ok(eng.ChecksCompleted(ctx, "pat", "", "I2.1", "abcdef0", true))
 	ok(eng.ReadyForReview(ctx, "pat", "", "I2.1"))
+	ok(eng.PRApproved(ctx, "github", "", "I2.1", "abcdef0", "sam"))
+	ok(eng.MergeReadiness(ctx, "github", "", "I2.1", "acme/app", 7, "abcdef0", true, ""))
 	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "lee"))
 	ok(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{
 		{Ref: "TEAM-1", Title: "Team-only work", Owner: "sam", Slices: []flow.SliceSpec{{Title: "Team-only slice", Repo: "acme/app"}}},
@@ -232,7 +237,8 @@ func TestBoardPage(t *testing.T) {
 		document.querySelector('#stage-release').parentElement.innerText.includes('PRs merge') && !document.querySelector('#lanes').innerText.includes('Team-only')`)
 	page.check(`['ACME-1', 'Report', 'Owner: pat', 'assigned to platform<example> by pat@example.com', 'claimed by laptop', 'left', '0/1 slices merged']
 		.every(text => document.getElementById('card-slice-I1.1').innerText.includes(text)) &&
-		document.getElementById('card-slice-I2.1').querySelector('a[title="acme/app#7"][target="_blank"][rel~="noopener"]').href === 'https://github.com/acme/app/pull/7'`)
+		document.getElementById('card-slice-I2.1').querySelector('a[title="acme/app#7"][target="_blank"][rel~="noopener"]').href === 'https://github.com/acme/app/pull/7' &&
+		['Ready to merge', 'for @merger'].every(text => document.getElementById('card-slice-I2.1').innerText.includes(text))`)
 	page.focus(`#card-item-I3 .card-title`)
 	page.key("ArrowRight")
 	page.check(`document.activeElement.closest('article').id === 'card-slice-I1.1'`)
@@ -242,7 +248,7 @@ func TestBoardPage(t *testing.T) {
 	page.click(`[id="card-slice-I2.1"] .card-title`)
 	page.check(`location.search === '?workstream=example&item=I2' && document.querySelector('#detail').open &&
 		document.activeElement.textContent === 'Close' && document.title.includes('ACME-2') &&
-		['I2.1', 'in review', 'acme/app', 'Checks passed', 'Waiting on review by sam'].every(text => document.querySelector('#detail').innerText.includes(text)) &&
+		['I2.1', 'approved', 'acme/app', 'Checks passed', 'Merge acme/app#7', 'merger is responsible'].every(text => document.querySelector('#detail').innerText.includes(text)) &&
 		Array.from(document.querySelectorAll('#detail .activity li')).findIndex(x => x.innerText.includes('pat recorded PR acme/app#7 for I2.1')) <
 		Array.from(document.querySelectorAll('#detail .activity li')).findIndex(x => x.innerText.includes('pat added ACME-2'))`)
 	page.key("Shift+Tab")
@@ -327,16 +333,19 @@ func TestBoardPage(t *testing.T) {
 	page.check(`document.querySelector('#lanes').textContent.includes('Set who you are') && document.activeElement.id !== 'me'`)
 	page.click(`#lanes [data-key="overview:set-me"]`)
 	page.check(`document.activeElement.id === 'me'`)
-	for _, identity := range []string{"sam", "platform<example>", "laptop", "lee", "SAM", "sam, Lee"} {
+	for _, identity := range []string{"merger", "sam", "platform<example>", "laptop", "lee", "SAM", "sam, Lee"} {
 		page.eval(`document.getElementById('me').select()`)
 		page.typeText(identity)
 		page.key("Enter")
 		page.check(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity))
-		want := map[string]string{"sam": "I2,I36", "SAM": "I2,I36", "sam, Lee": "I1,I2,I36"}[identity]
+		want := map[string]string{"merger": "I2", "sam": "I2,I36", "SAM": "I2,I36", "sam, Lee": "I1,I2,I36"}[identity]
 		if want == "" {
 			want = "I1"
 		}
 		page.check(`Array.from(document.querySelectorAll('.my-work article')).map(x => x.dataset.card).join(',') === ` + strconv.Quote(want))
+		if identity == "merger" {
+			page.check(`document.querySelector('.overview-card[data-workstream="example"]').innerText.includes('1 mine')`)
+		}
 	}
 	page.open("/?workstream=example&filter=mine")
 	page.check(`document.querySelector('#stage-execute').textContent.includes('1/5') && document.getElementById('card-slice-I1.1') &&
@@ -397,6 +406,91 @@ func TestBoardPage(t *testing.T) {
 		after[len(before)+2].Type != flow.EvItemAssigned {
 		t.Fatal("unexpected events during page refresh")
 	}
+}
+
+func TestBoardPageMergeHandoff(t *testing.T) {
+	ctx := t.Context()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+	ok(eng.StartPlan(ctx, "pat", "", "", "I1"))
+	ok(eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{
+		{Title: "Export endpoint", Repo: "acme/app"}, {Title: "Export docs", Repo: "acme/app"},
+	}, "merger"))
+	tier := 1
+	ok(eng.ApprovePlan(ctx, "merger", "", "I1", &tier))
+	for i := 1; i <= 2; i++ {
+		sliceID := fmt.Sprintf("I1.%d", i)
+		branch := fmt.Sprintf("export-%d", i)
+		result, err := eng.Claim(ctx, "dev", "", "runner", "", sliceID)
+		ok(result, err)
+		claim, found := flow.ClaimFrom(result)
+		if !found {
+			t.Fatalf("no claim for %s", sliceID)
+		}
+		ok(eng.Submit(ctx, "dev", "", claim.RunID, branch))
+		ok(eng.PROpened(ctx, "github", "", sliceID, "acme/app", i+6, branch))
+		ok(eng.ChecksCompleted(ctx, "github", "", sliceID, branch, true))
+		ok(eng.ReadyForReview(ctx, "github", "", sliceID))
+		ok(eng.PRApproved(ctx, "github", "", sliceID, branch, "rev"))
+	}
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", true, ""))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", true, ""))
+
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	server := httptest.NewServer(api.Handler(eng))
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.open("/?filter=mine")
+	setIdentity := func(identity string) {
+		t.Helper()
+		page.eval(`document.getElementById('me').select()`)
+		page.typeText(identity)
+		page.key("Enter")
+		page.check(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity))
+	}
+	setIdentity("observer")
+	page.check(`!document.querySelector('.my-work article') && !document.querySelector('#attention a')`)
+	setIdentity("merger")
+	page.check(`document.querySelectorAll('.my-work article').length === 1 &&
+		document.querySelector('.overview-card[data-workstream="default"]').innerText.includes('2 asks · 1 mine') &&
+		Array.from(document.querySelectorAll('.my-work article .tone-ok')).filter(badge => badge.textContent === 'Ready to merge').length === 2`)
+	page.open("/?workstream=default&filter=mine")
+	page.check(`document.getElementById('card-slice-I1.1').innerText.includes('Ready to merge') &&
+		document.getElementById('card-slice-I1.2').innerText.includes('Ready to merge') &&
+		['merger · I1.1 ready to merge acme/app#7', 'merger · I1.2 ready to merge acme/app#8']
+			.every(text => document.querySelector('#attention').innerText.includes(text))`)
+	page.click(`[id="card-slice-I1.1"] .card-title`)
+	page.check(`document.querySelector('#detail').open &&
+		['Ready to merge', 'for @merger', 'Merge acme/app#7', 'merger is responsible']
+			.every(text => document.querySelector('#detail').innerText.includes(text)) &&
+		document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/7' &&
+		!document.querySelector('#detail code')`)
+
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", false, "PR closed without merging"))
+	page.eval(`refresh()`)
+	page.waitFor(`document.querySelector('#detail .activity').innerText.includes('I1.1 merge ask closed: PR closed without merging')`)
+	page.check(`!document.getElementById('card-slice-I1.1').innerText.includes('Ready to merge') &&
+		!document.querySelector('#attention').innerText.includes('ready to merge acme/app#7') &&
+		document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/8'`)
+
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", false, "no longer ready: behind its base"))
+	page.eval(`refresh()`)
+	page.waitFor(`document.querySelector('#detail .activity').innerText.includes('I1.2 merge ask closed: no longer ready: behind its base')`)
+	page.check(`!document.querySelector('#detail').innerText.includes('Ready to merge') &&
+		!document.querySelector('#detail').innerText.includes('merger is responsible') &&
+		!document.querySelector('#attention').innerText.includes('ready to merge')`)
 }
 
 func TestBoardPageThemed(t *testing.T) {

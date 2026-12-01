@@ -188,6 +188,94 @@ func mergePollClient(eng *flow.Engine) *api.Client {
 	return &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
 }
 
+func TestPollMergeAskLifecycle(t *testing.T) {
+	eng, client, snap, _ := pollingApprovedSlice(t)
+	source := fakeGitHub{"acme/app metronome/I1.1": snap}
+	poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}}
+	poll := func() github.PollResult { return pollMerge(t, poller) }
+	mergeAsk := func() *flow.Flag {
+		var ask *flow.Flag
+		eng.View(func(s *flow.State) { ask = s.SliceView("I1.1").MergeAsk })
+		return ask
+	}
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+	wantRecorded(t, poll(), "merge-ready")
+	first := mergeAsk()
+	if first == nil || first.Owner != "pat" || first.Ask != flow.AskMerge ||
+		!strings.Contains(first.Question, "acme/app#7 is ready to merge") ||
+		!strings.Contains(first.Question, "https://github.com/acme/app/pull/7") {
+		t.Fatalf("merge ask = %+v", first)
+	}
+	count := len(eng.EventsAfter(0, 0))
+	wantRecorded(t, poll())
+	wantRecorded(t, poll())
+	snap.Mergeable = "UNKNOWN"
+	wantRecorded(t, poll())
+	if len(eng.EventsAfter(0, 0)) != count || mergeAsk() == nil || mergeAsk().ID != first.ID {
+		t.Fatal("duplicate or unknown poll changed the ask")
+	}
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	wantRecorded(t, poll(), "branch-update", "merge-ready")
+	eng.View(func(s *flow.State) {
+		if f := s.Flags[first.ID]; !f.Closed || !strings.Contains(f.Answer, "behind") {
+			t.Fatalf("behind ask = %+v", f)
+		}
+	})
+	snap.MergeState = "CLEAN"
+	wantRecorded(t, poll(), "merge-ready")
+	second := mergeAsk()
+	if second == nil || second.ID == first.ID {
+		t.Fatalf("reopened ask = %+v", second)
+	}
+	snap.State, snap.MergedBy = github.PRMerged, "pat"
+	wantRecorded(t, poll(), "merged")
+	eng.View(func(s *flow.State) {
+		if f := s.Flags[second.ID]; !f.Closed || f.Answer != "PR merged" || s.SliceView("I1.1").MergeAsk != nil {
+			t.Fatalf("merged ask = %+v", f)
+		}
+	})
+}
+
+func TestPollClosesMergeAskWhenPRStopsBeingReady(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*github.Snapshot)
+		want string
+	}{
+		{"blocked", func(s *github.Snapshot) { s.MergeState = "BLOCKED" }, "blocks the merge"},
+		{"dirty", func(s *github.Snapshot) { s.MergeState = "DIRTY" }, "merge conflict"},
+		{"checks failed", func(s *github.Snapshot) { s.HeadChecks = github.ChecksFailure }, "checks failed"},
+		{"checks pending", func(s *github.Snapshot) { s.HeadChecks = github.ChecksPending }, "checks are not green"},
+		{"draft", func(s *github.Snapshot) { s.Draft = true }, "draft"},
+		{"closed", func(s *github.Snapshot) { s.State = github.PRClosed }, "closed without merging"},
+		{"merged without recorded head", func(s *github.Snapshot) { s.State, s.HeadSHA = github.PRMerged, "bbb" }, "PR merged"},
+		{"missing", nil, "PR not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+			key := "acme/app metronome/I1.1"
+			source := fakeGitHub{key: snap}
+			poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}}
+			wantRecorded(t, pollMerge(t, poller), "merge-ready")
+			if tc.edit == nil {
+				delete(source, key)
+			} else {
+				tc.edit(snap)
+			}
+			pollMerge(t, poller)
+			eng.View(func(s *flow.State) {
+				sl := s.SliceView("I1.1")
+				f := s.Flags[sl.LastMergeAskID]
+				if sl.MergeAsk != nil || f == nil || !f.Closed || !strings.Contains(f.Answer, tc.want) {
+					t.Fatalf("ask = %+v, want closed with %q", f, tc.want)
+				}
+			})
+			wantRecorded(t, pollMerge(t, poller))
+		})
+	}
+}
+
 func TestPollUnapprovedMergePolicies(t *testing.T) {
 	for _, test := range []struct {
 		name             string

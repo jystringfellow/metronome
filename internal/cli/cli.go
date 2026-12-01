@@ -470,7 +470,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	} else {
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
 	}
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+	engineConfig := flow.DefaultConfig()
+	if a.auth != nil {
+		engineConfig.GitHubWebURL = a.auth.source.WebURL()
+	}
+	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
 		stop()
 		<-served
@@ -671,6 +675,9 @@ func loopHealthLine(loop supervise.LoopStatus, now time.Time) string {
 }
 
 func sliceStatus(sl flow.Slice) string {
+	if sl.MergeAsk != nil {
+		return string(sl.Status) + " (ready to merge)"
+	}
 	waits := append([]string{}, sl.WaitsOn...)
 	for _, ref := range sl.WaitsOnItems {
 		waits = append(waits, "item "+ref)
@@ -744,9 +751,9 @@ func (a *app) inbox(ctx context.Context, args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ASK\tTYPE\tON\tWAITING\tQUESTION")
+	fmt.Fprintln(tw, "ASK\tTYPE\tOWNER\tON\tWAITING\tQUESTION")
 	for _, f := range flags {
-		fmt.Fprintf(tw, "%s\t%s\t%s %s\t%s\t%s\n", f.ID, f.Ask, f.Subject.Kind, f.Subject.ID, waiting(f.RaisedAt), f.Question)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s\t%s\t%s\n", f.ID, f.Ask, f.Owner, f.Subject.Kind, f.Subject.ID, waiting(f.RaisedAt), f.Question)
 	}
 	return tw.Flush()
 }

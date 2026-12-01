@@ -17,6 +17,7 @@ type Config struct {
 	Lease        time.Duration `json:"lease"`
 	StallTimeout time.Duration `json:"stall_timeout"`
 	AskTimeout   time.Duration `json:"ask_timeout"`
+	GitHubWebURL string        `json:"-"`
 }
 
 type StageLimits struct {
