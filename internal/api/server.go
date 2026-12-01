@@ -43,6 +43,7 @@ type BacklogRequest struct {
 }
 
 type IntakeRequest struct {
+	Source     string              `json:"source,omitempty"`
 	Workstream string              `json:"workstream"`
 	Items      *[]flow.BacklogItem `json:"items"`
 }
@@ -192,6 +193,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
 		eng.View(func(st *flow.State) { writeJSON(w, http.StatusOK, st.WorkstreamViews()) })
 	})
+	s.registerManagement(mux)
 	mux.HandleFunc("GET /v1/workstreams/{name}/publishers/{publisher}/batch", func(w http.ResponseWriter, r *http.Request) {
 		limit := 100
 		if value := r.URL.Query().Get("limit"); value != "" {
@@ -239,10 +241,13 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		return eng.SyncBacklog(r.Context(), c.actor, c.requestID, req.Workstream, req.Items)
 	}))
 	mux.HandleFunc("POST /v1/backlog/intake", command(func(r *http.Request, c call, req IntakeRequest) (flow.Result, error) {
+		if req.Source != "" && r.Context().Value(localRequest{}) != true {
+			return flow.Result{}, &flow.Error{Code: flow.CodeForbidden, Message: "only an in-process source can sync named intake"}
+		}
 		if req.Items == nil {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "intake needs an items array"}
 		}
-		return eng.IntakeBacklog(r.Context(), c.actor, c.requestID, req.Workstream, *req.Items)
+		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
 		return eng.StartPlan(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID)
@@ -335,6 +340,10 @@ type call struct {
 }
 
 func command[T any](fn func(r *http.Request, c call, req T) (flow.Result, error)) http.HandlerFunc {
+	return decodeCommand(fn, nil)
+}
+
+func decodeCommand[T any](fn func(r *http.Request, c call, req T) (flow.Result, error), decode func(http.ResponseWriter, *http.Request, *T) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var runToken string
 		if auth := flow.AuthFrom(r.Context()); auth != nil && auth.RunToken != "" {
@@ -344,9 +353,15 @@ func command[T any](fn func(r *http.Request, c call, req T) (flow.Result, error)
 		}
 		var req T
 		if r.ContentLength != 0 {
-			dec := json.NewDecoder(r.Body)
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&req); err != nil {
+			var err error
+			if decode != nil {
+				err = decode(w, r, &req)
+			} else {
+				dec := json.NewDecoder(r.Body)
+				dec.DisallowUnknownFields()
+				err = dec.Decode(&req)
+			}
+			if err != nil {
 				message := err.Error()
 				if runToken != "" {
 					message = strings.ReplaceAll(message, runToken, "[REDACTED]")
@@ -539,7 +554,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) tick(w http.ResponseWriter, r *http.Request) {
-	res, err := s.eng.Tick(r.Context())
+	res, err := s.eng.TickRequest(r.Context(), r.Header.Get(HeaderRequestID))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -561,7 +576,7 @@ func writeError(w http.ResponseWriter, err error) {
 	}
 	status := map[flow.ErrorCode]int{
 		flow.CodeUnauthenticated: http.StatusUnauthorized,
-		"forbidden":              http.StatusForbidden,
+		flow.CodeForbidden:       http.StatusForbidden,
 		"unavailable":            http.StatusServiceUnavailable,
 		flow.CodeInvalid:         http.StatusBadRequest,
 		flow.CodeNotFound:        http.StatusNotFound,

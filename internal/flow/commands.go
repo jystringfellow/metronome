@@ -38,7 +38,19 @@ var workstreamName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 func ValidWorkstreamName(name string) bool { return workstreamName.MatchString(name) }
 
 func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot create a workstream")
+	}
+	if !ValidActor(actor) {
+		return Result{}, fail(CodeInvalid, "invalid owner actor")
+	}
+	scope := name
+	if !e.canManage(e.state.Workstreams[name], actor) {
+		scope = ""
+	}
+	return e.executeScoped(ctx, actor, requestID, scope, func(d *decider) error {
 		if !ValidWorkstreamName(name) {
 			return fail(CodeInvalid, "invalid workstream name %q", name)
 		}
@@ -50,6 +62,7 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 			return err
 		}
 		d.emit(EvWorkstreamCreated, workstreamLimits{Workstream: name, Limits: resolved})
+		d.emit(EvOwnerAdded, ownerChange{Workstream: name, Actor: actor})
 		return nil
 	})
 }
@@ -108,7 +121,7 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 			}
 		}
 		ready := d.s.StageUsage(workstream).Ready
-		d.refillItems(workstream, items, ready, ws.Limits.Ready, ready < d.cfg.Limits.ReadyRefillBelow, false)
+		d.refillItems(workstream, "", items, ready, ws.Limits.Ready, ready < d.cfg.Limits.ReadyRefillBelow, false)
 		return nil
 	})
 }
@@ -190,7 +203,7 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	return items, nil
 }
 
-func (d *decider) addBacklogItem(workstream string, bi BacklogItem, rank int) {
+func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank int) {
 	tier := 1
 	if bi.PredictedTier != nil {
 		tier = *bi.PredictedTier
@@ -199,6 +212,7 @@ func (d *decider) addBacklogItem(workstream string, bi BacklogItem, rank int) {
 		Criteria:   bi.Criteria,
 		After:      bi.After,
 		Workstream: workstream,
+		Source:     source,
 		ItemID:     d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
 		Labels: bi.Labels,
 		PRs:    bi.PRs,
@@ -208,7 +222,22 @@ func (d *decider) addBacklogItem(workstream string, bi BacklogItem, rank int) {
 }
 
 func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream string, items []BacklogItem) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.IntakeSource(ctx, actor, requestID, workstream, "", items)
+}
+
+func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if source != "" {
+		ws := e.state.Workstreams[workstream]
+		if ws == nil || ws.Sources[source] == nil {
+			return Result{}, errUnknown("source", source)
+		}
+		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok && (rev.name != source || rev.workstream != workstream || rev.seq != ws.Sources[source].Revision) {
+			return Result{}, fail(CodeConflict, "source definition was replaced")
+		}
+	}
+	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		if workstream == "" {
 			return fail(CodeInvalid, "intake needs a workstream")
 		}
@@ -235,7 +264,7 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 		var existing []*Item
 		for _, it := range d.s.Items {
 			known[it.Ref] = it
-			if it.Workstream == workstream {
+			if it.Workstream == workstream && it.Source == source {
 				existing = append(existing, it)
 			}
 		}
@@ -288,6 +317,14 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 				d.note("%s is in workstream %s; not synced", bi.Ref, it.Workstream)
 				continue
 			}
+			if it != nil && it.Source != source {
+				if it.Source == "" {
+					d.note("%s belongs to legacy intake; not synced", bi.Ref)
+				} else {
+					d.note("%s belongs to source %s; not synced", bi.Ref, it.Source)
+				}
+				continue
+			}
 			if it != nil && it.Status != ItemShelved {
 				continue
 			}
@@ -296,7 +333,7 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 				continue
 			}
 		}
-		ready, waiting := d.refillItems(workstream, items, ready, ws.Limits.Ready, refill, true)
+		ready, waiting := d.refillItems(workstream, source, items, ready, ws.Limits.Ready, refill, true)
 		if err := d.noteReleasedDependencies(workstream); err != nil {
 			return err
 		}
@@ -689,7 +726,7 @@ func (e *Engine) ClaimAssigned(ctx context.Context, actor, requestID, runnerID, 
 }
 
 func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, assigned bool) (Result, error) {
-	return e.executeClaim(ctx, actor, requestID, EvSliceClaimed, func(d *decider) error {
+	return e.executeClaim(ctx, actor, requestID, workstream, EvSliceClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "a claim needs a runner id")
 		}

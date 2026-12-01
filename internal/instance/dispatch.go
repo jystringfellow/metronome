@@ -3,10 +3,8 @@ package instance
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"strings"
-	"time"
-	"unicode"
+
+	"github.com/jystringfellow/metronome/internal/flow"
 )
 
 type Dispatcher struct {
@@ -28,9 +26,17 @@ type Dispatcher struct {
 }
 
 func DefaultDispatcher() Dispatcher {
-	return Dispatcher{Schedule: Schedule{Every: "5m"}, Stage: "execute", Concurrency: 1, Idle: "30s", MaxIdle: "5m", MaxFailures: 3}
+	return NewDispatcher(flow.DefaultDispatcherSpec(), RegisteredCommand{})
 }
 
+func NewDispatcher(spec flow.DispatcherSpec, cmd RegisteredCommand) Dispatcher {
+	return Dispatcher{
+		Schedule: Schedule{Every: spec.Every, Actor: cmd.Actor}, Name: spec.Name, Command: cmd.Command,
+		Runner: spec.Runner, Stage: spec.Stage, Assigned: spec.Assigned, Concurrency: spec.Concurrency,
+		Idle: spec.Idle, MaxIdle: spec.MaxIdle, MaxFailures: spec.MaxFailures, Remote: spec.Remote,
+		Poll: spec.Poll, OpenPR: spec.OpenPR, PRBase: spec.PRBase, Draft: spec.Draft,
+	}
+}
 func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
 	type wire Dispatcher
 	*dispatcher = DefaultDispatcher()
@@ -40,30 +46,10 @@ func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
 }
 
 func (dispatcher Dispatcher) Validate() error {
-	idle, _ := time.ParseDuration(dispatcher.Idle)
-	maximum, _ := time.ParseDuration(dispatcher.MaxIdle)
-	poll, _ := time.ParseDuration(dispatcher.Poll)
-	switch {
-	case strings.TrimSpace(dispatcher.Runner) == "" || strings.ContainsFunc(dispatcher.Runner, unicode.IsControl):
-		return fmt.Errorf("runner must be nonempty without control characters")
-	case dispatcher.Stage != "execute" && dispatcher.Stage != "plan":
-		return fmt.Errorf("stage must be execute or plan")
-	case len(dispatcher.Command) == 0 || dispatcher.Command[0] == "":
-		return fmt.Errorf("command must have a nonempty executable")
-	case dispatcher.Concurrency < 1 || dispatcher.Concurrency > 64:
-		return fmt.Errorf("concurrency must be 1 to 64")
-	case dispatcher.MaxFailures < 1:
-		return fmt.Errorf("max-failures must be positive")
-	case idle <= 0 || maximum < idle:
-		return fmt.Errorf("idle and max-idle must be positive and idle <= max-idle")
-	case dispatcher.Interval() <= 0:
-		return fmt.Errorf("every must be a positive duration")
-	case dispatcher.Poll != "" && (!dispatcher.Remote || poll <= 0):
-		return fmt.Errorf("poll must be positive and requires remote")
-	case dispatcher.OpenPR && dispatcher.Stage == "plan":
-		return fmt.Errorf("open-pr requires stage execute")
-	case !dispatcher.OpenPR && (dispatcher.Draft || dispatcher.PRBase != ""):
-		return fmt.Errorf("pr-base and draft require open-pr")
+	settings := flow.DispatcherSettings{
+		Runner: dispatcher.Runner, Stage: dispatcher.Stage, Assigned: dispatcher.Assigned, Concurrency: dispatcher.Concurrency,
+		Idle: dispatcher.Idle, MaxIdle: dispatcher.MaxIdle, MaxFailures: dispatcher.MaxFailures, Remote: dispatcher.Remote,
+		Poll: dispatcher.Poll, OpenPR: dispatcher.OpenPR, PRBase: dispatcher.PRBase, Draft: dispatcher.Draft,
 	}
-	return nil
+	return settings.Validate(dispatcher.Every, len(dispatcher.Command) != 0 && dispatcher.Command[0] != "")
 }

@@ -9,9 +9,10 @@ import (
 )
 
 type Loop struct {
-	Name, Kind, Workstream, Target, Stage string
-	Every                                 time.Duration
-	Round                                 func(context.Context) error
+	Name, Kind, Workstream, Target, Stage, Origin string
+	Every                                         time.Duration
+	Round                                         func(context.Context) error
+	Redact                                        func(string) string
 }
 
 type Options struct {
@@ -21,7 +22,20 @@ type Options struct {
 	Out, Err io.Writer
 }
 
-func Run(ctx context.Context, loops []Loop, options Options) {
+type Supervisor struct {
+	ctx     context.Context
+	options Options
+	mu      sync.Mutex
+	output  sync.Mutex
+	running map[string]runningLoop
+}
+
+type runningLoop struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func New(ctx context.Context, options Options) *Supervisor {
 	if options.Wait == nil {
 		options.Wait = wait
 	}
@@ -34,25 +48,60 @@ func Run(ctx context.Context, loops []Loop, options Options) {
 	if options.Err == nil {
 		options.Err = io.Discard
 	}
-	var group sync.WaitGroup
-	var mutex sync.Mutex
+	return &Supervisor{ctx: ctx, options: options, running: map[string]runningLoop{}}
+}
+
+func (s *Supervisor) Start(loop Loop) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, running := s.running[loop.Name]; running {
+		return
+	}
+	var generation uint64
+	if h := s.options.Health; h != nil {
+		generation = h.register(loop)
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	done := make(chan struct{})
+	s.running[loop.Name] = runningLoop{cancel: cancel, done: done}
+	go func() {
+		defer close(done)
+		defer cancel()
+		run(ctx, loop, s.options, &s.output, generation)
+	}()
+}
+
+func (s *Supervisor) Stop(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if loop, ok := s.running[name]; ok {
+		loop.cancel()
+		<-loop.done
+		delete(s.running, name)
+	}
+}
+
+func Run(ctx context.Context, loops []Loop, options Options) {
+	s := New(ctx, options)
 	if options.Health != nil {
 		options.Health.Register(loops)
 	}
 	for _, loop := range loops {
-		group.Go(func() { run(ctx, loop, options, &mutex) })
+		s.Start(loop)
 	}
-	group.Wait()
+	for _, loop := range s.running {
+		<-loop.done
+	}
 }
 
-func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex) {
+func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex, generation uint64) {
 	var backoff time.Duration
 	for round := 1; ctx.Err() == nil; round++ {
 		start := options.Now()
 		roundCtx := ctx
 		var reporter *Reporter
 		if options.Health != nil {
-			reporter = &Reporter{health: options.Health, name: loop.Name, ctx: ctx, now: options.Now}
+			reporter = &Reporter{health: options.Health, name: loop.Name, generation: generation, ctx: ctx, now: options.Now, redact: loop.Redact}
 			reporter.update(func(s *LoopStatus) {
 				s.Running = true
 				s.NextRunAt = time.Time{}
@@ -60,6 +109,9 @@ func run(ctx context.Context, loop Loop, options Options, mutex *sync.Mutex) {
 			roundCtx = context.WithValue(ctx, reporterKey{}, reporter)
 		}
 		err := invoke(roundCtx, loop.Round)
+		if err != nil && loop.Redact != nil {
+			err = fmt.Errorf("%s", loop.Redact(err.Error()))
+		}
 		now := options.Now()
 		elapsed := now.Sub(start)
 		if ctx.Err() != nil {

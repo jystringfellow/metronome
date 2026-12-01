@@ -1,0 +1,448 @@
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	EvOwnerAdded        = "workstream_owner_added"
+	EvOwnerRemoved      = "workstream_owner_removed"
+	EvOwnersSeeded      = "workstream_owners_seeded"
+	EvSourceSet         = "workstream_source_set"
+	EvSourceRemoved     = "workstream_source_removed"
+	EvDispatcherSet     = "workstream_dispatcher_set"
+	EvDispatcherRemoved = "workstream_dispatcher_removed"
+)
+
+type LoopPolicy interface {
+	ValidateLoop(workstream, name, kind, command string, params map[string]string) error
+}
+
+type SourceSpec struct {
+	Name    string            `json:"name"`
+	Command string            `json:"command"`
+	Params  map[string]string `json:"params"`
+	Every   string            `json:"every"`
+}
+
+type SourcePatch struct {
+	Command *string            `json:"command,omitempty"`
+	Params  *map[string]string `json:"params,omitempty"`
+	Every   *string            `json:"every,omitempty"`
+}
+
+type DispatcherSettings struct {
+	Runner      string `json:"runner"`
+	Stage       string `json:"stage"`
+	Assigned    bool   `json:"assigned"`
+	Concurrency int    `json:"concurrency"`
+	Remote      bool   `json:"remote"`
+	Poll        string `json:"poll"`
+	Idle        string `json:"idle"`
+	MaxIdle     string `json:"max_idle"`
+	MaxFailures int    `json:"max_failures"`
+	OpenPR      bool   `json:"open_pr"`
+	PRBase      string `json:"pr_base"`
+	Draft       bool   `json:"draft"`
+}
+
+func DefaultDispatcherSettings() DispatcherSettings {
+	return DispatcherSettings{Stage: "execute", Concurrency: 1, Idle: "30s", MaxIdle: "5m", MaxFailures: 3}
+}
+
+func (d DispatcherSettings) Validate(every string, executable bool) error {
+	idle, _ := time.ParseDuration(d.Idle)
+	maximum, _ := time.ParseDuration(d.MaxIdle)
+	poll, _ := time.ParseDuration(d.Poll)
+	interval, _ := time.ParseDuration(every)
+	switch {
+	case strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl):
+		return errors.New("runner must be nonempty without control characters")
+	case d.Stage != "execute" && d.Stage != "plan":
+		return errors.New("stage must be execute or plan")
+	case !executable:
+		return errors.New("command must have a nonempty executable")
+	case d.Concurrency < 1 || d.Concurrency > 64:
+		return errors.New("concurrency must be 1 to 64")
+	case d.MaxFailures < 1:
+		return errors.New("max-failures must be positive")
+	case idle <= 0 || maximum < idle:
+		return errors.New("idle and max-idle must be positive and idle <= max-idle")
+	case interval <= 0:
+		return errors.New("every must be a positive duration")
+	case d.Poll != "" && (!d.Remote || poll <= 0):
+		return errors.New("poll must be positive and requires remote")
+	case d.OpenPR && d.Stage == "plan":
+		return errors.New("open-pr requires stage execute")
+	case !d.OpenPR && (d.Draft || d.PRBase != ""):
+		return errors.New("pr-base and draft require open-pr")
+	}
+	return nil
+}
+
+type DispatcherSpec struct {
+	SourceSpec
+	DispatcherSettings
+}
+
+func DefaultDispatcherSpec() DispatcherSpec {
+	return DispatcherSpec{SourceSpec: SourceSpec{Every: "5m"}, DispatcherSettings: DefaultDispatcherSettings()}
+}
+
+type DispatcherPatch struct {
+	SourcePatch
+	Runner      *string `json:"runner,omitempty"`
+	Stage       *string `json:"stage,omitempty"`
+	Assigned    *bool   `json:"assigned,omitempty"`
+	Concurrency *int    `json:"concurrency,omitempty"`
+	Remote      *bool   `json:"remote,omitempty"`
+	Poll        *string `json:"poll,omitempty"`
+	Idle        *string `json:"idle,omitempty"`
+	MaxIdle     *string `json:"max_idle,omitempty"`
+	MaxFailures *int    `json:"max_failures,omitempty"`
+	OpenPR      *bool   `json:"open_pr,omitempty"`
+	PRBase      *string `json:"pr_base,omitempty"`
+	Draft       *bool   `json:"draft,omitempty"`
+}
+
+func assign[T any](dst *T, src *T) {
+	if src != nil {
+		*dst = *src
+	}
+}
+
+func (p SourcePatch) apply(s *SourceSpec) {
+	assign(&s.Command, p.Command)
+	assign(&s.Params, p.Params)
+	assign(&s.Every, p.Every)
+}
+
+func (p DispatcherPatch) Apply(d *DispatcherSpec) {
+	p.SourcePatch.apply(&d.SourceSpec)
+	assign(&d.Runner, p.Runner)
+	assign(&d.Stage, p.Stage)
+	assign(&d.Assigned, p.Assigned)
+	assign(&d.Concurrency, p.Concurrency)
+	assign(&d.Remote, p.Remote)
+	assign(&d.Poll, p.Poll)
+	assign(&d.Idle, p.Idle)
+	assign(&d.MaxIdle, p.MaxIdle)
+	assign(&d.MaxFailures, p.MaxFailures)
+	assign(&d.OpenPR, p.OpenPR)
+	assign(&d.PRBase, p.PRBase)
+	assign(&d.Draft, p.Draft)
+}
+
+type StoredSource struct {
+	SourceSpec
+	Revision int64 `json:"revision"`
+}
+
+type StoredDispatcher struct {
+	DispatcherSpec
+	Revision int64 `json:"revision"`
+}
+
+type ownerChange struct {
+	Workstream string   `json:"workstream"`
+	Actor      string   `json:"actor,omitempty"`
+	Owners     []string `json:"owners,omitempty"`
+}
+
+type loopRef struct {
+	Workstream string `json:"workstream"`
+	Name       string `json:"name"`
+}
+
+type sourceSet struct {
+	Workstream string `json:"workstream"`
+	SourceSpec
+}
+
+type dispatcherSet struct {
+	Workstream string `json:"workstream"`
+	DispatcherSpec
+}
+
+func managementWorkstream(ev Event) string {
+	switch ev.Type {
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
+		var ref loopRef
+		// Replay has already validated the payload.
+		_ = json.Unmarshal(ev.Data, &ref)
+		return ref.Workstream
+	default:
+		return ""
+	}
+}
+
+func (s *State) applyManagement(ev Event) error {
+	var ref loopRef
+	if err := json.Unmarshal(ev.Data, &ref); err != nil {
+		return err
+	}
+	ws := s.Workstreams[ref.Workstream]
+	if ws == nil {
+		return errUnknown("workstream", ref.Workstream)
+	}
+	switch ev.Type {
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded:
+		var p ownerChange
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			return err
+		}
+		switch ev.Type {
+		case EvOwnerAdded:
+			ws.Owners = append(slices.Clone(ws.Owners), p.Actor)
+		case EvOwnerRemoved:
+			ws.Owners = without(ws.Owners, p.Actor)
+		case EvOwnersSeeded:
+			ws.Owners = append(slices.Clone(ws.Owners), p.Owners...)
+			ws.OwnersSeeded = true
+		}
+		slices.Sort(ws.Owners)
+		ws.Owners = slices.Compact(ws.Owners)
+	case EvSourceSet:
+		var p sourceSet
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			return err
+		}
+		if ws.Sources == nil {
+			ws.Sources = map[string]*StoredSource{}
+		}
+		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq}
+	case EvDispatcherSet:
+		var p dispatcherSet
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			return err
+		}
+		if ws.Dispatchers == nil {
+			ws.Dispatchers = map[string]*StoredDispatcher{}
+		}
+		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: ev.Seq}
+	case EvSourceRemoved:
+		delete(ws.Sources, ref.Name)
+	case EvDispatcherRemoved:
+		delete(ws.Dispatchers, ref.Name)
+	}
+	return nil
+}
+
+func ValidActor(actor string) bool {
+	return strings.TrimSpace(actor) != "" && len(actor) <= 200 && utf8.ValidString(actor) && !strings.ContainsFunc(actor, unicode.IsControl)
+}
+
+func (e *Engine) canManage(ws *Workstream, actor string) bool {
+	return ws != nil && (slices.Contains(ws.Owners, actor) || slices.Contains(e.cfg.Operators, actor))
+}
+
+func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn func(*decider, *Workstream) error) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot manage workstream loops")
+	}
+	ws := e.state.Workstreams[name]
+	if ws == nil {
+		return Result{}, errUnknown("workstream", name)
+	}
+	if !e.canManage(ws, actor) {
+		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
+	}
+	return e.executeScoped(ctx, actor, requestID, name, func(d *decider) error { return fn(d, ws) })
+}
+
+func (e *Engine) SeedOwners(ctx context.Context, actor string, seeds map[string][]string) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot seed workstream owners")
+	}
+	d := e.newDecider(e.clock(), actor, "")
+	for _, name := range slices.Sorted(maps.Keys(seeds)) {
+		ws := d.s.Workstreams[name]
+		if ws == nil {
+			return Result{}, errUnknown("workstream", name)
+		}
+		if ws.OwnersSeeded {
+			continue
+		}
+		owners := seeds[name]
+		for _, owner := range owners {
+			if !ValidActor(owner) {
+				return Result{}, fail(CodeInvalid, "invalid owner actor")
+			}
+		}
+		d.emit(EvOwnersSeeded, ownerChange{Workstream: name, Owners: owners})
+	}
+	return e.commit(ctx, d)
+}
+
+func (e *Engine) AddOwner(ctx context.Context, actor, requestID, ws, owner string) (Result, error) {
+	return e.changeOwner(ctx, actor, requestID, ws, owner, true)
+}
+
+func (e *Engine) RemoveOwner(ctx context.Context, actor, requestID, ws, owner string) (Result, error) {
+	return e.changeOwner(ctx, actor, requestID, ws, owner, false)
+}
+
+func (e *Engine) changeOwner(ctx context.Context, actor, requestID, ws, owner string, add bool) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		if !ValidActor(owner) {
+			return fail(CodeInvalid, "invalid owner actor")
+		}
+		if slices.Contains(state.Owners, owner) != add {
+			kind := EvOwnerRemoved
+			if add {
+				kind = EvOwnerAdded
+			}
+			d.emit(kind, ownerChange{Workstream: ws, Actor: owner})
+		}
+		return nil
+	})
+}
+
+func (d *decider) validateLoop(ws, kind string, spec *SourceSpec) error {
+	if !ValidWorkstreamName(spec.Name) || !ValidWorkstreamName(spec.Command) {
+		return fail(CodeInvalid, "invalid loop or registered command name")
+	}
+	if every, err := time.ParseDuration(spec.Every); err != nil || every <= 0 {
+		return fail(CodeInvalid, "every must be a positive duration")
+	}
+	if spec.Params == nil {
+		spec.Params = map[string]string{}
+	}
+	if d.cfg.Loops == nil {
+		return fail(CodeInvalid, "command %s is not registered", spec.Command)
+	}
+	if err := d.cfg.Loops.ValidateLoop(ws, spec.Name, kind, spec.Command, spec.Params); err != nil {
+		return fail(CodeInvalid, "%s", err)
+	}
+	return nil
+}
+
+func (e *Engine) AddSource(ctx context.Context, actor, requestID, ws string, spec SourceSpec) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		if state.Sources[spec.Name] != nil || state.Dispatchers[spec.Name] != nil {
+			return fail(CodeConflict, "a stored loop with this name already exists")
+		}
+		if spec.Every == "" {
+			spec.Every = "5m"
+		}
+		return d.saveSource(ws, spec, nil)
+	})
+}
+
+func (e *Engine) SetSource(ctx context.Context, actor, requestID, ws, name string, patch SourcePatch) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		old := state.Sources[name]
+		if old == nil {
+			return errUnknown("source", name)
+		}
+		spec := old.SourceSpec
+		patch.apply(&spec)
+		return d.saveSource(ws, spec, old)
+	})
+}
+
+func (d *decider) saveSource(ws string, spec SourceSpec, old *StoredSource) error {
+	if err := d.validateLoop(ws, "intake", &spec); err != nil {
+		return err
+	}
+	if old == nil || !sameSource(old.SourceSpec, spec) {
+		d.emit(EvSourceSet, sourceSet{Workstream: ws, SourceSpec: spec})
+	}
+	return nil
+}
+
+func sameSource(a, b SourceSpec) bool {
+	return a.Name == b.Name && a.Command == b.Command && a.Every == b.Every && maps.Equal(a.Params, b.Params)
+}
+
+func (e *Engine) AddDispatcher(ctx context.Context, actor, requestID, ws string, spec DispatcherSpec) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		if state.Sources[spec.Name] != nil || state.Dispatchers[spec.Name] != nil {
+			return fail(CodeConflict, "a stored loop with this name already exists")
+		}
+		return d.saveDispatcher(ws, spec, nil)
+	})
+}
+
+func (e *Engine) SetDispatcher(ctx context.Context, actor, requestID, ws, name string, patch DispatcherPatch) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		old := state.Dispatchers[name]
+		if old == nil {
+			return errUnknown("dispatcher", name)
+		}
+		spec := old.DispatcherSpec
+		patch.Apply(&spec)
+		return d.saveDispatcher(ws, spec, old)
+	})
+}
+
+func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDispatcher) error {
+	if err := spec.DispatcherSettings.Validate(spec.Every, spec.Command != ""); err != nil {
+		return fail(CodeInvalid, "%s", err)
+	}
+	if err := d.validateLoop(ws, "dispatch", &spec.SourceSpec); err != nil {
+		return err
+	}
+	if old == nil || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
+		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec})
+	}
+	return nil
+}
+
+func (e *Engine) RemoveSource(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
+	return e.removeLoop(ctx, actor, requestID, ws, name, false)
+}
+
+func (e *Engine) RemoveDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
+	return e.removeLoop(ctx, actor, requestID, ws, name, true)
+}
+
+func (e *Engine) removeLoop(ctx context.Context, actor, requestID, ws, name string, dispatch bool) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		kind := EvSourceRemoved
+		if dispatch {
+			kind = EvDispatcherRemoved
+			if state.Dispatchers[name] == nil {
+				return errUnknown("dispatcher", name)
+			}
+		} else if state.Sources[name] == nil {
+			return errUnknown("source", name)
+		}
+		d.emit(kind, loopRef{Workstream: ws, Name: name})
+		return nil
+	})
+}
+
+type loopRevisionKey struct{}
+
+type loopRevision struct {
+	workstream, name string
+	seq              int64
+}
+
+// WithLoopRevision fences in-process intake and claims against a replaced or removed definition.
+func WithLoopRevision(ctx context.Context, workstream, name string, seq int64) context.Context {
+	return context.WithValue(ctx, loopRevisionKey{}, loopRevision{workstream, name, seq})
+}
+
+func (e *Engine) checkDispatcherRevision(ctx context.Context, workstream string) error {
+	if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok {
+		ws := e.state.Workstreams[workstream]
+		if ws == nil || rev.workstream != workstream || ws.Dispatchers[rev.name] == nil || ws.Dispatchers[rev.name].Revision != rev.seq {
+			return fail(CodeConflict, "dispatcher definition is no longer current")
+		}
+	}
+	return nil
+}

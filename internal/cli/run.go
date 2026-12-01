@@ -44,6 +44,7 @@ type runOptions struct {
 	every, poll                       time.Duration
 	openPR, draft, remote, assigned   bool
 	args                              []string
+	env                               []string
 }
 
 type runResult struct {
@@ -181,6 +182,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		"METRONOME_URL="+a.runnerURL(),
 		"METRONOME_ACTOR="+a.client.Actor,
 	)
+	cmd.Env = withLoopEnv(cmd.Env, options.env)
 	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
 	if passRunToken {
 		cmd.Env = append(cmd.Env, "METRONOME_RUN_TOKEN="+b.runToken)

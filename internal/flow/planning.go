@@ -91,7 +91,7 @@ func (e *Engine) ClaimPlanAssigned(ctx context.Context, actor, requestID, runner
 }
 
 func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string, assigned bool) (Result, error) {
-	return e.executeClaim(ctx, actor, requestID, EvPlanClaimed, func(d *decider) error {
+	return e.executeClaim(ctx, actor, requestID, workstream, EvPlanClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "runner ID is required")
 		}

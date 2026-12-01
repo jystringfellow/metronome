@@ -1,0 +1,137 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/supervise"
+)
+
+const loopEnvPrefix = "METRONOME_PARAM_"
+
+func withLoopEnv(inherited, params []string) []string {
+	if params == nil {
+		return inherited
+	}
+	inherited = slices.DeleteFunc(inherited, func(entry string) bool { return strings.HasPrefix(entry, loopEnvPrefix) })
+	return append(inherited, params...)
+}
+
+func (a *app) loopRedactor(argv []string, params map[string]string) func(string) string {
+	var pairs []string
+	for _, args := range [][]string{argv, slices.Collect(maps.Values(params))} {
+		for _, value := range args {
+			if value != "" {
+				pairs = append(pairs, value, "[redacted]")
+			}
+		}
+	}
+	replacer := strings.NewReplacer(pairs...)
+	return func(text string) string { return replacer.Replace(a.redact(text)) }
+}
+
+type desiredLoop struct {
+	ws         string
+	spec       flow.SourceSpec
+	dispatcher *flow.StoredDispatcher
+	revision   int64
+}
+
+type storedLoops struct {
+	app      *app
+	registry *instance.LoopRegistry
+	super    *supervise.Supervisor
+	health   *supervise.Health
+	current  map[string]int64
+}
+
+func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
+	changed := eng.Changed()
+	desired := map[string]desiredLoop{}
+	eng.View(func(st *flow.State) {
+		for name, ws := range st.Workstreams {
+			for _, entry := range ws.Sources {
+				desired["stored source "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, revision: entry.Revision}
+			}
+			for _, entry := range ws.Dispatchers {
+				desired["stored dispatch "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, dispatcher: entry, revision: entry.Revision}
+			}
+		}
+	})
+	for name := range s.current {
+		if _, ok := desired[name]; !ok {
+			s.super.Stop(name)
+			s.health.Unregister(name)
+			delete(s.current, name)
+			fmt.Fprintln(s.app.out, name+" stopped")
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(desired)) {
+		entry := desired[name]
+		revision, exists := s.current[name]
+		if exists && entry.revision == revision {
+			continue
+		}
+		if exists {
+			s.super.Stop(name)
+			s.health.Unregister(name)
+		}
+		s.current[name] = entry.revision
+		spec := entry.spec
+		schedule := instance.Schedule{Every: spec.Every}
+		loop := supervise.Loop{Name: name, Origin: "stored", Kind: "intake", Workstream: entry.ws, Target: spec.Name, Every: schedule.Interval()}
+		if entry.dispatcher != nil {
+			loop.Kind, loop.Stage = "dispatch", entry.dispatcher.Stage
+		}
+		cmd, err := s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
+		if err != nil {
+			s.health.Disable(loop, err.Error())
+			continue
+		}
+		schedule.Actor = cmd.Actor
+		env := make([]string, 0, len(spec.Params))
+		for _, key := range slices.Sorted(maps.Keys(spec.Params)) {
+			env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
+		}
+		loop.Redact = s.app.loopRedactor(cmd.Command, spec.Params)
+		round := func(ctx context.Context, local *app) error {
+			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.Command, intakeOptions{source: spec.Name, env: env}); err != nil {
+				return fmt.Errorf("%w; nothing synced", err)
+			}
+			return nil
+		}
+		if entry.dispatcher != nil {
+			round = dispatcherRound(entry.ws, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
+		}
+		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {
+			return round(flow.WithLoopRevision(ctx, entry.ws, spec.Name, entry.revision), local)
+		}))
+		action := " started"
+		if exists {
+			action = " replaced"
+		}
+		fmt.Fprintln(s.app.out, name+action)
+	}
+	return changed
+}
+
+func (s *storedLoops) run(ctx context.Context, eng *flow.Engine, changed <-chan struct{}) {
+	defer func() {
+		for name := range s.current {
+			s.super.Stop(name)
+		}
+	}()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+			changed = s.reconcile(eng)
+		}
+	}
+}

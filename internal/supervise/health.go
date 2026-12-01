@@ -14,6 +14,7 @@ import (
 type LoopStatus struct {
 	Name          string    `json:"name"`
 	Kind          string    `json:"kind"`
+	Origin        string    `json:"origin"`
 	Workstream    string    `json:"workstream,omitempty"`
 	Target        string    `json:"target,omitempty"`
 	Stage         string    `json:"stage,omitempty"`
@@ -37,33 +38,69 @@ type Report struct {
 }
 
 type Health struct {
-	mu     sync.Mutex
-	since  time.Time
-	redact func(string) string
-	loops  []LoopStatus
-	index  map[string]int
+	mu          sync.Mutex
+	since       time.Time
+	redact      func(string) string
+	loops       []LoopStatus
+	index       map[string]int
+	generations map[string]uint64
+	next        uint64
 }
 
 func NewHealth(now func() time.Time, redact func(string) string) *Health {
 	if now == nil {
 		now = time.Now
 	}
-	return &Health{since: now().UTC(), redact: redact, index: make(map[string]int)}
+	return &Health{since: now().UTC(), redact: redact, index: make(map[string]int), generations: make(map[string]uint64)}
 }
 
 func (h *Health) Register(loops []Loop) {
+	for _, loop := range loops {
+		h.register(loop)
+	}
+}
+
+func (h *Health) register(loop Loop) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, loop := range loops {
-		if _, exists := h.index[loop.Name]; exists {
-			continue
-		}
-		h.index[loop.Name] = len(h.loops)
-		h.loops = append(h.loops, LoopStatus{
-			Name: loop.Name, Kind: loop.Kind, Workstream: loop.Workstream, Target: loop.Target,
-			Stage: loop.Stage, EverySeconds: loop.Every.Seconds(), State: "never_run",
-		})
+	if id := h.generations[loop.Name]; id != 0 {
+		return id
 	}
+	h.next++
+	h.generations[loop.Name] = h.next
+	h.index[loop.Name] = len(h.loops)
+	h.loops = append(h.loops, LoopStatus{
+		Name: loop.Name, Kind: loop.Kind, Origin: loop.Origin, Workstream: loop.Workstream, Target: loop.Target,
+		Stage: loop.Stage, EverySeconds: loop.Every.Seconds(), State: "never_run",
+	})
+	return h.next
+}
+
+func (h *Health) Unregister(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i, ok := h.index[name]
+	if !ok {
+		return
+	}
+	delete(h.index, name)
+	delete(h.generations, name)
+	copy(h.loops[i:], h.loops[i+1:])
+	h.loops[len(h.loops)-1] = LoopStatus{}
+	h.loops = h.loops[:len(h.loops)-1]
+	for j := i; j < len(h.loops); j++ {
+		h.index[h.loops[j].Name] = j
+	}
+}
+
+func (h *Health) Disable(loop Loop, reason string) {
+	h.Unregister(loop.Name)
+	generation := h.register(loop)
+	r := Reporter{health: h, name: loop.Name, generation: generation}
+	r.update(func(s *LoopStatus) {
+		now := time.Now().UTC()
+		s.State, s.StoppedAt, s.LastErrorAt, s.LastError = "stopped", now, now, h.sanitize(reason)
+	})
 }
 
 func (h *Health) Snapshot() Report {
@@ -93,13 +130,15 @@ func (h *Health) sanitize(value string) string {
 type reporterKey struct{}
 
 type Reporter struct {
-	health  *Health
-	name    string
-	ctx     context.Context
-	now     func() time.Time
-	mu      sync.Mutex
-	summary string
-	failed  bool
+	health     *Health
+	name       string
+	generation uint64
+	redact     func(string) string
+	ctx        context.Context
+	now        func() time.Time
+	mu         sync.Mutex
+	summary    string
+	failed     bool
 }
 
 func ReporterFrom(ctx context.Context) *Reporter {
@@ -113,7 +152,16 @@ func ReporterFrom(ctx context.Context) *Reporter {
 func (r *Reporter) update(fn func(*LoopStatus)) {
 	r.health.mu.Lock()
 	defer r.health.mu.Unlock()
-	fn(&r.health.loops[r.health.index[r.name]])
+	if i, ok := r.health.index[r.name]; ok && r.health.generations[r.name] == r.generation {
+		fn(&r.health.loops[i])
+	}
+}
+
+func (r *Reporter) sanitize(text string) string {
+	if r.redact != nil {
+		text = r.redact(text)
+	}
+	return r.health.sanitize(text)
 }
 
 func (r *Reporter) Summarize(text string) {
@@ -122,7 +170,7 @@ func (r *Reporter) Summarize(text string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.summary = r.health.sanitize(text)
+	r.summary = r.sanitize(text)
 }
 
 func (r *Reporter) Succeeded(summary string) {
@@ -148,7 +196,7 @@ func (r *Reporter) record(summary string, err error, state string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now().UTC()
-	summary = r.health.sanitize(summary)
+	summary = r.sanitize(summary)
 	message := r.errorText(err)
 	r.update(func(s *LoopStatus) {
 		if s.State == "stopped" {
@@ -163,7 +211,7 @@ func (r *Reporter) errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return r.health.sanitize(err.Error())
+	return r.sanitize(err.Error())
 }
 
 func applyOutcome(s *LoopStatus, now time.Time, summary, failure, state string) {
