@@ -160,7 +160,7 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	pairRevision := check(e.AddSource(ctx, "legacy", "", "team", pair)).Events[0].Seq
 	intake("EXAMPLE-1")
 	check(e.StartPlan(ctx, "legacy", "", "team", "I5"))
-	check(e.ProposePlan(ctx, "legacy", "", "I5", []flow.SliceSpec{{Title: "Example", Repo: "acme/example"}}, ""))
+	check(e.ProposePlan(ctx, "planner", "", "I5", []flow.SliceSpec{{Title: "Example", Repo: "acme/example"}}, ""))
 	check(e.ApprovePlan(ctx, "legacy", "", "I5", nil))
 	claim, ok := flow.ClaimFrom(check(e.Claim(ctx, "legacy", "", "team", "team", "I5.1")))
 	if !ok {

@@ -450,7 +450,11 @@ func TestServePairedSources(t *testing.T) {
 	claim := func(item flow.Item) (string, int64) {
 		t.Helper()
 		post("/v1/plan/start", api.PlanStartRequest{Workstream: "default", ItemID: item.ID})
-		post("/v1/items/"+item.ID+"/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}})
+		planner := client
+		planner.Actor = "planner"
+		if err := planner.Post(ctx, "/v1/items/"+item.ID+"/plan/propose", "", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}}, nil); err != nil {
+			t.Fatal(err)
+		}
 		post("/v1/items/"+item.ID+"/plan/approve", api.ApproveRequest{})
 		return claimSlice(item)
 	}

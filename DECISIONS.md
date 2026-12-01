@@ -25,6 +25,8 @@ open.
   only if no sibling slice still holds it. Keep the slice stalled and resumable, keep its local
   slots, and leave provider workflow state and links alone. Legacy publishers and lease expiry keep
   `stalled`; do not rewind acknowledged cursors to replay cleanup.
+- 2026-12-01: In paired-source tests, propose hand plans as a different actor from the owner who
+  approves them. PR CI tests the merge with `main`, where hand proposals require separate approvers.
 
 ## Open (2026-12-01): connector follow-up
 
