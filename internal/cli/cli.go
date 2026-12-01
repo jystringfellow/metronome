@@ -100,6 +100,7 @@ Runners (the connector operations):
            [--every 5m] [--remote [--poll 30s]] [--open-pr [--pr-base BRANCH] [--draft]] -- CMD [ARGS...]
       --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
+  dispatch --profile FILE        run one dispatcher per stage in a runner profile (see docs/runners.md)
   mcp [--runner ID] [--every 5m]  serve list_work, get_brief, next_work, renew, report, ask_human, submit_work, drop_work
                          and propose_plan over stdio MCP; --runner (or METRONOME_RUNNER) enables claims; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)

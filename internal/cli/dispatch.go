@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,6 +24,12 @@ var errDispatchStopped = errors.New("failure limit reached")
 func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 	if a.requestID != "" {
 		return usagef("dispatch generates its own request IDs")
+	}
+	if len(args) > 0 {
+		name, _, _ := strings.Cut(args[0], "=")
+		if name == "--profile" || name == "-profile" {
+			return a.dispatchProfile(ctx, args)
+		}
 	}
 	config := instance.DefaultDispatcher()
 	fs := newFlags("dispatch")
@@ -49,6 +57,105 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 	return a.dispatchRuns(ctx, config, options, signals)
+}
+
+func dispatcherOptions(d instance.Dispatcher, workstream string) runOptions {
+	options := runOptions{
+		args: d.Command, runner: d.Runner, assigned: d.Assigned, workstream: workstream,
+		stage: d.Stage, every: d.Interval(), remote: d.Remote, openPR: d.OpenPR, prBase: d.PRBase, draft: d.Draft,
+	}
+	if d.Remote {
+		options.poll = 30 * time.Second
+		if d.Poll != "" {
+			options.poll, _ = time.ParseDuration(d.Poll)
+		}
+	}
+	return options
+}
+
+func (a *app) dispatchProfile(ctx context.Context, args []string) error {
+	fs := newFlags("dispatch")
+	path := fs.String("profile", "", "")
+	if slices.Contains(args, "--") {
+		return usagef("--profile FILE cannot be combined with other dispatch options or a command")
+	}
+	if err := fs.Parse(args); err != nil {
+		return usagef("%v", err)
+	}
+	if fs.NArg() != 0 || *path == "" {
+		return usagef("give --profile FILE without other dispatch options or a command")
+	}
+	profile, err := instance.LoadProfile(*path)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	// Children and output redaction share the GitHub App source across stages.
+	if err := a.loadGitHubApp(); err != nil {
+		return err
+	}
+	if err := a.resolveRunnerActor(ctx); err != nil {
+		return err
+	}
+
+	a.out, a.errOut = synchronizedOutputs(a.out, a.errOut)
+	if a.auth.source != nil {
+		a.auth.source.Log = a.errOut
+	}
+	dispatchers := profile.Dispatchers()
+	signals := make(chan os.Signal, 3)
+	stageSignals := make([]chan os.Signal, len(dispatchers))
+	for i := range stageSignals {
+		stageSignals[i] = make(chan os.Signal, cap(signals))
+	}
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	stop := make(chan struct{})
+	var forwarder sync.WaitGroup
+	forwarder.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case sig := <-signals:
+				for _, stage := range stageSignals {
+					select {
+					case stage <- sig:
+					default:
+					}
+				}
+			}
+		}
+	})
+	defer func() {
+		signal.Stop(signals)
+		close(stop)
+		forwarder.Wait()
+	}()
+
+	var stages sync.WaitGroup
+	results := make([]error, len(dispatchers))
+	for i, d := range dispatchers {
+		stages.Go(func() {
+			local := *a
+			out := &prefixedOutput{writer: a.out, prefix: d.Stage}
+			errOut := &prefixedOutput{writer: a.errOut, prefix: d.Stage}
+			local.out, local.errOut = out, errOut
+			err := local.dispatchRuns(ctx, d, dispatcherOptions(d, profile.Workstream(d.Stage)), stageSignals[i])
+			var status exitStatus
+			if err != nil && !errors.As(err, &status) {
+				fmt.Fprintf(errOut, "metronome dispatch: %s\n", a.redact(err.Error()))
+			}
+			out.flush()
+			errOut.flush()
+			results[i] = err
+		})
+	}
+	stages.Wait()
+	for _, err := range results {
+		if err != nil {
+			return exitStatus(1)
+		}
+	}
+	return nil
 }
 
 type finishedRun struct {

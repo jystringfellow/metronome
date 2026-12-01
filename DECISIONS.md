@@ -1568,6 +1568,31 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Should `next`, `run` and `dispatch` switch to `GET /v1/runs/{id}/brief` once older servers are gone?
 - Should a closed run's brief be refused to ordinary credentials too, or keep matching `/v1/runs/{id}`?
 
+## Agent decision (2026-12-01): runner profiles
+
+- `dispatch --profile FILE` loads strict version 1 JSON with a shared runner ID and one command and
+  optional dispatcher settings per configured stage. Omit unused stages. As with instance configuration,
+  add only optional fields compatibly within version 1; breaking changes require a new version.
+  Profiles are exclusive with other dispatch options and command arguments, and are validated before
+  claiming. The actor still comes from normal CLI resolution.
+- Stages run independently: a failure limit or fatal claim error stops only that stage. Signals fan out
+  to all stages using the existing drain, terminate and stop-retrying sequence. Stage output is prefixed
+  with the stage; child output also keeps its run ID. After all stages stop, exit 0 for a clean shutdown
+  or 1 for any failed stage. Invalid options or profiles exit 2.
+- Following the maintainer's answer to F81 (2026-12-01), the profile's `release` stage uses the
+  MET-52 release-claim contract (`dispatch --stage release`, dispatcher stage `release`). As with
+  `serve` dispatchers, release is local only and cannot open PRs. A recorded `released` or `failed`
+  report counts as success for the failure limit.
+- Agent test follow-up (2026-12-01): Dispatch frames child stderr separately from runner diagnostics.
+  An unterminated child line ends at process exit, including for remote submit and status commands.
+- 2026-12-01, run R126: merged main's stdio MCP server (MET-56, PR #110) and merge asks (PR #111);
+  profiles and stage contracts are unchanged, and `mcp` is not a profile stage.
+
+## Open (2026-12-01): runner profile follow-up
+
+- Should `serve` configuration accept runner profiles?
+- Should profiles allow multiple dispatchers per stage or a profile-wide actor?
+
 ## Agent decision (2026-12-01): asking a person to merge
 
 - Only Metronome raises a `merge` ask. It closes itself, never times out, and cannot be answered.

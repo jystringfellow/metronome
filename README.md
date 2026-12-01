@@ -211,6 +211,8 @@ Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent
 workers busy. The command must isolate their checkouts and push each branch before returning it. After an
 accepted submit, Metronome opens or reuses a PR; `--stage plan` dispatches planners instead, without PRs.
 See [dispatch and PR opening](docs/runners.md#dispatch) for backoff, failure limits, attribution and shutdown.
+Use [`metronome dispatch --profile`](docs/runners.md#runner-profiles) to run planning, execution and release together,
+with commands that follow the [stage contracts](docs/runners.md#stage-contracts).
 
 ## Container image
 
