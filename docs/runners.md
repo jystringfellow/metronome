@@ -490,7 +490,9 @@ It only works on that run until the lease expires or the run closes. If a respon
 retry the same command with the same token and `--request-id` to retrieve its recorded result,
 even after closure or expiry. The token is not in the brief
 or `next` output. Do not copy it into logs or work artifacts. The wrapper only passes it for HTTPS
-or loopback service URLs; unauthenticated runners do not need it.
+or loopback service URLs; unauthenticated runners do not need it. `GET /v1/runs/{id}/brief` returns the same
+JSON as `next --json` for an execution or planning run, read with that run's token while the run is open or
+with the wrapper's credentials.
 
 Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` and get
 `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and publish get no run token.
