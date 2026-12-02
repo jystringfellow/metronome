@@ -698,6 +698,9 @@ func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
 			if item.Status != flow.ItemAwaitingRelease || item.HoldsRelease || item.ReleaseWait == nil || item.ReleaseWait.Kind != "slot" {
 				t.Fatal(item)
 			}
+			if got, want := item.ReleaseWait.Text, "Waiting for a Release slot (1 of 1 in use)"; got != want {
+				t.Fatalf("%s release wait = %q, want %q", id, got, want)
+			}
 		})
 	}
 	wantWaiting("I2")
