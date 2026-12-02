@@ -27,7 +27,7 @@ and that intake could mistake publisher assignments and configured fallbacks for
 
 - `metronome owner ITEM WHO` is limited to the current owner and explicitly configured instance
   `operators`, matched exactly. The instance actor has no implicit permission. With auth off, actors
-  remain self-asserted. A refused actor gets a conflict, even when requesting the existing owner.
+  remain self-asserted. A refused actor gets forbidden (HTTP 403), even when requesting the existing owner.
 - Intake applies owner changes to listed items in the same workstream except Done and Dropped, which
   also refuse manual changes. Add-only sync still does not update items.
 - Track the last source-reported owner separately, initialized from the owner on item creation

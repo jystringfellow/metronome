@@ -12,7 +12,6 @@ type runAsSet struct {
 	RunAs      string `json:"run_as"`
 }
 
-// ValidIdentity reports whether the string meets the identity format, which allows an empty string.
 func ValidIdentity(s string) bool {
 	return len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && !strings.ContainsFunc(s, unicode.IsControl)
 }
