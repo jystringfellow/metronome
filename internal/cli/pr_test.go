@@ -46,7 +46,7 @@ func TestRunPR(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			e := newBriefEnv(t)
 			footer := "Written by example.\nReviewed by pat."
-			e.ok("pat", "workstream", "set", "default", "--pr-footer", footer)
+			e.ok("operator", "workstream", "set", "default", "--pr-footer", footer)
 			source := new(recordingPR)
 			deps := e.deps()
 			deps.PROpener, deps.GitHub = source, source

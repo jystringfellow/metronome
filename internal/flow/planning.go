@@ -258,7 +258,7 @@ func NormaliseRepos(repos []string) ([]string, error) {
 }
 
 func (e *Engine) SetWorkstreamRepos(ctx context.Context, actor, requestID, workstream string, repos []string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
 		ws := d.s.Workstreams[workstream]
 		if ws == nil {
 			return errUnknown("workstream", workstream)

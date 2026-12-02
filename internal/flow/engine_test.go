@@ -33,6 +33,7 @@ type harness struct {
 func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 	t.Helper()
 	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
 	if tweak != nil {
 		tweak(&cfg)
 	}
@@ -1391,7 +1392,7 @@ func TestMergeReadinessNeedsAllApprovalsAndReleaseSlot(t *testing.T) {
 		t.Fatal(got)
 	}
 	one := 1
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Release: &one}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Release: &one}))
 	if got := open(); len(got.Events) != 1 || got.Events[0].Type != flow.EvFlagRaised {
 		t.Fatal(got)
 	}
