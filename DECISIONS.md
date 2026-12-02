@@ -1882,6 +1882,19 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
 - Who resolves context for a bundle?
 
+## Agent decision (2026-12-02): branch PR discovery (I65.1)
+
+Only validated branch discovery can record an already-merged PR on a submitted slice without a recorded PR.
+Legacy branch lookup is unchanged. Discovery retries every poll without a limit, pages the REST listing,
+and reads the selected PR with `gh pr view` to get the merger.
+
+Updated after review (2026-12-02): GitHub's merge time must be strictly after the slice's latest submit
+time, projected from the submit event's timestamp on replay. The poller compares the two clocks directly.
+Earlier merges, including a PR merged by hand before submission, and merges without timing evidence are
+reported as never recorded; a person decides. Matching the submitted head instead would require changes to
+the submit API, CLI and event. If GitHub returns PRs for the exact branch but the head repository name does
+not match, the poller reports the mismatch rather than retrying silently.
+
 ## Agent decision (2026-12-01): per-workstream plan gate (I69.1)
 
 - This relaxes SPEC §2's human plan approval only for workstreams that opt in. The runtime setting is
@@ -1931,16 +1944,3 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - The plan gate cannot be set in the instance configuration file.
 - Merge, execution and release gates are separate items.
 - There is no hold window before an automatically approved plan's slices can be claimed.
-
-## Agent decision (2026-12-02): branch PR discovery (I65.1)
-
-Only validated branch discovery can record an already-merged PR on a submitted slice without a recorded PR.
-Legacy branch lookup is unchanged. Discovery retries every poll without a limit, pages the REST listing,
-and reads the selected PR with `gh pr view` to get the merger.
-
-Updated after review (2026-12-02): GitHub's merge time must be strictly after the slice's latest submit
-time, projected from the submit event's timestamp on replay. The poller compares the two clocks directly.
-Earlier merges, including a PR merged by hand before submission, and merges without timing evidence are
-reported as never recorded; a person decides. Matching the submitted head instead would require changes to
-the submit API, CLI and event. If GitHub returns PRs for the exact branch but the head repository name does
-not match, the poller reports the mismatch rather than retrying silently.
