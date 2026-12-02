@@ -91,7 +91,7 @@ jobs:
           METRONOME_BROWSER: ${{ steps.chrome.outputs.chrome-path }}
         run: |
           set -o pipefail
-          go test -count=1 -v -run '^(TestUIV2|TestBoardPage)' -skip '^TestBoardPageMergeHandoff$' ./internal/api 2>&1 | tee test.log
+          go test -count=1 -v -run '^(TestUIV2|TestBoardPage)' ./internal/api 2>&1 | tee test.log
           if grep -q -- '--- SKIP' test.log; then
             echo "Browser tests were skipped" >&2
             exit 1

@@ -69,7 +69,7 @@ func TestUIV2CSP(t *testing.T) {
 			lock.Unlock()
 		}
 	}))
-	page.open("/ui-v2/")
+	page.open("/ui-v2/?workstream=default")
 	page.check(`document.querySelector('[data-card="I1"]') && document.querySelectorAll('style').length > 0`)
 	lock.Lock()
 	match := pageNonce.FindStringSubmatch(header)
@@ -97,8 +97,8 @@ var uiV2ThemeProperties = []uiV2ThemeProperty{
 	{"--muted", ".card-ref", "color", true},
 	{"--border", ".MuiCard-root", "border-top-color", true},
 	{"--focus", `[data-id="I1"]`, "outline-color", true},
-	{"--accent", ".MuiTab-root.Mui-selected", "background-color", true},
-	{"--accent-text", ".MuiTab-root.Mui-selected", "color", true},
+	{"--accent", `#workstreams a[aria-current="page"]`, "background-color", true},
+	{"--accent-text", `#workstreams a[aria-current="page"]`, "color", true},
 	{"--ok", `[data-tone="ok"]`, "color", true},
 	{"--ok-bg", `[data-tone="ok"]`, "background-color", true},
 	{"--warn", `[data-tone="warn"]`, "color", true},
@@ -222,16 +222,23 @@ func TestUIV2Workstreams(t *testing.T) {
 	ok(eng.SyncBacklog(t.Context(), "pat", "", "team", []flow.BacklogItem{{Ref: "TEAM-1", Title: "Team work", Owner: "pat"}}))
 	page := uiV2Browser(t, api.Handler(eng))
 	page.open("/ui-v2/")
-	const first = `document.querySelector('[role="tab"][aria-selected="true"]').textContent === 'default' &&
+	const overview = `document.querySelectorAll('.overview-card').length === 2 && !document.querySelector('[data-card]')`
+	const first = `location.search === '?workstream=default' &&
+		document.querySelector('#workstreams a[aria-current="page"]')?.textContent === 'default' &&
 		document.querySelector('[data-card="I1"]') && !document.querySelector('[data-card="I2"]')`
 	const second = `location.pathname + location.search === '/ui-v2/?workstream=team' &&
-		document.querySelector('[role="tab"][aria-selected="true"]').textContent === 'team' &&
+		document.querySelector('#workstreams a[aria-current="page"]')?.textContent === 'team' &&
 		document.querySelector('[data-card="I2"]') && !document.querySelector('[data-card="I1"]')`
-	page.check(first)
-	page.click(`[role="tab"]:nth-of-type(2)`)
+	page.check(overview)
+	page.click(`[data-key="ws:default"]`)
+	page.waitFor(first)
+	page.click(`[data-key="ws:team"]`)
 	page.waitFor(second)
 	page.eval(`history.back()`)
-	page.waitFor(`location.pathname + location.search === '/ui-v2/' && ` + first)
+	page.waitFor(first)
+	uiV2SetView(page, "/ui-v2/?filter=favorites")
+	page.click(`[data-key="tab:all"]`)
+	page.waitFor(`!location.search && ` + overview)
 	page.open("/ui-v2/?workstream=team")
 	page.check(second)
 }
@@ -244,7 +251,7 @@ func TestUIV2Columns(t *testing.T) {
 	ok(eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Ready: &one, Execute: &zero}))
 	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
 	page := uiV2Browser(t, api.Handler(eng))
-	page.open("/ui-v2/")
+	page.open("/ui-v2/?workstream=default")
 	for _, column := range []struct {
 		stage, capacity string
 		used, limit     int
@@ -265,12 +272,13 @@ func uiV2BadgeBoard() api.Board {
 	now := time.Now()
 	merge := flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I5.2"}, Question: "Merge this change", Owner: "pat"}
 	return api.Board{
-		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Workstreams:  []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		LeaseSeconds: 900,
 		Items: []flow.Item{
 			{ID: "I1", Workstream: "example", Status: flow.ItemReady, Ref: "EX-1", Title: "Ready item", Owner: "pat"},
 			{ID: "I2", Workstream: "example", Status: flow.ItemPlanning, Ref: "EX-2", Title: "Planning item"},
 			{ID: "I3", Workstream: "example", HoldsRelease: true, Ref: "EX-3", Title: "Release item"},
-			{ID: "I4", Workstream: "example", Ref: "EX-4", Title: "Execute item"},
+			{ID: "I4", Workstream: "example", Ref: "EX-4", Title: "Execute item", Owner: "pat"},
 			{ID: "I5", Workstream: "example", Ref: "EX-5", Title: "Review item"},
 		},
 		Slices: []flow.Slice{
@@ -281,8 +289,10 @@ func uiV2BadgeBoard() api.Board {
 			{ID: "I5.2", ItemID: "I5", Status: flow.SliceApproved, PR: &flow.PR{ChecksRecorded: true, ChecksGreen: true}, MergeAsk: &merge},
 			{ID: "I5.3", ItemID: "I5", Status: flow.SlicePROpen, PR: &flow.PR{ChecksRecorded: true}},
 		},
-		Runs:  []flow.Run{{ID: "R1", SliceID: "I4.1", RunnerID: "team-runner", LeaseUntil: now.Add(-time.Minute)}},
-		Flags: []flow.Flag{merge, {ID: "F2", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I5"}, Question: "Confirm scope", Owner: "lee"}},
+		Runs:        []flow.Run{{ID: "R1", SliceID: "I4.1", RunnerID: "team-runner", LeaseUntil: now.Add(-time.Minute)}},
+		PlanRuns:    []flow.Run{{ID: "R2", ItemID: "I2", RunnerID: "team-planner", LeaseUntil: now.Add(2 * time.Minute)}},
+		ReleaseRuns: []flow.Run{{ID: "R3", ItemID: "I3", RunnerID: "team-releaser", LeaseUntil: now.Add(10 * time.Minute)}},
+		Flags:       []flow.Flag{merge, {ID: "F2", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I5"}, Question: "Confirm scope", Owner: "lee"}},
 	}
 }
 
@@ -307,8 +317,24 @@ func uiV2BadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
 
 func TestUIV2Badges(t *testing.T) {
 	uiV2BrowserPath(t)
-	page := uiV2Browser(t, uiV2BadgeServer(t, nil))
-	page.open("/ui-v2/")
+	handler, requests := observeBoardRequests(t, uiV2BadgeServer(t, nil), false)
+	page := uiV2Browser(t, handler)
+	page.open("/ui-v2/?workstream=example")
+	reads := requests.apiReads()
+	const expiring = `document.querySelector('.lease-expiring [data-id="I2"] .lease-countdown').textContent`
+	page.check(`(() => {
+		const expired = document.querySelector('.lease-expired [data-id="I4.1"]');
+		const healthy = document.querySelector('[data-id="I3"]');
+		return /expired .+ ago · stale$/.test(expired.querySelector('.lease-countdown').textContent) &&
+			expired.querySelector('[data-tone="danger"]').textContent === 'Stale lease' &&
+			` + expiring + `.endsWith(' left · expiring') && healthy.querySelector('.lease-countdown').textContent.endsWith(' left') &&
+			!healthy.closest('.lease-expiring, .lease-expired');
+	})()`)
+	countdown := page.eval(expiring)
+	page.waitFor(expiring + ` !== ` + string(countdown))
+	if got := len(requests.apiReads()); got != len(reads) {
+		t.Errorf("countdown caused API reads: %d -> %d", len(reads), got)
+	}
 	for _, badge := range []struct{ id, tone, label string }{
 		{"I3", "info", "1/1 slices merged"}, {"I4.1", "info", "claimed by team-runner · R1"},
 		{"I4.1", "danger", "Stale lease"}, {"I4.2", "warn", "Stalled "}, {"I4.2", "warn", "Rework: checks failed"},
@@ -338,6 +364,12 @@ func TestUIV2Badges(t *testing.T) {
 			return cards.map(card => card.dataset.id).join(',') === %q && cards.every(card => card.dataset.kind === %q);
 		})()`, `[data-stage="`+stage.name+`"] [data-card]`, stage.ids, stage.kind))
 	}
+	page.focus("#me")
+	page.typeText("pat")
+	page.key("Enter")
+	page.waitFor(`localStorage.getItem('metronome.me') === 'pat'`)
+	uiV2SetView(page, "/ui-v2/?filter=mine")
+	page.waitFor(`document.querySelector('.my-work [data-id="I4"]')?.textContent.includes('claimed by team-runner · R1')`)
 }
 
 func TestUIV2LiveUpdates(t *testing.T) {
@@ -353,14 +385,30 @@ func TestUIV2LiveUpdates(t *testing.T) {
 	svc.Brand(uiV2Brand())
 	svc.Ready(eng, storage)
 	requests := make(map[string]int)
+	var whoamiStatus int
 	var lock sync.Mutex
 	page := uiV2Browser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/whoami" {
+			recorder := httptest.NewRecorder()
+			svc.ServeHTTP(recorder, r)
+			lock.Lock()
+			whoamiStatus = recorder.Code
+			lock.Unlock()
+			response := recorder.Result()
+			defer response.Body.Close()
+			for key, values := range response.Header {
+				w.Header()[key] = values
+			}
+			w.WriteHeader(response.StatusCode)
+			_, _ = w.Write(recorder.Body.Bytes())
+		} else {
+			svc.ServeHTTP(w, r)
+		}
 		lock.Lock()
 		requests[r.Method+" "+r.URL.Path]++
 		lock.Unlock()
-		svc.ServeHTTP(w, r)
 	}))
-	page.open("/ui-v2/")
+	page.open("/ui-v2/?workstream=default")
 	page.check(`document.querySelector('[aria-label="Ready: 0 of 10 used"]') &&
 		document.querySelector('[aria-label="Execute: 0 of 5 used"]') && document.querySelector('[data-id="I1.1"]')`)
 	origin := page.eval(`performance.timeOrigin`)
@@ -379,8 +427,11 @@ func TestUIV2LiveUpdates(t *testing.T) {
 	if requests["GET /ui-v2/"] != 1 || requests["GET /v1/board"] < 2 {
 		t.Errorf("expected one navigation and at least two board reads: %v", requests)
 	}
+	if requests["GET /v1/whoami"] != 1 || whoamiStatus != http.StatusOK {
+		t.Errorf("expected one successful whoami: %v, status %d", requests, whoamiStatus)
+	}
 	for request := range requests {
-		if request != "GET /ui-v2/" && request != "GET /v1/board" && request != "GET /v1/events" &&
+		if request != "GET /ui-v2/" && request != "GET /v1/board" && request != "GET /v1/events" && request != "GET /v1/whoami" &&
 			!strings.HasPrefix(request, "GET /ui-v2/assets/") && !strings.HasPrefix(request, "GET /brand/") {
 			t.Errorf("unexpected request: %s", request)
 		}

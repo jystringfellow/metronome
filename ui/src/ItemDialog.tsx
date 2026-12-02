@@ -1,0 +1,121 @@
+import { Box, Button, Dialog, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
+import { useRef, useState, type ReactNode } from 'react';
+import type { Item } from './api';
+import { useNow } from './clock';
+import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText } from './Columns';
+import { planGateText, type Lookup } from './derive';
+import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
+import { nextStep, proposalText, shellArg } from './nextStep';
+import { BoardLink } from './Rail';
+import type { Selection } from './route';
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <Box component="section" mt={2}><Typography component="h3" variant="subtitle1" fontWeight={700}>{title}</Typography>{children}</Box>;
+}
+
+export function EventRow({ event, lookup, prefix = '' }: { event: BoardEvent; lookup: Lookup; prefix?: string }) {
+  return <li><Typography component="span" color="text.secondary"><RelativeTime at={event.at} /></Typography> · {prefix}{eventSentence(event, lookup)}</li>;
+}
+
+function Command({ command, alternative, release }: { command: string; alternative?: string | false; release?: boolean }) {
+  const code = useRef<HTMLElement>(null);
+  const [announcement, setAnnouncement] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setAnnouncement('Copied');
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code.current!);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setAnnouncement('Press Ctrl+C to copy');
+    }
+  }
+  return <>
+    <pre><code ref={code}>{command}</code></pre>
+    <Button onClick={() => void copy()} data-key="detail:copy">Copy command</Button>
+    <Typography color="text.secondary" aria-live="polite">{announcement}</Typography>
+    {alternative && <>
+      <Typography>{release ? 'Or finish the release by hand:' : 'Or assign it to a runner:'}</Typography>
+      <pre><code>{alternative}</code></pre>
+    </>}
+  </>;
+}
+
+function Details({ item, lookup, events, selection }: {
+  item: Item; lookup: Lookup; events: BoardEvent[]; selection: Selection;
+}) {
+  const now = useNow();
+  const slices = lookup.itemSlices.get(item.id) ?? [];
+  const asks = lookup.itemFlags.get(item.id) ?? [];
+  const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
+  const [command, explanation, alternative, pr, mergeAsk] = nextStep(item, slices, asks, lookup, now);
+  const planRun = lookup.openPlans.get(item.id);
+  const releaseRun = lookup.openReleases.get(item.id);
+  return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
+    <Typography color="text.secondary">{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
+      data-key="detail:workstream" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
+    <Typography>Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
+    {!!item.labels?.length && <Stack direction="row" gap={1} flexWrap="wrap">{item.labels.map(label => <BoardLink key={label}
+      selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
+    {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
+    {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
+    {!!item.proposal?.length && <Section title="Proposed plan"><Typography>{proposalText(item)}</Typography></Section>}
+    {item.auto_approval && <Section title="Plan approval">
+      <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
+      {item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id) &&
+        <code>metronome plan send-back {shellArg(item.id)} --reason TEXT</code>}
+    </Section>}
+    {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :
+      <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}
+    {!!item.release_attempts && <Section title="Release">
+      <Typography>Attempts: {item.release_attempts}</Typography>
+      {releaseRun && <RunView run={releaseRun} state="release" now={now} leaseSeconds={lookup.leaseSeconds} full />}
+      <ReleaseReport item={item} />
+    </Section>}
+    <Section title="Slices">{slices.length ? <ul>{slices.map(slice => {
+      const run = lookup.openRuns.get(slice.id);
+      return <li key={slice.id}><strong>{slice.id} · {slice.title}</strong>
+        <SliceState {...{ slice, lookup }} />
+        {slice.repo && <Typography color="text.secondary">{slice.repo}</Typography>}
+        {slice.pr && <Typography><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
+          slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
+          {slice.merge_ask && ` · Ready to merge · for @${slice.merge_ask.owner}`}</Typography>}
+        {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography color="text.secondary">Last run: {slice.last_run_id}</Typography>}
+      </li>;
+    })}</ul> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
+    <Section title="Assignment"><Typography>{item.assignment ?
+      `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography></Section>
+    <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
+      <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong><Typography>{ask.question}</Typography>
+      {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
+    </li>)}</ul> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
+    <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
+      <Typography color="text.secondary">No recent events.</Typography>}
+      {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&
+        <Typography color="text.secondary">Older events are not loaded. Run metronome events for the full log.</Typography>}
+    </Section>
+    <Section title="Next step"><Typography>{explanation}</Typography>
+      {pr && <PRLink pr={pr} ask={mergeAsk} linkKey="detail:next:pr" />}
+      {command && <Command key={command} command={command} alternative={alternative} release={item.holds_release} />}
+    </Section>
+  </DialogContent>;
+}
+
+export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus }: {
+  selection: Selection; pending: boolean; item?: Item; lookup?: Lookup; events: BoardEvent[];
+  close: () => void; restoreFocus: () => void;
+}) {
+  return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
+    fullWidth maxWidth="sm" slotProps={{ transition: { onExited: restoreFocus } }}>
+    <Stack direction="row" alignItems="flex-start" justifyContent="space-between" p={2} gap={1}>
+      <DialogTitle id="detail-title" sx={{ p: 0, overflowWrap: 'anywhere' }}>
+        {item ? `${item.ref} ${item.title}` : pending ? 'Loading item' : `No item ${selection.item} on this board`}
+      </DialogTitle>
+      <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} disableRipple autoFocus>Close</Button>
+    </Stack>
+    {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} />}
+  </Dialog>;
+}
