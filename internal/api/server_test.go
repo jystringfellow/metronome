@@ -566,92 +566,70 @@ func TestResumedBriefOverHTTP(t *testing.T) {
 
 func TestBoardAssets(t *testing.T) {
 	server := testServer(t, store.NewMemory())
-	assets := map[string]string{}
-	for _, asset := range []struct{ path, file, contentType string }{
-		{"/", "index.html", "text/html; charset=utf-8"},
-		{"/board.js", "board.js", "text/javascript; charset=utf-8"},
-		{"/board.css", "board.css", "text/css; charset=utf-8"},
-		{"/favicon.svg", "favicon.svg", "image/svg+xml"},
-	} {
-		resp, body := request(t, server, http.MethodGet, asset.path)
-		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != asset.contentType || resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
-			t.Fatalf("%s: %d %v", asset.path, resp.StatusCode, resp.Header)
+	template := string(boardFile(t, "board/index.html"))
+	seenNonces := map[string]bool{}
+	for _, target := range []string{"/", "/items/I1", "/"} {
+		resp, body := request(t, server, http.MethodGet, target)
+		csp := resp.Header.Get("Content-Security-Policy")
+		match := pageNonce.FindStringSubmatch(csp)
+		if match == nil || seenNonces[match[1]] {
+			t.Fatalf("%s: missing or reused nonce: %s", target, csp)
 		}
-		want, err := os.ReadFile(filepath.Join("web", asset.file))
-		if err != nil {
-			t.Fatal(err)
+		nonce := match[1]
+		seenNonces[nonce] = true
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+			resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+			csp != strings.Replace(boardPageCSP, "style-src 'self'", "style-src 'self' 'nonce-"+nonce+"'", 1) ||
+			string(body) != strings.Replace(template, "METRONOME_STYLE_NONCE", nonce, 1) {
+			t.Fatalf("%s: unexpected page response: %d %v", target, resp.StatusCode, resp.Header)
 		}
-		if len(body) == 0 || !bytes.Equal(body, want) {
-			t.Fatalf("%s: asset does not match source", asset.path)
-		}
-		assets[asset.path] = string(body)
-		if asset.path == "/" {
-			csp := resp.Header.Get("Content-Security-Policy")
-			for _, directive := range []string{"default-src 'none'", "form-action 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"} {
-				if !strings.Contains(csp, directive) {
-					t.Errorf("CSP missing %q: %s", directive, csp)
-				}
+		page := string(body)
+		for _, marker := range []string{`<div id="root">`, `src="/assets/index.js"`, `href="/assets/index.css"`,
+			`<meta name="csp-nonce" content="` + nonce + `">`, `<title>Metronome</title>`, `href="/favicon.svg"`} {
+			if !strings.Contains(page, marker) {
+				t.Errorf("%s: missing %s", target, marker)
 			}
 		}
-	}
-	html := assets["/"]
-	for _, text := range []string{"<title>Metronome</title>", "/board.js", "/board.css", "Workstreams", "Labels", "Needs attention", "Recent activity"} {
-		if !strings.Contains(html, text) {
-			t.Errorf("page missing %q", text)
+		for _, banned := range []string{"<form", "<select", "<textarea", "<style", "://", "/brand/"} {
+			if strings.Contains(strings.ToLower(page), banned) {
+				t.Errorf("%s: contains %s", target, banned)
+			}
+		}
+		if regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(page) || regexp.MustCompile(`(?is)<script[^>]*>\s*[^\s<]`).MatchString(page) {
+			t.Errorf("%s: page contains inline script", target)
 		}
 	}
-	for _, text := range []string{"<form", "<select", "<textarea", "://", "<style", "/brand/"} {
-		if strings.Contains(strings.ToLower(html), text) {
-			t.Errorf("page contains %q", text)
+	seenAssets := map[string]bool{}
+	types := map[string]string{".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+	for _, target := range append(boardAssetPaths(t), "/favicon.svg") {
+		file := "board" + target
+		if target == "/favicon.svg" {
+			file = "web" + target
+		}
+		seenAssets[target] = true
+		resp, body := request(t, server, http.MethodGet, target)
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != types[filepath.Ext(target)] ||
+			resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+			len(body) == 0 || !bytes.Equal(body, boardFile(t, file)) {
+			t.Errorf("%s: unexpected asset response: %d %v", target, resp.StatusCode, resp.Header)
+		}
+		if target == "/assets/index.css" && (bytes.Contains(body, []byte("url(")) || bytes.Contains(body, []byte("@import"))) {
+			t.Error("bundle stylesheet refers to other resources")
 		}
 	}
-	for _, tag := range regexp.MustCompile(`(?i)<button\b[^>]*>`).FindAllString(html, -1) {
-		if !regexp.MustCompile(`(?i)\stype="button"(?:\s|>)`).MatchString(tag) {
-			t.Errorf("button without type=button: %s", tag)
+	if !seenAssets["/assets/index.js"] || !seenAssets["/assets/index.css"] {
+		t.Fatal("missing required bundle assets")
+	}
+	for _, target := range []string{"/", "/items/I1"} {
+		resp, body := request(t, server, http.MethodHead, target)
+		if resp.StatusCode != 200 || len(body) != 0 {
+			t.Errorf("HEAD %s: %d, %d bytes", target, resp.StatusCode, len(body))
 		}
 	}
-	for _, tag := range regexp.MustCompile(`(?i)<input\b[^>]*>`).FindAllString(html, -1) {
-		if !regexp.MustCompile(`(?i)\stype="(?:search|text)"(?:\s|>)`).MatchString(tag) || regexp.MustCompile(`(?i)\sname\s*=`).MatchString(tag) {
-			t.Errorf("unexpected input: %s", tag)
-		}
-	}
-	if regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(html) || regexp.MustCompile(`(?is)<script[^>]*>\s*[^\s<]`).MatchString(html) {
-		t.Error("page contains inline script")
-	}
-	for _, text := range []string{"url(", "@import"} {
-		if strings.Contains(assets["/board.css"], text) {
-			t.Errorf("CSS contains %q", text)
-		}
-	}
-	for _, text := range []string{"prefers-color-scheme: dark", "prefers-reduced-motion", ":focus-visible", "max-width"} {
-		if !strings.Contains(assets["/board.css"], text) {
-			t.Errorf("CSS missing %q", text)
-		}
-	}
-	script := assets["/board.js"]
-	if !strings.Contains(script, "item.labels") {
-		t.Error("board script missing item labels")
-	}
-	for _, text := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "method:", "POST", "XMLHttpRequest", "WebSocket", "setAttribute('style'", `setAttribute("style"`, ".style."} {
-		if strings.Contains(script, text) {
-			t.Errorf("script contains %q", text)
-		}
-	}
-	if strings.Contains(strings.ReplaceAll(script, "https://github.com/", ""), "://") {
-		t.Error("script contains an unexpected absolute URL")
-	}
-	for _, path := range []string{"/v1/board", "/v1/events", "pushState", "popstate", "URLSearchParams", "lease_seconds", "localStorage", "showModal"} {
-		if !strings.Contains(script, path) {
-			t.Errorf("script missing %s", path)
-		}
-	}
-	resp, body := request(t, server, http.MethodHead, "/")
-	if resp.StatusCode != 200 || len(body) != 0 {
-		t.Fatalf("HEAD /: %d, %d bytes", resp.StatusCode, len(body))
-	}
-	for _, path := range []string{"/brand/logo", "/brand/logo-dark", "/brand/favicon", "/brand/theme.css"} {
-		if resp, _ := request(t, server, http.MethodGet, path); resp.StatusCode != http.StatusNotFound {
-			t.Errorf("%s: got %d, want 404", path, resp.StatusCode)
+	for _, target := range []string{"/board.js", "/board.css", "/ui-v2/assets/index.js", "/ui-v2/assets/index.css", "/ui-v2/other",
+		"/assets/x", "/items/", "/items/I1/extra", "/brand/logo", "/brand/logo-dark", "/brand/favicon", "/brand/theme.css"} {
+		if resp, _ := request(t, server, http.MethodGet, target); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", target, resp.StatusCode)
 		}
 	}
 }
@@ -701,24 +679,29 @@ func TestBranding(t *testing.T) {
 	if res, _ := request(t, server, http.MethodGet, "/v1/board"); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("branding must not open board data: %d", res.StatusCode)
 	}
-	res, body := request(t, server, http.MethodGet, "/")
 	defaultPage, _ := request(t, serve(nil), http.MethodGet, "/")
-	if res.StatusCode != 200 || res.Header.Get("Content-Security-Policy") != defaultPage.Header.Get("Content-Security-Policy") {
-		t.Fatalf("board response changed: %d %v", res.StatusCode, res.Header)
+	maskNonce := func(headers http.Header) string {
+		return pageNonce.ReplaceAllString(headers.Get("Content-Security-Policy"), "'nonce-X'")
 	}
-	rendered, escaped := string(body), html.EscapeString(name)
-	for _, want := range []string{
-		"<title>" + escaped + "</title>", `content="` + escaped + `"`, escaped + `</a>`,
-		`href="/brand/favicon" type="image/png"`, `<picture><source srcset="/brand/logo-dark"`,
-		`<img class="brand-logo" src="/brand/logo"`, "Powered by ",
-	} {
-		if !strings.Contains(rendered, want) || strings.Contains(rendered, name) {
-			t.Errorf("page lacks %q or contains the unescaped name", want)
+	for _, target := range []string{"/", "/items/I1"} {
+		res, body := request(t, server, http.MethodGet, target)
+		if res.StatusCode != 200 || maskNonce(res.Header) != maskNonce(defaultPage.Header) {
+			t.Fatalf("%s: board response changed: %d %v", target, res.StatusCode, res.Header)
 		}
-	}
-	base, custom := strings.Index(rendered, `href="/board.css"`), strings.Index(rendered, `href="/brand/theme.css"`)
-	if base < 0 || custom <= base {
-		t.Error("theme must load after the built-in stylesheet")
+		rendered, escaped := string(body), html.EscapeString(name)
+		for _, want := range []string{
+			"<title>" + escaped + "</title>", `content="` + escaped + `"`, escaped + `</a>`,
+			`href="/brand/favicon" type="image/png"`, `<picture><source srcset="/brand/logo-dark"`,
+			`<img class="brand-logo" src="/brand/logo"`, `Powered by <svg class="mark"`,
+		} {
+			if !strings.Contains(rendered, want) || strings.Contains(rendered, name) {
+				t.Errorf("page lacks %q or contains the unescaped name", want)
+			}
+		}
+		base, custom := strings.Index(rendered, `href="/assets/index.css"`), strings.Index(rendered, `href="/brand/theme.css"`)
+		if base < 0 || custom <= base {
+			t.Error("theme must load after the built-in stylesheet")
+		}
 	}
 	for _, tt := range []struct {
 		logo               *brand.Image
@@ -739,25 +722,22 @@ func TestBranding(t *testing.T) {
 }
 
 func TestThemeContract(t *testing.T) {
-	css, err := os.ReadFile("web/board.css")
-	if err != nil {
-		t.Fatal(err)
+	light, dark := boardThemeDefaults(t, "../../ui/src/theme-defaults.css")
+	docs := string(boardFile(t, "../../docs/theming.md"))
+	_, table, _ := strings.Cut(docs, "| Group | Supported custom properties |")
+	table, _, _ = strings.Cut(table, "\n\n")
+	if properties := regexp.MustCompile("`--[a-z0-9-]+`").FindAllString(table, -1); len(properties) != 24 {
+		t.Fatalf("theme table lists %d properties, want 24", len(properties))
 	}
-	docs, err := os.ReadFile("../../docs/theming.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	light, dark, _ := strings.Cut(string(css), "@media (prefers-color-scheme: dark)")
-	dark, _, _ = strings.Cut(dark, "\n}")
 	colors := strings.Fields("--bg --surface --surface-2 --text --muted --border --focus --ok --ok-bg --warn --warn-bg --danger --danger-bg --accent --accent-text --brand-ink --brand-pendulum")
 	other := strings.Fields("--info --info-bg --radius-s --radius-m --radius-l --font --brand-logo-height")
 	for _, property := range append(colors, other...) {
-		if !strings.Contains(light, property+":") || !strings.Contains(string(docs), "`"+property+"`") {
+		if light[property] == "" || !strings.Contains(table, "`"+property+"`") {
 			t.Errorf("theme property %s must have a default and be documented", property)
 		}
 	}
 	for _, property := range colors {
-		if !strings.Contains(dark, property+":") {
+		if dark[property] == "" {
 			t.Errorf("theme property %s must have a dark default", property)
 		}
 	}

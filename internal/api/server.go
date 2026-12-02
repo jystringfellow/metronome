@@ -207,9 +207,6 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	s := &server{eng: eng, health: health}
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
-	registerUIV2(mux, branding)
-	mux.HandleFunc("GET /board.js", asset("board.js", "text/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /board.css", asset("board.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)

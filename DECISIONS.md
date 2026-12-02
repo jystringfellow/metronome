@@ -2036,6 +2036,20 @@ not match, the poller reports the mismatch rather than retrying silently.
   The legacy merge-handoff test now sets a wide viewport and focuses Me before typing; the original board
   is unchanged.
 
-## Open (2026-12-02): /ui-v2/ follow-up
+## Agent decision (2026-12-02): React board at / (I63.3)
 
-- Decide when `/ui-v2/` replaces `/`.
+- Replace the original board with the React + MUI board at `/` and `/items/<id>`. Remove the original
+  HTML, CSS and JavaScript, and embed the regenerated bundle from `internal/api/board/`. Keep the
+  per-response style nonce, branding routes and 24-property theme contract.
+- Use 301 redirects (F95(d)) from `/ui-v2`, `/ui-v2/` and `/ui-v2/items/<id>`, preserving the query.
+  Redirect `/?item=<id>` only for a single-segment ID, dropping `item` and preserving the other
+  query parameters in order. Do not redirect old `/ui-v2/assets/` paths.
+- Adjust only the always-public GET/HEAD set (F97): add single-segment item pages and exact bundled
+  asset paths, keep the redirect sources, and drop the old asset paths. Tier 2 rests on the
+  route-derived auth table; follow the approver if it computes tier 3.
+- Port the owner-handoff browser test and use `TestBoardPage*` for all board browser tests so the
+  existing CI filter runs them without a workflow change.
+
+## Open (2026-12-02): Browser CI filter cleanup
+
+- Drop the obsolete `TestUIV2` alternative from the CI browser test filter in a change that can edit `.github/`.

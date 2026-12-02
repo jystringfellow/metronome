@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
-const boardPath = '/ui-v2/';
-const itemPath = `${boardPath}items/`;
+const boardPath = '/';
+const itemPath = '/items/';
 
 export type Filter = 'all' | 'favorites' | 'mine';
 export type Selection = { workstream?: string; item?: string; label?: string; filter?: Filter };
