@@ -2073,10 +2073,15 @@ not match, the poller reports the mismatch rather than retrying silently.
 
 ## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
 
-PR #143 requested owner/operator gating via `e.manage` and `managementWorkstream`. That would also
-require deciding how `serve --config` applies settings when its actor is neither an owner nor an operator.
-The review also requested naming configured release dispatchers, failure asks or blocking item asks instead
-of the unclaimed fallback, and showing a line for items still waiting for a Release slot.
+PR #143 leaves three questions for the maintainer:
 
-These changes contradict I66.1's acceptance criteria, so this slice does not make them. The maintainer
-can amend the criteria or open a follow-up slice to decide the authorization and board contracts.
+- Should only workstream owners and operators be able to set the release policy, via `e.manage` and
+  `managementWorkstream`? If so, should `serve --config` use a trusted `SeedReleaseSettings` path like
+  `SeedOwners`, or require the configured actor to be an owner of the workstream?
+- Should `release_wait` name configured release dispatchers (stored or from `serve --config`) and
+  blocking failure or item asks before falling back to the unclaimed text?
+- Should items in `awaiting_release` without a Release slot get a line explaining that they are waiting
+  for a slot?
+
+An affirmative answer would change I66.1's authorization or board acceptance criteria (11 and 12).
+Amend the affected criteria before reworking this slice, or specify the new contracts in a follow-up slice.
