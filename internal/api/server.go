@@ -560,9 +560,21 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	if s.health != nil {
 		report := s.health.Snapshot()
 		b.LoopsSince = &report.Since
+		releaseDispatchers := map[string]string{}
 		for _, loop := range report.Loops {
 			if ws == "" || loop.Workstream == "" || loop.Workstream == ws {
 				b.Loops = append(b.Loops, loop)
+				if loop.Kind == "dispatch" && loop.Stage == "release" {
+					if name := releaseDispatchers[loop.Workstream]; name == "" || loop.Name < name {
+						releaseDispatchers[loop.Workstream] = loop.Name
+					}
+				}
+			}
+		}
+		for index := range b.Items {
+			item := &b.Items[index]
+			if name := releaseDispatchers[item.Workstream]; name != "" && item.ReleaseWait != nil && item.ReleaseWait.Kind == "unclaimed" {
+				item.ReleaseWait = flow.DispatcherReleaseWait(name)
 			}
 		}
 	}

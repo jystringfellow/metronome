@@ -581,6 +581,25 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			<-served
 			return fmt.Errorf("seed owners: %w", err)
 		}
+		releaseSettings := map[string]flow.ReleaseSettings{}
+		for _, ws := range cfg.Workstreams {
+			if ws.Release != nil {
+				releaseSettings[ws.Name] = *ws.Release
+			}
+		}
+		result, err := eng.SeedReleaseSettings(ctx, cfg.Actor, releaseSettings)
+		if err != nil {
+			stop()
+			<-served
+			return fmt.Errorf("release settings: %w", err)
+		}
+		for _, event := range result.Events {
+			if event.Type == flow.EvWorkstreamReleaseSet {
+				var change struct{ Workstream string }
+				_ = json.Unmarshal(event.Data, &change)
+				fmt.Fprintf(a.out, "config: workstream %s release settings set\n", change.Workstream)
+			}
+		}
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}}

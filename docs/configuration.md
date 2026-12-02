@@ -105,7 +105,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
-  reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
+  reroute items in or waiting for Release. Serve applies configured release settings at startup regardless
+  of workstream ownership. Runtime changes require a workstream owner or instance operator. Omitting
+  `release` leaves the existing setting unmanaged.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

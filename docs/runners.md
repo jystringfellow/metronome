@@ -958,9 +958,9 @@ open; rejecting a reported release is not supported. With the default `2_and_3` 
 finish at merge. Set `metronome workstream set NAME --release-claim-tiers all` to send those tiers
 through Release too; they finish on a successful release report without sign-off. Set
 `metronome workstream set NAME --release-claim-tiers none` to skip Release at every tier and finish
-items at their last merge. Final PR approval fixes the path: switching to `none` does not reroute
-items already in or waiting for Release, and switching away from `none` does not reroute items already
-approved under it.
+items at their last merge. Only a workstream owner or instance operator can change the policy. Final
+PR approval fixes the path: switching to `none` does not reroute items already in or waiting for Release
+or interrupt open release runs, and switching away from `none` does not reroute items approved under it.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping
@@ -970,11 +970,17 @@ or lease expiries without a report, the item goes behind other eligible release 
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
 merge to finish by hand and close any open release run and item asks.
 
-When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
-line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an
-open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
-fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
-unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
+On `/v1/board`, items waiting for capacity have `release_wait.kind: slot` and the line
+`Waiting for a Release slot (<used> of <limit> in use)`. For fully merged items holding a slot, the
+first applicable line wins:
+
+- `run`: `Release run R<n> by <runner>`.
+- `verify`: `Verify ask F<n> waiting on <owner>`.
+- `failure`: `Release failure ask F<n> waiting on <owner>`. Details remain in `last_release`.
+- `ask`: `Ask F<n> waiting on <owner> blocks automatic release claims`.
+- `dispatcher`: `Waiting for release dispatcher <name> to claim it` for a stored or serve-config release dispatcher.
+- `unclaimed`: `No release runner is dispatching for this workstream`. Standalone `metronome dispatch`
+  processes are not visible to the board.
 
 ## Rules for agents
 

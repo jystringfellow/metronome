@@ -129,7 +129,9 @@ func TestIntakeOwnerRefusalAPI(t *testing.T) {
 
 func TestReleaseAPI(t *testing.T) {
 	storage := store.NewMemory()
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"releaser"}
+	eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +165,11 @@ func TestReleaseAPI(t *testing.T) {
 	}
 	const item = "/v1/items/I1"
 	post("/v1/backlog/sync", `{"items":[{"ref":"ACME-1","title":"Export","owner":"pat","predicted_tier":2}]}`)
+	denied := request(http.MethodPost, "/v1/workstreams/default/release", "pat", "", `{"claim_tiers":"none"}`, http.StatusForbidden)
+	var policyDenial flow.Error
+	if err := json.Unmarshal(denied.Body.Bytes(), &policyDenial); err != nil || policyDenial.Code != flow.CodeForbidden {
+		t.Fatal(denied.Body.String(), err)
+	}
 	post("/v1/workstreams/default/release", `{"claim_tiers":"all"}`)
 	post("/v1/plan/start", `{"item_id":"I1"}`)
 	post(item+"/plan/propose", `{"slices":[{"title":"Export","repo":"acme/app"}]}`)
@@ -247,11 +254,15 @@ func TestBoardReleaseWait(t *testing.T) {
 	storage := store.NewMemory()
 	cfg := flow.DefaultConfig()
 	cfg.Limits.Release = 1
+	cfg.Operators = []string{"operator"}
+	cfg.Loops = managementTestPolicy{}
 	eng, err := flow.NewEngine(ctx, cfg, storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc := api.NewService()
+	health := supervise.NewHealth(nil, nil)
+	svc.Health(health)
 	svc.Ready(eng, storage)
 	must := func(result flow.Result, err error) flow.Result {
 		t.Helper()
@@ -343,8 +354,28 @@ func TestBoardReleaseWait(t *testing.T) {
 		return ask.FlagID
 	}
 	unrelated := raise()
-	boardItem("I1", flow.ItemReleasing, unclaimed)
+	askWait := &flow.ReleaseWait{Kind: "ask", FlagID: unrelated, Owner: "owner", Text: "Ask " + unrelated + " waiting on owner blocks automatic release claims"}
+	boardItem("I1", flow.ItemReleasing, askWait)
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Stage, spec.Runner = "deploy", "deploy", "release", "deploy"
+	must(eng.AddDispatcher(ctx, "operator", "", "default", spec))
+	boardItem("I1", flow.ItemReleasing, askWait)
 	must(eng.ResolveFlag(ctx, "owner", "", unrelated, "Use the summary"))
+	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "dispatcher", Dispatcher: "deploy", Text: "Waiting for release dispatcher deploy to claim it"})
+	must(eng.RemoveDispatcher(ctx, "operator", "", "default", "deploy"))
+	boardItem("I1", flow.ItemReleasing, unclaimed)
+	health.Register([]supervise.Loop{
+		{Name: "dispatch example/deploy", Kind: "dispatch", Workstream: "example", Stage: "release", Origin: "config"},
+		{Name: "dispatch default/build", Kind: "dispatch", Workstream: "default", Stage: "execute", Origin: "config"},
+	})
+	boardItem("I1", flow.ItemReleasing, unclaimed)
+	const configDispatch = "dispatch default/deploy"
+	health.Register([]supervise.Loop{{Name: configDispatch, Kind: "dispatch", Workstream: "default", Stage: "release", Origin: "config"}})
+	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "dispatcher", Dispatcher: configDispatch, Text: "Waiting for release dispatcher " + configDispatch + " to claim it"})
+	configBlocked := raise()
+	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "ask", FlagID: configBlocked, Owner: "owner", Text: "Ask " + configBlocked + " waiting on owner blocks automatic release claims"})
+	must(eng.ResolveFlag(ctx, "owner", "", configBlocked, "Use the summary"))
+	health.Unregister(configDispatch)
 	runID := claimRelease("I1")
 	running := &flow.ReleaseWait{Kind: "run", RunID: runID, Runner: "deploy", Text: "Release run " + runID + " by deploy"}
 	boardItem("I1", flow.ItemReleasing, running)
@@ -363,12 +394,16 @@ func TestBoardReleaseWait(t *testing.T) {
 	second := approve("I2", 2)
 	must(eng.PRMerged(ctx, "github", "", second, ""))
 	must(eng.ReportRelease(ctx, "releaser", "", claimRelease("I2"), flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}))
-	failed := boardItem("I2", flow.ItemReleasing, unclaimed)
-	if failed.ReleaseFailure == "" || failed.LastRelease == nil || failed.LastRelease.Reason != "Health check failed" {
+	var failure string
+	eng.View(func(state *flow.State) { failure = state.Items["I2"].ReleaseFailure })
+	failed := boardItem("I2", flow.ItemReleasing, &flow.ReleaseWait{Kind: "failure", FlagID: failure, Owner: "owner", Text: "Release failure ask " + failure + " waiting on owner"})
+	if failure == "" || failed.LastRelease == nil || failed.LastRelease.Reason != "Health check failed" {
 		t.Fatal(failed)
 	}
+	must(eng.ResolveFlag(ctx, "owner", "", failure, "Retry"))
+	boardItem("I2", flow.ItemReleasing, unclaimed)
 	approve("I3", 3)
-	boardItem("I3", flow.ItemAwaitingRelease, nil)
+	boardItem("I3", flow.ItemAwaitingRelease, &flow.ReleaseWait{Kind: "slot", Text: "Waiting for a Release slot (1 of 1 in use)"})
 }
 
 func TestPlanGateAPI(t *testing.T) {

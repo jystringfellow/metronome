@@ -91,9 +91,10 @@ A person still merges the PR. See [merge readiness](docs/runners.md#merge-readin
 Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
 Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
 releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all` sends every tier through
-Release and `none` lets every tier finish at its last merge. The policy is set for an item at final PR
-approval, so items already in Release keep their path. The `/v1/board` item's `release_wait` line shows
-the open release run, the open verify ask, or that no release runner is dispatching for the workstream.
+Release and `none` lets every tier finish at its last merge. Workstream owners and instance operators can
+change the policy. Final PR approval fixes each item's path, including items waiting for slots or with
+open release runs. On `/v1/board`, `release_wait` shows slot usage, an open run, a sign-off or blocking
+ask, the configured release dispatcher, or that no release runner is dispatching for the workstream.
 See [release work](docs/runners.md#release-work).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.

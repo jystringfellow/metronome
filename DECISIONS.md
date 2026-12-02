@@ -2063,8 +2063,14 @@ not match, the poller reports the mismatch rather than retrying silently.
 - Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
   Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
   even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
-- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
-  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
-  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
-- Keep release settings on the existing execution path and continue to forbid run tokens on the route.
-  Validate `workstream_release_set` on replay as well as on write.
+- On `/v1/board`, `release_wait` shows slot usage for items awaiting a Release slot. For fully merged items
+  holding a slot, prefer the open run, open sign-off ask, open release failure ask, another open item ask
+  blocking automatic claims, a configured release dispatcher, then `No release runner is dispatching for this
+  workstream`. Dispatcher detection covers stored and serve-config dispatchers, not standalone `metronome
+  dispatch` processes. Failure details remain in `last_release`.
+- Review reversed the original `e.execute` decision: use `e.manage` so only owners and operators can change
+  release policy, scope request IDs through the `workstream_release_set` management event, and continue to
+  forbid run tokens. Trusted serve config uses `SeedReleaseSettings` at startup, like `SeedOwners`. Validate
+  `workstream_release_set` on replay as well as on write.
+- Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
+  sign-off as before.
