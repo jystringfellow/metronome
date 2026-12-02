@@ -14,10 +14,10 @@ func (e *Engine) Assign(ctx context.Context, actor, requestID, itemID, runner st
 		if it.Status == ItemDone || it.Status == ItemDropped {
 			return fail(CodeConflict, "item %s is %s; only open items can be assigned", it.ID, it.Status)
 		}
-		if runner == "" || !validIdentity(runner) {
+		if runner == "" || !ValidIdentity(runner) {
 			return fail(CodeInvalid, "runner must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
 		}
-		if d.actor == "" || !validIdentity(d.actor) {
+		if d.actor == "" || !ValidIdentity(d.actor) {
 			return fail(CodeInvalid, "assigner must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
 		}
 		if a := it.Assignment; a == nil || a.Runner != runner || a.By != d.actor {

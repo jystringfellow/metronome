@@ -195,6 +195,9 @@ func TestBoardPage(t *testing.T) {
 				if _, err := eng.Assign(ctx, "pat@example.com", "", "I3", "platform<example>"); err != nil {
 					t.Errorf("assign: %v", err)
 				}
+				if _, err := eng.SetOwner(ctx, "pat", "", "I3", "lee"); err != nil {
+					t.Errorf("change owner: %v", err)
+				}
 			}
 		}
 	}))
@@ -403,7 +406,9 @@ func TestBoardPage(t *testing.T) {
 		document.querySelector('[href*="label=report"]')`)
 	page.check(`!document.getElementById('card-slice-I1.1').innerText.includes('assigned to') &&
 		document.getElementById('card-item-I3').innerText.includes('assigned to platform<example> by pat@example.com') &&
+		document.getElementById('card-item-I3').innerText.includes('Owner: lee (was pat)') &&
 		document.querySelector('#events').innerText.includes('sam@example.com unassigned ACME-1') &&
+		document.querySelector('#events').innerText.includes('pat changed the owner of ACME-3 “Ready item 3” from pat to lee') &&
 		document.querySelector('#events').innerText.includes('pat@example.com assigned ACME-3') && !document.querySelector('example')`)
 	mu.Lock()
 	if pages != 1 || reads < 2 {
@@ -411,11 +416,67 @@ func TestBoardPage(t *testing.T) {
 	}
 	mu.Unlock()
 	after := eng.EventsAfter(0, 0)
-	if len(after) != len(before)+3 || !reflect.DeepEqual(before, after[:len(before)]) ||
+	if len(after) != len(before)+4 || !reflect.DeepEqual(before, after[:len(before)]) ||
 		after[len(before)].Type != flow.EvItemUpdated || after[len(before)+1].Type != flow.EvItemUnassigned ||
-		after[len(before)+2].Type != flow.EvItemAssigned {
+		after[len(before)+2].Type != flow.EvItemAssigned || after[len(before)+3].Type != flow.EvItemOwnerChanged {
 		t.Fatal("unexpected events during page refresh")
 	}
+}
+
+func TestBoardPageOwnerHandoff(t *testing.T) {
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	ok(eng.RaiseFlag(ctx, "runner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
+	server := httptest.NewServer(api.Handler(eng))
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.viewport(1440, 900)
+	page.open("/?workstream=default&item=I1")
+	page.check(`document.querySelector('#detail').innerText.includes('Owner: pat') &&
+		document.querySelector('#detail').innerText.includes('F1 · pat · answer · I1')`)
+	ok(eng.SetOwner(ctx, "pat", "", "I1", "lee"))
+	items[0].Owner = "lee"
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	items[0].Owner = "sam"
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	page.waitFor(`document.querySelector('#detail').innerText.includes('Owner: sam (was lee)') &&
+		document.querySelector('#events').innerText.includes('from lee to sam')`)
+	page.check(`document.getElementById('card-item-I1').innerText.includes('Owner: sam (was lee)') &&
+		document.querySelector('#detail').innerText.includes('F1 · sam · answer · I1') &&
+		['pat changed the owner of ACME-1 “Export” from pat to lee; moved 1 ask',
+		 'the source now names lee as owner of ACME-1 “Export”',
+		 'the source changed the owner of ACME-1 “Export” from lee to sam; moved 1 ask']
+		.every(text => document.querySelector('#events').innerText.includes(text) &&
+			document.querySelector('#detail .activity').innerText.includes(text))`)
+	page.open("/?workstream=default&filter=mine")
+	setIdentity := func(identity string) {
+		t.Helper()
+		page.eval(`document.getElementById('me').select()`)
+		page.typeText(identity)
+		page.key("Enter")
+		page.check(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity))
+	}
+	setIdentity("pat")
+	page.check(`!document.getElementById('card-item-I1')`)
+	setIdentity("sam")
+	page.check(`document.getElementById('card-item-I1').innerText.includes('Owner: sam (was lee)')`)
 }
 
 func TestBoardPagePlanGate(t *testing.T) {

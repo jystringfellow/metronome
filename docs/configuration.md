@@ -10,6 +10,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 {
   "version": 1,
   "actor": "metronome",
+  "operators": ["ops"],
   "workstreams": [
     {
       "name": "example",
@@ -46,8 +47,13 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies workstream settings.
-- `operators`: optional actors who can manage owners and stored loops in any workstream, including
-  recovery when no owner remains. Operator access comes from the file, not the database.
+- `operators`: optional list of distinct, nonempty, case-sensitive actor identities with no surrounding
+  spaces. The file grants operator access, not the database. Operators can manage workstream owners and
+  stored loops in any workstream, including recovery when no owner remains, and change any open item's
+  owner with `metronome owner ITEM WHO`. The instance `actor` is not an operator unless listed. Intake
+  applies source owner changes only for the resolved instance actor, configured intake loop actors,
+  registered intake command actors and operators. With authentication off, actors are self-asserted;
+  use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
   `github_owner` applies only to intake. Optional `params` entries have a lowercase `name`, a Go regex

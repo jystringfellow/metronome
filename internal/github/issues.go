@@ -38,8 +38,21 @@ func ParseProject(value string) (Project, error) {
 
 type IssueSource interface {
 	LinkedPRs(ctx context.Context, repo, label string) (map[int][]string, error)
+	Login(ctx context.Context, repoOwner string) (string, error)
 	OpenIssues(ctx context.Context, repo, label string) ([]Issue, error)
 	ProjectRanks(ctx context.Context, project Project, field, repo string) (map[int]float64, error)
+}
+
+func (g GH) Login(ctx context.Context, repoOwner string) (string, error) {
+	data, err := g.call(ctx, repoOwner, "api", "user", "--jq", ".login")
+	if err != nil {
+		return "", err
+	}
+	login := strings.TrimSpace(string(data))
+	if login == "" {
+		return "", fmt.Errorf("gh returned no login")
+	}
+	return login, nil
 }
 
 const linkedPRsQuery = `query($owner: String!, $repo: String!, $label: String!, $endCursor: String) {

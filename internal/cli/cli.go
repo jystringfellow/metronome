@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -121,6 +122,7 @@ Runners (the connector operations):
 People:
   assign ITEM --runner NAME       run planning and every slice of ITEM on NAME, as you
   unassign ITEM                   clear the runner assignment
+  owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
   answer FLAG TEXT
   release-done ITEM               finish a release by hand
 
@@ -128,7 +130,7 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -146,7 +148,7 @@ GitHub:
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
-  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]
+  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
   ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE]
                          read transitions and update work item state, assignee, claim tag and PR links
@@ -355,6 +357,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.board(ctx, args)
 	case "assign", "unassign":
 		return a.assign(ctx, cmd, args)
+	case "owner":
+		return a.owner(ctx, args)
 	case "inbox":
 		return a.inbox(ctx, args)
 	case "events":
@@ -442,6 +446,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			return usagef("config %s: %v", *configPath, err)
 		}
 	} else {
+		cfg.Actor = a.client.Actor
 		mergeAuth(&cfg)
 		if cfg.Auth != nil {
 			if err := cfg.Auth.Validate(); err != nil {
@@ -486,6 +491,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
+	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
+		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
+			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
+		}
+	}
 	if a.auth != nil {
 		engineConfig.GitHubWebURL = a.auth.source.WebURL()
 	}
@@ -676,7 +686,11 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if it.Assignment != nil {
 				assigned = fmt.Sprintf("%s (by %s)", it.Assignment.Runner, it.Assignment.By)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
+			owner := it.Owner
+			if it.PreviousOwner != "" && it.PreviousOwner != owner {
+				owner = fmt.Sprintf("%s (was %s)", owner, it.PreviousOwner)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
 		for _, sl := range b.Slices {
@@ -959,6 +973,16 @@ func (a *app) plan(ctx context.Context, args []string) error {
 		return a.itemOnly(ctx, args, "plan drop", "/plan/drop")
 	}
 	return usagef("usage: plan start|propose|approve|send-back|drop")
+}
+
+func (a *app) owner(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return usagef("usage: owner ITEM WHO")
+	}
+	if !utf8.ValidString(args[1]) {
+		return usagef("owner must be valid UTF-8")
+	}
+	return a.post(ctx, "/v1/items/"+url.PathEscape(args[0])+"/owner", api.ItemOwnerRequest{Owner: args[1]})
 }
 
 func (a *app) assign(ctx context.Context, cmd string, args []string) error {

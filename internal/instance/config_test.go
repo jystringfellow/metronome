@@ -8,6 +8,32 @@ import (
 	"time"
 )
 
+func TestIntakeActors(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{
+		"version":1,
+		"workstreams":[
+			{"name":"default","intake":{"actor":"file-bot","every":"1m","command":["example"]}},
+			{"name":"team","intake":{"every":"1m","command":["example"]}},
+			{"name":"example"}
+		],
+		"commands":[
+			{"name":"backlog","kind":"intake","actor":"source-bot","command":["example"]},
+			{"name":"other-backlog","kind":"intake","command":["example"]},
+			{"name":"worker","kind":"dispatch","actor":"dispatch-bot","command":["example"]}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveActors("instance-bot"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"file-bot", "instance-bot", "source-bot", "instance-bot"}
+	if got := cfg.IntakeActors(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("intake actors = %v, want %v", got, want)
+	}
+}
+
 func TestRegisteredLoopValidation(t *testing.T) {
 	cfg, err := Parse(strings.NewReader(`{
 		"version":1,"actor":"owner","operators":["operator"],
@@ -317,6 +343,11 @@ func TestMergeConfig(t *testing.T) {
 
 func TestInvalidConfig(t *testing.T) {
 	for _, test := range []struct{ input, message string }{
+		{`{"version":1,"operators":[""]}`, "operator"},
+		{`{"version":1,"operators":[" op"]}`, "operator"},
+		{`{"version":1,"operators":["a\nb"]}`, "operator"},
+		{`{"version":1,"operators":["` + "\xff" + `"]}`, "operator"},
+		{`{"version":1,"operators":["ops","ops"]}`, "operator"},
 		{`{"version":1,"workstreams":[{"name":"example","run_as":"a\nb"}]}`, "run_as"},
 		{`{}`, "version"}, {`{"version":2}`, "version"}, {`{"version":1,"token":"example"}`, "token"},
 		{`{"version":1,"workstreams":[{"name":"example","intake":{"env":{}}}]}`, "env"},
@@ -337,6 +368,13 @@ func TestInvalidConfig(t *testing.T) {
 		if _, err := Parse(strings.NewReader(test.input)); err == nil || !strings.Contains(err.Error(), test.message) {
 			t.Errorf("%s: wanted %q, got %v", test.input, test.message, err)
 		}
+	}
+}
+
+func TestOperators(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{"version":1,"operators":["ops","ops@example.com"]}`))
+	if err != nil || !reflect.DeepEqual(cfg.Operators, []string{"ops", "ops@example.com"}) {
+		t.Fatal(cfg.Operators, err)
 	}
 }
 

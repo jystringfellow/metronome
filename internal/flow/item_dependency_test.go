@@ -297,7 +297,7 @@ func TestIntakeIgnoresUnappliedSliceDependencyEdits(t *testing.T) {
 			items[0].Slices = dependencySpecs(nil)
 			items[0].Slices[0].AfterItems = []string{"ACME-2", "ACME-9"}
 			result := h.intake(items...)
-			wantNote(t, result, "the source changed owner, value, tier or slices")
+			wantNote(t, result, "the source changed value, tier or slices")
 			if len(h.item("I1").PlannedSlices[0].AfterItems) != 0 || strings.Contains(strings.Join(result.Notes, "\n"), "lists after ACME-9") || h.item("I1").Status != flow.ItemReady {
 				t.Fatal(result, h.item("I1"))
 			}
@@ -350,7 +350,7 @@ func TestIntakeIgnoresDependencyEditsOnTerminalAndForeignItems(t *testing.T) {
 func TestSourceAdoptionWithPredecessorDoesNotPreventIntake(t *testing.T) {
 	h := newHarness(t, nil)
 	issues := []github.Issue{{Number: 1, Title: "Library"}, {Number: 2, Title: "Adopt", Body: "After: #1"}, {Number: 3, Title: "Other work"}}
-	items, notes, err := github.IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", map[int][]string{2: {"acme/app#7"}})
+	items, notes, err := github.IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", map[int][]string{2: {"acme/app#7"}})
 	if err != nil || len(notes) != 1 {
 		t.Fatal(items, notes, err)
 	}

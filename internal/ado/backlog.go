@@ -69,7 +69,7 @@ const maxLabels = 20
 
 const claimPrefix = "metronome:claimed:"
 
-func Backlog(items []WorkItem, owner string, ready []string, instance string) (Result, error) {
+func Backlog(items []WorkItem, owner string, ready []string, instance, assignee string) (Result, error) {
 	items = slices.Clone(items)
 	slices.SortFunc(items, func(left, right WorkItem) int {
 		if left.Rank != nil && right.Rank == nil {
@@ -98,12 +98,6 @@ func Backlog(items []WorkItem, owner string, ready []string, instance string) (R
 			continue
 		}
 		backlog := flow.BacklogItem{Ref: id, Title: work.Title, Owner: work.AssignedTo, ClaimedBy: work.AssignedTo}
-		if backlog.Owner == "" {
-			backlog.Owner = owner
-		}
-		if backlog.Owner == "" {
-			problems = append(problems, fmt.Errorf("%s has no Assigned To; pass --owner", id))
-		}
 		if strings.TrimSpace(work.Title) == "" {
 			problems = append(problems, fmt.Errorf("%s needs a title", id))
 		}
@@ -120,6 +114,19 @@ func Backlog(items []WorkItem, owner string, ready []string, instance string) (R
 					foreign = append(foreign, claimant)
 				}
 			}
+		}
+		if own && backlog.Owner != "" {
+			if assignee == "" {
+				problems = append(problems, fmt.Errorf("%s has this instance's claim and an Assigned To; pass --assignee with the publisher's assignee", id))
+			} else if strings.EqualFold(backlog.Owner, assignee) {
+				backlog.Owner = ""
+			}
+		}
+		if backlog.Owner == "" {
+			backlog.Owner, backlog.OwnerDefaulted = owner, true
+		}
+		if backlog.Owner == "" {
+			problems = append(problems, fmt.Errorf("%s has no Assigned To; pass --owner", id))
 		}
 		if len(foreign) > 0 {
 			slices.Sort(foreign)
