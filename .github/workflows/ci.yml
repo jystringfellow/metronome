@@ -68,3 +68,29 @@ jobs:
           version: v4.3.1
       - run: helm lint --strict deploy/helm/metronome --set image.tag=0.0.0 --set database.postgres.existingSecret=example
       - run: METRONOME_TEST_HELM=1 go test -count=1 -run '^TestHelmChart$' -v ./cmd/metronome
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ui/.nvmrc
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: ui/check-bundle.sh
+      - id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Run the browser tests
+        env:
+          METRONOME_BROWSER: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run '^(TestUIV2|TestBoardPage)' -skip '^TestBoardPageMergeHandoff$' ./internal/api 2>&1 | tee test.log
+          if grep -q -- '--- SKIP' test.log; then
+            echo "Browser tests were skipped" >&2
+            exit 1
+          fi

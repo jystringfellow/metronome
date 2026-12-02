@@ -245,26 +245,10 @@ does not change the bundle.
 To run the new browser tests locally:
 
 ```sh
-METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^TestUIV2' ./internal/api
+METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^(TestUIV2|TestBoardPage)' ./internal/api
 ```
 
-The [proposed CI job](DECISIONS.md#open-2026-12-02-ui-v2-follow-up) runs both checks:
-
-```yaml
-  ui-v2:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
-      - uses: actions/setup-node@v4
-        with: { node-version-file: ui/.nvmrc, cache: npm, cache-dependency-path: ui/package-lock.json }
-      - run: ui/check-bundle.sh
-      - id: chrome
-        uses: browser-actions/setup-chrome@v1
-      - run: go test -count=1 -v -run '^TestUIV2' ./internal/api
-        env: { METRONOME_BROWSER: "${{ steps.chrome.outputs.chrome-path }}" }
-```
+The `browser` CI job runs both checks.
 
 ## License
 
