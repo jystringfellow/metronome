@@ -2053,3 +2053,9 @@ not match, the poller reports the mismatch rather than retrying silently.
 ## Open (2026-12-02): Browser CI filter cleanup
 
 - Drop the obsolete `TestUIV2` alternative from the CI browser test filter in a change that can edit `.github/`.
+
+## Agent decision (2026-12-02): dispatch-branch-token flake (I73.1)
+
+- The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
+  a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
+  code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
