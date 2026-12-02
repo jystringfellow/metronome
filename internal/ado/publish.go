@@ -292,7 +292,7 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 			messages = append(messages, "set "+id+" "+target)
 		}
 	}
-	if releasing(record.Transition) {
+	if releasing(record.Transition) || record.Transition == flow.TransitionClaimReleased {
 		if includesFold(item.Tags, tag) {
 			field("Tags", strings.Join(slices.DeleteFunc(slices.Clone(item.Tags), func(value string) bool { return strings.EqualFold(value, tag) }), "; "))
 			messages = append(messages, "released "+id)
@@ -304,6 +304,7 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 				fmt.Fprintf(notes, "%s is assigned to %s; left alone\n", id, item.AssignedTo)
 			}
 		}
+		entry.Assigned = ""
 	}
 	if len(ops) != 0 {
 		updated, err := az.patch(ctx, options, item, ops, addedLink)

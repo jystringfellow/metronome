@@ -85,8 +85,11 @@ func (a *app) intake(ctx context.Context, args []string) error {
 }
 
 type intakeOptions struct {
-	source string
-	env    []string
+	source   string
+	target   string
+	bearer   string
+	provider string
+	env      []string
 }
 
 func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, options intakeOptions) error {
@@ -95,8 +98,9 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 		return err
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
+	targetID := flow.SourceTargetID(options.target)
 	for _, it := range board.Items {
-		if it.Source != options.source {
+		if it.Source != options.source || it.SourceTargetID != targetID {
 			continue
 		}
 		snapshot.Items = append(snapshot.Items, intakeItem{Ref: it.Ref, ID: it.ID, Status: it.Status})
@@ -115,8 +119,8 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 		return closeErr
 	}
 	var stdout bytes.Buffer
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env, err = a.childEnv(ctx, owner, args, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name())
+	cmd := loopCommand(ctx, args, options.provider != "")
+	cmd.Env, err = a.providerChildEnv(ctx, owner, args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
 	if err != nil {
 		return err
 	}
@@ -128,6 +132,9 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 	flushErr := stderr.flush()
 	if a.holds(stdout.Bytes()) {
 		return fmt.Errorf("command output contains the GitHub App token")
+	}
+	if options.bearer != "" && bytes.Contains(stdout.Bytes(), []byte(options.bearer)) {
+		return fmt.Errorf("HTTP output contains the configured bearer token")
 	}
 	if flushErr != nil {
 		return flushErr
@@ -144,7 +151,20 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 	}
 	req, err := decodeIntake(&stdout, ws)
 	if err != nil {
+		if options.bearer != "" {
+			return fmt.Errorf("HTTP output is not a valid backlog")
+		}
 		return fmt.Errorf("command output is not a backlog: %w", err)
+	}
+	if options.bearer != "" {
+		encoded, err := json.Marshal(req)
+		if err != nil {
+			return fmt.Errorf("HTTP output is not a valid backlog")
+		}
+		token, _ := json.Marshal(options.bearer)
+		if bytes.Contains(encoded, token[1:len(token)-1]) {
+			return fmt.Errorf("HTTP output contains the configured bearer token")
+		}
 	}
 	req.Source = options.source
 	res, err := a.postResult(ctx, "/v1/backlog/intake", req)

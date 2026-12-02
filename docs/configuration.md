@@ -61,6 +61,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
   in your command and don't put secrets in them: they are persisted with the stored definition.
+- `connectors`: optional operator-bound profiles for built-in source adapters (see below). Their names
+  share the `commands` namespace. They cannot be used as dispatchers.
 - `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`
   (defaults to true). Omitted assets use the built-in appearance; `logo_dark` requires `logo`. Relative
   paths resolve against the instance file's directory. Files are read and validated once before
@@ -159,8 +161,55 @@ is visible to those readers too.
 Owners manage [stored sources](intake.md#stored-intake-sources) and [stored dispatchers](runners.md#dispatch)
 without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
 Names of configured publishers and dispatchers are reserved within their workstream. If a later file
-change introduces a clash, that file loop runs on restart and the stored loop shows as stopped.
+change introduces a clash, that file loop runs on restart and the stored loop shows as stopped. For a
+pair, a clash with its single source name disables both intake and publishing; the file publisher keeps
+its own cursor.
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
 the database. File changes take effect on restart; file loops do not live-reload. Removing a file loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.
+
+## Built-in source profiles
+
+Add `connectors` alongside `commands` and `workstreams` in the instance file. Each profile has a
+unique `name`, a `kind`, and an optional `actor` (defaults to the instance actor). The resolved
+connector actor counts as a configured intake actor for applying source owner changes. For example:
+
+```json
+{
+  "version": 1,
+  "connectors": [
+    {"name":"example-issues","kind":"github","instance":"hosted","repos":["acme/app"],"projects":["acme/3"],"assignee":"team"},
+    {"name":"example-boards","kind":"ado","instance":"hosted","org":"https://dev.azure.com/acme","projects":["Team"],"assignee":"team@example.com","process":"scrum"},
+    {"name":"example-feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"token_envs":["EXAMPLE_BACKLOG_BEARER"]}
+  ]
+}
+```
+
+- `github`: `instance` is the claim marker name. Allow at least one `repos` entry (`OWNER/NAME`), and
+  list any allowed `projects` (`OWNER/NUMBER`). `assignee` is required for publishing with a GitHub
+  App and should also be set for App intake, even without a project; otherwise claim-owner detection
+  can fall back to the authenticated login. `github_owner` optionally selects an App
+  installation owner; without it the owner is inferred as with other intake/publish commands.
+- `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
+  `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
+  maps names to readable nonempty **absolute** query files. Workstream owners can select a name, not
+  supply a local path.
+- `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
+  on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
+  segments. `token_envs` optionally lists uppercase environment variable names the source may use as
+  bearer credentials. Do not use Metronome or GitHub credential variables. The profile authorizes
+  those credentials for the profile's allowed endpoints; use separate profiles for unrelated feeds.
+
+Owners select a profile with `source add ... --command NAME`; they cannot override the executable,
+actor, credentials, or operator-bound target fields. A file change takes effect on restart. If the
+saved selection no longer validates, or its resolved intake or publishing target changes, both halves of a
+stored pair stop before making provider requests. Restore the configuration or save the source again
+with `source set` to apply the new target.
+
+GitHub intake reads the configured repository and label under the profile's claim instance. The
+GitHub Project is not part of its intake identity: adding, changing or removing it preserves Ready
+items. Each publishing target has its own cursor and state. Changing the intake repository,
+Azure organization or project, or claim instance still shelves Ready items for the old target.
+Older paired GitHub logs are normalized on replay: existing items keep their intake provenance,
+and the original Project cursor and state are reused. No source re-save is needed.

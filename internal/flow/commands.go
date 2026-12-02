@@ -210,11 +210,12 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		tier = *bi.PredictedTier
 	}
 	d.emit(EvItemAdded, itemAdded{
-		Criteria:   bi.Criteria,
-		After:      bi.After,
-		Workstream: workstream,
-		Source:     source,
-		ItemID:     d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
+		Criteria:     bi.Criteria,
+		After:        bi.After,
+		Workstream:   workstream,
+		Source:       source,
+		SourceTarget: d.s.sourceTarget(workstream, source),
+		ItemID:       d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
@@ -264,10 +265,11 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			return err
 		}
 		known := map[string]*Item{}
+		target := d.s.sourceTarget(workstream, source)
 		var existing []*Item
 		for _, it := range d.s.Items {
 			known[it.Ref] = it
-			if it.Workstream == workstream && it.Source == source {
+			if it.Workstream == workstream && it.Source == source && it.SourceTarget == target {
 				existing = append(existing, it)
 			}
 		}
@@ -330,6 +332,10 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			it := known[bi.Ref]
 			if it != nil && it.Workstream != workstream {
 				d.note("%s is in workstream %s; not synced", bi.Ref, it.Workstream)
+				continue
+			}
+			if it != nil && it.Source == source && it.SourceTarget != target {
+				d.note("%s belongs to a different target of source %s; not synced", bi.Ref, source)
 				continue
 			}
 			if it != nil && it.Source != source {

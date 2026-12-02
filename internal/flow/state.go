@@ -72,6 +72,8 @@ type Item struct {
 	ReleaseReporter string           `json:"-"`
 	ReleaseVerified bool             `json:"-"`
 	Source          string           `json:"source,omitempty"`
+	SourceTarget    string           `json:"-"`
+	SourceTargetID  string           `json:"source_target_id,omitempty"`
 	Assignment      *Assignment      `json:"assignment,omitempty"`
 	Criteria        []string         `json:"criteria,omitempty"`
 	PlanRunID       string           `json:"plan_run_id,omitempty"`

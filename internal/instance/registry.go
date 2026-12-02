@@ -45,6 +45,9 @@ func (cfg Config) IntakeActors() []string {
 			actors = append(actors, cmd.Actor)
 		}
 	}
+	for _, connector := range cfg.Connectors {
+		actors = append(actors, connector.Actor)
+	}
 	return actors
 }
 
@@ -94,12 +97,13 @@ func (cfg Config) compileCommands() (map[string]registered, error) {
 }
 
 type LoopRegistry struct {
-	commands map[string]registered
-	file     map[string]string
-	redact   func(string) string
+	commands   map[string]registered
+	connectors map[string]Connector
+	file       map[string]string
+	redact     func(string) string
 }
 
-func (cfg Config) LoopPolicy(redact func(string) string) (*LoopRegistry, error) {
+func (cfg Config) LoopPolicy(redact func(string) string, githubApp ...bool) (*LoopRegistry, error) {
 	commands, err := cfg.compileCommands()
 	if err != nil {
 		return nil, err
@@ -113,7 +117,17 @@ func (cfg Config) LoopPolicy(redact func(string) string) (*LoopRegistry, error) 
 			file[ws.Name+"/"+d.Name] = "dispatch"
 		}
 	}
-	return &LoopRegistry{commands: commands, file: file, redact: redact}, nil
+	p := &LoopRegistry{commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
+	for _, connector := range cfg.Connectors {
+		if !flow.ValidWorkstreamName(connector.Name) || !p.safe(connector.Name) || p.commands[connector.Name].Name != "" || p.connectors[connector.Name].Name != "" {
+			return nil, fmt.Errorf("invalid or duplicate connector name")
+		}
+		if err := p.validateConnector(&connector, len(githubApp) > 0 && githubApp[0]); err != nil {
+			return nil, fmt.Errorf("connector %s: %w", connector.Name, err)
+		}
+		p.connectors[connector.Name] = connector
+	}
+	return p, nil
 }
 
 func (p *LoopRegistry) safe(value string) bool {
@@ -126,6 +140,13 @@ func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[s
 	}
 	if p.file[ws+"/"+name] != "" {
 		return fmt.Errorf("a configured loop named %s runs in workstream %s", name, ws)
+	}
+	if entry, ok := p.connectors[command]; ok {
+		if kind != "intake" {
+			return fmt.Errorf("connectors are registered for intake only")
+		}
+		_, err := p.connectorSource(entry, params)
+		return err
 	}
 	entry, ok := p.commands[command]
 	if !ok {
@@ -155,6 +176,9 @@ func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[s
 func (p *LoopRegistry) Resolve(ws, name, kind, command string, params map[string]string) (RegisteredCommand, error) {
 	if err := p.ValidateLoop(ws, name, kind, command, params); err != nil {
 		return RegisteredCommand{}, err
+	}
+	if _, ok := p.connectors[command]; ok {
+		return RegisteredCommand{}, fmt.Errorf("use source resolution for connectors")
 	}
 	return p.commands[command].RegisteredCommand, nil
 }

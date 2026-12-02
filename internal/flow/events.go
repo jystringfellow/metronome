@@ -80,6 +80,7 @@ const (
 
 type itemAdded struct {
 	Source         string      `json:"source,omitempty"`
+	SourceTarget   string      `json:"source_target,omitempty"`
 	Criteria       []string    `json:"criteria,omitempty"`
 	After          []string    `json:"after,omitempty"`
 	PRs            []string    `json:"prs,omitempty"`
@@ -313,7 +314,7 @@ func (s *State) apply(e Event) error {
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		key := p.Workstream + "/" + p.Publisher
+		key := publisherKey(p.Workstream, p.Publisher, p.PublishTarget)
 		cursor := s.Publishers[key]
 		cursor.Seq = p.Seq
 		if p.State != nil {
@@ -392,11 +393,12 @@ func (s *State) apply(e Event) error {
 			sourceOwner = p.Owner
 		}
 		s.Items[p.ItemID] = &Item{
-			Source:     p.Source,
-			Criteria:   slices.Clone(p.Criteria),
-			After:      slices.Clone(p.After),
-			Workstream: p.Workstream,
-			ID:         p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
+			Source:       p.Source,
+			SourceTarget: intakeTargetFromLegacy(p.SourceTarget),
+			Criteria:     slices.Clone(p.Criteria),
+			After:        slices.Clone(p.After),
+			Workstream:   p.Workstream,
+			ID:           p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),

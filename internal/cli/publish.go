@@ -69,6 +69,15 @@ func (a *app) publish(ctx context.Context, args []string) error {
 
 func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int, args []string) error {
 	path := "/v1/workstreams/" + url.PathEscape(ws) + "/publishers/" + url.PathEscape(name)
+	return a.publishRoute(ctx, path, owner, limit, args, publishOptions{})
+}
+
+type publishOptions struct {
+	repo     string
+	provider string
+}
+
+func (a *app) publishRoute(ctx context.Context, path, owner string, limit int, args []string, options publishOptions) error {
 	published := 0
 	for {
 		var batch api.PublishBatch
@@ -78,7 +87,7 @@ func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int
 		if len(batch.Transitions) == 0 {
 			break
 		}
-		if err := a.publishBatch(ctx, path, batch, owner, args); err != nil {
+		if err := a.publishBatch(ctx, path, batch, owner, args, options); err != nil {
 			return err
 		}
 		published += len(batch.Transitions)
@@ -96,7 +105,7 @@ func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int
 	return nil
 }
 
-func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner string, args []string) error {
+func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner string, args []string, options publishOptions) error {
 	dir, err := os.MkdirTemp("", "metronome-publisher-*")
 	if err != nil {
 		return err
@@ -117,11 +126,11 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			return err
 		}
 	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd := loopCommand(ctx, args, options.provider != "")
 	stdout := &redactingOutput{writer: a.out, redact: a.redact}
 	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = &input, stdout, stderr
-	cmd.Env, err = a.childEnv(ctx, owner, args, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file)
+	cmd.Env, err = a.providerChildEnv(ctx, owner, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
 	if err != nil {
 		return fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}

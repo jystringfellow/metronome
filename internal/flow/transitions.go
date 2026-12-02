@@ -8,20 +8,23 @@ import (
 	"time"
 )
 
+const TransitionClaimReleased = "claim_released"
+
 type Transition struct {
-	Seq        int64          `json:"seq"`
-	At         time.Time      `json:"at"`
-	Workstream string         `json:"workstream"`
-	ItemID     string         `json:"item_id"`
-	Ref        string         `json:"ref"`
-	SliceID    string         `json:"slice_id,omitempty"`
-	Transition string         `json:"transition"`
-	From       string         `json:"from,omitempty"`
-	PR         *TransitionPR  `json:"pr,omitempty"`
-	Actor      string         `json:"actor"`
-	Runner     string         `json:"runner,omitempty"`
-	Branch     string         `json:"branch,omitempty"`
-	Ask        *TransitionAsk `json:"ask,omitempty"`
+	Seq          int64          `json:"seq"`
+	At           time.Time      `json:"at"`
+	Workstream   string         `json:"workstream"`
+	ItemID       string         `json:"item_id"`
+	Ref          string         `json:"ref"`
+	SliceID      string         `json:"slice_id,omitempty"`
+	Transition   string         `json:"transition"`
+	From         string         `json:"from,omitempty"`
+	PR           *TransitionPR  `json:"pr,omitempty"`
+	Actor        string         `json:"actor"`
+	Runner       string         `json:"runner,omitempty"`
+	Branch       string         `json:"branch,omitempty"`
+	Ask          *TransitionAsk `json:"ask,omitempty"`
+	releaseClaim bool
 }
 
 type TransitionPR struct {
@@ -46,6 +49,7 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		FlagID  string  `json:"flag_id"`
 		Signoff string  `json:"signoff"`
 		Outcome string  `json:"outcome"`
+		Reason  string  `json:"reason"`
 		Subject Subject `json:"subject"`
 	}
 	if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -168,6 +172,7 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 				t.Transition = "rework"
 			} else {
 				t.Transition = "stalled"
+				t.releaseClaim = e.Type == EvRunClosed && p.Reason == CloseReleased && it.SourceTarget != "" && s.lastClaimForItem(it, id)
 			}
 		default:
 			t.Transition = string(sl.Status)
@@ -206,9 +211,17 @@ type PublisherCursor struct {
 }
 
 type publisherAdvanced struct {
-	Workstream string `json:"workstream"`
-	Publisher  string `json:"publisher"`
+	Workstream    string `json:"workstream"`
+	Publisher     string `json:"publisher"`
+	PublishTarget string `json:"source_target,omitempty"`
 	PublisherCursor
+}
+
+func publisherKey(ws, name, target string) string {
+	if target != "" {
+		return ws + "/" + name + "@" + target
+	}
+	return ws + "/" + name
 }
 
 func (e *Engine) Publisher(workstream, name string) (int64, json.RawMessage) {
@@ -221,14 +234,14 @@ func (e *Engine) Publisher(workstream, name string) (int64, json.RawMessage) {
 func (e *Engine) Transitions(workstream string, after int64, limit int) ([]Transition, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.transitionsAfter(workstream, after, limit)
+	return e.transitionsAfter(workstream, after, limit, nil)
 }
 
-func (e *Engine) transitionsAfter(workstream string, after int64, limit int) ([]Transition, bool) {
+func (e *Engine) transitionsAfter(workstream string, after int64, limit int, filter func(Transition) bool) ([]Transition, bool) {
 	out := []Transition{}
 	start := sort.Search(len(e.transitions), func(index int) bool { return e.transitions[index].Seq > after })
 	for _, t := range e.transitions[start:] {
-		if t.Workstream != workstream {
+		if t.Workstream != workstream || (filter != nil && !filter(t)) {
 			continue
 		}
 		if limit > 0 && len(out) >= limit && t.Seq != out[len(out)-1].Seq {
@@ -257,9 +270,73 @@ func (e *Engine) PublisherBatch(workstream, name string, limit int) (PublishBatc
 	if !workstreamName.MatchString(name) {
 		return PublishBatch{}, fail(CodeInvalid, "invalid publisher name")
 	}
-	p := e.state.Publishers[workstream+"/"+name]
-	transitions, more := e.transitionsAfter(workstream, p.Seq, limit)
-	return PublishBatch{Workstream: workstream, Publisher: name, Cursor: p.Seq, State: bytes.Clone(p.State), Transitions: transitions, More: more}, nil
+	return e.publisherBatch(workstream, name, "", "", limit), nil
+}
+
+func (e *Engine) SourcePublisherBatch(ctx context.Context, workstream, name string, limit int) (PublishBatch, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	source, err := e.state.pairedSource(ctx, workstream, name)
+	if err != nil {
+		return PublishBatch{}, err
+	}
+	return e.publisherBatch(workstream, name, source.Target, source.PublishTarget, limit), nil
+}
+
+func (s *State) lastClaimForItem(it *Item, releasedSlice string) bool {
+	for _, id := range it.Slices {
+		sl := s.Slices[id]
+		if id != releasedSlice && (sl.HoldsExecute || sl.HoldsReview) && !(sl.Status == SliceStalled && sl.Resume == ResumeDropped) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) publisherBatch(workstream, name, target, publishTarget string, limit int) PublishBatch {
+	p := e.state.Publishers[publisherKey(workstream, name, publishTarget)]
+	var filter func(Transition) bool
+	if target != "" {
+		filter = func(t Transition) bool {
+			it := e.state.Items[t.ItemID]
+			return it != nil && it.Source == name && it.SourceTarget == target
+		}
+	}
+	transitions, more := e.transitionsAfter(workstream, p.Seq, limit, filter)
+	if target != "" {
+		for index := range transitions {
+			if transitions[index].releaseClaim {
+				transitions[index].Transition = TransitionClaimReleased
+				transitions[index].PR = nil
+			}
+		}
+	}
+	return PublishBatch{Workstream: workstream, Publisher: name, Cursor: p.Seq, State: bytes.Clone(p.State), Transitions: transitions, More: more}
+}
+
+func (s *State) pairedSource(ctx context.Context, ws, name string) (*StoredSource, error) {
+	var source *StoredSource
+	if workstream := s.Workstreams[ws]; workstream != nil {
+		source = workstream.Sources[name]
+	}
+	if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
+		(rev.name != name || rev.workstream != ws || source == nil || rev.seq != source.Revision) {
+		return nil, fail(CodeConflict, "source definition was replaced")
+	}
+	if source == nil || !source.Paired || source.Target == "" || source.PublishTarget == "" {
+		return nil, errUnknown("paired source", name)
+	}
+	return source, nil
+}
+
+func (e *Engine) AdvanceSourcePublisher(ctx context.Context, actor, workstream, name string, after, seq int64, state json.RawMessage) (Result, error) {
+	return e.execute(ctx, actor, "", func(d *decider) error {
+		source, err := d.s.pairedSource(ctx, workstream, name)
+		if err != nil {
+			return err
+		}
+		return d.advancePublisher(workstream, name, source.PublishTarget, after, seq, state)
+	})
 }
 
 func (e *Engine) AdvancePublisher(ctx context.Context, actor, workstream, name string, after, seq int64, state json.RawMessage) (Result, error) {
@@ -270,24 +347,28 @@ func (e *Engine) AdvancePublisher(ctx context.Context, actor, workstream, name s
 		if !workstreamName.MatchString(name) {
 			return fail(CodeInvalid, "invalid publisher name")
 		}
-		p := d.s.Publishers[workstream+"/"+name]
-		if p.Seq != after {
-			return fail(CodeConflict, "publisher cursor changed")
-		}
-		if seq < after || seq > d.s.lastSeq {
-			return fail(CodeInvalid, "invalid publisher sequence")
-		}
-		if state != nil {
-			var compact bytes.Buffer
-			if len(state) > MaxPublisherState || json.Compact(&compact, state) != nil {
-				return fail(CodeInvalid, "invalid publisher state")
-			}
-			state = compact.Bytes()
-		}
-		if seq == after && (state == nil || bytes.Equal(state, p.State)) {
-			return nil
-		}
-		d.emit(EvPublisherAdvanced, publisherAdvanced{Workstream: workstream, Publisher: name, PublisherCursor: PublisherCursor{Seq: seq, State: state}})
-		return nil
+		return d.advancePublisher(workstream, name, "", after, seq, state)
 	})
+}
+
+func (d *decider) advancePublisher(workstream, name, target string, after, seq int64, state json.RawMessage) error {
+	p := d.s.Publishers[publisherKey(workstream, name, target)]
+	if p.Seq != after {
+		return fail(CodeConflict, "publisher cursor changed")
+	}
+	if seq < after || seq > d.s.lastSeq {
+		return fail(CodeInvalid, "invalid publisher sequence")
+	}
+	if state != nil {
+		var compact bytes.Buffer
+		if len(state) > MaxPublisherState || json.Compact(&compact, state) != nil {
+			return fail(CodeInvalid, "invalid publisher state")
+		}
+		state = compact.Bytes()
+	}
+	if seq == after && (state == nil || bytes.Equal(state, p.State)) {
+		return nil
+	}
+	d.emit(EvPublisherAdvanced, publisherAdvanced{Workstream: workstream, Publisher: name, PublishTarget: target, PublisherCursor: PublisherCursor{Seq: seq, State: state}})
+	return nil
 }

@@ -33,7 +33,7 @@ func environmentSecrets(environ []string) []string {
 
 func redactSecrets(value string, secrets []string) string {
 	for _, secret := range secrets {
-		if strings.Contains(value, secret) {
+		if secret != "" && strings.Contains(value, secret) {
 			value = strings.ReplaceAll(value, secret, "[redacted]")
 		}
 	}

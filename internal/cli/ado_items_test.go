@@ -62,6 +62,36 @@ func TestADOItemsInstance(t *testing.T) {
 	}
 }
 
+func TestADOItemsRejectsMixedProjectsForBuiltIn(t *testing.T) {
+	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		switch args[7] {
+		case "wiql":
+			return []byte(`{"queryResultType":"workItem","workItems":[{"id":1},{"id":2}]}`), nil
+		case "workitemsbatch":
+			return []byte(`{"count":2,"value":[{"id":1,"fields":{"System.Title":"Export","System.State":"New","System.TeamProject":"Team"}},{"id":2,"fields":{"System.Title":"Import","System.State":"New","System.TeamProject":"Other"}}]}`), nil
+		default:
+			t.Fatalf("unexpected az call: %q", args)
+			return nil, nil
+		}
+	}}
+	args := adoArgs()
+	args[5] = "Team"
+	var out, notes bytes.Buffer
+	t.Setenv("METRONOME_INTAKE_PROVIDER", "ado")
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code == 0 || out.Len() != 0 || !strings.Contains(notes.String(), "outside the selected project") {
+		t.Fatalf("built-in exit %d, stdout %q, stderr %q", code, out.String(), notes.String())
+	}
+	notes.Reset()
+	t.Setenv("METRONOME_INTAKE_PROVIDER", "")
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code != 0 {
+		t.Fatalf("standalone exit %d, stderr %q", code, notes.String())
+	}
+	var request api.IntakeRequest
+	if err := json.Unmarshal(out.Bytes(), &request); err != nil || request.Items == nil || len(*request.Items) != 2 || (*request.Items)[0].Ref != "AB#1" || (*request.Items)[1].Ref != "AB#2" {
+		t.Fatalf("standalone output %q: %v", out.String(), err)
+	}
+}
+
 func TestADOItemsPrintsBacklogForIntake(t *testing.T) {
 	e := newEnv(t)
 	file := filepath.Join(e.dir, "items.wiql")

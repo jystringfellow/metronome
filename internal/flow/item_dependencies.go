@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -76,8 +78,17 @@ func (s *State) waitsOnItems(sl *Slice) []string {
 	return refs
 }
 
+func SourceTargetID(target string) string {
+	if target == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(target))
+	return hex.EncodeToString(digest[:8])
+}
+
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.SourceTargetID = SourceTargetID(it.SourceTarget)
 	if it.Assignment != nil {
 		assignment := *it.Assignment
 		it.Assignment = &assignment
@@ -234,6 +245,7 @@ func validateItemGraph(graph map[string][]string) error {
 }
 
 func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool) ([]BacklogItem, error) {
+	target := d.s.sourceTarget(ws, sourceName)
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
 	claimed := map[string]bool{}
@@ -243,14 +255,14 @@ func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem
 	}
 	if update {
 		for _, it := range d.s.Items {
-			if it.Workstream == ws && it.Source == sourceName && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+			if it.Workstream == ws && it.Source == sourceName && it.SourceTarget == target && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
 				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
 			}
 		}
 	}
 	for index, bi := range items {
 		known := d.s.itemByRef(bi.Ref)
-		if known != nil && (!update || known.Workstream != ws || known.Source != sourceName ||
+		if known != nil && (!update || known.Workstream != ws || known.Source != sourceName || known.SourceTarget != target ||
 			bi.ClaimedBy != "" || (known.Status != ItemReady && known.Status != ItemShelved)) {
 			continue
 		}
@@ -328,6 +340,7 @@ func (s *State) heldDependenciesChanged(it *Item, after []string, positions map[
 }
 
 func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, limit int, refill, restore bool) (int, int) {
+	sourceTarget := d.s.sourceTarget(ws, source)
 	added := map[string]bool{}
 	claimed := map[string]string{}
 	listed := map[string]bool{}
@@ -339,7 +352,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 	}
 	eligible := func(bi BacklogItem) bool {
 		it := d.s.itemByRef(bi.Ref)
-		return !added[bi.Ref] && claimed[bi.Ref] == "" && (it == nil || (restore && it.Workstream == ws && it.Source == source && it.Status == ItemShelved))
+		return !added[bi.Ref] && claimed[bi.Ref] == "" && (it == nil || (restore && it.Workstream == ws && it.Source == source && it.SourceTarget == sourceTarget && it.Status == ItemShelved))
 	}
 	missing := func(bi BacklogItem) string {
 		if it := d.s.itemByRef(bi.Ref); it != nil {
@@ -350,7 +363,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 				continue
 			}
 			target := d.s.itemByRef(ref)
-			if target == nil || (restore && target.Workstream == ws && target.Source == source && target.Status == ItemShelved && target.ShelvedReason == "missing" && listed[ref] && claimed[ref] == "") {
+			if target == nil || (restore && target.Workstream == ws && target.Source == source && target.SourceTarget == sourceTarget && target.Status == ItemShelved && target.ShelvedReason == "missing" && listed[ref] && claimed[ref] == "") {
 				return ref
 			}
 		}

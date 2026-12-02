@@ -52,6 +52,10 @@ func runHelper(args []string) (int, error) {
 		switch args[0] {
 		case "metronome":
 			return cli.Run(context.Background(), args[1:], os.Stdout, os.Stderr), nil
+		case "paired-metronome":
+			return pairedMetronome(args[1:])
+		case "fake-gh", "fake-az":
+			return fakeConnectorProvider(args[0], args[1:])
 		case "run-token":
 			return runWithClaimToken(args[1])
 		case "report":

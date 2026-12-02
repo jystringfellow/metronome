@@ -88,6 +88,13 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if os.Getenv("METRONOME_INTAKE_PROVIDER") == "ado" {
+		for _, item := range items {
+			if !strings.EqualFold(target.Project, item.Project) {
+				return fmt.Errorf("Azure DevOps query returned work outside the selected project")
+			}
+		}
+	}
 	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee))
 	if err != nil {
 		return err

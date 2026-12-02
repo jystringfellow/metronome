@@ -20,6 +20,7 @@ import (
 
 type PublishOptions struct {
 	Project                              Project
+	Repo                                 string
 	Field, Instance, Assignee, StateFile string
 	Mapping                              map[string]string
 }
@@ -34,7 +35,7 @@ func DefaultMapping() map[string]string {
 
 func KnownTransition(name string) bool {
 	switch name {
-	case "planning", "ready", "executing", "awaiting_release", "releasing", "done", "dropped", "claimed", "adopted", "submitted", "pr_open", "in_review", "approved", "merged", "rework", "stalled", "parked", "flagged", "asked", "answered", "ask_timed_out":
+	case "planning", "ready", "executing", "awaiting_release", "releasing", "done", "dropped", "claimed", "adopted", "submitted", "pr_open", "in_review", "approved", "merged", "rework", "stalled", "parked", "flagged", "asked", "answered", "ask_timed_out", flow.TransitionClaimReleased:
 		return true
 	}
 	return false
@@ -98,8 +99,8 @@ func savePublishState(path string, state publishState) error {
 
 var issueReference = regexp.MustCompile(`^([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$`)
 
-func (g GH) resolveIssue(ctx context.Context, board *projectBoard, ref string) (*projectIssue, error) {
-	if match := issueReference.FindStringSubmatch(ref); match != nil && !strings.HasSuffix(match[1], "/.") && !strings.HasSuffix(match[1], "/..") {
+func (g GH) resolveIssue(ctx context.Context, board *projectBoard, ref, repo string) (*projectIssue, error) {
+	if match := issueReference.FindStringSubmatch(ref); match != nil && (repo == "" || strings.EqualFold(repo, match[1])) && !strings.HasSuffix(match[1], "/.") && !strings.HasSuffix(match[1], "/..") {
 		for _, issue := range board.Issues {
 			if strings.EqualFold(issue.ref(), ref) {
 				return issue, nil
@@ -118,7 +119,7 @@ func (g GH) resolveIssue(ctx context.Context, board *projectBoard, ref string) (
 	}
 	var found *projectIssue
 	for _, issue := range board.Issues {
-		if issue.ID != "" && bodyRef(issue.Body) == ref {
+		if issue.ID != "" && (repo == "" || strings.EqualFold(repo, issue.Repo)) && bodyRef(issue.Body) == ref {
 			if found != nil {
 				return nil, nil
 			}
@@ -183,7 +184,7 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		if record.Seq > 0 && (record.Seq < state.Seq || record.Seq == state.Seq && slices.Contains(state.Completed, key)) {
 			continue
 		}
-		issue, err := g.resolveIssue(ctx, &board, record.Ref)
+		issue, err := g.resolveIssue(ctx, &board, record.Ref, options.Repo)
 		if err != nil {
 			return err
 		}
@@ -291,7 +292,7 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 		issue.State = "closed"
 		fmt.Fprintf(out, "closed %s\n", issue.ref())
 	}
-	if record.Transition == "done" || record.Transition == "dropped" {
+	if record.Transition == "done" || record.Transition == "dropped" || record.Transition == flow.TransitionClaimReleased {
 		if includesFold(issue.Labels, label) {
 			if _, err := g.call(ctx, issue.Repo, "api", "-X", "DELETE", endpoint+"/labels/"+url.PathEscape(label)); err != nil {
 				return err
@@ -304,6 +305,7 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 			}
 			issue.Assignees = slices.DeleteFunc(issue.Assignees, func(value string) bool { return strings.EqualFold(value, entry.Assigned) })
 		}
+		entry.Assigned = ""
 	}
 	return nil
 }

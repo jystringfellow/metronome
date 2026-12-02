@@ -3,6 +3,51 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): built-in paired connectors
+
+- Run built-ins as child invocations of Metronome, not provider calls in the server. Validated
+  built-in options use `--flag=value` argv with no shell; this is safe for the fixed flag parsers and
+  does not relax the env-only rule for arbitrary registered commands. On replacement or removal, stop
+  both halves, including their local provider subprocesses, before starting either replacement.
+- In built-in loop health and logs, mask the self-exec prefix and flag values, including local WIQL
+  paths. Leave fixed subcommand words visible so ordinary summaries remain readable.
+- Profiles bind the actor, claim instance, allowed repositories/projects, GitHub App owner, Azure
+  organization, assignee/process and any local WIQL paths. HTTP bearer values are read from configured
+  environment names, never saved as parameters. HTTP bodies are limited to 16 MiB and 30 seconds; check
+  every redirect against the prefixes, refuse downgrades and strip authorization on origin changes.
+- Record the resolved target in source settings and item intake events. Shelve old-target Ready work
+  on a target change or recreation; keep held work and unique refs but exclude them from the new pair.
+  HTTP is intake only and has no stored target identity.
+- Use `workstream/name@target` for paired publisher cursor and state. Legacy events without a target
+  keep `workstream/name`. The source publisher routes are in-process only and use the loop revision
+  fence. A pair has two health rows; a configured name clash disables both.
+- An explicit execution-run drop releases the external claim only for the matching stored pair, and
+  only if no sibling slice still holds it. Keep the slice stalled and resumable, keep its local
+  slots, and leave provider workflow state and links alone. Legacy publishers and lease expiry keep
+  `stalled`; do not rewind acknowledged cursors to replay cleanup.
+- 2026-12-01: In paired-source tests, propose hand plans as a different actor from the owner who
+  approves them. PR CI tests the merge with `main`, where hand proposals require separate approvers.
+- 2026-12-02: Count resolved connector actors as intake actors for owner changes. Paired readers
+  use the publisher's assignee to exclude its assignment on items with their own claim marker.
+- 2026-12-02: Pass the configured GitHub assignee to intake even when publishing is disabled.
+- 2026-12-02: Exclude the GitHub Project from intake identity so project edits preserve Ready items.
+  Key publisher cursors and state by a separate target that includes the project.
+- 2026-12-02: Hide raw item targets on the board; use a short SHA-256 target ID for intake snapshots.
+  Keep raw targets in events for replay.
+- 2026-12-02: Normalize combined GitHub targets in older source and item events on replay, without
+  changing event payloads or the original publishing cursor key.
+
+## Open (2026-12-01): connector follow-up
+
+- Should removing a source shelve its Ready items? Should an HTTP URL edit orphan previously imported
+  items? Should GitHub accept multiple labels or OR selection? The distributed-claim race is unchanged.
+- Should a workstream refuse two stored sources that resolve to the same target? Today each publisher acts only on its own items.
+- The hosted CI matrix and PostgreSQL job execution on the reviewed head remain pending. Local
+  PostgreSQL was unavailable; package and container registry downloads returned HTTP 403.
+- Tier-3 gate evidence remains pending: staged UAT against approved targets, rollback rehearsal,
+  two human approvers including a domain owner, and the repository approver's verdict for the reviewed
+  head. Maintainer confirmation against the original F78 wording remains open.
+
 ## Agent decision (2026-12-01): who may change owners through intake
 
 The owner-change review (PR #121) found that an intake caller could bypass manual owner permissions,

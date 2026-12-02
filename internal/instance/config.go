@@ -20,6 +20,7 @@ import (
 type Config struct {
 	Operators   []string            `json:"operators"`
 	Commands    []RegisteredCommand `json:"commands"`
+	Connectors  []Connector         `json:"connectors"`
 	Auth        *Auth               `json:"auth,omitempty"`
 	Branding    *brand.Config       `json:"branding,omitempty"`
 	Version     int                 `json:"version"`
@@ -224,7 +225,7 @@ func (cfg Config) validate() error {
 	if err := validateActors(cfg.Operators); err != nil {
 		return fmt.Errorf("operators: %w", err)
 	}
-	if _, err := cfg.compileCommands(); err != nil {
+	if _, err := cfg.LoopPolicy(nil); err != nil {
 		return err
 	}
 	if cfg.Auth != nil {
@@ -364,6 +365,14 @@ func (cfg *Config) ResolveActors(fallback string) error {
 		}
 		if !flow.ValidActor(cfg.Commands[i].Actor) {
 			return fmt.Errorf("registered command %s has an invalid actor", cfg.Commands[i].Name)
+		}
+	}
+	for i := range cfg.Connectors {
+		if cfg.Connectors[i].Actor == "" {
+			cfg.Connectors[i].Actor = cfg.Actor
+		}
+		if !flow.ValidActor(cfg.Connectors[i].Actor) {
+			return fmt.Errorf("connector %s has an invalid actor", cfg.Connectors[i].Name)
 		}
 	}
 	resolve := func(s *Schedule) {
