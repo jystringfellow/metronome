@@ -10,6 +10,45 @@ import (
 	"time"
 )
 
+func TestNotifyConfig(t *testing.T) {
+	for _, test := range []struct {
+		name, fields string
+		batch        int
+		actor        string
+	}{
+		{"default", `"notify":{"every":"1m","command":["example"]}`, 100, "pat"},
+		{"min", `"notify":{"every":"1m","command":["example"],"batch":1,"actor":"sam"}`, 1, "sam"},
+		{"max", `"notify":{"every":"1m","command":["example"],"batch":1000}`, 1000, "pat"},
+		{"zero", `"notify":{"every":"1m","command":["example"],"batch":0}`, 0, ""},
+		{"too large", `"notify":{"every":"1m","command":["example"],"batch":1001}`, 0, ""},
+		{"github owner", `"notify":{"every":"1m","command":["example"],"github_owner":"acme"}`, 0, ""},
+		{"unknown field", `"notify":{"every":"1m","command":["example"],"extra":true}`, 0, ""},
+		{"array", `"notify":[{"every":"1m","command":["example"]}]`, 0, ""},
+		{"duplicate", `"notify":null,"Notify":{"every":"1m","command":["example"]}`, 0, ""},
+		{"no executable", `"notify":{"every":"1m","command":[]}`, 0, ""},
+		{"bad duration", `"notify":{"every":"0s","command":["example"]}`, 0, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := Parse(strings.NewReader(`{"version":1,"actor":"pat","workstreams":[{"name":"default",` + test.fields + `}]} `))
+			if test.batch == 0 {
+				if err == nil {
+					t.Fatal("invalid config accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.ResolveActors("other"); err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Workstreams[0].Notify; got.Actor != test.actor || got.BatchSize() != test.batch || got.Interval() != time.Minute {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 func TestConnectorProfiles(t *testing.T) {
 	wiql := filepath.Join(t.TempDir(), "ready.wiql")
 	if err := os.WriteFile(wiql, []byte("SELECT [System.Id] FROM WorkItems"), 0600); err != nil {

@@ -256,6 +256,9 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 				return err
 			})
 		}
+		if notifier := ws.Notify; notifier != nil {
+			add(supervise.Loop{Name: "notify " + ws.Name, Kind: "notify", Workstream: ws.Name}, notifier.Schedule, notifyRound(ws.Name, *notifier))
+		}
 		for _, dispatcher := range ws.Dispatch {
 			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ws.Name, dispatcher, nil))
 		}
