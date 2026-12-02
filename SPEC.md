@@ -315,4 +315,4 @@ How to work:
 - Vet first. Before building, list contradictions, missing pieces, and anything that cannot be built as described, and propose fixes.
 - Verify the unverified. Where you can check a claim on this machine, such as a tool's MCP or hook support, check it and record the result.
 - Keep the principles intact: agents propose and the tracker decides, rules decide approvals, authored beats generated, and incomplete is never clean.
-- Record decisions and open questions in the repo as you go, and ask the human when this spec does not answer something.
+- Record decisions as you go: in this spec when they change behaviour, otherwise in the PR description. Ask the human when this spec does not answer something.

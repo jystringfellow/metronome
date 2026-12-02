@@ -1,7 +1,8 @@
 # Decisions and open questions
 
-This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
-open.
+This file records what was decided about Metronome, what the review of SPEC.md found, and what was still open,
+up to 2026-12-02. It is frozen and takes no new entries. Decisions that change behaviour now go into SPEC.md
+and the docs, and each PR records its other decisions and open questions in its description.
 
 ## Agent decision (2026-12-02): submit-time review command floor (I74.1)
 
