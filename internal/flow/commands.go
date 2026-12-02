@@ -122,7 +122,7 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 			}
 		}
 		ready := d.s.StageUsage(workstream).Ready
-		d.refillItems(workstream, "", items, ready, ws.Limits.Ready, ready < d.cfg.Limits.ReadyRefillBelow, false)
+		d.refillItems(workstream, "", items, ready, ws.Limits.Ready, ready < d.cfg.Limits.readyRefillBelow(ws.Limits.Ready), false)
 		return nil
 	})
 }
@@ -327,7 +327,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 				}
 			}
 		}
-		refill := ready < d.cfg.Limits.ReadyRefillBelow
+		below := d.cfg.Limits.readyRefillBelow(ws.Limits.Ready)
+		refill := ready < below
 		for _, bi := range items {
 			it := known[bi.Ref]
 			if it != nil && it.Workstream != workstream {
@@ -359,7 +360,7 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			return err
 		}
 		if waiting > 0 {
-			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, ws.Limits.Ready, d.cfg.Limits.ReadyRefillBelow)
+			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, ws.Limits.Ready, below)
 		}
 		return nil
 	})
