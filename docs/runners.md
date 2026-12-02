@@ -258,11 +258,19 @@ if none are named), or a comma-separated list of logins. Bots never count unless
 `--trusted-bots`, even in private repositories: a bot may quote text it did not write. An allowlisted bot
 counts regardless of the other trust setting. The poller's own replies never count.
 
-Only new comments since the last recorded push or rework can trigger a command or quiet-period rework.
-Unresolved threads from earlier work can still appear in the next brief. Conversation comments and review
-bodies count once after the PR is recorded; they are marked handled once the poller has replied. If GitHub
-returns partial review data, or a required activity or permission read fails, the poller reports the
-error and records neither approval nor review rework for that slice. It retries on the next poll.
+Quiet-period rework only counts comments after the last recorded head or rework, whichever is later.
+When the poller records a PR for a submitted slice, the fix command cutoff is the later of submit and
+last rework, but never later than the usual head-or-rework cutoff. Commands must be newer than the cutoff.
+This earlier window applies only to commands, not plain comments or the quiet period. Request changes
+behaviour is unchanged. Old PR records keep their original cutoff when replayed. Trusted, unhandled commands
+at or before the cutoff but after the last rework are noted once per poller process if not acted on through
+Request changes. A note does not create an event, and a restart can report the command again.
+
+Unresolved threads from earlier work can still appear in the next brief. Plain conversation comments and
+review bodies still need to be newer than the first PR recording to count towards quiet-period rework;
+comments are marked handled once the poller has replied. If GitHub returns partial review data, or a
+required activity or permission read fails, the poller reports the error and records neither approval
+nor review rework for that slice. It retries on the next poll.
 
 `history.review_trigger` is `changes_requested`, `command`, `comments`, or empty. `history.rework_by` names
 the reviewer when known. `history.review_comments` is a list of entries with `kind`, `id`, `author`, `path`,
