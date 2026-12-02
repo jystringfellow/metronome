@@ -63,14 +63,14 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Current implementation: final PR approval decides the release path. The default `2_and_3` policy
   reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
   tier finishes at its last merge. Only workstream owners and instance operators can change the policy
-  at runtime; `serve --config` applies configured settings at startup. Policy changes do not reroute items
-  in or waiting for Release or interrupt an open release run.
+  at runtime, and run tokens cannot change it. `serve --config` seeds configured settings at startup.
+  Policy changes do not reroute items in or waiting for Release or interrupt an open release run.
   Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. A person can still record completion with `release-done`.
-  On `/v1/board`, `release_wait` shows slot usage for items waiting for capacity. For fully merged items
-  holding a slot, it shows the open run, sign-off ask, failure ask, other blocking item ask, configured
+  On `/v1/board`, `release_wait` shows slot usage (`kind: slot`) for items waiting for capacity. For fully
+  merged items holding a slot, it shows the open run, sign-off ask, failure ask, other blocking item ask, configured
   release dispatcher, or the fallback that no release runner is dispatching, in that order. Only
   stored and serve-config dispatchers are visible to the board, not standalone `metronome dispatch` processes.
 

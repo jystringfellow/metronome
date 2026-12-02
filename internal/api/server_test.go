@@ -387,6 +387,10 @@ func TestBoardReleaseWait(t *testing.T) {
 	boardItem("I1", flow.ItemReleasing, running)
 	raise()
 	boardItem("I1", flow.ItemReleasing, running)
+	health.Register([]supervise.Loop{
+		{Name: configDispatch, Kind: "dispatch", Workstream: "default", Stage: "release", Origin: "config"},
+	})
+	boardItem("I1", flow.ItemReleasing, running)
 	must(eng.ReportRelease(ctx, "releaser", "", runID, flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/42"}))
 	var signoff string
 	eng.View(func(state *flow.State) { signoff = state.Items["I1"].ReleaseSignoff })
@@ -396,6 +400,7 @@ func TestBoardReleaseWait(t *testing.T) {
 	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "verify", FlagID: signoff, Owner: "owner", Text: "Verify ask " + signoff + " waiting on owner"})
 	must(eng.ResolveFlag(ctx, "owner", "", signoff, flow.SignoffAnswer))
 	boardItem("I1", flow.ItemDone, nil)
+	health.Unregister(configDispatch)
 
 	second := approve("I2", 2)
 	must(eng.PRMerged(ctx, "github", "", second, ""))

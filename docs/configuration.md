@@ -105,10 +105,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
-  reroute items in or waiting for Release. Serve applies configured release settings at startup regardless
-  of workstream ownership. Runtime changes require a workstream owner or instance operator. Omitting
-  `release` leaves the existing setting unmanaged. On `/v1/board`, `release_wait` shows slot usage
-  for items waiting for capacity. For fully merged items holding a slot, the first applicable state
+  reroute items in or waiting for Release. Serve seeds configured release settings at startup regardless
+  of workstream ownership. Only a workstream owner or instance operator can change the policy at runtime,
+  and run tokens cannot change it. Omitting `release` leaves the existing setting unmanaged. On `/v1/board`,
+  `release_wait` shows slot usage (`kind: slot`) for items waiting for capacity. For fully merged items
+  holding a slot, the first applicable state
   wins: open run, sign-off ask, release failure ask, other blocking item ask, configured release
   dispatcher, or no release runner dispatching. The board sees stored and serve-config release
   dispatchers, not standalone `metronome dispatch` processes.

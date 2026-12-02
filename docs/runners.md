@@ -959,10 +959,10 @@ open; rejecting a reported release is not supported. With the default `2_and_3` 
 finish at merge. Set `metronome workstream set NAME --release-claim-tiers all` to send those tiers
 through Release too; they finish on a successful release report without sign-off. Set
 `metronome workstream set NAME --release-claim-tiers none` to skip Release at every tier and finish
-items at their last merge. Only a workstream owner or instance operator can change the policy at runtime;
-`serve --config` applies configured settings at startup. Final PR approval fixes the path: switching to
-`none` does not reroute items already in or waiting for Release or interrupt open release runs, and
-switching away from `none` does not reroute items approved under it.
+items at their last merge. Only a workstream owner or instance operator can change the policy at runtime,
+and run tokens cannot change it. `serve --config` seeds configured settings at startup. Final PR approval
+fixes the path: switching to `none` does not reroute items already in or waiting for Release or interrupt
+open release runs, and switching away from `none` does not reroute items approved under it.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping
