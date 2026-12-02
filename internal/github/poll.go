@@ -179,6 +179,17 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		res.repoError(repo, sl.ID, err)
 		return
 	}
+	if p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && canMergeRework(sl) &&
+		(snap == nil || snap.Repo != sl.PR.Repo || snap.Number != sl.PR.Number) {
+		pr, err := p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
+		if err != nil {
+			res.repoError(sl.PR.Repo, fmt.Sprintf("%s %s#%d", sl.ID, sl.PR.Repo, sl.PR.Number), err)
+			return
+		}
+		if pr != nil && pr.State == PRMerged {
+			snap = &pr.Snapshot
+		}
+	}
 	settings, exists := res.mergeSettings[sl.Workstream]
 	if !exists || settings == (flow.MergeSettings{}) {
 		settings = flow.DefaultMergeSettings()

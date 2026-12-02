@@ -59,8 +59,10 @@ new unresolved review comments after a quiet period can queue rework. The brief 
 after the runner submits, the poller replies with the recorded commit and resolves addressed threads.
 If review activity or required permissions cannot be read in full, the poller defers both approval and review rework.
 It also returns a slice waiting for rework to review
-when its recorded PR gets a new green head outside a run. The same events can still be entered by hand
-(`metronome github …`, including `metronome github rework-fixed`).
+when its recorded PR gets a new green head outside a run. The poller also records a merge of the recorded
+PR by a named person while the slice is queued, stalled or running for rework. The same events can be
+entered by hand with `metronome github rework-fixed` or `metronome github merged` (for a rework merge,
+give `--repo`, `--number`, `--head` and `--by`).
 
 SQLite is the default for a laptop or a single small host and remains fully supported. PostgreSQL is the
 recommended default for hosted instances. Choose a file path or PostgreSQL URL with `serve --db`, or read the

@@ -62,6 +62,7 @@ const (
 	EvApprovalWithdrawn       = "approval_withdrawn"
 	EvPRChangesRequested      = "pr_changes_requested"
 	EvReworkFixed             = "rework_fixed"
+	EvReworkMerged            = "rework_merged"
 	EvWaitsNotified           = "waits_notified"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
@@ -246,6 +247,8 @@ type reworkFixed struct {
 	HeadSHA string `json:"head_sha"`
 	By      string `json:"by,omitempty"`
 }
+
+type reworkMerged = reworkFixed
 
 type prMerged struct {
 	SliceID     string `json:"slice_id"`
@@ -814,6 +817,7 @@ func (s *State) apply(e Event) error {
 		case CloseLeaseExpired:
 			sl.Status, sl.StalledAt = SliceStalled, r.LeaseUntil
 			sl.Resume = ResumeLeaseExpired
+		case CloseSuperseded:
 		default:
 			return fmt.Errorf("unknown close reason %q", p.Reason)
 		}
@@ -870,7 +874,7 @@ func (s *State) apply(e Event) error {
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
 		}
-	case EvReworkFixed:
+	case EvReworkFixed, EvReworkMerged:
 		var p reworkFixed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err

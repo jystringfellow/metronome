@@ -4,6 +4,39 @@ This file records what was decided about Metronome, what the review of SPEC.md f
 up to 2026-12-02. It is frozen and takes no new entries. Decisions that change behaviour now go into SPEC.md
 and the docs, and each PR records its other decisions and open questions in its description.
 
+## Decided by the maintainer (2026-12-02): F130 a merge during rework is recorded
+
+- When the recorded PR of a slice waiting for rework (queued or stalled) or being reworked by a run
+  merges and GitHub names the merger, Metronome returns the slice to review at the merged head,
+  records approval by the merger, then records the merge, regardless of checks. An active rework run
+  closes as superseded. Flagged slices and merges with no named merger stay report-only.
+- This narrows the 2026-11-26 and 2026-11-27 rules against recording merges during rework, the
+  2026-11-28 "running rework is unaffected" rule and, for merges only, the 2026-11-28 rule that a red
+  or unchecked head leaves the slice in rework.
+
+## Agent decision (2026-12-02): recording a merge during rework
+
+- Record the entire merge in one `PRMergedWith` command; `PRMerged` delegates without PR identity.
+  For queued or stalled slices with a new green head, emit `pr_opened`, green `checks_completed`,
+  `rework_fixed` by the pusher, `pr_approved` by the merger, then `pr_merged`. Otherwise emit
+  `run_closed` with reason `superseded` if running, `pr_opened` if the head moved, and `rework_merged`
+  to return the slice to review without asserting green checks, then `pr_approved` and `pr_merged`.
+  The approval moves slots as usual; `item_done` may follow the merge. The superseded close clears
+  the slice run without changing its status before `rework_merged`; later commands for the run conflict.
+  `rework_merged` enters review like `rework_fixed`, so it starts a review wait key, and the approval
+  and merge in the same command end that wait at once.
+- A supplied repo or number must match the recorded PR in every status; a supplied head must match
+  in `pr_open`, `in_review`, and `approved`. A merge during rework requires repo, number, head and
+  merger; refusals are conflicts. Matching or omitted identity keeps repeat merges idempotent.
+- The merge request carries `pushed_by` and `checks_green`, exposed as `--pushed-by` and
+  `--checks-green`. The poller sends a single `merged` action. For non-adopted rework slices eligible
+  for this rule, it looks up the recorded PR by number when branch lookup does not find it, using
+  that snapshot only if merged. A lookup error is reported without recording anything for the slice.
+- On 2026-12-02, clarified the lookup diagnostic: ordinary failures name the slice and the recorded
+  repository and PR number. A missing GitHub App installation keeps its once-per-repository note.
+- On 2026-12-02, with I74.1 merged from the base, keep `commands_from` for submissions only;
+  `pr_opened` during a rework merge leaves it unset.
+
 ## Agent decision (2026-12-02): submit-time review command floor (I74.1)
 
 Record `commands_from` when deciding `pr_opened` for a submitted slice, using its submit time. Other PR
@@ -905,8 +938,8 @@ the close diagnostic. No event or replay changes.
 - A slice waiting for rework (queued or stalled, not claimed by a run) returns to review when its recorded
   PR gets a new green head. Record the pusher; no runner is needed. This avoids the stuck item seen in #48.
 - A subsequent merge is recorded as for any slice in review, counting as approval by whoever merged it.
-- Running rework is unaffected: the runner's push and submit remain the path.
-- A new red head or one without completed checks leaves the slice in rework.
+- Running rework is unaffected: the runner's push and submit remain the path. (Narrowed for merges by F130, 2026-12-02.)
+- A new red head or one without completed checks leaves the slice in rework. (Narrowed for merges by F130, 2026-12-02.)
 - Cover these rules in reconcile cases and end-to-end poll tests. This narrows the 2026-11-26 rule against
   recording merges during rework and the 2026-11-27 rule that open PRs wait for resubmit, for queued and
   stalled slices only.
@@ -1206,10 +1239,12 @@ core still never writes to a source or holds its credentials. The GitHub publish
   filter), so a runner can see why. Existing capacity errors keep precedence.
 - An approved item or slice cannot be dropped by the current engine: `plan drop` is only for items still
   planning. Dropping a plan therefore cannot strand a recorded dependent slice. A closed PR, or one
-  merged on GitHub but not recordable in Metronome (for example, during rework or with no named merger
-  when one is required), can still leave dependencies waiting. On each poll, report the waiting slices
+  merged on GitHub but not recordable in Metronome (for example, on a flagged slice or with no named merger
+  when one is required), can still leave dependencies waiting. A qualifying rework merge satisfies slice
+  prerequisites; item prerequisites still require the item to be done. On each poll, report the waiting slices
   alongside the dependency's PR and say a person must decide. Record no new event and do not release
   dependencies on an unrecorded merge. This surfaces the blockage without treating incomplete work as clean.
+  (Updated 2026-12-02.)
 
 ## Open (2026-11-27): slice dependencies follow-up
 
@@ -1348,16 +1383,16 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
 - **Reported, not recorded:** a PR closed without merging, and a closed or merged PR on the branch that
   Metronome never recorded for the slice, such as one left from an earlier use of the branch name. The poller
   also follows a slice being reworked (queued, running, flagged or stalled) that has a recorded PR. Queued
-  or stalled slices return to review on a new green head and may then merge. Running and flagged slices
-  still wait for the fixer. Otherwise, when that PR is merged or closed, the poll names the slice, the PR,
-  what happened and who merged if known, and says a person must decide. The engine refuses a merge while
-  the slice remains in rework. (Updated 2026-11-28.)
-  (Updated 2026-12-02.) A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
+  or stalled slices return to review on a new green head. A merge of the recorded PR by a named merger
+  is recorded for queued, stalled or running rework, regardless of checks. A close, a merge of a flagged
+  slice's PR, or a merge without a named merger still gets a note naming the slice, the PR, what happened
+  and who merged if known, saying a person must decide.
+  A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
   PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
   then highest number), otherwise the most recently merged one (latest merge, then highest number), if it
   merged after the slice was submitted.
   Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
-  not recorded. An empty result changes nothing and is retried each poll.
+  not recorded. An empty result changes nothing and is retried each poll. (Updated 2026-12-02.)
 
 ## Verified on the development machine
 
