@@ -211,7 +211,11 @@ func TestReworkMergeUnblocksSiblingSlice(t *testing.T) {
 
 func prepareReworkMergeItemDependency(t *testing.T, tier int) *harness {
 	t.Helper()
-	h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 1 })
+	var tweak func(*flow.Config)
+	if tier == 2 {
+		tweak = func(cfg *flow.Config) { cfg.Limits.Release = 1 }
+	}
+	h := newHarness(t, tweak)
 	items := sourceItems(1, 2)
 	items[1].After = []string{"ACME-1"}
 	h.intake(items...)
@@ -229,6 +233,9 @@ func TestReworkMergeUnblocksDependentItemAtTierZeroOrOne(t *testing.T) {
 	for _, tier := range []int{0, 1} {
 		t.Run(fmt.Sprint(tier), func(t *testing.T) {
 			h := prepareReworkMergeItemDependency(t, tier)
+			if view := itemDependencyView(h, "I2.1"); len(view.WaitsOnItems) != 0 || len(view.ItemDependencies) != 1 || view.ItemDependencies[0].Status != flow.ItemDone {
+				t.Fatal(view)
+			}
 			if claim := h.claim("laptop"); claim.SliceID != "I2.1" {
 				t.Fatal(claim)
 			}
