@@ -2054,6 +2054,12 @@ not match, the poller reports the mismatch rather than retrying silently.
 
 - Drop the obsolete `TestUIV2` alternative from the CI browser test filter in a change that can edit `.github/`.
 
+## Agent decision (2026-12-02): dispatch-branch-token flake (I73.1)
+
+- The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
+  a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
+  code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
 ## Agent decision (2026-12-02): nightly seeded monkey test (I25.1)
 
 - F106, F108, F112 and F117 are final. This slice uses an opt-in seeded schedule with trusted input witnesses and
@@ -2069,6 +2075,7 @@ not match, the poller reports the mismatch rather than retrying silently.
   `net::ERR_ABORTED`; a reload with a deliberately held response did not emit a terminal event for that old request.
   Scheduled document changes wait for outstanding API requests first; the oracle still treats any missing terminal
   event as a finding.
+- Merged main (dialog fit #145, I73.1 #148) without changing the monkey test design.
 
 ## Open (2026-12-02): Schedule and file monkey findings
 
