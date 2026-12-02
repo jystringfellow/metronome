@@ -93,8 +93,10 @@ Release slot. They report evidence or a failure; the item owner signs off succes
 releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all` sends every tier through
 Release and `none` lets every tier finish at its last merge. Workstream owners and instance operators can
 change the policy. Final PR approval fixes each item's path, including items waiting for slots or with
-open release runs. On `/v1/board`, `release_wait` shows slot usage, an open run, a sign-off or blocking
-ask, the configured release dispatcher, or that no release runner is dispatching for the workstream.
+open release runs. On `/v1/board`, `release_wait` shows slot usage while an item waits for capacity.
+For a fully merged item holding a slot, it shows the first applicable state: open run, sign-off ask,
+release failure ask, other blocking item ask, configured release dispatcher, or no release runner
+dispatching. The board sees stored and serve-config dispatchers, not standalone `metronome dispatch` processes.
 See [release work](docs/runners.md#release-work).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.

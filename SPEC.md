@@ -70,7 +70,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   leases leave the item holding its slot. A person can still record completion with `release-done`.
   On `/v1/board`, `release_wait` shows slot usage for items waiting for capacity. For fully merged items
   holding a slot, it shows the open run, sign-off ask, failure ask, other blocking item ask, configured
-  release dispatcher, or the fallback that no release runner is dispatching, in that order.
+  release dispatcher, or the fallback that no release runner is dispatching, in that order. Only
+  stored and serve-config dispatchers are visible to the board, not standalone `metronome dispatch` processes.
 
 ### 2.7 Monitor
 
