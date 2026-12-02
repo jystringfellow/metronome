@@ -47,7 +47,7 @@ func newReleaseServiceEnv(t *testing.T) *env {
 	started := make(chan string, 1)
 	done := make(chan int, 1)
 	config := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(config, []byte(`{"version":1,"operators":["operator"]}`), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"metronome","operators":["operator"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var log runOutputBuffer
