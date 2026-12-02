@@ -109,9 +109,9 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
   close: () => void; restoreFocus: () => void;
 }) {
   return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
-    fullWidth maxWidth="sm" slotProps={{ transition: { onExited: restoreFocus } }}>
+    fullWidth maxWidth="md" slotProps={{ transition: { onExited: restoreFocus } }}>
     <Stack direction="row" alignItems="flex-start" justifyContent="space-between" p={2} gap={1}>
-      <DialogTitle id="detail-title" sx={{ p: 0, overflowWrap: 'anywhere' }}>
+      <DialogTitle id="detail-title" sx={{ p: 0, flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>
         {item ? `${item.ref} ${item.title}` : pending ? 'Loading item' : `No item ${selection.item} on this board`}
       </DialogTitle>
       <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} disableRipple autoFocus>Close</Button>
