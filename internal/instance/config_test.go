@@ -415,7 +415,7 @@ func TestDispatcherConfig(t *testing.T) {
 }
 
 func TestReleaseSettingsConfig(t *testing.T) {
-	for _, value := range []string{"all", "2_and_3", "unknown"} {
+	for _, value := range []string{"all", "2_and_3", "none", "unknown"} {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","release":{"claim_tiers":"` + value + `"}}]}`))
 		if value == "unknown" {
 			if err == nil {

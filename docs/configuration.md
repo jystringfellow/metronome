@@ -103,8 +103,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
   (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
-  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release. The setting is evaluated at
-  final PR approval; omitting `release` leaves the existing setting unmanaged.
+  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
+  finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
+  reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

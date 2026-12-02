@@ -24,10 +24,12 @@ type ReleaseSettings struct {
 }
 
 func (p ReleaseSettings) Validate() error {
-	if p.ClaimTiers != "2_and_3" && p.ClaimTiers != "all" {
-		return fail(CodeInvalid, "release claim_tiers must be 2_and_3 or all")
+	switch p.ClaimTiers {
+	case "2_and_3", "all", "none":
+		return nil
+	default:
+		return fail(CodeInvalid, "release claim_tiers must be 2_and_3, all or none")
 	}
-	return nil
 }
 
 func (ws Workstream) ReleaseSettings() ReleaseSettings {
@@ -59,7 +61,41 @@ func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, works
 }
 
 func (d *decider) releaseRequired(it *Item) bool {
-	return it.needsRelease() || d.s.Workstreams[it.Workstream].ReleaseSettings().ClaimTiers == "all"
+	switch d.s.Workstreams[it.Workstream].ReleaseSettings().ClaimTiers {
+	case "none":
+		return false
+	case "all":
+		return true
+	default:
+		return it.needsRelease()
+	}
+}
+
+type ReleaseWait struct {
+	Kind   string `json:"kind"`
+	RunID  string `json:"run_id,omitempty"`
+	Runner string `json:"runner,omitempty"`
+	FlagID string `json:"flag_id,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Text   string `json:"text"`
+}
+
+func (s *State) releaseWait(it *Item) *ReleaseWait {
+	if !it.HoldsRelease {
+		return nil
+	}
+	for _, id := range it.Slices {
+		if s.Slices[id].Status != SliceMerged {
+			return nil
+		}
+	}
+	if run := s.Runs[it.ReleaseRunID]; run != nil && !run.Closed {
+		return &ReleaseWait{Kind: "run", RunID: run.ID, Runner: run.RunnerID, Text: fmt.Sprintf("Release run %s by %s", run.ID, run.RunnerID)}
+	}
+	if flag := s.Flags[it.ReleaseSignoff]; flag != nil && !flag.Closed {
+		return &ReleaseWait{Kind: "verify", FlagID: flag.ID, Owner: flag.Owner, Text: fmt.Sprintf("Verify ask %s waiting on %s", flag.ID, flag.Owner)}
+	}
+	return &ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
 }
 
 type ReleaseClaimRequest struct {

@@ -90,12 +90,16 @@ A person still merges the PR. See [merge readiness](docs/runners.md#merge-readin
 
 Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
 Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
-releases. Tiers 0 and 1 still finish at merge unless the workstream opts in. See [release work](docs/runners.md#release-work).
+releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all` sends every tier through
+Release and `none` lets every tier finish at its last merge. The policy is set for an item at final PR
+approval, so items already in Release keep their path. The `/v1/board` item's `release_wait` line shows
+the open release run, the open verify ask, or that no release runner is dispatching for the workstream.
+See [release work](docs/runners.md#release-work).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.
 Items may also list `after` refs, and slices `after_items` refs, of other items in the same workstream
-that must be done first (including release at tiers 2 and 3). See [backlog](docs/backlog.md) and
+that must be done first (including release when required). See [backlog](docs/backlog.md) and
 [intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's

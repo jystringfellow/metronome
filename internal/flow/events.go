@@ -329,6 +329,9 @@ func (s *State) apply(e Event) error {
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
+		if err := p.Settings.Validate(); err != nil {
+			return err
+		}
 		s.Workstreams[p.Workstream].Release = &p.Settings
 	case EvWorkstreamMergeSet:
 		var p mergeSettingsSet

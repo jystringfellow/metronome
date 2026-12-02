@@ -2053,3 +2053,18 @@ not match, the poller reports the mismatch rather than retrying silently.
 ## Open (2026-12-02): Browser CI filter cleanup
 
 - Drop the obsolete `TestUIV2` alternative from the CI browser test filter in a change that can edit `.github/`.
+
+## Agent decision (2026-12-02): none release policy and release_wait (I66.1)
+
+- Keep `2_and_3` as the default and `all` as the opt-in for every tier. With `none`, every tier finishes
+  on its last merge without Release capacity, a release run or sign-off. Final approval fixes the path:
+  items already in or waiting for Release keep that path, and items approved under `none` still finish
+  at merge if the policy switches to `2_and_3`.
+- Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
+  Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
+  even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
+- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
+  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
+  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
+- Keep release settings on the existing execution path and continue to forbid run tokens on the route.
+  Validate `workstream_release_set` on replay as well as on write.
