@@ -188,6 +188,17 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 			if len(source.discovered) != 1 || len(source.legacy) != 0 || sl.PR == nil || !sl.PR.CommandsFrom.Equal(submitted) || !sl.PR.FirstSeenAt.Equal(clock) {
 				t.Fatal(source, sl.PR)
 			}
+			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvPRReadyForReview}
+			if test.offset > 0 {
+				wantEvents = append(wantEvents, flow.EvReviewReworkRequested)
+			}
+			var recorded []string
+			for _, event := range eng.EventsAfter(before, 0) {
+				recorded = append(recorded, event.Type)
+			}
+			if !slices.Equal(recorded, wantEvents) {
+				t.Fatalf("persisted events = %v, want %v", recorded, wantEvents)
+			}
 			if test.offset > 0 {
 				wantRecorded(t, res, "pr-opened", "checks", "ready-for-review", "review-rework")
 				want := []flow.ReviewComment{{Kind: "conversation", ID: "C1", Author: "pat", URL: comment.URL, CreatedAt: comment.CreatedAt}}
@@ -197,13 +208,6 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 				return
 			}
 			wantRecorded(t, res, "pr-opened", "checks", "ready-for-review")
-			var recorded []string
-			for _, event := range eng.EventsAfter(before, 0) {
-				recorded = append(recorded, event.Type)
-			}
-			if want := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvPRReadyForReview}; !slices.Equal(recorded, want) {
-				t.Fatal(recorded)
-			}
 			wantNotes := []string{"I1.1: review command https://example.com/C1 by pat at 2026-12-02T08:59:50Z is at or before the submit cutoff (2026-12-02T09:00:00Z); not acted on"}
 			if !slices.Equal(res.Notes, wantNotes) || sl.Status != flow.SliceInReview || len(sl.ReviewComments) != 0 {
 				t.Fatal(res.Notes, sl)
