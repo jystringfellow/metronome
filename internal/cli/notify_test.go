@@ -219,7 +219,7 @@ func (h *notifyHarness) review() string {
 	ctx := h.t.Context()
 	h.must(h.engine.StartPlan(ctx, "pat", "", "", "I2"))
 	h.must(h.engine.ProposePlan(ctx, "planner", "", "I2", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"sam", "rev"}}}, ""))
-	h.must(h.engine.ApprovePlan(ctx, "pat", "", "I2", nil))
+	h.must(h.engine.ApprovePlan(ctx, "pat", "", "I2", nil, nil))
 	h.must(h.engine.Claim(ctx, "pat", "", "example", "", ""))
 	var id string
 	h.engine.View(func(state *flow.State) { id = state.Items["I2"].Slices[0] })
@@ -492,7 +492,7 @@ func TestNotifyCappedRetry(t *testing.T) {
 			h.recorded(nil)
 			h.must(h.engine.SetOwner(t.Context(), "pat", "", "I1", "sam"))
 			if closed {
-				h.must(h.engine.ResolveFlag(t.Context(), "pat", "", "F2", "Example answer"))
+				h.must(h.engine.ResolveFlag(t.Context(), "pat", "", "F2", "Example answer", ""))
 			}
 			h.next("ok")
 			h.finish(nil, "notified 1 wait(s)")

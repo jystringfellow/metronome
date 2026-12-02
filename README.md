@@ -39,8 +39,13 @@ and propose slices from a plan file. By default the item owner approves separate
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
-steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. Without a
-runner it only lists work and reads briefs; it has no approval or merge tools. See
+steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
+lists open asks for the current actor in any session.
+
+Start `metronome mcp --write` without a runner or run token to answer asks, approve plans, send back
+unclaimed auto-approved plans, sign off releases, and merge ready PRs. Each action needs confirmation in
+an MCP client that can show a form; changed details require a fresh confirmation. Merges use your cached
+`gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.

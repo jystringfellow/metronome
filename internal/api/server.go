@@ -97,11 +97,13 @@ type ProposeRequest struct {
 }
 
 type ApproveRequest struct {
-	Tier *int `json:"tier"`
+	Tier     *int   `json:"tier"`
+	Revision *int64 `json:"revision,omitempty"`
 }
 
 type SendBackRequest struct {
-	Reason string `json:"reason"`
+	Reason   string `json:"reason"`
+	Revision *int64 `json:"revision,omitempty"`
 }
 
 type FlagRequest struct {
@@ -113,6 +115,7 @@ type FlagRequest struct {
 
 type AnswerRequest struct {
 	Answer string `json:"answer"`
+	Owner  string `json:"owner,omitempty"`
 }
 
 type ClaimRequest struct {
@@ -337,10 +340,10 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		return eng.ProposePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Slices, req.Approver)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/approve", command(func(r *http.Request, c call, req ApproveRequest) (flow.Result, error) {
-		return eng.ApprovePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier)
+		return eng.ApprovePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier, req.Revision)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
-		return eng.SendBackPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+		return eng.SendBackPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.Revision)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))
@@ -352,7 +355,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		return eng.RaiseFlag(r.Context(), c.actor, c.requestID, req.Subject, req.Ask, req.Question, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/flags/{id}/resolve", command(func(r *http.Request, c call, req AnswerRequest) (flow.Result, error) {
-		return eng.ResolveFlag(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Answer)
+		return eng.ResolveFlag(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Answer, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/claims", command(func(r *http.Request, c call, req ClaimRequest) (flow.Result, error) {
 		if req.Assigned {

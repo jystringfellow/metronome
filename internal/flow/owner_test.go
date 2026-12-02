@@ -55,7 +55,7 @@ func TestIntakeChangesOwnerAndMovesAsks(t *testing.T) {
 	h.intake(items...)
 	subject := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
 	h.ok(h.eng.RaiseFlag(ctx(), "planner", "", subject, flow.AskAnswer, "Already answered?", ""))
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "Yes"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "Yes", ""))
 	claim, ok := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")))
 	if !ok {
 		t.Fatal("no planning claim")
@@ -118,9 +118,9 @@ func TestIntakeChangesOwnerAndMovesAsks(t *testing.T) {
 	if replayed, asks := read(h.eng); !reflect.DeepEqual(replayed, item) || !reflect.DeepEqual(asks, flags) {
 		t.Fatalf("owner change replay: %+v, %v", replayed, asks)
 	}
-	_, err := h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil)
+	_, err := h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil)
 	wantCode(t, err, flow.CodeConflict)
-	h.ok(h.eng.ApprovePlan(ctx(), "lee", "", "I1", nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "lee", "", "I1", nil, nil))
 }
 
 func TestIntakeOwnerChangeKeepsClaims(t *testing.T) {

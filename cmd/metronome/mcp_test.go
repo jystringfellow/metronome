@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -64,7 +65,7 @@ func TestMCPOverProcessStdio(t *testing.T) {
 		func() (flow.Result, error) {
 			return eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, "")
 		},
-		func() (flow.Result, error) { return eng.ApprovePlan(ctx, "pat", "", "I1", nil) },
+		func() (flow.Result, error) { return eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil) },
 	} {
 		if _, err := step(); err != nil {
 			t.Fatal(err)
@@ -171,5 +172,71 @@ func TestMCPOverProcessStdio(t *testing.T) {
 		if strings.Contains(output, token) || strings.Contains(output, "mrt_") || flow.HoldsRunToken(output) {
 			t.Fatalf("credential in protocol output, diagnostics or tool results: %.300s", output)
 		}
+	}
+}
+
+func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
+	read := []string{"ask_human", "drop_work", "get_brief", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+	for _, mode := range []string{"default", "runner", "write"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			args := []string{"mcp"}
+			want := slices.Clone(read)
+			switch mode {
+			case "runner":
+				args = append(args, "--runner", "example")
+			case "write":
+				args = append(args, "--write")
+				want = append(want, "answer_ask", "approve_plan", "merge_pr", "send_back_plan", "sign_off_release")
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "METRONOME_") })
+			cmd.Env = append(cmd.Env, "METRONOME_TEST_RUN_MAIN=1", "METRONOME_CREDENTIALS=none")
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = stdin.Close()
+				if err := cmd.Wait(); err != nil {
+					t.Error(err)
+				}
+			}()
+			client := mcp.NewClient(&mcp.Implementation{Name: "example-agent", Version: "1"}, nil)
+			session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			result, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, tool := range result.Tools {
+				got = append(got, tool.Name)
+				if mode == "write" {
+					continue
+				}
+				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
+					if strings.Contains(tool.Name, banned) {
+						t.Errorf("tool %s exposes %s", tool.Name, banned)
+					}
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("tools: %v, want %v", got, want)
+			}
+		})
 	}
 }

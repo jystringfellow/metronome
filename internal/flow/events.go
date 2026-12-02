@@ -152,6 +152,7 @@ type planProposed struct {
 }
 
 type planApproved struct {
+	Revision      int64    `json:"revision,omitempty"`
 	ItemID        string   `json:"item_id"`
 	ConfirmedTier int      `json:"confirmed_tier"`
 	SliceIDs      []string `json:"slice_ids"`
@@ -175,6 +176,7 @@ const (
 )
 
 type flagResolved struct {
+	Owner      string         `json:"owner,omitempty"`
 	FlagID     string         `json:"flag_id"`
 	Answer     string         `json:"answer"`
 	Resolution flagResolution `json:"resolution,omitempty"`
@@ -494,6 +496,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
+		it.ProposalRevision = e.Seq
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
 		it.ProposalRunner = ""

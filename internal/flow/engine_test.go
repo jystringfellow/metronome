@@ -92,7 +92,7 @@ func (h *harness) approveItem(itemID string, slices int, tier *int) {
 		specs = append(specs, flow.SliceSpec{Title: fmt.Sprintf("slice %d", i), Repo: "acme/app", Approvers: []string{"rev"}})
 	}
 	h.ok(h.eng.ProposePlan(ctx(), "test", "", itemID, specs, ""))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", itemID, tier))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", itemID, tier, nil))
 }
 
 func (h *harness) claim(runner string) flow.Claim {
@@ -203,10 +203,10 @@ func TestPlanLimitAndApprovalFlag(t *testing.T) {
 	if len(inbox) != 1 || inbox[0].Ask != flow.AskApprove {
 		t.Fatalf("lead inbox = %+v, want one approve ask", inbox)
 	}
-	_, err = h.eng.ResolveFlag(ctx(), "lead", "", inbox[0].ID, "ok")
+	_, err = h.eng.ResolveFlag(ctx(), "lead", "", inbox[0].ID, "ok", "")
 	wantCode(t, err, flow.CodeConflict)
 
-	h.ok(h.eng.ApprovePlan(ctx(), "lead", "", "I1", intp(2)))
+	h.ok(h.eng.ApprovePlan(ctx(), "lead", "", "I1", intp(2), nil))
 	it := h.item("I1")
 	if it.Status != flow.ItemExecuting || it.HoldsPlan || it.PredictedTier != 2 || len(it.Slices) != 1 {
 		t.Fatalf("item after approval = %+v", it)
@@ -313,7 +313,7 @@ func TestFlaggedSliceKeepsSlotsAndAnswerMakesItResumable(t *testing.T) {
 	if len(inbox) != 1 {
 		t.Fatalf("owner inbox has %d asks, want 1", len(inbox))
 	}
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", inbox[0].ID, "the v2 one"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", inbox[0].ID, "the v2 one", ""))
 	if sl := h.slice(c.SliceID); sl.Status != flow.SliceStalled || !sl.HoldsExecute {
 		t.Fatalf("answered slice = %+v, want stalled holding its slots", sl)
 	}
@@ -1106,7 +1106,7 @@ func TestClaimHistoryIsRebuiltFromTheEventLog(t *testing.T) {
 	first := h.claim("laptop")
 	h.ok(h.eng.FlagRun(ctx(), "laptop", "", first.RunID, flow.AskAnswer, "CSV or JSON?", ""))
 	h.clock.advance(time.Minute)
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F2", "CSV"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F2", "CSV", ""))
 	second := h.claim("cloud")
 	h.ok(h.eng.Submit(ctx(), "cloud", "", second.RunID, "metronome/I1.1"))
 	h.ok(h.eng.PROpened(ctx(), "github", "", second.SliceID, "acme/app", 7, "abc123"))
@@ -1410,7 +1410,7 @@ func TestMergeAskIsAutomaticAndNotReworkHistory(t *testing.T) {
 	if len(asks) != 2 {
 		t.Fatal(asks)
 	}
-	_, err := h.eng.ResolveFlag(ctx(), "pat", "", asks[0].ID, "merged")
+	_, err := h.eng.ResolveFlag(ctx(), "pat", "", asks[0].ID, "merged", "")
 	wantCode(t, err, flow.CodeConflict)
 	_, err = h.eng.RaiseFlag(ctx(), "pat", "", asks[0].Subject, flow.AskMerge, "merge yourself", "pat")
 	wantCode(t, err, flow.CodeInvalid)

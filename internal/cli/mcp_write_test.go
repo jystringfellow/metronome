@@ -1,0 +1,633 @@
+package cli_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/cli"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestMCPWriteToolSurface(t *testing.T) {
+	peer := startMCP(t, newEnv(t).deps(), mcpArgs("pat", "--write")...)
+	result, err := peer.session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, tool := range result.Tools {
+		got = append(got, tool.Name)
+	}
+	slices.Sort(got)
+	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_work", "get_brief", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "submit_work"}
+	if !slices.Equal(got, want) || peer.close() != 0 {
+		t.Fatal(got, peer.stderr.String())
+	}
+}
+
+func TestMCPWriteStartupRefusals(t *testing.T) {
+	for _, test := range []struct{ name, key, value, runner string }{
+		{name: "runner flag", runner: "--runner=laptop"},
+		{name: "empty runner flag", runner: "--runner="},
+		{name: "runner environment", key: "METRONOME_RUNNER", value: "laptop"},
+		{name: "run token environment", key: "METRONOME_RUN_TOKEN", value: "present"},
+		{name: "run token as regular credential", key: "METRONOME_TOKEN", value: "mrt_R1_example"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.key != "" {
+				t.Setenv(test.key, test.value)
+			}
+			args := mcpArgs("pat", "--write")
+			if test.runner != "" {
+				args = append(args, test.runner)
+			}
+			fake := setupFakeMergeGH(t)
+			e, eng := newWriteEnv(t)
+			deps := e.deps()
+			deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				t.Errorf("unexpected tracker request: %s %s", req.Method, req.URL.Path)
+				return nil, fmt.Errorf("unexpected tracker request")
+			})}
+			var out, diagnostics bytes.Buffer
+			if code := cli.RunWithDeps(t.Context(), args, &out, &diagnostics, deps); code != 2 || out.Len() != 0 || !strings.Contains(diagnostics.String(), "run token") {
+				t.Fatal(code, out.String(), diagnostics.String())
+			}
+			if eng.LastSeq() != 0 || fake.log(t) != "" {
+				t.Fatal("startup refusal performed work")
+			}
+		})
+	}
+	t.Run("read only with run token", func(t *testing.T) {
+		t.Setenv("METRONOME_RUN_TOKEN", "present")
+		peer := startMCP(t, newEnv(t).deps(), mcpArgs("pat")...)
+		peer.ok("my_inbox", nil, nil)
+		if code := peer.close(); code != 0 {
+			t.Fatal(code, peer.stderr.String())
+		}
+	})
+}
+
+func newWriteEnv(t *testing.T) (*env, *flow.Engine) {
+	t.Helper()
+	config := flow.DefaultConfig()
+	config.Operators = []string{"operator"}
+	engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &env{t: t, http: &http.Client{Transport: handlerTransport{api.Handler(engine)}}, dir: t.TempDir()}, engine
+}
+
+type writeScenario struct {
+	env    *env
+	engine *flow.Engine
+	target string
+	args   map[string]any
+	msg    string
+	event  string
+	edit   string
+	fake   *fakeMergeGH
+}
+
+var writeSpec = []flow.SliceSpec{
+	{Title: "Export API", Repo: "acme/app", Criteria: []string{"Exports records"}, Notes: "Use CSV", Approvers: []string{"rev"}, AfterItems: []string{"ACME-2"}},
+	{Title: "Docs", Repo: "acme/docs", Criteria: []string{"Document CSV"}, Notes: "Include examples", Approvers: []string{"sam"}, After: []int{1}},
+}
+
+func mustWrite(t *testing.T, _ flow.Result, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFixture(t *testing.T, tool string) writeScenario {
+	t.Helper()
+	e, eng := newWriteEnv(t)
+	ctx := t.Context()
+	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+	scenario := writeScenario{env: e, engine: eng}
+	if tool == "merge_pr" {
+		scenario.fake = setupFakeMergeGH(t)
+		flag := seedMergeAsk(t, e)
+		scenario.target, scenario.args = flag.ID, map[string]any{"ask_id": flag.ID}
+		scenario.msg = fmt.Sprintf("Merge acme/app#7 (ask %s)?\nTitle: \"Export records\"\nBase: \"trunk\"\nHead: %s\nMethod: merge", flag.ID, mcpMergeHead)
+		return scenario
+	}
+	if tool == "sign_off_release" {
+		seedRelease(e)
+		e.ok("releaser", "next", "--stage", "release", "--runner", "laptop", "--item", "I1")
+		e.ok("releaser", "release", "report", "--run", "R2", "--outcome", "released", "--summary", "Verified", "--evidence", "https://example.com/releases/42")
+		item := e.board().Items[0]
+		scenario.target, scenario.args, scenario.event = item.ReleaseSignoff, map[string]any{"ask_id": item.ReleaseSignoff}, flow.EvFlagResolved
+		scenario.msg = fmt.Sprintf("Sign off release for \"Export\" (I1), ask %s?\nOutcome: \"released\"\nSummary: \"Verified\"\nEvidence: \"https://example.com/releases/42\"", item.ReleaseSignoff)
+		return scenario
+	}
+	check(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)},
+		{Ref: "ACME-2", Title: "Foundation", Owner: "pat"},
+	}))
+	if tool == "answer_ask" {
+		result, err := eng.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat")
+		check(result, err)
+		flag := e.board().Flags[0]
+		scenario.target, scenario.args, scenario.event, scenario.edit = flag.ID, map[string]any{"ask_id": flag.ID, "answer": "Draft"}, flow.EvFlagResolved, "answer"
+		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: \"Which format?\"", flag.ID)
+		return scenario
+	}
+	if tool == "approve_plan" {
+		check(eng.StartPlan(ctx, "pat", "", "", "I1"))
+		check(eng.ProposePlan(ctx, "planner", "", "I1", writeSpec, ""))
+		item := e.board().Items[0]
+		scenario.target, scenario.args, scenario.event = item.ID, map[string]any{"item_id": item.ID, "revision": item.ProposalRevision}, flow.EvPlanApproved
+		scenario.msg = fmt.Sprintf("Approve plan for \"Export\" (I1)?\nRevision: %d\nTier: 2", item.ProposalRevision) +
+			"\n\nSlice 1: \"Export API\"\nRepo: acme/app\nCriteria: [\"Exports records\"]\nNotes: \"Use CSV\"\nApprovers: [\"rev\"]\nAfter: []\nAfter items: [\"ACME-2\"]" +
+			"\n\nSlice 2: \"Docs\"\nRepo: acme/docs\nCriteria: [\"Document CSV\"]\nNotes: \"Include examples\"\nApprovers: [\"sam\"]\nAfter: [1]\nAfter items: []"
+		return scenario
+	}
+	check(eng.SetPlanGate(ctx, "operator", "", "default", flow.PlanGate{Approval: "never"}))
+	claim, err := eng.ClaimPlan(flow.WithAuth(ctx, "https://example.com", "planner"), "planner", "", "laptop", "", "I1")
+	check(claim, err)
+	planning, ok := flow.PlanClaimFrom(claim)
+	if !ok {
+		t.Fatal(claim)
+	}
+	grant, err := eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", planning.RunID, "I1", writeSpec))
+	item := e.board().Items[0]
+	if item.AutoApproval == nil {
+		t.Fatal(item)
+	}
+	materialised := "\n\nSlice 1: \"Export API\"\nRepo: acme/app\nCriteria: [\"Exports records\"]\nNotes: \"Use CSV\"\nApprovers: [\"rev\"]\nWaits on: []\nWaits on items: [\"ACME-2\"]" +
+		"\n\nSlice 2: \"Docs\"\nRepo: acme/docs\nCriteria: [\"Document CSV\"]\nNotes: \"Include examples\"\nApprovers: [\"sam\"]\nWaits on: [\"I1.1\"]\nWaits on items: []"
+	if tool == "notice" {
+		flag := e.board().Flags[0]
+		scenario.target, scenario.args, scenario.event, scenario.edit = flag.ID, map[string]any{"ask_id": flag.ID, "answer": "Draft"}, flow.EvFlagResolved, "answer"
+		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: %q\nAutomatically approved plan for \"Export\" (I1), revision %d, tier 2.", flag.ID, flag.Question, item.ProposalRevision) + materialised
+	} else {
+		scenario.target, scenario.args, scenario.event, scenario.edit = item.ID, map[string]any{"item_id": item.ID, "reason": "Draft", "revision": item.ProposalRevision}, flow.EvPlanSentBack, "reason"
+		scenario.msg = fmt.Sprintf("Send back the automatically approved plan for \"Export\" (I1)?\nRevision: %d\nTier: 2", item.ProposalRevision) + materialised
+	}
+	return scenario
+}
+
+func confirmSchemaJSON(edit string) string {
+	property := `"confirm":{"title":"Confirm","type":"boolean"}`
+	if edit != "" {
+		property = fmt.Sprintf(`"%s":{"default":"Draft","title":"%s","type":"string"},`, edit, edit) + property
+		if edit == "reason" {
+			property = `"confirm":{"title":"Confirm","type":"boolean"},"reason":{"default":"Draft","title":"reason","type":"string"}`
+		}
+	}
+	return `{"properties":{` + property + `},"required":["confirm"],"type":"object"}`
+}
+
+func assertToolError(t *testing.T, result *mcp.CallToolResult, err error, code string, status int) {
+	t.Helper()
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("want tool error %s: %+v, %v", code, result, err)
+	}
+	structured, _ := result.StructuredContent.(map[string]any)
+	detail, _ := structured["error"].(map[string]any)
+	if detail["code"] != code || detail["status"] != json.Number(fmt.Sprint(status)) {
+		t.Fatalf("want %s (%v), got %+v", code, status, result.StructuredContent)
+	}
+}
+
+func assertNoWrite(t *testing.T, scenario writeScenario, after int64) {
+	t.Helper()
+	for _, event := range scenario.engine.EventsAfter(after, 0) {
+		if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvFlagResolved {
+			t.Fatalf("unexpected event %s: %s", event.Type, event.Data)
+		}
+	}
+	if scenario.fake != nil {
+		if log := scenario.fake.log(t); strings.Contains(log, "<-X>") {
+			t.Fatalf("unexpected mutating gh call: %s", log)
+		}
+	}
+}
+
+func TestMCPConfirmedWrites(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, kind := range []string{"answer_ask", "notice", "approve_plan", "send_back_plan", "sign_off_release", "merge_pr"} {
+			for _, action := range []string{"accept", "decline", "cancel", "no-capability", "url-only"} {
+				t.Run(fmt.Sprintf("%s/%s/%s", version, kind, action), func(t *testing.T) {
+					scenario := writeFixture(t, kind)
+					var sibling string
+					if kind == "answer_ask" && action == "accept" {
+						_, err := scenario.engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskAnswer, "A separate ask", "pat")
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, flag := range scenario.env.board().Flags {
+							if flag.Subject.ID == "I2" {
+								sibling = flag.ID
+							}
+						}
+						if sibling == "" {
+							t.Fatal("missing sibling ask")
+						}
+					}
+					tool := kind
+					if kind == "notice" {
+						tool = "answer_ask"
+					}
+					forms := make(chan mcp.ElicitParams, 1)
+					options := mcpClientOptions{version: version, caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+						elicit: func(_ context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+							forms <- *request.Params
+							result := &mcp.ElicitResult{Action: action}
+							if action == "accept" {
+								result.Content = map[string]any{"confirm": true}
+								if scenario.edit != "" {
+									result.Content[scenario.edit] = "Edited in form"
+								}
+							}
+							return result, nil
+						}}
+					if action == "no-capability" {
+						options.caps, options.elicit = nil, nil
+					} else if action == "url-only" {
+						options.caps.Elicitation.URL = &mcp.URLElicitationCapabilities{}
+					}
+					before := scenario.engine.LastSeq()
+					peer := startMCPWith(t, scenario.env.deps(), options, mcpArgs("pat", "--write")...)
+					wantVersion := version
+					if wantVersion == "" {
+						wantVersion = "2026-07-28"
+					}
+					if actual := peer.session.InitializeResult().ProtocolVersion; actual != wantVersion {
+						t.Fatalf("negotiated %s, want %s", actual, wantVersion)
+					}
+					result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: scenario.args})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if action == "no-capability" || action == "url-only" {
+						if !result.IsError || len(forms) != 0 || result.Content[0].(*mcp.TextContent).Text != "this MCP client cannot ask you to confirm; use the metronome CLI or the board" {
+							t.Fatalf("bad capability refusal: %+v", result)
+						}
+						assertNoWrite(t, scenario, before)
+						return
+					}
+					if len(forms) != 1 {
+						t.Fatalf("want one form, got %d; result: %+v", len(forms), result)
+					}
+					form := <-forms
+					schema, err := json.Marshal(form.RequestedSchema)
+					if err != nil || form.Mode != "form" || form.Message != scenario.msg || string(schema) != confirmSchemaJSON(scenario.edit) {
+						t.Fatalf("form = %q / %s, want %q / %s", form.Message, schema, scenario.msg, confirmSchemaJSON(scenario.edit))
+					}
+					structured, _ := result.StructuredContent.(map[string]any)
+					if result.IsError || structured["changed"] != (action == "accept") {
+						t.Fatalf("%s result: %+v", action, result)
+					}
+					if action != "accept" {
+						assertNoWrite(t, scenario, before)
+						return
+					}
+					assertConfirmedWrite(t, scenario, kind, before, structured)
+					if sibling != "" {
+						flags := scenario.env.board().Flags
+						if len(flags) != 1 || flags[0].ID != sibling {
+							t.Fatal(flags)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestMCPWriteConflicts(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, test := range []string{"stale approval", "approval re-proposed", "send-back re-proposed", "owner moves at POST", "sign-off replaced"} {
+			t.Run(version+"/"+test, func(t *testing.T) {
+				tool := "approve_plan"
+				switch test {
+				case "send-back re-proposed":
+					tool = "send_back_plan"
+				case "owner moves at POST":
+					tool = "answer_ask"
+				case "sign-off replaced":
+					tool = "sign_off_release"
+				}
+				scenario := writeFixture(t, tool)
+				eng := scenario.engine
+				deps := scenario.env.deps()
+				var checkpoint atomic.Int64
+				checkpoint.Store(eng.LastSeq())
+				var replacement atomic.Value
+				var resolves atomic.Int32
+				deps.HTTP = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/resolve") {
+						resolves.Add(1)
+						if test == "owner moves at POST" {
+							if _, err := eng.SetOwner(request.Context(), "pat", "", "I1", "sam"); err != nil {
+								return nil, err
+							}
+						}
+					}
+					return scenario.env.http.Transport.RoundTrip(request)
+				})}
+				if test == "stale approval" {
+					scenario.args["revision"] = scenario.args["revision"].(int64) + 1
+				} else if test == "send-back re-proposed" {
+					delete(scenario.args, "revision")
+				}
+				original := scenario.env.board().Items[0].AutoApproval
+				peer := startMCPWith(t, deps, mcpClientOptions{version: version,
+					elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+						switch test {
+						case "stale approval":
+							t.Error("stale approval offered a form")
+						case "approval re-proposed":
+							if _, err := eng.ProposePlan(ctx, "planner", "", "I1", writeSpec, ""); err != nil {
+								return nil, err
+							}
+						case "send-back re-proposed":
+							if _, err := eng.SendBackPlan(ctx, "pat", "", "I1", "Changed elsewhere", nil); err != nil {
+								return nil, err
+							}
+							if _, err := eng.ProposePlan(ctx, "planner", "", "I1", writeSpec, ""); err != nil {
+								return nil, err
+							}
+							if _, err := eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil); err != nil {
+								return nil, err
+							}
+							eng.View(func(state *flow.State) { state.Items["I1"].AutoApproval = original })
+						case "sign-off replaced":
+							if _, err := eng.ReleaseDone(ctx, "pat", "", "I1"); err != nil {
+								return nil, err
+							}
+							if _, err := eng.RaiseFlag(ctx, "releaser", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify the replacement report", "pat"); err != nil {
+								return nil, err
+							}
+							eng.View(func(state *flow.State) {
+								for _, flag := range state.Inbox("pat") {
+									replacement.Store(flag.ID)
+									state.Items["I1"].ReleaseSignoff = flag.ID
+								}
+							})
+						}
+						checkpoint.Store(eng.LastSeq())
+						return acceptMCP(ctx, request)
+					}}, mcpArgs("pat", "--write")...)
+				out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: scenario.args})
+				assertToolError(t, out, err, "conflict", 409)
+				assertNoWrite(t, scenario, checkpoint.Load())
+				switch test {
+				case "send-back re-proposed":
+					if !strings.Contains(out.Content[0].(*mcp.TextContent).Text, "the confirmed details changed") {
+						t.Fatal(out.Content)
+					}
+				case "owner moves at POST":
+					flags := scenario.env.board().Flags
+					if resolves.Load() != 1 || len(flags) != 1 || flags[0].ID != scenario.target || flags[0].Owner != "sam" {
+						t.Fatal(flags, resolves.Load())
+					}
+				case "sign-off replaced":
+					flags := scenario.env.board().Flags
+					if resolves.Load() != 0 || len(flags) != 1 || flags[0].ID != replacement.Load() || flags[0].ID == scenario.target {
+						t.Fatal(flags, replacement.Load(), resolves.Load())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, test := range []struct{ kind, tool, actor, reason string }{
+			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
+			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
+			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
+			{"answer_ask", "answer_ask", "sam", "not owned"},
+			{"closed", "answer_ask", "pat", "not open"},
+			{"approve_plan", "send_back_plan", "pat", "sending back a pending plan is not supported yet"},
+		} {
+			t.Run(version+"/"+test.tool+"/"+test.kind+"/"+test.actor, func(t *testing.T) {
+				kind := test.kind
+				if kind == "closed" {
+					kind = "answer_ask"
+				}
+				scenario := writeFixture(t, kind)
+				if test.kind == "closed" {
+					_, err := scenario.engine.ResolveFlag(t.Context(), "pat", "", scenario.target, "Already answered", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				args := map[string]any{"ask_id": scenario.target, "answer": "CSV"}
+				if test.tool == "send_back_plan" {
+					args = map[string]any{"item_id": "I1", "reason": "Needs detail"}
+				} else if test.kind == "approve_plan" {
+					args["ask_id"] = scenario.env.board().Flags[0].ID
+				}
+				before := scenario.engine.LastSeq()
+				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: version,
+					elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+						t.Error("ineligible write opened a form")
+						return acceptMCP(ctx, request)
+					}}, mcpArgs(test.actor, "--write")...)
+				peer.fails(test.tool, args, test.reason)
+				assertNoWrite(t, scenario, before)
+			})
+		}
+	}
+}
+
+func assertConfirmedWrite(t *testing.T, scenario writeScenario, kind string, after int64, output map[string]any) {
+	t.Helper()
+	if kind == "merge_pr" {
+		log := scenario.fake.log(t)
+		if output["status"] != "merged" || output["sha"] != "ca8061f07b5114e99b114023e6bf6e0b97a5ad06" || strings.Count(log, "<-X>|<PUT>") != 1 ||
+			!strings.Contains(log, "<repos/acme/app/pulls/7/merge>|<-f>|<sha="+mcpMergeHead+">|<-f>|<merge_method=merge>") || len(scenario.engine.EventsAfter(after, 0)) != 0 {
+			t.Fatalf("merge: %+v; gh log: %s", output, log)
+		}
+		return
+	}
+	var payloads []map[string]any
+	for _, event := range scenario.engine.EventsAfter(after, 0) {
+		if event.Type != scenario.event {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(event.Data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["item_id"] == scenario.target || payload["flag_id"] == scenario.target {
+			payloads = append(payloads, payload)
+		}
+	}
+	if len(payloads) != 1 {
+		t.Fatalf("target events: %+v", payloads)
+	}
+	payload := payloads[0]
+	switch kind {
+	case "answer_ask", "notice":
+		if payload["answer"] != "Edited in form" || payload["owner"] != "pat" {
+			t.Fatal(payload)
+		}
+		if kind == "notice" {
+			item := scenario.env.board().Items[0]
+			if item.AutoApproval == nil {
+				t.Fatal("answering notice removed auto-approval")
+			}
+			_, err := scenario.engine.SendBackPlan(t.Context(), "pat", "", item.ID, "Still possible", &item.ProposalRevision)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	case "sign_off_release":
+		if payload["answer"] != "Signed off" || scenario.env.board().Items[0].Status != flow.ItemDone {
+			t.Fatal(payload)
+		}
+	case "approve_plan", "send_back_plan":
+		if payload["revision"] != float64(scenario.args["revision"].(int64)) ||
+			(kind == "approve_plan" && payload["confirmed_tier"] != float64(2)) ||
+			(kind == "send_back_plan" && payload["reason"] != "Edited in form") {
+			t.Fatal(payload)
+		}
+	}
+}
+
+func TestMCPInvalidConfirmation(t *testing.T) {
+	for _, tool := range []string{"answer_ask", "merge_pr"} {
+		for _, test := range []string{"missing", "false", "string", "unknown", "no state", "reused", "changed args"} {
+			t.Run(tool+"/"+test, func(t *testing.T) {
+				scenario := writeFixture(t, tool)
+				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{disableMRTR: true,
+					caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}}}, mcpArgs("pat", "--write")...)
+				before := scenario.engine.LastSeq()
+				params := &mcp.CallToolParams{Name: tool, Arguments: scenario.args}
+				if test != "unknown" && test != "no state" {
+					first, err := peer.session.CallTool(t.Context(), params)
+					if err != nil || first.IsError || first.RequestState == "" || first.InputRequests["confirm"] == nil {
+						t.Fatalf("expected input request: %+v, %v", first, err)
+					}
+					params.RequestState = first.RequestState
+				}
+				response := &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}
+				params.InputResponses = mcp.InputResponseMap{"confirm": response}
+				switch test {
+				case "missing":
+					response.Content = nil
+				case "false":
+					response.Content["confirm"] = false
+				case "string":
+					response.Content["confirm"] = "true"
+				case "unknown":
+					params.RequestState = "unknown"
+				case "reused":
+					response.Action, response.Content = "decline", nil
+					result, err := peer.session.CallTool(t.Context(), params)
+					if err != nil || result.IsError {
+						t.Fatal(result, err)
+					}
+					response.Action, response.Content = "accept", map[string]any{"confirm": true}
+				case "changed args":
+					changed := maps.Clone(scenario.args)
+					changed["ask_id"] = "different"
+					params.Arguments = changed
+				}
+				result, err := peer.session.CallTool(t.Context(), params)
+				assertToolError(t, result, err, "invalid_confirmation", 400)
+				assertNoWrite(t, scenario, before)
+			})
+		}
+	}
+	t.Run("legacy handler missing confirmation", func(t *testing.T) {
+		scenario := writeFixture(t, "answer_ask")
+		before := scenario.engine.LastSeq()
+		peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: "2025-11-25",
+			elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{}}, nil
+			}}, mcpArgs("pat", "--write")...)
+		if result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "answer_ask", Arguments: scenario.args}); err == nil {
+			t.Fatal("expected call error", result)
+		}
+		assertNoWrite(t, scenario, before)
+	})
+}
+
+func TestMCPInbox(t *testing.T) {
+	for _, kind := range []string{"answer_ask", "notice", "approve_plan", "sign_off_release", "merge_pr"} {
+		t.Run(kind, func(t *testing.T) {
+			scenario := writeFixture(t, kind)
+			_, err := scenario.engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Not yours", "someone-else")
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer := startMCP(t, scenario.env.deps(), mcpArgs("pat")...)
+			var output struct {
+				Actor, Notice string
+				Asks          []struct {
+					ID, Type, Question, Tool string
+					Subject                  flow.Subject
+					ItemID                   string   `json:"item_id"`
+					SliceID                  string   `json:"slice_id"`
+					Other                    []string `json:"other_tools"`
+					Revision                 int64    `json:"proposal_revision"`
+				}
+			}
+			peer.ok("my_inbox", nil, &output)
+			board := scenario.env.board()
+			index := slices.IndexFunc(board.Flags, func(flag flow.Flag) bool { return flag.Owner == "pat" })
+			if index < 0 || output.Actor != "pat" || len(output.Asks) != 1 || !strings.Contains(output.Notice, "--write") {
+				t.Fatal(output, board.Flags)
+			}
+			flag, ask := board.Flags[index], output.Asks[0]
+			tool := kind
+			var other []string
+			var revision int64
+			if kind == "notice" || kind == "approve_plan" {
+				other, revision = []string{"send_back_plan"}, board.Items[0].ProposalRevision
+				if kind == "notice" {
+					tool = "answer_ask"
+				}
+			}
+			sliceID := ""
+			if kind == "merge_pr" {
+				sliceID = "I1.1"
+			}
+			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != flag.Question || ask.Tool != tool || ask.Revision != revision ||
+				ask.ItemID != "I1" || ask.SliceID != sliceID || !reflect.DeepEqual(ask.Other, other) {
+				t.Fatal(ask, flag)
+			}
+		})
+	}
+	t.Run("escaped actor", func(t *testing.T) {
+		e := newEnv(t)
+		deps := e.deps()
+		paths := make(chan string, 1)
+		deps.HTTP = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(request.URL.Path, "/v1/inbox/") {
+				paths <- request.URL.EscapedPath()
+			}
+			return e.http.Transport.RoundTrip(request)
+		})}
+		peer := startMCP(t, deps, mcpArgs("pat/../x")...)
+		peer.ok("my_inbox", nil, nil)
+		if len(paths) != 1 || <-paths != "/v1/inbox/pat%2F..%2Fx" {
+			t.Fatal("inbox actor was not path-escaped")
+		}
+	})
+}

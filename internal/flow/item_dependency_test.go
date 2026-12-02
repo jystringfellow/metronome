@@ -30,7 +30,7 @@ func TestSupersededPlannedDependenciesAreNotActive(t *testing.T) {
 	specs[0].AfterItems = []string{"ACME-2"}
 	h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I1", specs, ""))
 	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I2", dependencySpecs(nil), ""))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil, nil))
 	h.eng = h.reload()
 	h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I1", specs, ""))
 	h.ok(h.eng.DropPlan(ctx(), "pat", "", "I1"))

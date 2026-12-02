@@ -23,7 +23,7 @@ func TestRecordWaitsNotifiedAfterSliceRemoved(t *testing.T) {
 	if len(pairs) != 1 {
 		t.Fatal(issued)
 	}
-	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Split the export"))
+	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Split the export", nil))
 	h.eng = h.reload()
 	h.eng.View(func(state *flow.State) {
 		if state.Slices["I1.1"] != nil {

@@ -462,7 +462,7 @@ func TestRunLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	tier := 1
-	_, err = eng.ApprovePlan(ctx, "pat", "", "I1", &tier)
+	_, err = eng.ApprovePlan(ctx, "pat", "", "I1", &tier, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

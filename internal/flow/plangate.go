@@ -102,6 +102,7 @@ type AutoApproval struct {
 }
 
 type planSentBack struct {
+	Revision int64    `json:"revision,omitempty"`
 	ItemID   string   `json:"item_id"`
 	Reason   string   `json:"reason"`
 	SliceIDs []string `json:"slice_ids"`
@@ -206,14 +207,18 @@ func (s *State) checkPlanSendBack(it *Item) error {
 	return nil
 }
 
-func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, reason string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, reason string, revision *int64) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		if d.runGrant.RunID != "" {
 			return fail(CodeForbidden, "a run token cannot send back a plan")
 		}
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
+		}
+		rev, err := proposalPrecondition(it, revision)
+		if err != nil {
+			return err
 		}
 		if it.AutoApproval == nil {
 			return fail(CodeConflict, "the plan for %s was not approved automatically", it.ID)
@@ -235,7 +240,13 @@ func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, rea
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, "", "closed: the plan was sent back")
 		}
 		full := d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan
-		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full})
+		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full, Revision: rev})
 		return nil
+	})
+	if revision == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, EvPlanSentBack, func(payload planSentBack) bool {
+		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
 }

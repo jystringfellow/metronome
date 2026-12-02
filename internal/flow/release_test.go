@@ -48,14 +48,14 @@ func TestReleaseOwnerSignoffRequiresVerifiedRunForSameActor(t *testing.T) {
 			h.eng = h.reload()
 			flag := h.item("I1").ReleaseSignoff
 			before := h.eng.LastSeq()
-			denied, err := h.eng.ResolveFlag(scoped, "pat", "report", flag, flow.SignoffAnswer)
+			denied, err := h.eng.ResolveFlag(scoped, "pat", "report", flag, flow.SignoffAnswer, "")
 			wantCode(t, err, flow.CodeForbidden)
-			_, err = h.eng.ResolveFlag(ctx(), "sam", "", flag, flow.SignoffAnswer)
+			_, err = h.eng.ResolveFlag(ctx(), "sam", "", flag, flow.SignoffAnswer, "")
 			wantCode(t, err, flow.CodeConflict)
 			if denied.Duplicate || h.eng.LastSeq() != before {
 				t.Fatal("refused sign-off replayed or recorded events")
 			}
-			_, err = h.eng.ResolveFlag(ownerCtx, "pat", "signoff", flag, flow.SignoffAnswer)
+			_, err = h.eng.ResolveFlag(ownerCtx, "pat", "signoff", flag, flow.SignoffAnswer, "")
 			if mode == "unverified" {
 				wantCode(t, err, flow.CodeConflict)
 				h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
@@ -184,11 +184,11 @@ func TestReleaseClaimRenewalAndSignoff(t *testing.T) {
 		}
 	})
 	for _, actor := range []string{"runner", "someone"} {
-		_, err = h.eng.ResolveFlag(ctx(), actor, "", it.ReleaseSignoff, flow.SignoffAnswer)
+		_, err = h.eng.ResolveFlag(ctx(), actor, "", it.ReleaseSignoff, flow.SignoffAnswer, "")
 		wantCode(t, err, flow.CodeConflict)
 	}
 	seq := h.eng.LastSeq()
-	_, err = h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, "REJECT: prod is down")
+	_, err = h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, "REJECT: prod is down", "")
 	wantCode(t, err, flow.CodeInvalid)
 	if h.eng.LastSeq() != seq {
 		t.Fatal("refused answer wrote events")
@@ -199,7 +199,7 @@ func TestReleaseClaimRenewalAndSignoff(t *testing.T) {
 			t.Fatal(item, ask)
 		}
 	})
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, " signed off "))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseSignoff, " signed off ", ""))
 	h.wantDone("I1")
 	if next := h.item("I2"); next.Status != flow.ItemReleasing || !next.HoldsRelease {
 		t.Fatal(next)
@@ -233,13 +233,13 @@ func TestRepeatedlyStalledReleaseYieldsToHigherRank(t *testing.T) {
 		t.Fatalf("repeatedly stalled release should yield to I1, got %s", run.ItemID)
 	}
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", run.RunID, released))
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer, ""))
 	run = h.claimRelease("runner", "")
 	if run.ItemID != "I2" {
 		t.Fatalf("stalled release should remain eligible, got %s", run.ItemID)
 	}
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", run.RunID, releaseFailed))
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I2").ReleaseFailure, "try again"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I2").ReleaseFailure, "try again", ""))
 	if stalls := h.item("I2").ReleaseStalls; stalls != 0 {
 		t.Fatalf("report should reset release stalls, got %d", stalls)
 	}
@@ -276,7 +276,7 @@ func TestReleaseFailureRetryExpiryDropAndManualOverride(t *testing.T) {
 	})
 	_, err = h.eng.ClaimRelease(ctx(), "runner", "", flow.ReleaseClaimRequest{Runner: "release-runner"})
 	wantCode(t, err, flow.CodeNoWork)
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseFailure, "try again"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", it.ReleaseFailure, "try again", ""))
 	run = h.claimRelease("runner", "")
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", run.RunID, releaseFailed))
 	run = h.claimRelease("runner", "I1")
@@ -290,7 +290,7 @@ func TestReleaseFailureRetryExpiryDropAndManualOverride(t *testing.T) {
 	wantCode(t, err, flow.CodeConflict)
 	var flag string
 	h.eng.View(func(s *flow.State) { flag = s.Inbox("pat")[0].ID })
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", flag, "example"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", flag, "example", ""))
 	run = h.claimRelease("runner", "")
 	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
 	h.wantDone("I1")
@@ -370,7 +370,7 @@ func TestReleaseReportWrongStageAndManualSignoffOverride(t *testing.T) {
 	run := h.claimRelease("pat", "")
 	h.ok(h.eng.ReportRelease(ctx(), "pat", "", run.RunID, released))
 	flag := h.item("I1").ReleaseSignoff
-	_, err = h.eng.ResolveFlag(ctx(), "pat", "", flag, flow.SignoffAnswer)
+	_, err = h.eng.ResolveFlag(ctx(), "pat", "", flag, flow.SignoffAnswer, "")
 	wantCode(t, err, flow.CodeConflict)
 	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
 	h.wantDone("I1")

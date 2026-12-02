@@ -164,7 +164,7 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	intake("EXAMPLE-1")
 	check(e.StartPlan(ctx, "legacy", "", "team", "I5"))
 	check(e.ProposePlan(ctx, "planner", "", "I5", []flow.SliceSpec{{Title: "Example", Repo: "acme/example"}}, ""))
-	check(e.ApprovePlan(ctx, "legacy", "", "I5", nil))
+	check(e.ApprovePlan(ctx, "legacy", "", "I5", nil, nil))
 	claim, ok := flow.ClaimFrom(check(e.Claim(ctx, "legacy", "", "team", "team", "I5.1")))
 	if !ok {
 		t.Fatal("claim did not emit a run")
@@ -308,7 +308,7 @@ func contractReplay(t *testing.T, factory storeFactory) {
 	first := check(eng.SyncBacklog(ctx, "pat", "sync", "example", items))
 	check(eng.StartPlan(ctx, "pat", "start", "example", "I1"))
 	check(eng.ProposePlan(ctx, "planner", "propose", "I1", []flow.SliceSpec{{Title: "export", Repo: "acme/app"}}, ""))
-	check(eng.ApprovePlan(ctx, "pat", "approve", "I1", nil))
+	check(eng.ApprovePlan(ctx, "pat", "approve", "I1", nil, nil))
 	check(eng.Claim(ctx, "pat", "claim", "runner", "example", ""))
 	check(eng.RaiseFlag(ctx, "pat", "ask", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
 	if reopen != nil {

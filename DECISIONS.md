@@ -2096,3 +2096,33 @@ not match, the poller reports the mismatch rather than retrying silently.
 - The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
   a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
   code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Agent decision (2026-12-02): Clear your inbox over MCP (I76.1)
+
+- Implement F140 and F147 for the local stdio connector. `my_inbox` is always available; `--write`
+  opts into `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr` only for
+  a person's session without a runner, run token or held run. Existing lifecycle privileges are unchanged.
+- Return a form in `InputRequests` and pair it with `RequestState`, not a direct `Elicit` call. The SDK
+  bridges the form on 2025-11-25 and the client handles the round trip on 2026-07-28. A single-use,
+  ten-minute nonce binds the tool, arguments, actor, displayed message and pinned state. Acceptance
+  requires boolean `confirm: true`; no form capability, a decline, or cancellation cannot write.
+- Re-read the pinned target after consent. Approval and send-back POST the displayed proposal revision;
+  an answer or sign-off POSTs the flag ID and its owner. The tracker checks these optional preconditions
+  inside the command. Conditioned replays need a matching actor, action, target and revision or flag
+  owner. A flag closed without an answer cannot replay as an answer. Omitting a precondition preserves
+  existing API behavior.
+- Use only `GH_HOST` or `github.com` and the person's cached `gh` login. Do not derive a host from an
+  ask or pass GitHub tokens or `METRONOME_*` settings to `gh`. Recheck the same ask and PR, require
+  live approval and green checks at the full recorded head, and pin the head in the merge PUT. Choose
+  the first of merge, squash, then rebase allowed by every applicable pull-request rule and by the
+  repository. Refuse merge queues, enabled classic branch protection, and unknown queue/protection
+  status. Leave the tracker update and ask closure to the poller.
+- The `gh pr view`, branch rules, branch protection and GraphQL fixtures use read-only captures from
+  public GitHub with neutral identifiers and a normalized ready PR. The merge PUT response is simulated
+  from the documented shape and a read-only merged PR record; verification never sends a live merge PUT.
+
+## Open (2026-12-02): Send back a pending plan over MCP
+
+- Support returning a proposed but unapproved plan with feedback in a follow-up. This slice only sends
+  back unclaimed, automatically approved plans and does not change the tracker requirement for human
+  approval after a send-back.

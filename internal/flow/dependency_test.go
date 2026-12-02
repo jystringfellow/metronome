@@ -22,7 +22,7 @@ func (h *harness) planWith(itemID string, specs []flow.SliceSpec) {
 	h.t.Helper()
 	h.ok(h.eng.StartPlan(ctx(), "agent", "", "", itemID))
 	h.ok(h.eng.ProposePlan(ctx(), "agent", "", itemID, specs, ""))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", itemID, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", itemID, nil, nil))
 }
 
 func (h *harness) mergeDependency(id string) {

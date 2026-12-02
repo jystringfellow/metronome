@@ -227,7 +227,7 @@ func TestReleaseTransitions(t *testing.T) {
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", claim.RunID, releaseFailed))
 	claim = h.claimRelease("runner", "I1")
 	h.ok(h.eng.ReportRelease(ctx(), "runner", "", claim.RunID, released))
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer, ""))
 	transitions, _ := h.eng.Transitions("default", cursor, 0)
 	var actual []string
 	for _, tr := range transitions {
@@ -328,7 +328,7 @@ func TestTransitionWaitingAndRework(t *testing.T) {
 	h.ok(h.eng.FlagRun(ctx(), "laptop-a", "", claim.RunID, flow.AskAnswer, "CSV or JSON?", "pat"))
 	var flagID string
 	h.eng.View(func(state *flow.State) { flagID = state.Inbox("pat")[0].ID })
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", flagID, "CSV"))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", flagID, "CSV", ""))
 	claim = h.claim("laptop-a")
 	h.clock.advance(h.cfg.Lease)
 	h.ok(h.eng.Tick(ctx()))

@@ -113,7 +113,7 @@ func TestWorkstreamZeroCapacity(t *testing.T) {
 		t.Fatal("plan did not skip source")
 	}
 	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I2", []flow.SliceSpec{{Title: "example", Repo: "acme/app"}}, ""))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil, nil))
 	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "source", flow.PartialLimits{Plan: intp(1)}))
 	h.approvedItem("I1", 1)
 	_, err = h.eng.Claim(ctx(), "pat", "", "laptop", "source", "")
