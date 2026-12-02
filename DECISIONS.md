@@ -2074,3 +2074,7 @@ not match, the poller reports the mismatch rather than retrying silently.
   `workstream_release_set` on replay as well as on write.
 - Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
   sign-off as before.
+- The 2026-12-02 PR #143 review supersedes three original I66.1 requirements: use `e.manage` and include
+  `workstream_release_set` in `managementWorkstream` rather than keeping the mutation on `e.execute`;
+  show blocking asks and configured release dispatchers before the unclaimed fallback; and show the slot
+  wait even when an item does not yet hold a Release slot.
