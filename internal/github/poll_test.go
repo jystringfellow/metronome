@@ -45,11 +45,12 @@ type fakeGitHub map[string]*github.Snapshot
 type discoverySource struct {
 	legacy, discovered []string
 	lookup             func(repo, branch string) (*github.PullRequest, error)
+	snapshot           *github.Snapshot
 }
 
 func (source *discoverySource) PRForBranch(_ context.Context, repo, branch string) (*github.Snapshot, error) {
 	source.legacy = append(source.legacy, repo+" "+branch)
-	return nil, nil
+	return source.snapshot, nil
 }
 
 func (source *discoverySource) BranchPR(_ context.Context, repo, branch string) (*github.PullRequest, error) {
@@ -59,8 +60,13 @@ func (source *discoverySource) BranchPR(_ context.Context, repo, branch string) 
 
 func discoveryEngine(t *testing.T, specs ...flow.SliceSpec) *flow.Engine {
 	t.Helper()
+	return discoveryEngineWithClock(t, nil, specs...)
+}
+
+func discoveryEngineWithClock(t *testing.T, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
+	t.Helper()
 	ctx := t.Context()
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +142,74 @@ func TestPollDiscoversOpenPRAfterEmptyAndClosedOnlyRounds(t *testing.T) {
 	wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review")
 	if sl := slice(t, eng); listCalls != 5 || sl.PR == nil || sl.PR.Number != 7 || sl.Status != flow.SliceInReview {
 		t.Fatal(listCalls, sl)
+	}
+}
+
+func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		offset time.Duration
+	}{
+		{name: "after submit", offset: 10 * time.Second},
+		{name: "before submit", offset: -10 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			submitted := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+			clock := submitted
+			now := func() time.Time { return clock }
+			eng := discoveryEngineWithClock(t, now, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			clock = submitted.Add(36 * time.Second)
+			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}}
+			source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return pr, nil }, snapshot: &pr.Snapshot}
+			comment := github.Comment{ID: "C1", Author: github.Author{Login: "pat", Person: true}, Body: "/metronome fix", CreatedAt: submitted.Add(test.offset), URL: "https://example.com/C1"}
+			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Conversation: []github.Comment{comment}}}
+			transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+			poller := github.Poller{
+				Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}},
+				Source: source, Reviews: reviews, Now: now, Skipped: &github.SkippedCommands{},
+			}
+			poll := func() github.PollResult {
+				t.Helper()
+				res, err := poller.Once(t.Context())
+				if err != nil || len(res.Errors) != 0 {
+					t.Fatal(res, err)
+				}
+				return res
+			}
+			before := eng.LastSeq()
+			res := poll()
+			sl := slice(t, eng)
+			if len(source.discovered) != 1 || len(source.legacy) != 0 || sl.PR == nil || !sl.PR.CommandsFrom.Equal(submitted) || !sl.PR.FirstSeenAt.Equal(clock) {
+				t.Fatal(source, sl.PR)
+			}
+			if test.offset > 0 {
+				wantRecorded(t, res, "pr-opened", "checks", "ready-for-review", "review-rework")
+				want := []flow.ReviewComment{{Kind: "conversation", ID: "C1", Author: "pat", URL: comment.URL, CreatedAt: comment.CreatedAt}}
+				if len(res.Notes) != 0 || !reflect.DeepEqual(sl.ReviewComments, want) {
+					t.Fatal(res.Notes, sl.ReviewComments)
+				}
+				return
+			}
+			wantRecorded(t, res, "pr-opened", "checks", "ready-for-review")
+			var recorded []string
+			for _, event := range eng.EventsAfter(before, 0) {
+				recorded = append(recorded, event.Type)
+			}
+			if want := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvPRReadyForReview}; !slices.Equal(recorded, want) {
+				t.Fatal(recorded)
+			}
+			wantNotes := []string{"I1.1: review command https://example.com/C1 by pat at 2026-12-02T08:59:50Z is at or before the submit cutoff (2026-12-02T09:00:00Z); not acted on"}
+			if !slices.Equal(res.Notes, wantNotes) || sl.Status != flow.SliceInReview || len(sl.ReviewComments) != 0 {
+				t.Fatal(res.Notes, sl)
+			}
+			if res := pollWithoutWrites(t, eng, transport, poll); len(res.Notes) != 0 {
+				t.Fatal(res.Notes)
+			}
+			poller.Skipped = &github.SkippedCommands{}
+			if res := pollWithoutWrites(t, eng, transport, poll); !slices.Equal(res.Notes, wantNotes) {
+				t.Fatal(res.Notes)
+			}
+		})
 	}
 }
 

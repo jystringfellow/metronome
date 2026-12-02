@@ -3,6 +3,18 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-02): submit-time review command floor (I74.1)
+
+Record `commands_from` when deciding `pr_opened` for a submitted slice, using its submit time. Other PR
+openings clear the field. Replay copies the recorded value without deriving it for older events. For fix
+commands only, use the earlier of the usual head-or-rework cutoff and the later of submit and last rework.
+The cutoff is exclusive. Plain comments, quiet periods, and Request changes (including its brief) are
+unchanged. A bare command with no other brief entries gets one empty-text entry.
+
+Report trusted, unhandled commands skipped at the cutoff once per slice and comment in a poller process,
+excluding commands at or before the last rework and reviews acted on through Request changes. The note
+omits the body, records no event, and can appear again after a restart.
+
 ## Agent decision (2026-12-02): notify people about waits (I71.1)
 
 F129 numbering follows the product decisions in this slice's criteria:
