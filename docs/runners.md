@@ -219,7 +219,8 @@ Base-related rework must submit the recorded PR branch.
 When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
 item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
 poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
-All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+All slices of the item must be approved or merged. An item on the release path must hold a Release slot;
+items waiting for one are not ready. Items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
@@ -958,9 +959,10 @@ open; rejecting a reported release is not supported. With the default `2_and_3` 
 finish at merge. Set `metronome workstream set NAME --release-claim-tiers all` to send those tiers
 through Release too; they finish on a successful release report without sign-off. Set
 `metronome workstream set NAME --release-claim-tiers none` to skip Release at every tier and finish
-items at their last merge. Only a workstream owner or instance operator can change the policy. Final
-PR approval fixes the path: switching to `none` does not reroute items already in or waiting for Release
-or interrupt open release runs, and switching away from `none` does not reroute items approved under it.
+items at their last merge. Only a workstream owner or instance operator can change the policy at runtime;
+`serve --config` applies configured settings at startup. Final PR approval fixes the path: switching to
+`none` does not reroute items already in or waiting for Release or interrupt open release runs, and
+switching away from `none` does not reroute items approved under it.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping

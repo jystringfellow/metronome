@@ -62,8 +62,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
 - Current implementation: final PR approval decides the release path. The default `2_and_3` policy
   reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
-  tier finishes at its last merge. Owners and operators can change the policy without rerouting items in
-  or waiting for Release or interrupting an open release run.
+  tier finishes at its last merge. Only workstream owners and instance operators can change the policy
+  at runtime; `serve --config` applies configured settings at startup. Policy changes do not reroute items
+  in or waiting for Release or interrupt an open release run.
   Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
