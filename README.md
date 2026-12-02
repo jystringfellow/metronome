@@ -22,6 +22,7 @@ Metronome is a design and an early proof of concept.
 - [docs/backlog.md](docs/backlog.md): the backlog JSON contract.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
+- [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.

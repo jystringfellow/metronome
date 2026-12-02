@@ -63,6 +63,7 @@ const (
 	EvPRChangesRequested      = "pr_changes_requested"
 	EvReworkFixed             = "rework_fixed"
 	EvReworkMerged            = "rework_merged"
+	EvWaitsNotified           = "waits_notified"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
@@ -642,6 +643,9 @@ func (s *State) apply(e Event) error {
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt,
 		}
+		if ws, _ := s.waitSubject(p.Subject); ws != "" {
+			s.waitWorkstream["ask:"+p.FlagID] = ws
+		}
 	case EvFlagResolved:
 		var p flagResolved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -878,6 +882,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
+		s.startReviewWait(sl, e)
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
@@ -888,6 +893,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
+		s.startReviewWait(sl, e)
 		sl.Status, sl.HoldsExecute = SliceInReview, false
 		sl.Version++
 	case EvPRApproved:
@@ -1074,6 +1080,8 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsRelease = ItemDone, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 		it.ReleaseVerified = false
+	case EvWaitsNotified:
+		return s.applyWaitsNotified(e)
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

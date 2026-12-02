@@ -280,6 +280,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		}
 		advanceSource(w, r)
 	})
+	registerNotify(mux, eng)
 	mux.HandleFunc("POST /v1/workstreams", command(func(r *http.Request, c call, req WorkstreamCreateRequest) (flow.Result, error) {
 		return eng.CreateWorkstream(r.Context(), c.actor, c.requestID, req.Name, req.PartialLimits)
 	}))
