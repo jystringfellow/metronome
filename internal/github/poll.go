@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -16,11 +17,34 @@ import (
 type Poller struct {
 	Merges     MergeSource
 	Reviews    ReviewSource
+	Skipped    *SkippedCommands
 	Now        func() time.Time
 	Client     *api.Client
 	Source     Source
 	Adopt      PRSource
 	AdoptRepos []string
+}
+
+type SkippedCommands struct {
+	mu   sync.Mutex
+	seen map[[2]string]bool
+}
+
+func (s *SkippedCommands) first(sliceID, commentID string) bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = make(map[[2]string]bool)
+	}
+	key := [2]string{sliceID, commentID}
+	if s.seen[key] {
+		return false
+	}
+	s.seen[key] = true
+	return true
 }
 
 type PollResult struct {
@@ -336,11 +360,22 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 		}
 		return value, err
 	}
-	action, reviewNotes, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
+	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
 	res.Notes = append(res.Notes, reviewNotes...)
 	if err != nil {
 		res.repoError(snap.Repo, sl.ID, err)
 		return nil
+	}
+	for _, command := range skipped {
+		if !p.Skipped.first(command.SliceID, command.ID) {
+			continue
+		}
+		ref := command.URL
+		if ref == "" {
+			ref = command.ID
+		}
+		res.Notes = append(res.Notes, fmt.Sprintf("%s: review command %s by %s at %s is at or before the %s cutoff (%s); not acted on",
+			command.SliceID, ref, command.Author, command.CreatedAt.UTC().Format(time.RFC3339Nano), command.Cutoff, command.CutoffAt.UTC().Format(time.RFC3339Nano)))
 	}
 	if action != nil {
 		return []Action{*action}

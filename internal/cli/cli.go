@@ -1439,7 +1439,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *every < 0 {
 		return usagef("--every must be positive")
 	}
-	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now, Merges: mergeSource(a.prs)}
+	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now, Merges: mergeSource(a.prs), Skipped: &github.SkippedCommands{}}
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}

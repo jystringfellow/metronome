@@ -33,6 +33,20 @@ open.
   that snapshot only if merged. A lookup error is reported without recording anything for the slice.
 - On 2026-12-02, clarified the lookup diagnostic: ordinary failures name the slice and the recorded
   repository and PR number. A missing GitHub App installation keeps its once-per-repository note.
+- On 2026-12-02, with I74.1 merged from the base, keep `commands_from` for submissions only;
+  `pr_opened` during a rework merge leaves it unset.
+
+## Agent decision (2026-12-02): submit-time review command floor (I74.1)
+
+Record `commands_from` when deciding `pr_opened` for a submitted slice, using its submit time. Other PR
+openings clear the field. Replay copies the recorded value without deriving it for older events. For fix
+commands only, use the earlier of the usual head-or-rework cutoff and the later of submit and last rework.
+The cutoff is exclusive. Plain comments, quiet periods, and Request changes (including its brief) are
+unchanged. A bare command with no other brief entries gets one empty-text entry.
+
+Report trusted, unhandled commands skipped at the cutoff once per slice and comment in a poller process,
+excluding commands at or before the last rework and reviews acted on through Request changes. The note
+omits the body, records no event, and can appear again after a restart.
 
 ## Agent decision (2026-12-02): workstream settings use management permissions
 
@@ -987,6 +1001,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Ready zero adds nothing; the global refill threshold is compared against each workstream's Ready usage.
   This preserves the current refill policy. Refs remain globally unique and known refs are skipped, since moving
   items by reference is not implemented.
+  Resolved 2026-12-02: the threshold is now per workstream; see the maintainer decision of 2026-12-02.
 - Lowering limits retains held slots; no new slot is allocated while usage meets or exceeds the limit. Release
   increases fill waiting items immediately, and a freed Release slot goes to the same workstream only, so
   release capacity is neither stranded nor transferred to another board.
@@ -1000,6 +1015,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Who may change limits once membership and ownership are built? For now anyone can, with the actor recorded.
 - Should sync report refs skipped because they already belong to a different workstream?
 - Should the Ready refill threshold become per workstream?
+  Resolved 2026-12-02: yes, derived from the Ready limit; see the maintainer decision of 2026-12-02.
 - This branch lacks the main branch's claim brief, `metronome run`, runners guide and web board. On merge,
   carry `claim.workstream` from `flow.Claim` into the brief; carry `--workstream` into `next` and `run` and the
   runners guide (`docs/runners.md`); group the web board by workstream.
@@ -2147,3 +2163,12 @@ not match, the poller reports the mismatch rather than retrying silently.
 - The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
   a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
   code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Decided by the maintainer (2026-12-02): per-workstream Ready refill threshold (I75.1)
+
+- For a workstream Ready limit of 10 or less, use `limits.ready_refill_below` (default 6). Above 10,
+  ignore that setting and use 60% of the workstream's Ready limit, rounded down to a minimum of 1.
+- Sync and intake refill only below that threshold and only up to the Ready limit. A workstream
+  at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
+  same threshold in wait notes. No new setting, event or API field is needed.
+- Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
