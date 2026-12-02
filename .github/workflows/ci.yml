@@ -84,6 +84,8 @@ jobs:
       - run: ui/check-bundle.sh
       - id: chrome
         uses: browser-actions/setup-chrome@v1
+      - name: Allow the Chromium sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the browser tests
         env:
           METRONOME_BROWSER: ${{ steps.chrome.outputs.chrome-path }}
