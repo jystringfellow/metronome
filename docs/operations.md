@@ -14,6 +14,10 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
+The `waits_notified` event is also forward-only. To roll back after a notify loop has recorded delivery,
+stop the upgraded service and restore a pre-upgrade backup before starting the older binary. Removing
+the loop from configuration does not remove events already written.
+
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 

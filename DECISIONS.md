@@ -3,6 +3,42 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-02): notify people about waits (I71.1)
+
+F129 numbering follows the product decisions in this slice's criteria:
+
+1. F129(1): Run one operator-configured, supervised notify command per workstream.
+2. F129(2): Tell the addressee of each open owned ask and the distinct named approvers of slices in
+   review, falling back to the item's approver and then owner when no approvers are named.
+3. F129(3): Tell once per wait and person, record it in the event log, and do not send reminders.
+4. F129(4): Require a strict ID-only report and record it all or nothing.
+5. F129(5): Keep message bodies, delivery targets, credentials and child output out of events, health
+   and logs. Notification event payloads contain only wait keys and persons.
+6. F129(6): Strip Metronome and GitHub credential settings; the command is trusted, not sandboxed.
+7. F129(7): Only operators can configure or disable delivery in the instance file. No HTTP configure
+   or suppression route is available.
+
+- A review key includes the event sequence at entry into `in_review`, set by `pr_ready_for_review`
+  or `rework_fixed`, not a head-only `pr_opened` update. A pair ID is `n-` plus the hex SHA-256 of
+  the wait key, a NUL byte, and the person.
+- Record exactly the issued pairs, using historical workstream membership even after a wait ends or
+  a slice disappears. The tracker retains the last-recorded time, which can go stale when a wait
+  with the same key and person becomes active again: it is not re-told. A move to a different
+  addressee does produce a new pair; this does not decide when the ask times out.
+- Carry failed batches in memory, retaining order for pairs still waiting. Losing carry on restart
+  is safe: the log holds successful records, and IDs for pending pairs stay the same. Fit all issued
+  pairs under the record body cap using a 768 KiB JSON budget; skip identities or single pairs that
+  cannot be recorded.
+- Kill the command process group on report overflow. Strip the `METRONOME_CREDENTIALS` key itself
+  rather than inheriting the usual `none` marker. A trusted command can still load credentials from
+  disk with its service account's permissions.
+- `waits_notified` is forward-only. Restore a pre-upgrade backup to roll back after recording it.
+
+## Open (2026-12-02): notify follow-up
+
+- Reminders, real delivery channels, a told-at display, stored notifiers, stderr exposure, and a
+  persisted carry for restart-stable retry ordering.
+
 ## Agent decision (2026-12-01): built-in paired connectors
 
 - Run built-ins as child invocations of Metronome, not provider calls in the server. Validated
@@ -94,7 +130,8 @@ and that intake could mistake publisher assignments and configured fallbacks for
   an operator by default?
 - Should publishers mirror owner changes back to the source?
 - Should intake also update value, tier or slices?
-- Should moving an ask notify the new addressee or restart its timeout?
+- Should moving an ask restart its timeout? Moving an ask does notify the new addressee (I71.1);
+  the timeout question remains open.
 - Should Metronome learn the publisher's assignee instead of requiring a matching reader flag?
 - Should intake from untrusted actors be refused outright rather than noting the skipped owner change?
 - Should workstream owners be allowed to change item owners in their workstream?
