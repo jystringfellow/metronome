@@ -938,6 +938,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Ready zero adds nothing; the global refill threshold is compared against each workstream's Ready usage.
   This preserves the current refill policy. Refs remain globally unique and known refs are skipped, since moving
   items by reference is not implemented.
+  Resolved 2026-12-02: the threshold is now per workstream; see the maintainer decision of 2026-12-02.
 - Lowering limits retains held slots; no new slot is allocated while usage meets or exceeds the limit. Release
   increases fill waiting items immediately, and a freed Release slot goes to the same workstream only, so
   release capacity is neither stranded nor transferred to another board.
@@ -951,6 +952,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Who may change limits once membership and ownership are built? For now anyone can, with the actor recorded.
 - Should sync report refs skipped because they already belong to a different workstream?
 - Should the Ready refill threshold become per workstream?
+  Resolved 2026-12-02: yes, derived from the Ready limit; see the maintainer decision of 2026-12-02.
 - This branch lacks the main branch's claim brief, `metronome run`, runners guide and web board. On merge,
   carry `claim.workstream` from `flow.Claim` into the brief; carry `--workstream` into `next` and `run` and the
   runners guide (`docs/runners.md`); group the web board by workstream.
@@ -2096,3 +2098,12 @@ not match, the poller reports the mismatch rather than retrying silently.
 - The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
   a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
   code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Decided by the maintainer (2026-12-02): per-workstream Ready refill threshold (I75.1)
+
+- For a workstream Ready limit of 10 or less, use `limits.ready_refill_below` (default 6). Above 10,
+  ignore that setting and use 60% of the workstream's Ready limit, rounded down to a minimum of 1.
+- Sync and intake refill only below that threshold and only up to the Ready limit. A workstream
+  at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
+  same threshold in wait notes. No new setting, event or API field is needed.
+- Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
