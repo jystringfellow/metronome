@@ -321,22 +321,30 @@ type State struct {
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
 
-	seen      map[string]struct{}
-	lastSeq   int64
-	lastEvent Event
-	counter   int
+	inReviewSeq    map[string]int64
+	inReviewAt     map[string]time.Time
+	waitWorkstream map[string]string
+	notified       map[string]time.Time
+	seen           map[string]struct{}
+	lastSeq        int64
+	lastEvent      Event
+	counter        int
 }
 
 func NewState() *State {
 	return &State{
-		byRef:       map[string]string{},
-		Publishers:  map[string]PublisherCursor{},
-		Workstreams: map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, Limits: DefaultConfig().Limits.Stages()}},
-		Items:       map[string]*Item{},
-		Slices:      map[string]*Slice{},
-		Runs:        map[string]*Run{},
-		Flags:       map[string]*Flag{},
-		seen:        map[string]struct{}{},
+		byRef:          map[string]string{},
+		Publishers:     map[string]PublisherCursor{},
+		Workstreams:    map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, Limits: DefaultConfig().Limits.Stages()}},
+		Items:          map[string]*Item{},
+		Slices:         map[string]*Slice{},
+		Runs:           map[string]*Run{},
+		Flags:          map[string]*Flag{},
+		inReviewSeq:    map[string]int64{},
+		inReviewAt:     map[string]time.Time{},
+		waitWorkstream: map[string]string{},
+		notified:       map[string]time.Time{},
+		seen:           map[string]struct{}{},
 	}
 }
 

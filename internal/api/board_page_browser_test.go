@@ -438,6 +438,35 @@ func TestBoardPageLiveUpdates(t *testing.T) {
 	}
 }
 
+func TestBoardPageDialogFitsLongContent(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	snapshot := boardBadgeBoard()
+	snapshot.Items = append(snapshot.Items, flow.Item{ID: "I9", Workstream: "example", Status: flow.ItemReady, Owner: "pat",
+		Ref:    "bt-pattern:378524cf-4885-456e-bf91-a01121249749",
+		Title:  "Transaction searches hit a row cap",
+		Intent: "Evidence: https://example.test/p/Agentic%20Platform%20Traces/378524cf-4885-456e-bf91-a01121249749/spans/0123456789abcdef0123456789abcdef"})
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		svc.ServeHTTP(w, r)
+	}))
+	page.open("/items/I9?workstream=example")
+	page.waitFor(`document.querySelector('#detail-title')?.textContent.includes('Transaction searches hit a row cap')`)
+	page.check(`(() => {
+		const paper = document.querySelector('[role="dialog"]');
+		return paper.scrollWidth <= paper.clientWidth && paper.scrollLeft === 0 && window.scrollX === 0 &&
+			[...paper.querySelectorAll('*')].every(e => e.getBoundingClientRect().right <= paper.getBoundingClientRect().right + 1);
+	})()`)
+}
+
 func TestBoardPageDialog(t *testing.T) {
 	boardBrowserPath(t)
 	page := openBoardBrowser(t, boardBadgeServer(t, nil))
