@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/url"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -47,39 +45,19 @@ type releaseSettingsSet struct {
 }
 
 func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, workstream string, settings ReleaseSettings) (Result, error) {
-	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
-		return d.setReleaseSettings(ws, settings)
-	})
-}
-
-// SeedReleaseSettings applies trusted serve startup config and is not exposed over HTTP.
-func (e *Engine) SeedReleaseSettings(ctx context.Context, actor string, settings map[string]ReleaseSettings) (Result, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
-		return Result{}, fail(CodeForbidden, "a run token cannot seed workstream release settings")
-	}
-	d := e.newDecider(e.clock(), actor, "")
-	for _, name := range slices.Sorted(maps.Keys(settings)) {
-		ws := d.s.Workstreams[name]
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		ws := d.s.Workstreams[workstream]
 		if ws == nil {
-			return Result{}, errUnknown("workstream", name)
+			return errUnknown("workstream", workstream)
 		}
-		if err := d.setReleaseSettings(ws, settings[name]); err != nil {
-			return Result{}, err
+		if err := settings.Validate(); err != nil {
+			return err
 		}
-	}
-	return e.commit(ctx, d)
-}
-
-func (d *decider) setReleaseSettings(ws *Workstream, settings ReleaseSettings) error {
-	if err := settings.Validate(); err != nil {
-		return err
-	}
-	if settings != ws.ReleaseSettings() {
-		d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: ws.Name, Settings: settings})
-	}
-	return nil
+		if settings != ws.ReleaseSettings() {
+			d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: workstream, Settings: settings})
+		}
+		return nil
+	})
 }
 
 func (d *decider) releaseRequired(it *Item) bool {
@@ -94,24 +72,15 @@ func (d *decider) releaseRequired(it *Item) bool {
 }
 
 type ReleaseWait struct {
-	Kind       string `json:"kind"`
-	RunID      string `json:"run_id,omitempty"`
-	Runner     string `json:"runner,omitempty"`
-	FlagID     string `json:"flag_id,omitempty"`
-	Owner      string `json:"owner,omitempty"`
-	Dispatcher string `json:"dispatcher,omitempty"`
-	Text       string `json:"text"`
-}
-
-func DispatcherReleaseWait(name string) *ReleaseWait {
-	return &ReleaseWait{Kind: "dispatcher", Dispatcher: name, Text: fmt.Sprintf("Waiting for release dispatcher %s to claim it", name)}
+	Kind   string `json:"kind"`
+	RunID  string `json:"run_id,omitempty"`
+	Runner string `json:"runner,omitempty"`
+	FlagID string `json:"flag_id,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Text   string `json:"text"`
 }
 
 func (s *State) releaseWait(it *Item) *ReleaseWait {
-	if it.Status == ItemAwaitingRelease {
-		used, limit := s.StageUsage(it.Workstream).Release, s.Workstreams[it.Workstream].Limits.Release
-		return &ReleaseWait{Kind: "slot", Text: fmt.Sprintf("Waiting for a Release slot (%d of %d in use)", used, limit)}
-	}
 	if !it.HoldsRelease {
 		return nil
 	}
@@ -125,19 +94,6 @@ func (s *State) releaseWait(it *Item) *ReleaseWait {
 	}
 	if flag := s.Flags[it.ReleaseSignoff]; flag != nil && !flag.Closed {
 		return &ReleaseWait{Kind: "verify", FlagID: flag.ID, Owner: flag.Owner, Text: fmt.Sprintf("Verify ask %s waiting on %s", flag.ID, flag.Owner)}
-	}
-	if flag := s.Flags[it.ReleaseFailure]; flag != nil && !flag.Closed {
-		return &ReleaseWait{Kind: "failure", FlagID: flag.ID, Owner: flag.Owner, Text: fmt.Sprintf("Release failure ask %s waiting on %s", flag.ID, flag.Owner)}
-	}
-	if flags := s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}); len(flags) > 0 {
-		flag := flags[0]
-		return &ReleaseWait{Kind: "ask", FlagID: flag.ID, Owner: flag.Owner, Text: fmt.Sprintf("Ask %s waiting on %s blocks automatic release claims", flag.ID, flag.Owner)}
-	}
-	dispatchers := s.Workstreams[it.Workstream].Dispatchers
-	for _, name := range slices.Sorted(maps.Keys(dispatchers)) {
-		if dispatchers[name].Stage == "release" {
-			return DispatcherReleaseWait(name)
-		}
 	}
 	return &ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
 }

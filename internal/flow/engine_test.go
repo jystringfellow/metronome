@@ -1408,10 +1408,7 @@ func TestMergeReadinessReleasePolicy(t *testing.T) {
 		{name: "still awaiting after none", atApproval: "2_and_3", atReadiness: "none"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			h := newHarness(t, func(cfg *flow.Config) {
-				releaseOperator(cfg)
-				cfg.Limits.Release = 0
-			})
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 0 })
 			h.setReleasePolicy(test.atApproval)
 			h.backlog(1)
 			h.approvedItem("I1", 2)

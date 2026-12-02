@@ -194,8 +194,7 @@ type dispatcherSet struct {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
-		EvWorkstreamPlanGateSet, EvWorkstreamReleaseSet:
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved, EvWorkstreamPlanGateSet:
 		var ref loopRef
 		// Replay has already validated the payload.
 		_ = json.Unmarshal(ev.Data, &ref)

@@ -160,12 +160,7 @@ func seedRelease(e *env) {
 }
 
 func TestWorkstreamReleasePolicyNone(t *testing.T) {
-	cfg := flow.DefaultConfig()
-	cfg.Operators = []string{"owner"}
-	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
-	if text, code := e.run("other", "workstream", "set", "default", "--release-claim-tiers", "none"); code == 0 || !strings.Contains(text, "requires an owner or operator") {
-		t.Fatal(code, text)
-	}
+	e := newEnv(t)
 	e.ok("owner", "workstream", "set", "default", "--release-claim-tiers", "none")
 	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "owner"}
 	var streams []flow.WorkstreamView

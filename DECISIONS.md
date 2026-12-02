@@ -2063,20 +2063,20 @@ not match, the poller reports the mismatch rather than retrying silently.
 - Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
   Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
   even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
-- On `/v1/board`, `release_wait` shows slot usage for items awaiting a Release slot. For fully merged items
-  holding a slot, prefer the open run, open sign-off ask, open release failure ask, another open item ask
-  blocking automatic claims, a configured release dispatcher, then `No release runner is dispatching for this
-  workstream`. Dispatcher detection covers stored and serve-config dispatchers, not standalone `metronome
-  dispatch` processes. Failure details remain in `last_release`.
-- On 2026-12-02, keep stored dispatcher detection tied to workstream state. Only matching serve-config
-  loops can replace the unclaimed line, so stale health for a removed stored dispatcher cannot replace it.
-- Review reversed the original `e.execute` decision: use `e.manage` so only owners and operators can change
-  release policy, scope request IDs through the `workstream_release_set` management event, and continue to
-  forbid run tokens. Trusted serve config uses `SeedReleaseSettings` at startup, like `SeedOwners`. Validate
-  `workstream_release_set` on replay as well as on write.
+- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
+  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
+  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
+- Keep release settings on `e.execute` and continue to forbid run tokens on the route.
+  Validate `workstream_release_set` on replay as well as on write.
 - Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
   sign-off as before.
-- The 2026-12-02 PR #143 review supersedes three original I66.1 requirements: use `e.manage` and include
-  `workstream_release_set` in `managementWorkstream` rather than keeping the mutation on `e.execute`;
-  show blocking asks and configured release dispatchers before the unclaimed fallback; and show the slot
-  wait even when an item does not yet hold a Release slot.
+
+## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
+
+PR #143 requested owner/operator gating via `e.manage` and `managementWorkstream`. That would also
+require deciding how `serve --config` applies settings when its actor is neither an owner nor an operator.
+The review also requested naming configured release dispatchers, failure asks or blocking item asks instead
+of the unclaimed fallback, and showing a line for items still waiting for a Release slot.
+
+These changes contradict I66.1's acceptance criteria, so this slice does not make them. The maintainer
+can amend the criteria or open a follow-up slice to decide the authorization and board contracts.

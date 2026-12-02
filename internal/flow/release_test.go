@@ -14,11 +14,9 @@ import (
 var released = flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/42"}
 var releaseFailed = flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}
 
-func releaseOperator(cfg *flow.Config) { cfg.Operators = []string{"operator"} }
-
 func (h *harness) setReleasePolicy(policy string) flow.Result {
 	h.t.Helper()
-	return h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: policy}))
+	return h.ok(h.eng.SetReleaseSettings(ctx(), "owner", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: policy}))
 }
 
 func releaseEventCount(result flow.Result, eventType string) int {
@@ -55,59 +53,10 @@ func wantReviewEvent(t *testing.T, result flow.Result, eventType, field string, 
 	}
 }
 
-func TestReleaseSettingsRequireOwnerOrOperator(t *testing.T) {
-	h := newHarness(t, releaseOperator)
-	h.ok(h.eng.CreateWorkstream(ctx(), "pat", "", "example", flow.PartialLimits{}))
-	none := flow.ReleaseSettings{ClaimTiers: "none"}
-	before := h.eng.LastSeq()
-	for _, stream := range []string{"example", flow.DefaultWorkstream} {
-		_, err := h.eng.SetReleaseSettings(ctx(), "other", "", stream, none)
-		wantCode(t, err, flow.CodeForbidden)
-	}
-	grant := flow.WithRunGrant(ctx(), flow.RunGrant{RunID: "R1"})
-	_, err := h.eng.SetReleaseSettings(grant, "pat", "", "example", none)
-	wantCode(t, err, flow.CodeForbidden)
-	if h.eng.LastSeq() != before {
-		t.Fatal("refused changes wrote events")
-	}
-	owner := h.ok(h.eng.SetReleaseSettings(ctx(), "pat", "owner-release-policy", "example", none))
-	operator := h.setReleasePolicy("none")
-	if releaseEventCount(owner, flow.EvWorkstreamReleaseSet) != 1 || releaseEventCount(operator, flow.EvWorkstreamReleaseSet) != 1 {
-		t.Fatal(owner, operator)
-	}
-	_, err = h.eng.TickRequest(ctx(), "owner-release-policy")
-	wantCode(t, err, flow.CodeForbidden)
-	if !strings.Contains(err.Error(), "request ID belongs to workstream management") {
-		t.Fatal(err)
-	}
-}
-
-func TestSeedReleaseSettings(t *testing.T) {
-	h := newHarness(t, nil)
-	none := flow.ReleaseSettings{ClaimTiers: "none"}
-	seeds := map[string]flow.ReleaseSettings{flow.DefaultWorkstream: none}
-	if result := h.ok(h.eng.SeedReleaseSettings(ctx(), "example-bot", seeds)); releaseEventCount(result, flow.EvWorkstreamReleaseSet) != 1 {
-		t.Fatal(result)
-	}
-	before := h.eng.LastSeq()
-	if result := h.ok(h.eng.SeedReleaseSettings(ctx(), "example-bot", seeds)); len(result.Events) != 0 {
-		t.Fatal(result)
-	}
-	_, err := h.eng.SeedReleaseSettings(ctx(), "example-bot", map[string]flow.ReleaseSettings{flow.DefaultWorkstream: {ClaimTiers: "bogus"}})
-	wantCode(t, err, flow.CodeInvalid)
-	_, err = h.eng.SeedReleaseSettings(ctx(), "example-bot", map[string]flow.ReleaseSettings{"unknown": none})
-	wantCode(t, err, flow.CodeNotFound)
-	grant := flow.WithRunGrant(ctx(), flow.RunGrant{RunID: "R1"})
-	_, err = h.eng.SeedReleaseSettings(grant, "example-bot", seeds)
-	wantCode(t, err, flow.CodeForbidden)
-	if h.eng.LastSeq() != before {
-		t.Fatal("no-op or refused seeds wrote events")
-	}
-}
-
 func TestReleaseSettingsNoneReplay(t *testing.T) {
-	h := newHarness(t, releaseOperator)
-	if result := h.setReleasePolicy("none"); releaseEventCount(result, flow.EvWorkstreamReleaseSet) != 1 {
+	h := newHarness(t, nil)
+	result := h.ok(h.eng.SetReleaseSettings(ctx(), "other", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
+	if len(result.Events) != 1 || releaseEventCount(result, flow.EvWorkstreamReleaseSet) != 1 {
 		t.Fatal(result)
 	}
 	view := func(eng *flow.Engine) []flow.WorkstreamView {
@@ -123,7 +72,7 @@ func TestReleaseSettingsNoneReplay(t *testing.T) {
 	if !reflect.DeepEqual(view(h.eng), view(h.reload())) {
 		t.Fatal("replay changed workstream state")
 	}
-	_, err := h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "bogus"})
+	_, err := h.eng.SetReleaseSettings(ctx(), "owner", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "bogus"})
 	wantCode(t, err, flow.CodeInvalid)
 	if !strings.Contains(err.Error(), "2_and_3, all or none") {
 		t.Fatal(err)
@@ -141,7 +90,7 @@ func TestReleasePolicyByTier(t *testing.T) {
 	for _, policy := range []string{"none", "2_and_3", "all"} {
 		for tier := range 4 {
 			t.Run(fmt.Sprintf("%s/tier_%d", policy, tier), func(t *testing.T) {
-				h := newHarness(t, releaseOperator)
+				h := newHarness(t, nil)
 				h.setReleasePolicy(policy)
 				h.backlog(1)
 				h.approvedItemAt("I1", 2, tier)
@@ -205,7 +154,7 @@ func TestReleaseMergeOrderAndReviewAccounting(t *testing.T) {
 		{name: "early merge with release", policy: "2_and_3", early: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			h := newHarness(t, releaseOperator)
+			h := newHarness(t, nil)
 			h.setReleasePolicy(test.policy)
 			h.backlog(1)
 			h.approvedItem("I1", 2)
@@ -575,10 +524,12 @@ func TestReleaseOptInEvaluatedAtFinalApproval(t *testing.T) {
 		{name: "opted in merge before approval", enabled: true, mergeFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, releaseOperator)
+			h := newHarness(t, nil)
 			h.backlog(1)
 			h.approvedItemAt("I1", 1, 1)
-			set := h.setReleasePolicy
+			set := func(value string) {
+				h.ok(h.eng.SetReleaseSettings(ctx(), "pat", "", "default", flow.ReleaseSettings{ClaimTiers: value}))
+			}
 			if tc.enabled {
 				set("all")
 			}
@@ -611,7 +562,7 @@ func TestReleaseOptInEvaluatedAtFinalApproval(t *testing.T) {
 		{before: "2_and_3", after: "none", wantRelease: true},
 	} {
 		t.Run(test.before+" to "+test.after, func(t *testing.T) {
-			h := newHarness(t, releaseOperator)
+			h := newHarness(t, nil)
 			h.setReleasePolicy(test.before)
 			h.backlog(1)
 			h.approvedItem("I1", 1)
@@ -654,34 +605,26 @@ func TestReleaseWaitPrecedence(t *testing.T) {
 		spec.Name, spec.Stage = name, stage
 		stream.Dispatchers[name] = &flow.StoredDispatcher{DispatcherSpec: spec}
 	}
-	want := func(kind, flagID, dispatcher string) {
+	want := func(expected *flow.ReleaseWait) {
 		t.Helper()
-		wait := state.ItemView(item.ID).ReleaseWait
-		if wait == nil || wait.Kind != kind || wait.FlagID != flagID || wait.Dispatcher != dispatcher {
-			t.Fatalf("want %s, flag %q, dispatcher %q; got %+v", kind, flagID, dispatcher, wait)
+		if got := state.ItemView(item.ID).ReleaseWait; !reflect.DeepEqual(got, expected) {
+			t.Fatalf("release wait = %+v, want %+v", got, expected)
 		}
 	}
-	want("run", "", "")
+	want(&flow.ReleaseWait{Kind: "run", RunID: "R1", Runner: "deploy", Text: "Release run R1 by deploy"})
 	state.Runs["R1"].Closed = true
-	want("verify", "F4", "")
+	want(&flow.ReleaseWait{Kind: "verify", FlagID: "F4", Owner: "owner", Text: "Verify ask F4 waiting on owner"})
 	state.Flags["F4"].Closed = true
-	want("failure", "F3", "")
-	state.Flags["F3"].Closed = true
-	want("ask", "F1", "")
-	state.Flags["F1"].Closed = true
-	want("ask", "F2", "")
-	state.Flags["F2"].Closed = true
-	want("dispatcher", "", "deploy-a")
-	delete(stream.Dispatchers, "deploy-a")
-	delete(stream.Dispatchers, "deploy-b")
-	want("unclaimed", "", "")
-	state.Flags["F2"].Closed = false
-	want("ask", "F2", "")
+	want(&flow.ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"})
+	item.Status, item.HoldsRelease = flow.ItemAwaitingRelease, false
+	want(nil)
+	item.Status, item.HoldsRelease = flow.ItemReleasing, true
+	state.Slices["I1.1"].Status = flow.SliceApproved
+	want(nil)
 }
 
 func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
 	h := newHarness(t, func(cfg *flow.Config) {
-		releaseOperator(cfg)
 		cfg.Limits.Release = 1
 	})
 	h.backlog(3)
@@ -695,11 +638,8 @@ func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
 		t.Helper()
 		h.eng.View(func(state *flow.State) {
 			item := state.ItemView(id)
-			if item.Status != flow.ItemAwaitingRelease || item.HoldsRelease || item.ReleaseWait == nil || item.ReleaseWait.Kind != "slot" {
+			if item.Status != flow.ItemAwaitingRelease || item.HoldsRelease || item.ReleaseWait != nil {
 				t.Fatal(item)
-			}
-			if got, want := item.ReleaseWait.Text, "Waiting for a Release slot (1 of 1 in use)"; got != want {
-				t.Fatalf("%s release wait = %q, want %q", id, got, want)
 			}
 		})
 	}
@@ -739,7 +679,7 @@ func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
 }
 
 func TestReleasePolicyNoneOpenRunCompletes(t *testing.T) {
-	h := newHarness(t, releaseOperator)
+	h := newHarness(t, nil)
 	h.backlog(1)
 	h.approvedItem("I1", 1)
 	slice := h.claimAndApprove()

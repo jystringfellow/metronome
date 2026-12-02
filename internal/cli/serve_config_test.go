@@ -43,16 +43,12 @@ func (out serveOutput) Write(data []byte) (int, error) {
 func newReleaseServiceEnv(t *testing.T) *env {
 	t.Helper()
 	dir := t.TempDir()
-	config := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(config, []byte(`{"version":1,"operators":["pat"]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan string, 1)
 	done := make(chan int, 1)
 	var log runOutputBuffer
 	go func() {
-		done <- cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db")}, serveOutput{&log, started}, &log)
+		done <- cli.Run(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db")}, serveOutput{&log, started}, &log)
 	}()
 	t.Cleanup(func() {
 		cancel()
