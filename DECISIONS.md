@@ -2068,6 +2068,8 @@ not match, the poller reports the mismatch rather than retrying silently.
   blocking automatic claims, a configured release dispatcher, then `No release runner is dispatching for this
   workstream`. Dispatcher detection covers stored and serve-config dispatchers, not standalone `metronome
   dispatch` processes. Failure details remain in `last_release`.
+- On 2026-12-02, keep stored dispatcher detection tied to workstream state. Only matching serve-config
+  loops can replace the unclaimed line, so stale health for a removed stored dispatcher cannot replace it.
 - Review reversed the original `e.execute` decision: use `e.manage` so only owners and operators can change
   release policy, scope request IDs through the `workstream_release_set` management event, and continue to
   forbid run tokens. Trusted serve config uses `SeedReleaseSettings` at startup, like `SeedOwners`. Validate

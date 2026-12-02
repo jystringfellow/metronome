@@ -564,7 +564,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		for _, loop := range report.Loops {
 			if ws == "" || loop.Workstream == "" || loop.Workstream == ws {
 				b.Loops = append(b.Loops, loop)
-				if loop.Kind == "dispatch" && loop.Stage == "release" {
+				if loop.Origin == "config" && loop.Kind == "dispatch" && loop.Stage == "release" {
 					if name := releaseDispatchers[loop.Workstream]; name == "" || loop.Name < name {
 						releaseDispatchers[loop.Workstream] = loop.Name
 					}

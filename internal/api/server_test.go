@@ -363,19 +363,25 @@ func TestBoardReleaseWait(t *testing.T) {
 	must(eng.ResolveFlag(ctx, "owner", "", unrelated, "Use the summary"))
 	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "dispatcher", Dispatcher: "deploy", Text: "Waiting for release dispatcher deploy to claim it"})
 	must(eng.RemoveDispatcher(ctx, "operator", "", "default", "deploy"))
-	boardItem("I1", flow.ItemReleasing, unclaimed)
 	health.Register([]supervise.Loop{
+		{Name: "stored dispatch default/deploy", Kind: "dispatch", Workstream: "default", Stage: "release", Origin: "stored"},
 		{Name: "dispatch example/deploy", Kind: "dispatch", Workstream: "example", Stage: "release", Origin: "config"},
 		{Name: "dispatch default/build", Kind: "dispatch", Workstream: "default", Stage: "execute", Origin: "config"},
+		{Name: "dispatch global", Kind: "dispatch", Stage: "release", Origin: "config"},
 	})
 	boardItem("I1", flow.ItemReleasing, unclaimed)
 	const configDispatch = "dispatch default/deploy"
-	health.Register([]supervise.Loop{{Name: configDispatch, Kind: "dispatch", Workstream: "default", Stage: "release", Origin: "config"}})
+	const otherConfigDispatch = "dispatch default/deploy-backup"
+	health.Register([]supervise.Loop{
+		{Name: otherConfigDispatch, Kind: "dispatch", Workstream: "default", Stage: "release", Origin: "config"},
+		{Name: configDispatch, Kind: "dispatch", Workstream: "default", Stage: "release", Origin: "config"},
+	})
 	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "dispatcher", Dispatcher: configDispatch, Text: "Waiting for release dispatcher " + configDispatch + " to claim it"})
 	configBlocked := raise()
 	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "ask", FlagID: configBlocked, Owner: "owner", Text: "Ask " + configBlocked + " waiting on owner blocks automatic release claims"})
 	must(eng.ResolveFlag(ctx, "owner", "", configBlocked, "Use the summary"))
 	health.Unregister(configDispatch)
+	health.Unregister(otherConfigDispatch)
 	runID := claimRelease("I1")
 	running := &flow.ReleaseWait{Kind: "run", RunID: runID, Runner: "deploy", Text: "Release run " + runID + " by deploy"}
 	boardItem("I1", flow.ItemReleasing, running)
