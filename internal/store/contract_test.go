@@ -82,11 +82,12 @@ type loopPolicy struct{}
 
 func (loopPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
 
-func (loopPolicy) SourceTarget(_, _, command string, params map[string]string) (string, bool, error) {
+func (loopPolicy) SourceTarget(_, _, command string, params map[string]string) (string, string, error) {
 	if command == "pair" {
-		return "github acme/" + params["project"] + " instance=hosted project=acme/3", true, nil
+		target := "github acme/" + params["project"] + " instance=hosted"
+		return target, target + " project=acme/3", nil
 	}
-	return "", false, nil
+	return "", "", nil
 }
 
 func contractLoopReplay(t *testing.T, factory storeFactory) {
@@ -98,6 +99,8 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 		{ID: "legacy-item", Type: flow.EvItemAdded, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","item_id":"I1","ref":"LEGACY-1","title":"Legacy","owner":"legacy","rank":1}`)},
 		{ID: "legacy-publisher", Type: flow.EvPublisherAdvanced, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","publisher":"paired","seq":2,"state":{"legacy":true}}`)},
 		{ID: "legacy-source", Type: flow.EvSourceSet, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","name":"alpha","command":"backlog","params":{"project":"team"},"every":"5m"}`)},
+		{ID: "legacy-paired-source", Type: flow.EvSourceSet, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","name":"legacy-pair","command":"pair","every":"5m","target":"github acme/legacy instance=hosted project=acme/3","paired":true}`)},
+		{ID: "legacy-paired-cursor", Type: flow.EvPublisherAdvanced, At: now, Actor: "legacy", Data: json.RawMessage(`{"workstream":"team","publisher":"legacy-pair","source_target":"github acme/legacy instance=hosted project=acme/3","seq":5,"state":{"paired":true}}`)},
 	}
 	if _, err := s.Append(ctx, legacy); err != nil {
 		t.Fatal(err)
@@ -187,14 +190,19 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 			ws := got.Workstreams["team"]
 			if !reflect.DeepEqual(got.Workstreams["default"].Owners, []string{"alternate"}) ||
 				!reflect.DeepEqual(got.Workstreams["example"].Owners, []string{"creator"}) ||
-				len(ws.Sources) != 2 || ws.Sources["alpha"].Revision != sourceRevision || ws.Sources["alpha"].Paired ||
+				len(ws.Sources) != 3 || ws.Sources["alpha"].Revision != sourceRevision || ws.Sources["alpha"].Paired ||
 				len(ws.Dispatchers) != 1 || ws.Dispatchers["beta"].Revision != dispatchRevision ||
 				got.Items["I2"].Source != "alpha" || got.Items["I1"].Source != "" {
 				t.Fatalf("unexpected replay: %+v", ws)
 			}
-			const oldTarget = "github acme/app instance=hosted project=acme/3"
-			const newTarget = "github acme/lib instance=hosted project=acme/3"
-			if src := ws.Sources["paired"]; !src.Paired || src.Target != "github acme/example instance=hosted project=acme/3" || src.Revision != pairRevision {
+			const oldTarget = "github acme/app instance=hosted"
+			const newTarget = "github acme/lib instance=hosted"
+			const project = " project=acme/3"
+			if src := ws.Sources["legacy-pair"]; src.Target != "github acme/legacy instance=hosted" || src.PublishTarget != src.Target+project {
+				t.Fatalf("legacy paired identity did not split on replay: %+v", src)
+			}
+			const currentTarget = "github acme/example instance=hosted"
+			if src := ws.Sources["paired"]; !src.Paired || src.Target != currentTarget || src.PublishTarget != currentTarget+project || src.Revision != pairRevision || got.Items["I5"].SourceTarget != currentTarget {
 				t.Fatalf("unexpected paired source: %+v", src)
 			}
 			for id, target := range map[string]string{"I3": oldTarget, "I4": newTarget} {
@@ -204,9 +212,9 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 				}
 			}
 			for key, expected := range map[string]flow.PublisherCursor{
-				"team/paired":              {Seq: 2, State: json.RawMessage(`{"legacy":true}`)},
-				"team/paired@" + oldTarget: {Seq: oldSeq, State: json.RawMessage(`{"old":true}`)},
-				"team/paired@" + newTarget: {Seq: newSeq, State: json.RawMessage(`{"new":true}`)},
+				"team/paired":                        {Seq: 2, State: json.RawMessage(`{"legacy":true}`)},
+				"team/paired@" + oldTarget + project: {Seq: oldSeq, State: json.RawMessage(`{"old":true}`)},
+				"team/paired@" + newTarget + project: {Seq: newSeq, State: json.RawMessage(`{"new":true}`)},
 			} {
 				cursor := got.Publishers[key]
 				if cursor.Seq != expected.Seq || !reflect.DeepEqual(cursor.State, expected.State) {
@@ -215,6 +223,10 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 			}
 		})
 	})
+	legacyBatch, err := replayed.SourcePublisherBatch(ctx, "team", "legacy-pair", 100)
+	if err != nil || legacyBatch.Cursor != 5 || string(legacyBatch.State) != `{"paired":true}` {
+		t.Fatalf("legacy paired cursor did not survive reopen: %+v, %v", legacyBatch, err)
+	}
 	batch, err := replayed.SourcePublisherBatch(ctx, "team", pair.Name, 100)
 	if err != nil || batch.Cursor != 0 || batch.State != nil {
 		t.Fatalf("recreated pair inherited another target's state: %+v, %v", batch, err)

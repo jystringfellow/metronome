@@ -188,7 +188,8 @@ connector actor counts as a configured intake actor for applying source owner ch
 
 - `github`: `instance` is the claim marker name. Allow at least one `repos` entry (`OWNER/NAME`), and
   list any allowed `projects` (`OWNER/NUMBER`). `assignee` is required for publishing with a GitHub
-  App; otherwise it defaults to the authenticated login. `github_owner` optionally selects an App
+  App and should also be set for App intake, even without a project; otherwise claim-owner detection
+  can fall back to the authenticated login. `github_owner` optionally selects an App
   installation owner; without it the owner is inferred as with other intake/publish commands.
 - `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
@@ -202,6 +203,13 @@ connector actor counts as a configured intake actor for applying source owner ch
 
 Owners select a profile with `source add ... --command NAME`; they cannot override the executable,
 actor, credentials, or operator-bound target fields. A file change takes effect on restart. If the
-saved selection no longer validates, or its resolved target or pairing changes, both halves of a
+saved selection no longer validates, or its resolved intake or publishing target changes, both halves of a
 stored pair stop before making provider requests. Restore the configuration or save the source again
 with `source set` to apply the new target.
+
+GitHub intake reads the configured repository and label under the profile's claim instance. The
+GitHub Project is not part of its intake identity: adding, changing or removing it preserves Ready
+items. Each publishing target has its own cursor and state. Changing the intake repository,
+Azure organization or project, or claim instance still shelves Ready items for the old target.
+Older paired GitHub logs are normalized on replay: existing items keep their intake provenance,
+and the original Project cursor and state are reused. No source re-save is needed.

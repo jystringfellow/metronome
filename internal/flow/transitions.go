@@ -211,9 +211,9 @@ type PublisherCursor struct {
 }
 
 type publisherAdvanced struct {
-	Workstream   string `json:"workstream"`
-	Publisher    string `json:"publisher"`
-	SourceTarget string `json:"source_target,omitempty"`
+	Workstream    string `json:"workstream"`
+	Publisher     string `json:"publisher"`
+	PublishTarget string `json:"source_target,omitempty"`
 	PublisherCursor
 }
 
@@ -270,17 +270,17 @@ func (e *Engine) PublisherBatch(workstream, name string, limit int) (PublishBatc
 	if !workstreamName.MatchString(name) {
 		return PublishBatch{}, fail(CodeInvalid, "invalid publisher name")
 	}
-	return e.publisherBatch(workstream, name, "", limit), nil
+	return e.publisherBatch(workstream, name, "", "", limit), nil
 }
 
 func (e *Engine) SourcePublisherBatch(ctx context.Context, workstream, name string, limit int) (PublishBatch, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	target, err := e.state.sourcePublisherTarget(ctx, workstream, name)
+	source, err := e.state.pairedSource(ctx, workstream, name)
 	if err != nil {
 		return PublishBatch{}, err
 	}
-	return e.publisherBatch(workstream, name, target, limit), nil
+	return e.publisherBatch(workstream, name, source.Target, source.PublishTarget, limit), nil
 }
 
 func (s *State) lastClaimForItem(it *Item, releasedSlice string) bool {
@@ -293,8 +293,8 @@ func (s *State) lastClaimForItem(it *Item, releasedSlice string) bool {
 	return true
 }
 
-func (e *Engine) publisherBatch(workstream, name, target string, limit int) PublishBatch {
-	p := e.state.Publishers[publisherKey(workstream, name, target)]
+func (e *Engine) publisherBatch(workstream, name, target, publishTarget string, limit int) PublishBatch {
+	p := e.state.Publishers[publisherKey(workstream, name, publishTarget)]
 	var filter func(Transition) bool
 	if target != "" {
 		filter = func(t Transition) bool {
@@ -314,28 +314,28 @@ func (e *Engine) publisherBatch(workstream, name, target string, limit int) Publ
 	return PublishBatch{Workstream: workstream, Publisher: name, Cursor: p.Seq, State: bytes.Clone(p.State), Transitions: transitions, More: more}
 }
 
-func (s *State) sourcePublisherTarget(ctx context.Context, ws, name string) (string, error) {
+func (s *State) pairedSource(ctx context.Context, ws, name string) (*StoredSource, error) {
 	var source *StoredSource
 	if workstream := s.Workstreams[ws]; workstream != nil {
 		source = workstream.Sources[name]
 	}
 	if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
 		(rev.name != name || rev.workstream != ws || source == nil || rev.seq != source.Revision) {
-		return "", fail(CodeConflict, "source definition was replaced")
+		return nil, fail(CodeConflict, "source definition was replaced")
 	}
-	if source == nil || !source.Paired || source.Target == "" {
-		return "", errUnknown("paired source", name)
+	if source == nil || !source.Paired || source.Target == "" || source.PublishTarget == "" {
+		return nil, errUnknown("paired source", name)
 	}
-	return source.Target, nil
+	return source, nil
 }
 
 func (e *Engine) AdvanceSourcePublisher(ctx context.Context, actor, workstream, name string, after, seq int64, state json.RawMessage) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
-		target, err := d.s.sourcePublisherTarget(ctx, workstream, name)
+		source, err := d.s.pairedSource(ctx, workstream, name)
 		if err != nil {
 			return err
 		}
-		return d.advancePublisher(workstream, name, target, after, seq, state)
+		return d.advancePublisher(workstream, name, source.PublishTarget, after, seq, state)
 	})
 }
 
@@ -369,6 +369,6 @@ func (d *decider) advancePublisher(workstream, name, target string, after, seq i
 	if seq == after && (state == nil || bytes.Equal(state, p.State)) {
 		return nil
 	}
-	d.emit(EvPublisherAdvanced, publisherAdvanced{Workstream: workstream, Publisher: name, SourceTarget: target, PublisherCursor: PublisherCursor{Seq: seq, State: state}})
+	d.emit(EvPublisherAdvanced, publisherAdvanced{Workstream: workstream, Publisher: name, PublishTarget: target, PublisherCursor: PublisherCursor{Seq: seq, State: state}})
 	return nil
 }

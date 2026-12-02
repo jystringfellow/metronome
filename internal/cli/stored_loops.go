@@ -106,7 +106,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 				loop.Kind = "publish"
 			}
 			resolved, err = s.registry.ResolveSource(entry.ws, spec.Name, spec.Command, spec.Params)
-			if err == nil && (resolved.Target != entry.source.Target || (len(resolved.Publish) > 0) != entry.source.Paired) {
+			if err == nil && (resolved.Target != entry.source.Target || resolved.PublishTarget != entry.source.PublishTarget) {
 				err = fmt.Errorf("connector target changed in configuration; set the source again")
 			}
 			cmd = resolved.Intake

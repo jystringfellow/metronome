@@ -314,7 +314,7 @@ func (s *State) apply(e Event) error {
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		key := publisherKey(p.Workstream, p.Publisher, p.SourceTarget)
+		key := publisherKey(p.Workstream, p.Publisher, p.PublishTarget)
 		cursor := s.Publishers[key]
 		cursor.Seq = p.Seq
 		if p.State != nil {
@@ -394,7 +394,7 @@ func (s *State) apply(e Event) error {
 		}
 		s.Items[p.ItemID] = &Item{
 			Source:       p.Source,
-			SourceTarget: p.SourceTarget,
+			SourceTarget: intakeTargetFromLegacy(p.SourceTarget),
 			Criteria:     slices.Clone(p.Criteria),
 			After:        slices.Clone(p.After),
 			Workstream:   p.Workstream,

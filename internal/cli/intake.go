@@ -98,8 +98,9 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 		return err
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
+	targetID := flow.SourceTargetID(options.target)
 	for _, it := range board.Items {
-		if it.Source != options.source || it.SourceTarget != options.target {
+		if it.Source != options.source || it.SourceTargetID != targetID {
 			continue
 		}
 		snapshot.Items = append(snapshot.Items, intakeItem{Ref: it.Ref, ID: it.ID, Status: it.Status})

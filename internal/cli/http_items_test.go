@@ -221,7 +221,7 @@ func TestServeHTTPIntakeOnly(t *testing.T) {
 	params := map[string]string{"url": server.URL + "/feed/items", "token_env": "EXAMPLE_BEARER"}
 	post(path+"/feed", flow.SourcePatch{Params: &params})
 	waitHealth("healthy", revision)
-	if items := board().Items; len(items) != 1 || items[0].Source != "feed" || items[0].SourceTarget != "" {
+	if items := board().Items; len(items) != 1 || items[0].Source != "feed" || items[0].SourceTargetID != "" {
 		t.Fatalf("HTTP did not sync as an intake-only source: %+v", items)
 	}
 	if strings.Contains(log.String(), bearer) {

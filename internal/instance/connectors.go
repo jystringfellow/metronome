@@ -65,11 +65,12 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 }
 
 type ResolvedSource struct {
-	Intake      RegisteredCommand
-	Publish     []string
-	PublishRepo string
-	Target      string
-	Provider    string
+	Intake        RegisteredCommand
+	Publish       []string
+	PublishRepo   string
+	Target        string
+	PublishTarget string
+	Provider      string
 }
 
 var (
@@ -255,13 +256,13 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			return ResolvedSource{}, fmt.Errorf("use one label and supply a project for field settings")
 		}
 		intake = []string{"github", "issues", "--repo=" + repo, "--label=" + label, "--instance=" + c.Instance}
+		intake = optionalFlag(intake, "assignee", c.Assignee)
 		resolved.Target = "github " + strings.ToLower(repo) + " instance=" + c.Instance
 		if project != "" {
 			ref, _ := github.ParseProject(project)
-			resolved.Target += fmt.Sprintf(" project=%s/%d", strings.ToLower(ref.Owner), ref.Number)
+			resolved.PublishTarget = resolved.Target + fmt.Sprintf(" project=%s/%d", strings.ToLower(ref.Owner), ref.Number)
 			intake = append(intake, "--project="+project)
 			intake = optionalFlag(intake, "rank-field", params["rank_field"])
-			intake = optionalFlag(intake, "assignee", c.Assignee)
 			resolved.Publish = []string{"github", "publish", "--project=" + project, "--instance=" + c.Instance}
 			resolved.Publish = optionalFlag(resolved.Publish, "status-field", params["status_field"])
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
@@ -287,6 +288,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		resolved.Publish = append([]string{"ado", "publish"}, args...)
 		resolved.Publish = append(resolved.Publish, "--assignee="+c.Assignee, "--process="+c.Process)
 		resolved.Target = fmt.Sprintf("ado %s %s instance=%s", c.Org, project, c.Instance)
+		resolved.PublishTarget = resolved.Target
 	case "http":
 		if _, err := AllowedHTTPURL(params["url"], c.AllowedPrefixes); err != nil {
 			return ResolvedSource{}, err
@@ -321,7 +323,7 @@ func (p *LoopRegistry) ResolveSource(ws, name, command string, params map[string
 	return ResolvedSource{Intake: p.commands[command].RegisteredCommand}, nil
 }
 
-func (p *LoopRegistry) SourceTarget(ws, name, command string, params map[string]string) (string, bool, error) {
+func (p *LoopRegistry) SourceTarget(ws, name, command string, params map[string]string) (string, string, error) {
 	resolved, err := p.ResolveSource(ws, name, command, params)
-	return resolved.Target, len(resolved.Publish) > 0, err
+	return resolved.Target, resolved.PublishTarget, err
 }

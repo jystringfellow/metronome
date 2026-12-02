@@ -35,6 +35,9 @@ func TestConnectorProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, args := range [][]string{resolved.Intake.Command, resolved.Publish} {
+			if len(args) == 0 {
+				continue
+			}
 			index := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--assignee=") })
 			if (want == "" && index >= 0) || (want != "" && (index < 0 || args[index] != "--assignee="+want)) {
 				t.Errorf("%s: assignee in %v, want %q", command, args, want)
@@ -42,29 +45,30 @@ func TestConnectorProfiles(t *testing.T) {
 		}
 	}
 	checkAssignee(policy, "issues", githubPair, "")
+	checkAssignee(policy, "issues", map[string]string{"repo": "acme/app"}, "")
 	cfg.Connectors[0].Assignee = "team"
 	policy, err = cfg.LoopPolicy(nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkAssignee(policy, "issues", githubPair, "team")
-	checkAssignee(policy, "issues", map[string]string{"repo": "acme/app"}, "")
+	checkAssignee(policy, "issues", map[string]string{"repo": "acme/app"}, "team")
 	checkAssignee(policy, "boards", map[string]string{"project": "Team Project", "wiql": "ready"}, "team@example.com")
 	for _, tt := range []struct {
-		command string
-		params  map[string]string
-		target  string
-		paired  bool
+		command       string
+		params        map[string]string
+		target        string
+		publishTarget string
 	}{
-		{"issues", map[string]string{"repo": "acme/app", "project": "acme/3"}, "github acme/app instance=hosted project=acme/3", true},
-		{"issues", map[string]string{"repo": "acme/app", "project": "acme/3", "label": "another", "rank_field": "Priority", "status_field": "State"}, "github acme/app instance=hosted project=acme/3", true},
-		{"issues", map[string]string{"repo": "acme/app"}, "github acme/app instance=hosted", false},
-		{"boards", map[string]string{"project": "Team Project", "wiql": "ready"}, "ado https://dev.azure.com/example Team Project instance=hosted", true},
-		{"feed", map[string]string{"url": "https://EXAMPLE.com/api/items?limit=50", "token_env": "EXAMPLE_BEARER"}, "", false},
+		{"issues", map[string]string{"repo": "acme/app", "project": "acme/3"}, "github acme/app instance=hosted", "github acme/app instance=hosted project=acme/3"},
+		{"issues", map[string]string{"repo": "acme/app", "project": "acme/3", "label": "another", "rank_field": "Priority", "status_field": "State"}, "github acme/app instance=hosted", "github acme/app instance=hosted project=acme/3"},
+		{"issues", map[string]string{"repo": "acme/app"}, "github acme/app instance=hosted", ""},
+		{"boards", map[string]string{"project": "Team Project", "wiql": "ready"}, "ado https://dev.azure.com/example Team Project instance=hosted", "ado https://dev.azure.com/example Team Project instance=hosted"},
+		{"feed", map[string]string{"url": "https://EXAMPLE.com/api/items?limit=50", "token_env": "EXAMPLE_BEARER"}, "", ""},
 	} {
-		target, paired, err := policy.SourceTarget("example", "alpha", tt.command, tt.params)
-		if err != nil || target != tt.target || paired != tt.paired {
-			t.Errorf("%s: target %q, paired %t, error %v", tt.command, target, paired, err)
+		target, publishTarget, err := policy.SourceTarget("example", "alpha", tt.command, tt.params)
+		if err != nil || target != tt.target || publishTarget != tt.publishTarget {
+			t.Errorf("%s: target %q, publish target %q, error %v", tt.command, target, publishTarget, err)
 		}
 		if err := policy.ValidateLoop("example", "alpha", "dispatch", tt.command, tt.params); err == nil {
 			t.Errorf("%s allowed as a dispatcher", tt.command)
@@ -148,15 +152,15 @@ func TestPairedConnectorConfiguredLoopCollision(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) || len(resolved.Intake.Command) != 0 || len(resolved.Publish) != 0 {
 				t.Errorf("ResolveSource: got %+v, %v; want no commands and %q", resolved, err, want)
 			}
-			target, paired, err := policy.SourceTarget(tc.workstream, "pair", "issues", params)
-			if err == nil || !strings.Contains(err.Error(), want) || target != "" || paired {
-				t.Errorf("SourceTarget: got %q, paired %t, %v; want no target and %q", target, paired, err, want)
+			target, publishTarget, err := policy.SourceTarget(tc.workstream, "pair", "issues", params)
+			if err == nil || !strings.Contains(err.Error(), want) || target != "" || publishTarget != "" {
+				t.Errorf("SourceTarget: got %q, publish target %q, %v; want no targets and %q", target, publishTarget, err, want)
 			}
 		})
 	}
-	target, paired, err := policy.SourceTarget("example", "pair", "issues", params)
-	if err != nil || target != "github acme/app instance=hosted project=acme/3" || !paired {
-		t.Fatalf("pair should resolve in another workstream: target %q, paired %t, %v", target, paired, err)
+	target, publishTarget, err := policy.SourceTarget("example", "pair", "issues", params)
+	if err != nil || target != "github acme/app instance=hosted" || publishTarget != "github acme/app instance=hosted project=acme/3" {
+		t.Fatalf("pair should resolve in another workstream: target %q, publish target %q, %v", target, publishTarget, err)
 	}
 }
 

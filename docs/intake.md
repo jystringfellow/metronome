@@ -75,17 +75,23 @@ metronome source add example feed --command example-feed --param url=https://exa
 
 GitHub needs `repo`; `label` defaults to `metronome`. Choosing a `project` enables publishing and
 allows `rank_field` (defaults to `Rank`) and `status_field` (defaults to `Status`). Without a project,
-it is intake only. Azure requires `project` and exactly one `query` GUID or profile `wiql` name; it
+it is intake only. Set the connector's `assignee` when using a GitHub App so intake can read its
+own claimed issues without looking up a signed-in user, even without a project. Azure requires
+`project` and exactly one `query` GUID or profile `wiql` name; it
 also accepts `ready_states`. Both accept a fallback `owner`.
 
-A pair is one stored source and two supervised loops. They use the same target and claim instance;
-only that source and target's items appear in its intake snapshot and publisher batch. Paired intake
+A pair is one stored source and two supervised loops. They share the claim instance and only that
+source and intake target's items appear in its intake snapshot and publisher batch. Intake
 uses the profile's assignee (or the signed-in GitHub CLI login if none is set) to avoid reporting the
 publisher's own assignment as the source owner. The connector actor can apply source owner changes
 for items from its current source and target. A failed
 publish does not advance the batch cursor. Completed effects may be recorded so the retry can safely
 finish a partially applied batch. Changing a source stops its old loops before starting replacements.
-Changing a target shelves its prior Ready items; held items stay held, and the new target never
+GitHub intake selects issues by repository and label and identifies them by repository and claim
+instance. Adding, changing or removing the GitHub Project keeps Ready items. The publisher starts
+with an empty cursor for a new project and resumes its own cursor when returning to the same one.
+Changing an intake target (the GitHub repository or claim instance, or the Azure organization,
+project or claim instance) shelves its prior Ready items; held items stay held, and the new target never
 publishes them or restores their refs. Removing a pair stops both loops but does not remove external
 markers or clear the cursor. Re-add the same name and target to resume. A different target uses its
 own cursor and state, and never uses state from the old target. Coordinate cleanup with the operator

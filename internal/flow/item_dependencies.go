@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -76,8 +78,17 @@ func (s *State) waitsOnItems(sl *Slice) []string {
 	return refs
 }
 
+func SourceTargetID(target string) string {
+	if target == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(target))
+	return hex.EncodeToString(digest[:8])
+}
+
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.SourceTargetID = SourceTargetID(it.SourceTarget)
 	if it.Assignment != nil {
 		assignment := *it.Assignment
 		it.Assignment = &assignment

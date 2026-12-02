@@ -29,6 +29,13 @@ open.
   approves them. PR CI tests the merge with `main`, where hand proposals require separate approvers.
 - 2026-12-02: Count resolved connector actors as intake actors for owner changes. Paired readers
   use the publisher's assignee to exclude its assignment on items with their own claim marker.
+- 2026-12-02: Pass the configured GitHub assignee to intake even when publishing is disabled.
+- 2026-12-02: Exclude the GitHub Project from intake identity so project edits preserve Ready items.
+  Key publisher cursors and state by a separate target that includes the project.
+- 2026-12-02: Hide raw item targets on the board; use a short SHA-256 target ID for intake snapshots.
+  Keep raw targets in events for replay.
+- 2026-12-02: Normalize combined GitHub targets in older source and item events on replay, without
+  changing event payloads or the original publishing cursor key.
 
 ## Open (2026-12-01): connector follow-up
 

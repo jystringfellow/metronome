@@ -58,7 +58,7 @@ func TestSourcePublisherReleasesClaimOnlyOnLastExplicitRunDrop(t *testing.T) {
 
 func TestSourcePublisherIdentityAndRevision(t *testing.T) {
 	policy, err := (instance.Config{Connectors: []instance.Connector{{
-		Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app", "acme/lib"}, Projects: []string{"acme/3"},
+		Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app", "acme/lib"}, Projects: []string{"acme/3", "acme/4"},
 	}}}).LoopPolicy(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -67,16 +67,25 @@ func TestSourcePublisherIdentityAndRevision(t *testing.T) {
 	const ws = "default"
 	app := flow.SourceSpec{Name: "app", Command: "issues", Params: map[string]string{"repo": "acme/app", "project": "acme/3"}}
 	lib := flow.SourceSpec{Name: "lib", Command: "issues", Params: map[string]string{"repo": "acme/lib", "project": "acme/3"}}
-	appRevision := h.ok(h.eng.AddSource(ctx(), "operator", "", ws, app)).Events[0].Seq
+	h.ok(h.eng.AddSource(ctx(), "operator", "", ws, flow.SourceSpec{Name: app.Name, Command: app.Command, Params: map[string]string{"repo": "acme/app"}}))
 	h.ok(h.eng.AddSource(ctx(), "operator", "", ws, lib))
 	item := flow.BacklogItem{Ref: "EXAMPLE-1", Title: "Example", Owner: "team"}
 	h.ok(h.eng.IntakeSource(ctx(), "operator", "", ws, app.Name, []flow.BacklogItem{item, {Ref: "EXAMPLE-2", Title: "Ready", Owner: "team"}}))
 	h.ok(h.eng.IntakeSource(ctx(), "operator", "", ws, lib.Name, []flow.BacklogItem{{Ref: "EXAMPLE-3", Title: "Library", Owner: "team"}}))
+	setProject := func(params map[string]string) int64 {
+		t.Helper()
+		result := h.ok(h.eng.SetSource(ctx(), "operator", "", ws, app.Name, flow.SourcePatch{Params: &params}))
+		if h.item("I2").Status != flow.ItemReady || slices.ContainsFunc(result.Events, func(event flow.Event) bool { return event.Type == flow.EvItemShelved }) {
+			t.Fatalf("editing the project shelved Ready work: %+v", result)
+		}
+		return result.Events[0].Seq
+	}
+	appRevision := setProject(app.Params)
 	h.ok(h.eng.StartPlan(ctx(), "team", "", ws, "I1"))
 	h.ok(h.eng.StartPlan(ctx(), "team", "", ws, "I3"))
 	withRevision := flow.WithLoopRevision(ctx(), ws, app.Name, appRevision)
 	batch, err := h.eng.SourcePublisherBatch(withRevision, ws, app.Name, 1)
-	if err != nil || len(batch.Transitions) != 1 || batch.Transitions[0].Ref != item.Ref {
+	if err != nil || batch.Cursor != 0 || batch.State != nil || len(batch.Transitions) != 1 || batch.Transitions[0].Ref != item.Ref {
 		t.Fatalf("wrong source batch: %+v, %v", batch, err)
 	}
 	seq := batch.Transitions[0].Seq
@@ -86,12 +95,23 @@ func TestSourcePublisherIdentityAndRevision(t *testing.T) {
 		t.Fatalf("source publisher accepted stale cursor: %v", err)
 	}
 	legacy, err := h.eng.PublisherBatch(ws, app.Name, 10)
-	if err != nil || legacy.Cursor != 0 || legacy.State != nil || len(legacy.Transitions) != 2 {
+	if err != nil || legacy.Cursor != 0 || legacy.State != nil || len(legacy.Transitions) != 2 ||
+		legacy.Transitions[0].Ref != item.Ref || legacy.Transitions[1].Ref != "EXAMPLE-3" {
 		t.Fatalf("legacy publisher was scoped or shared state: %+v, %v", legacy, err)
 	}
 	if _, err := h.eng.AdvancePublisher(ctx(), "operator", ws, "app@github acme/app instance=hosted project=acme/3", 0, seq, nil); flow.CodeOf(err) != flow.CodeInvalid {
 		t.Fatalf("legacy route could address pair namespace: %v", err)
 	}
+	setProject(map[string]string{"repo": "acme/app", "project": "acme/4"})
+	batch, err = h.eng.SourcePublisherBatch(ctx(), ws, app.Name, 10)
+	if err != nil || batch.Cursor != 0 || batch.State != nil || len(batch.Transitions) != 1 || batch.Transitions[0].Ref != item.Ref {
+		t.Fatalf("new project inherited another project's cursor or lost the source's transitions: %+v, %v", batch, err)
+	}
+	setProject(map[string]string{"repo": "acme/app"})
+	if _, err := h.eng.SourcePublisherBatch(ctx(), ws, app.Name, 10); flow.CodeOf(err) != flow.CodeNotFound {
+		t.Fatalf("removing project did not disable publishing: %v", err)
+	}
+	setProject(app.Params)
 	h.ok(h.eng.RemoveSource(ctx(), "operator", "", ws, app.Name))
 	h.ok(h.eng.AddSource(ctx(), "operator", "", ws, app))
 	if _, err := h.eng.SourcePublisherBatch(withRevision, ws, app.Name, 10); flow.CodeOf(err) != flow.CodeConflict {

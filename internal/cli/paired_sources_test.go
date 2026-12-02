@@ -18,6 +18,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -110,6 +111,10 @@ func fakeConnectorProvider(provider string, args []string) (int, error) {
 }
 
 func fakePairedGitHub(args []string) (int, error) {
+	if slices.Equal(args, []string{"api", "user", "--jq", ".login"}) {
+		fmt.Fprintln(os.Stderr, "signed-in login unavailable for a GitHub App")
+		return 1, nil
+	}
 	dir := os.Getenv("EXAMPLE_FIXTURES")
 	query := connectorArg(args, "query=")
 	if strings.Contains(query, "closedByPullRequestsReferences") {
@@ -330,6 +335,94 @@ func fakePairedADO(args []string) (int, error) {
 	return 0, fmt.Errorf("unexpected az call: %v", args)
 }
 
+func TestServeLegacyPairedSourceUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
+	t.Setenv("EXAMPLE_FIXTURES", dir)
+	t.Setenv("METRONOME_TEST_HELPER", "1")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-gh \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	db := filepath.Join(dir, "test.db")
+	sqlite, err := store.OpenSQLite(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	seed, appendErr := sqlite.Append(ctx, []flow.Event{
+		{ID: "legacy-source", Type: flow.EvSourceSet, At: now, Actor: "owner", Data: json.RawMessage(`{"workstream":"default","name":"gh","command":"issues","params":{"repo":"acme/app","project":"acme/3","owner":"owner"},"every":"1h","target":"github acme/app instance=hosted project=acme/3","paired":true}`)},
+		{ID: "legacy-ready", Type: flow.EvItemAdded, At: now, Actor: "owner", Data: json.RawMessage(`{"workstream":"default","item_id":"I1","ref":"acme/app#2","title":"Legacy title","owner":"owner","source":"gh","source_target":"github acme/app instance=hosted project=acme/3"}`)},
+		{ID: "legacy-held", Type: flow.EvItemAdded, At: now, Actor: "owner", Data: json.RawMessage(`{"workstream":"default","item_id":"I2","ref":"acme/app#1","title":"Legacy held item","owner":"owner","source":"gh","source_target":"github acme/app instance=hosted project=acme/3"}`)},
+		{ID: "legacy-plan", Type: flow.EvPlanStarted, At: now, Actor: "owner", Data: json.RawMessage(`{"item_id":"I2"}`)},
+		{ID: "legacy-cursor", Type: flow.EvPublisherAdvanced, At: now, Actor: "owner", Data: json.RawMessage(`{"workstream":"default","publisher":"gh","source_target":"github acme/app instance=hosted project=acme/3","seq":4,"state":{"legacy":true}}`)},
+	})
+	if err := sqlite.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if appendErr != nil {
+		t.Fatal(appendErr)
+	}
+	data := map[string]any{
+		"version": 1, "actor": "operator",
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+		"connectors":  []instance.Connector{{Name: "issues", Kind: "github", Instance: "hosted", Assignee: "team", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}}},
+	}
+	client, log, stop := startStoredLoopService(t, db, filepath.Join(dir, "config.json"), data, cli.Deps{Self: []string{os.Args[0], "paired-metronome"}})
+	defer stop()
+	board := func() api.Board {
+		t.Helper()
+		var result api.Board
+		if err := client.Get(ctx, "/v1/board", &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(board().Loops, func(loop supervise.LoopStatus) bool {
+			return loop.Target == "gh" && (loop.State == "healthy" || loop.State == "stopped")
+		})
+	})
+	for _, loop := range board().Loops {
+		if loop.Target == "gh" && loop.State == "stopped" {
+			t.Fatalf("unchanged legacy pair stopped: %+v", loop)
+		}
+	}
+	waitFor(t, func() bool {
+		count := 0
+		for _, loop := range board().Loops {
+			if loop.Target == "gh" && loop.State == "healthy" {
+				count++
+			}
+		}
+		return count == 2
+	})
+	runLoopCLI(t, client, 0, "source", "set", "default", "gh", "--param", "repo=acme/app", "--param", "project=acme/3", "--param", "owner=owner")
+	current := board()
+	if !slices.ContainsFunc(current.Items, func(item flow.Item) bool {
+		return item.ID == "I1" && item.Ref == "acme/app#2" && item.Status == flow.ItemReady && item.Title == "Example" &&
+			item.SourceTargetID == flow.SourceTargetID("github acme/app instance=hosted")
+	}) {
+		t.Fatalf("legacy Ready item did not reconcile in place: %+v; %s", current.Items, log.String())
+	}
+	for _, loop := range current.Loops {
+		if loop.Target == "gh" && loop.Revision != seed[0].Seq {
+			t.Fatalf("identical save replaced the legacy source: %+v", loop)
+		}
+	}
+	var events []flow.Event
+	if err := client.Get(ctx, "/v1/events", &events); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Seq > seed[len(seed)-1].Seq && (event.Type == flow.EvSourceSet || event.Type == flow.EvPublisherAdvanced || event.Type == flow.EvItemShelved) {
+			t.Fatalf("upgrade changed the source, acknowledged cursor, or Ready status: %+v", event)
+		}
+	}
+}
+
 func TestServePairedSources(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -412,7 +505,7 @@ func TestServePairedSources(t *testing.T) {
 	}
 	const githubTarget = "github acme/app instance=hosted project=acme/3"
 	const azureTarget = "ado https://dev.azure.com/example Team instance=boards"
-	runLoopCLI(t, client, 0, "source", "add", "default", "gh", "--command", "issues", "--every", "80ms", "--param", "repo=acme/app", "--param", "project=acme/3", "--param", "owner=owner")
+	runLoopCLI(t, client, 0, "source", "add", "default", "gh", "--command", "issues", "--every", "80ms", "--param", "repo=acme/app", "--param", "owner=owner")
 	azureParams := []string{"--param", "project=Team", "--param", "query=12345678-1234-1234-1234-123456789abc", "--param", "owner=owner"}
 	runLoopCLI(t, client, 0, append([]string{"source", "add", "default", "az", "--command", "boards", "--every", "1h"}, azureParams...)...)
 	var azureHealth map[string]string
@@ -441,6 +534,33 @@ func TestServePairedSources(t *testing.T) {
 	}
 	if own := items["acme/app#2"]; own.Owner != "owner" || own.SourceOwner != "" {
 		t.Fatalf("publisher assignment did not fall back to configured owner: %+v", own)
+	}
+	var rawBoard json.RawMessage
+	if err := client.Get(ctx, "/v1/board", &rawBoard); err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{`"source_target"`, "dev.azure.com/example", "instance=boards"} {
+		if bytes.Contains(rawBoard, []byte(private)) {
+			t.Errorf("board exposes %q", private)
+		}
+	}
+	if id := flow.SourceTargetID(azureTarget); len(id) != 16 || items["AB#10"].SourceTargetID != id {
+		t.Fatalf("board omitted the Azure item target ID: %+v", items["AB#10"])
+	}
+	runLoopCLI(t, client, 0, "source", "set", "default", "gh", "--param", "repo=acme/app", "--param", "project=acme/3", "--param", "owner=owner")
+	waitFor(t, func() bool {
+		current := board()
+		return slices.ContainsFunc(current.Loops, func(loop supervise.LoopStatus) bool {
+			return loop.Name == "stored publish default/gh" && loop.State == "healthy" &&
+				slices.ContainsFunc(current.Loops, func(intake supervise.LoopStatus) bool {
+					return intake.Target == "gh" && intake.Kind == "intake" && intake.Revision == loop.Revision && intake.State == "healthy"
+				})
+		})
+	})
+	for _, item := range board().Items {
+		if item.Source == "gh" && (item.Status != flow.ItemReady || item.SourceTargetID != items[item.Ref].SourceTargetID) {
+			t.Fatalf("enabling publishing changed Ready work: %+v", item)
+		}
 	}
 	if strings.Contains(log.String(), "team@example.com") {
 		t.Fatal("connector logs expose the Azure assignee")
@@ -500,6 +620,27 @@ func TestServePairedSources(t *testing.T) {
 	if !fileExists(filepath.Join(dir, "app-1-claim")) || !fileExists(filepath.Join(dir, "app-1-assignee")) ||
 		read("app-1-status") != "In progress" || !strings.Contains(read("azure-10.json"), "metronome:claimed:boards") || !strings.Contains(read("azure-10.json"), "team@example.com") {
 		t.Fatalf("pairs did not mark their claims: %s", log.String())
+	}
+	afterClaim := time.Now()
+	firstSuccess := map[string]time.Time{}
+	waitFor(t, func() bool {
+		completed := 0
+		for _, loop := range board().Loops {
+			if (loop.Target != "gh" && loop.Target != "az") || loop.Kind != "intake" || loop.State != "healthy" || !loop.LastSuccessAt.After(afterClaim) {
+				continue
+			}
+			if first := firstSuccess[loop.Target]; first.IsZero() {
+				firstSuccess[loop.Target] = loop.LastSuccessAt
+			} else if loop.LastSuccessAt.After(first) {
+				completed++
+			}
+		}
+		return completed == 2
+	})
+	for _, item := range board().Items {
+		if before := items[item.Ref]; (before.ID == ghItem.ID || before.ID == azItem.ID) && (item.Owner != before.Owner || item.SourceOwner != before.SourceOwner) {
+			t.Fatalf("post-claim intake changed ownership: before %+v; after %+v", before, item)
+		}
 	}
 	drop := func(run string) int64 {
 		t.Helper()
@@ -650,6 +791,9 @@ func TestServePairedSources(t *testing.T) {
 		}
 		return count == 2 && cursor("gh", "") > 0
 	})
+	if seq := cursor("gh", githubTarget); seq != previous {
+		t.Fatalf("configured publisher moved the stored pair cursor: %d -> %d", previous, seq)
+	}
 	runLoopCLI(t, client, 1, "source", "set", "default", "gh", "--every", time.Minute.String())
 	stop()
 	delete(workstream, "publish")

@@ -27,7 +27,7 @@ type LoopPolicy interface {
 }
 
 type SourceTargeter interface {
-	SourceTarget(workstream, name, command string, params map[string]string) (target string, paired bool, err error)
+	SourceTarget(workstream, name, command string, params map[string]string) (target, publishTarget string, err error)
 }
 
 type SourceSpec struct {
@@ -149,9 +149,10 @@ func (p DispatcherPatch) Apply(d *DispatcherSpec) {
 
 type StoredSource struct {
 	SourceSpec
-	Revision int64  `json:"revision"`
-	Target   string `json:"target,omitempty"`
-	Paired   bool   `json:"paired,omitempty"`
+	Revision      int64  `json:"revision"`
+	Target        string `json:"target,omitempty"`
+	PublishTarget string `json:"publish_target,omitempty"`
+	Paired        bool   `json:"paired,omitempty"`
 }
 
 type StoredDispatcher struct {
@@ -173,8 +174,17 @@ type loopRef struct {
 type sourceSet struct {
 	Workstream string `json:"workstream"`
 	SourceSpec
-	Target string `json:"target,omitempty"`
-	Paired bool   `json:"paired,omitempty"`
+	Target        string `json:"target,omitempty"`
+	PublishTarget string `json:"publish_target,omitempty"`
+	Paired        bool   `json:"paired,omitempty"`
+}
+
+func intakeTargetFromLegacy(target string) string {
+	if strings.HasPrefix(target, "github ") {
+		intake, _, _ := strings.Cut(target, " project=")
+		return intake
+	}
+	return target
 }
 
 type dispatcherSet struct {
@@ -228,7 +238,11 @@ func (s *State) applyManagement(ev Event) error {
 		if ws.Sources == nil {
 			ws.Sources = map[string]*StoredSource{}
 		}
-		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq, Target: p.Target, Paired: p.Paired}
+		if p.Paired && p.PublishTarget == "" {
+			p.PublishTarget = p.Target
+			p.Target = intakeTargetFromLegacy(p.Target)
+		}
+		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq, Target: p.Target, PublishTarget: p.PublishTarget, Paired: p.Paired}
 	case EvDispatcherSet:
 		var p dispatcherSet
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -370,15 +384,16 @@ func (d *decider) saveSource(ws string, spec SourceSpec, old *StoredSource) erro
 	setting := sourceSet{Workstream: ws, SourceSpec: spec}
 	if policy, ok := d.cfg.Loops.(SourceTargeter); ok {
 		var err error
-		setting.Target, setting.Paired, err = policy.SourceTarget(ws, spec.Name, spec.Command, spec.Params)
+		setting.Target, setting.PublishTarget, err = policy.SourceTarget(ws, spec.Name, spec.Command, spec.Params)
 		if err != nil {
 			return fail(CodeInvalid, "%s", err)
 		}
+		setting.Paired = setting.PublishTarget != ""
 		if setting.Paired && setting.Target == "" {
 			return fail(CodeInvalid, "paired source needs a target")
 		}
 	}
-	if old == nil || !sameSource(old.SourceSpec, spec) || old.Target != setting.Target || old.Paired != setting.Paired {
+	if old == nil || !sameSource(old.SourceSpec, spec) || old.Target != setting.Target || old.PublishTarget != setting.PublishTarget || old.Paired != setting.Paired {
 		d.emit(EvSourceSet, setting)
 		for _, id := range slices.Sorted(maps.Keys(d.s.Items)) {
 			it := d.s.Items[id]
