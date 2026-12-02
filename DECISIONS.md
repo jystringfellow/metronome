@@ -1974,4 +1974,3 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 ## Open (2026-12-02): /ui-v2/ follow-up
 
 - Decide when `/ui-v2/` replaces `/`.
-- Remove the CI skip for the fixed `TestBoardPageMergeHandoff` in `.github/workflows/ci.yml`.
