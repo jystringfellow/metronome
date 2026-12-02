@@ -41,6 +41,7 @@ type Workstream struct {
 	AdoptLabel *string                    `json:"adopt_label"`
 	Intake     *Command                   `json:"intake"`
 	Manager    *Manager                   `json:"manager"`
+	Notify     *Notify                    `json:"notify,omitempty"`
 	Publish    []Publisher                `json:"publish"`
 	Dispatch   []Dispatcher               `json:"dispatch"`
 }
@@ -56,6 +57,25 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		return err
+	}
+	decoder = json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err == nil && token == json.Delim('{') {
+		seenNotify := false
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			if strings.EqualFold(key.(string), "notify") {
+				if seenNotify {
+					return fmt.Errorf("workstream %s: duplicate notify", ws.Name)
+				}
+				seenNotify = true
+			}
+			if err := decoder.Decode(new(json.RawMessage)); err != nil {
+				return err
+			}
+		}
 	}
 	if wire.Manager != nil {
 		if err := json.Unmarshal(wire.Manager, &ws.Manager); err != nil {
@@ -133,6 +153,33 @@ type Command struct {
 	Schedule
 	Command     []string `json:"command"`
 	GitHubOwner string   `json:"github_owner,omitempty"`
+}
+
+type Notify struct {
+	Schedule
+	Command []string `json:"command"`
+	Batch   *int     `json:"batch"`
+}
+
+func (n *Notify) UnmarshalJSON(data []byte) error {
+	type wire Notify
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*wire)(n))
+}
+
+func (n Notify) BatchSize() int {
+	if n.Batch == nil {
+		return 100
+	}
+	return *n.Batch
+}
+
+func (n Notify) validate() error {
+	if n.BatchSize() < 1 || n.BatchSize() > 1000 {
+		return fmt.Errorf("batch must be 1 to 1000")
+	}
+	return (Command{Schedule: n.Schedule, Command: n.Command}).validate()
 }
 
 type Manager struct {
@@ -301,6 +348,11 @@ func (cfg Config) validate() error {
 				return fmt.Errorf("workstream %s manager: %w", ws.Name, err)
 			}
 		}
+		if ws.Notify != nil {
+			if err := ws.Notify.validate(); err != nil {
+				return fmt.Errorf("workstream %s notify: %w", ws.Name, err)
+			}
+		}
 		publishers := map[string]bool{}
 		dispatchers := map[string]bool{}
 		for _, dispatcher := range ws.Dispatch {
@@ -393,6 +445,9 @@ func (cfg *Config) ResolveActors(fallback string) error {
 		}
 		if ws.Manager != nil {
 			resolve(&ws.Manager.Schedule)
+		}
+		if ws.Notify != nil {
+			resolve(&ws.Notify.Schedule)
 		}
 		for idx := range ws.Publish {
 			resolve(&ws.Publish[idx].Schedule)
