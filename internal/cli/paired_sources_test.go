@@ -335,6 +335,47 @@ func fakePairedADO(args []string) (int, error) {
 	return 0, fmt.Errorf("unexpected az call: %v", args)
 }
 
+func TestGitHubIssuesIntakeOnlyConnectorAssignee(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
+	t.Setenv("EXAMPLE_FIXTURES", dir)
+	t.Setenv("METRONOME_TEST_HELPER", "1")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-gh \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app-2-claim", "app-2-assignee"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := instance.Config{Connectors: []instance.Connector{
+		{Name: "issues", Kind: "github", Instance: "hosted", Assignee: "team", Repos: []string{"acme/app"}},
+	}}
+	policy, err := config.LoopPolicy(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := policy.ResolveSource("default", "gh", "issues", map[string]string{"repo": "acme/app", "owner": "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, notes bytes.Buffer
+	if code := cli.RunWithDeps(t.Context(), source.Intake.Command, &out, &notes, cli.Deps{}); code != 0 {
+		t.Fatalf("intake exited %d: %s", code, notes.String())
+	}
+	var req api.BacklogRequest
+	if err := json.Unmarshal(out.Bytes(), &req); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(req.Items, func(item flow.BacklogItem) bool {
+		return item.Ref == "acme/app#2" && item.Owner == "owner"
+	}) {
+		t.Fatalf("claimed issue missing or reassigned: %+v", req.Items)
+	}
+}
+
 func TestServeLegacyPairedSourceUpgrade(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
