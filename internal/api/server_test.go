@@ -247,6 +247,7 @@ func TestBoardReleaseWait(t *testing.T) {
 	storage := store.NewMemory()
 	cfg := flow.DefaultConfig()
 	cfg.Limits.Release = 1
+	cfg.Operators = []string{"operator"}
 	eng, err := flow.NewEngine(ctx, cfg, storage, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +372,7 @@ func TestBoardReleaseWait(t *testing.T) {
 	third := approve("I3", 3)
 	boardItem("I3", flow.ItemAwaitingRelease, nil)
 	retry := claimRelease("I2")
-	must(eng.SetReleaseSettings(ctx, "owner", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
+	must(eng.SetReleaseSettings(ctx, "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
 	boardItem("I3", flow.ItemAwaitingRelease, nil)
 	boardItem("I2", flow.ItemReleasing, &flow.ReleaseWait{Kind: "run", RunID: retry, Runner: "deploy", Text: "Release run " + retry + " by deploy"})
 	must(eng.ReportRelease(ctx, "releaser", "", retry, flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/43"}))

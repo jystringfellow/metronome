@@ -16,7 +16,7 @@ var releaseFailed = flow.ReleaseReport{Outcome: "failed", Reason: "Health check 
 
 func (h *harness) setReleasePolicy(policy string) flow.Result {
 	h.t.Helper()
-	return h.ok(h.eng.SetReleaseSettings(ctx(), "owner", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: policy}))
+	return h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: policy}))
 }
 
 func releaseEventCount(result flow.Result, eventType string) int {
@@ -55,7 +55,7 @@ func wantReviewEvent(t *testing.T, result flow.Result, eventType, field string, 
 
 func TestReleaseSettingsNoneReplay(t *testing.T) {
 	h := newHarness(t, nil)
-	result := h.ok(h.eng.SetReleaseSettings(ctx(), "other", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
+	result := h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
 	if len(result.Events) != 1 || releaseEventCount(result, flow.EvWorkstreamReleaseSet) != 1 {
 		t.Fatal(result)
 	}
@@ -72,7 +72,7 @@ func TestReleaseSettingsNoneReplay(t *testing.T) {
 	if !reflect.DeepEqual(view(h.eng), view(h.reload())) {
 		t.Fatal("replay changed workstream state")
 	}
-	_, err := h.eng.SetReleaseSettings(ctx(), "owner", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "bogus"})
+	_, err := h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "bogus"})
 	wantCode(t, err, flow.CodeInvalid)
 	if !strings.Contains(err.Error(), "2_and_3, all or none") {
 		t.Fatal(err)

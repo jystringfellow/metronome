@@ -2109,22 +2109,28 @@ not match, the poller reports the mismatch rather than retrying silently.
 - On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
   then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
   does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
-- Keep release settings on `e.execute` and continue to forbid run tokens on the route.
+- Release settings follow the 2026-12-02 decision "workstream settings use management permissions"
+  (PR #147): a workstream owner or instance operator can change them, but a run token cannot.
+  `serve --config` applies the file's release policy at startup through the in-process instance-config marker.
   Validate `workstream_release_set` on replay as well as on write.
 - Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
   sign-off as before.
 
 ## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
 
-PR #143 leaves three questions for the maintainer:
+PR #143 raised three questions. PR #147 answered the first:
 
-- Should only workstream owners and operators be able to set the release policy, via `e.manage` and
-  `managementWorkstream`? If so, should `serve --config` use a trusted `SeedReleaseSettings` path like
-  `SeedOwners`, or require the configured actor to be an owner of the workstream?
+- Answered: Workstream owners and instance operators can set the release policy. `serve --config`
+  uses the in-process instance-config marker, not a seed path or an owner requirement for its actor.
 - Should `release_wait` name configured release dispatchers (stored or from `serve --config`) and
   blocking failure or item asks before falling back to the unclaimed text?
 - Should items in `awaiting_release` without a Release slot get a line explaining that they are waiting
   for a slot?
 
-An affirmative answer would change I66.1's authorization or board acceptance criteria (11 and 12).
-Amend the affected criteria before reworking this slice, or specify the new contracts in a follow-up slice.
+The remaining questions would change I66.1's board acceptance criterion (12). Amend that criterion
+before changing the board behavior, or specify the new contracts in a follow-up slice.
+
+**2026-12-02, I66.1 rework:** CI tests the PR merged with `main`. Since PR #147 restricts release
+settings to owners and operators, these tests now set the policy as an operator. PR #147 supersedes
+criterion 11's requirement to keep `SetReleaseSettings` on `e.execute` and out of `managementWorkstream`;
+the valid run-token refusal still applies.
