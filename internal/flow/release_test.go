@@ -684,25 +684,35 @@ func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
 		releaseOperator(cfg)
 		cfg.Limits.Release = 1
 	})
-	h.backlog(2)
+	h.backlog(3)
 	h.approvedItem("I1", 1)
 	h.approvedItem("I2", 1)
+	h.approvedItem("I3", 1)
 	first, second := h.claimAndApprove(), h.claimAndApprove()
+	third := h.claimAndApprove()
 	h.setReleasePolicy("none")
-	h.eng.View(func(state *flow.State) {
-		item := state.ItemView("I2")
-		if item.Status != flow.ItemAwaitingRelease || item.HoldsRelease || item.ReleaseWait == nil || item.ReleaseWait.Kind != "slot" {
-			t.Fatal(item)
+	wantWaiting := func(id string) {
+		t.Helper()
+		h.eng.View(func(state *flow.State) {
+			item := state.ItemView(id)
+			if item.Status != flow.ItemAwaitingRelease || item.HoldsRelease || item.ReleaseWait == nil || item.ReleaseWait.Kind != "slot" {
+				t.Fatal(item)
+			}
+		})
+	}
+	wantWaiting("I2")
+	wantWaiting("I3")
+	for _, slice := range []string{second, third} {
+		if ready := h.ok(h.eng.MergeReadiness(ctx(), "github", "", slice, "acme/app", 10, "sha-"+slice, "", true, "")); len(ready.Events) != 0 {
+			t.Fatal(ready)
 		}
-	})
-	if ready := h.ok(h.eng.MergeReadiness(ctx(), "github", "", second, "acme/app", 10, "sha-"+second, "", true, "")); len(ready.Events) != 0 {
-		t.Fatal(ready)
 	}
 	h.ok(h.eng.PRMerged(ctx(), "github", "", first, ""))
 	freed := h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
 	if item := h.item("I2"); releaseEventCount(freed, flow.EvReleaseSlotTaken) != 1 || item.Status != flow.ItemReleasing || !item.HoldsRelease {
 		t.Fatal(freed, item)
 	}
+	wantWaiting("I3")
 	merge := h.ok(h.eng.PRMerged(ctx(), "github", "", second, ""))
 	if releaseEventCount(merge, flow.EvItemDone) != 0 {
 		t.Fatal(merge)
@@ -716,10 +726,13 @@ func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
 		t.Fatal(item)
 	}
 	finish := h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I2").ReleaseSignoff, flow.SignoffAnswer))
-	if releaseEventCount(finish, flow.EvReleaseDone) != 1 || h.usage().Release != 0 {
+	if releaseEventCount(finish, flow.EvReleaseDone) != 1 || releaseEventCount(finish, flow.EvReleaseSlotTaken) != 1 || h.usage().Release != 1 {
 		t.Fatal(finish, h.usage())
 	}
 	h.wantDone("I2")
+	if item := h.item("I3"); item.Status != flow.ItemReleasing || !item.HoldsRelease {
+		t.Fatal(item)
+	}
 }
 
 func TestReleasePolicyNoneOpenRunCompletes(t *testing.T) {
