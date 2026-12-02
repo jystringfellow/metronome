@@ -47,7 +47,7 @@ exit 3
 				writeBrowserLauncher(t, filepath.Join(dir, name), script)
 			}
 			opener := browserOpener(test.goos, func() []string {
-				return []string{"RESULT=" + result, "METRONOME_TOKEN=secret-a", "METRONOME_RUN_TOKEN=secret-b", "METRONOME_GITHUB_APP_PRIVATE_KEY=secret-c", "METRONOME_CREDENTIALS=example"}
+				return []string{"RESULT=" + result, "DISPLAY=:0", "METRONOME_TOKEN=secret-a", "METRONOME_RUN_TOKEN=secret-b", "METRONOME_GITHUB_APP_PRIVATE_KEY=secret-c", "METRONOME_CREDENTIALS=example"}
 			})
 			target := `https://issuer.example.com/device?a=1&b=c%20d;e$f'g"h|i`
 			if err := opener(target); err != nil {
@@ -74,7 +74,7 @@ func TestBrowserOpenerUnavailable(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
-	if err := browserOpener("linux", os.Environ)("https://issuer.example.com/device"); !errors.Is(err, exec.ErrNotFound) {
+	if err := browserOpener("linux", func() []string { return []string{"WAYLAND_DISPLAY=wayland-0"} })("https://issuer.example.com/device"); !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("missing launcher error = %v, want %v", err, exec.ErrNotFound)
 	}
 }
@@ -88,7 +88,7 @@ func TestBrowserOpenerDoesNotWait(t *testing.T) {
 	if err := os.WriteFile(source, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	opener := browserOpener("linux", func() []string { return []string{"SOURCE=" + source, "RESULT=" + result} })
+	opener := browserOpener("linux", func() []string { return []string{"DISPLAY=:0", "SOURCE=" + source, "RESULT=" + result} })
 	start := time.Now()
 	if err := opener("https://issuer.example.com/device"); err != nil {
 		t.Fatal(err)
@@ -97,5 +97,39 @@ func TestBrowserOpenerDoesNotWait(t *testing.T) {
 	browserResult(t, result)
 	if elapsed >= time.Second {
 		t.Fatalf("launcher delayed polling by %s", elapsed)
+	}
+}
+
+func TestBrowserOpenerSkipsLinuxWithoutDisplay(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "launched")
+	t.Setenv("PATH", dir)
+	writeBrowserLauncher(t, filepath.Join(dir, "xdg-open"), "touch \""+marker+"\"\n")
+	for _, env := range [][]string{nil, {"DISPLAY=", "WAYLAND_DISPLAY="}} {
+		if err := browserOpener("linux", func() []string { return env })("https://issuer.example.com/device"); err == nil {
+			t.Fatalf("launch without a display (%q) did not return an error", env)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("launcher ran without a graphical display")
+	}
+}
+
+func TestOpensInBrowser(t *testing.T) {
+	for _, test := range []struct {
+		uri, issuer string
+		want        bool
+	}{
+		{"https://issuer.example.com/device", "https://issuer.example.com", true},
+		{"http://127.0.0.1:8080/device", "http://127.0.0.1:8080", true},
+		{"http://127.0.0.1:8080/admin/reset", "https://issuer.example.com", false},
+		{"http://localhost/device", "https://issuer.example.com", false},
+		{"http://issuer.example.com/device", "http://127.0.0.1:8080", false},
+		{"javascript:alert(1)", "https://issuer.example.com", false},
+	} {
+		if got := opensInBrowser(test.uri, test.issuer); got != test.want {
+			t.Errorf("opensInBrowser(%q, %q) = %v, want %v", test.uri, test.issuer, got, test.want)
+		}
 	}
 }

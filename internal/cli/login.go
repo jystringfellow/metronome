@@ -351,7 +351,7 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 			if oidc.SecureURL(device.Complete) {
 				fmt.Fprintf(a.errOut, "Or open %s\n", clean(device.Complete))
 			}
-			if !noBrowser && oidc.SecureURL(device.URI) {
+			if !noBrowser && clean(device.URI) == device.URI && opensInBrowser(device.URI, cfg.Issuer) {
 				if err := a.openBrowser(device.URI); err != nil {
 					fmt.Fprintln(a.errOut, "Could not open a browser; open the link above to continue.")
 				}
