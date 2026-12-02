@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,6 +167,7 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				var output bytes.Buffer
 				login := deps
 				login.Wait = func(context.Context, time.Duration) error { return nil }
+				login.OpenBrowser = func(string) error { return nil }
 				if code := cli.RunWithDeps(ctx, []string{"login", "--server", server.URL}, &output, &output, login); code != 0 {
 					t.Fatalf("device sign-in failed: %s", output.String())
 				}
@@ -503,6 +505,138 @@ func TestRunTokenSubmitRetryWithReplies(t *testing.T) {
 	}
 }
 
+func TestLoginOpensVerificationPage(t *testing.T) {
+	t.Setenv("METRONOME_ACTOR", "")
+	for _, test := range []struct {
+		name       string
+		noBrowser  bool
+		openError  error
+		invalidURI bool
+	}{
+		{name: "default"},
+		{name: "manual", noBrowser: true},
+		{name: "launcher error", openError: errors.New("launcher-diagnostic")},
+		{name: "invalid URI", invalidURI: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issuer := oidctest.New(t)
+			base := issuer.URL + "/device?tenant=a&x=b%20c"
+			if test.invalidURI {
+				base = "http://example.com/verify"
+			}
+			complete := issuer.URL + "/device?tenant=a&x=b%20c&user_code=EXAMPLE"
+			issuer.Device = func(url.Values) map[string]any {
+				return map[string]any{"device_code": "example-secret-device", "user_code": "EXAMPLE", "verification_uri": base, "verification_uri_complete": complete, "expires_in": 600}
+			}
+			token := oidctest.Sign(t, "RS256", "first", map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "preferred_username": "pat", "sub": "pat-id"})
+			var polls atomic.Int64
+			issuer.Token = func(values url.Values) map[string]any {
+				if values.Get("grant_type") != "refresh_token" {
+					switch polls.Add(1) {
+					case 1:
+						return map[string]any{"error": "authorization_pending"}
+					case 2:
+						return map[string]any{"error": "slow_down"}
+					}
+				}
+				return map[string]any{"access_token": token, "refresh_token": "example-refresh", "expires_in": 3600}
+			}
+			service := api.NewService(api.AuthOptions{
+				Authenticator: oidc.Issuers{issuer.URL: {Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"}}},
+				Config:        api.AuthConfig{Issuer: issuer.URL, Audience: "metronome", ClientID: "example-cli", CLIToken: "access_token"},
+			})
+			mem := store.NewMemory()
+			engine, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), mem, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.Ready(engine, mem)
+			server := httptest.NewServer(service)
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			var targets, prompts []string
+			var waits []time.Duration
+			deps := cli.Deps{
+				ConfigDir: t.TempDir(),
+				Getenv:    func(string) string { return "" },
+				Wait: func(_ context.Context, delay time.Duration) error {
+					waits = append(waits, delay)
+					return nil
+				},
+				OpenBrowser: func(target string) error {
+					targets = append(targets, target)
+					prompts = append(prompts, stderr.String())
+					return test.openError
+				},
+			}
+			run := func(want int, args ...string) {
+				t.Helper()
+				stdout.Reset()
+				stderr.Reset()
+				got := cli.RunWithDeps(t.Context(), args, &stdout, &stderr, deps)
+				for _, secret := range []string{token, "example-refresh", "example-secret-device", "launcher-diagnostic"} {
+					if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+						t.Fatal("output leaked credentials or launcher diagnostics")
+					}
+				}
+				if got != want {
+					t.Fatalf("%v = %d, want %d: %s", args, got, want, stderr.String())
+				}
+			}
+			args := []string{"login", "--server", server.URL}
+			if test.noBrowser {
+				args = append(args, "--no-browser")
+			}
+			if test.invalidURI {
+				run(1, args...)
+				if len(targets) != 0 || len(waits) != 0 || !strings.Contains(stderr.String(), "invalid device authorization response") {
+					t.Fatal("invalid verification URI was not rejected before launch and polling")
+				}
+				return
+			}
+			run(0, args...)
+			prompt := "To sign in, open " + base + " and enter code EXAMPLE\nOr open " + complete + "\n"
+			wantStderr := prompt
+			if test.openError != nil {
+				wantStderr += "Could not open a browser; open the link above to continue.\n"
+			}
+			if stderr.String() != wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), wantStderr)
+			}
+			wantResult := "signed in to " + server.URL + " as pat\n"
+			if stdout.String() != wantResult {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), wantResult)
+			}
+			if want := []time.Duration{5 * time.Second, 5 * time.Second, 10 * time.Second}; !slices.Equal(waits, want) {
+				t.Fatalf("poll delays = %v, want %v", waits, want)
+			}
+			if test.noBrowser {
+				if len(targets) != 0 {
+					t.Fatal("--no-browser invoked the launcher")
+				}
+				return
+			}
+			if !slices.Equal(targets, []string{base}) || !slices.Equal(prompts, []string{prompt}) {
+				t.Fatal("expected one launch of the exact base URI after printing both instructions")
+			}
+			if test.openError != nil {
+				return
+			}
+			waits = nil
+			run(0, args...)
+			if stdout.String() != wantResult || stderr.Len() != 0 || len(waits) != 0 || len(targets) != 1 {
+				t.Fatal("cached refresh did not sign in without launching or polling")
+			}
+			run(2, "logout", "--server", server.URL, "--no-browser")
+			run(0, "logout", "--server", server.URL)
+			if !strings.Contains(stdout.String(), "signed out") || len(targets) != 1 {
+				t.Fatal("logout did not sign out without launching")
+			}
+		})
+	}
+}
+
 func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	t.Setenv("METRONOME_ACTOR", "")
 	t.Setenv("METRONOME_TOKEN", "")
@@ -545,7 +679,7 @@ func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	var waits []time.Duration
-	deps := cli.Deps{ConfigDir: dir, Now: func() time.Time { return now }, Wait: func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }}
+	deps := cli.Deps{ConfigDir: dir, Now: func() time.Time { return now }, Wait: func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }, OpenBrowser: func(string) error { return nil }}
 	run := func(want int, args ...string) string {
 		t.Helper()
 		var out bytes.Buffer

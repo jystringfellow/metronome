@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func writeBrowserLauncher(t *testing.T, path, script string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func browserResult(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := os.ReadFile(path)
+		if err == nil {
+			return string(got)
+		}
+		if !errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestBrowserOpenerArgumentsAndEnvironment(t *testing.T) {
+	for _, test := range []struct{ goos, name string }{{"darwin", "open"}, {"linux", "xdg-open"}} {
+		t.Run(test.goos, func(t *testing.T) {
+			dir := t.TempDir()
+			result := filepath.Join(dir, "result")
+			t.Setenv("PATH", dir)
+			script := `printf '%s\n' "${0##*/}" "$#" "$@" "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_CREDENTIALS-}" "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" > "$RESULT.tmp"
+echo LAUNCHER-OUTPUT
+echo LAUNCHER-OUTPUT >&2
+/bin/mv "$RESULT.tmp" "$RESULT"
+exit 3
+`
+			for _, name := range []string{"open", "xdg-open"} {
+				writeBrowserLauncher(t, filepath.Join(dir, name), script)
+			}
+			opener := browserOpener(test.goos, func() []string {
+				return []string{"RESULT=" + result, "METRONOME_TOKEN=secret-a", "METRONOME_RUN_TOKEN=secret-b", "METRONOME_GITHUB_APP_PRIVATE_KEY=secret-c", "METRONOME_CREDENTIALS=example"}
+			})
+			target := `https://issuer.example.com/device?a=1&b=c%20d;e$f'g"h|i`
+			if err := opener(target); err != nil {
+				t.Fatalf("a non-zero launcher exit must not affect launch: %v", err)
+			}
+			want := test.name + "\n1\n" + target + "\nunset:unset:none\nunset\n"
+			if got := browserResult(t, result); got != want {
+				t.Fatal("launcher received the wrong command, URL argument, or environment")
+			}
+		})
+	}
+}
+
+func TestBrowserOpenerUnavailable(t *testing.T) {
+	for _, goos := range []string{"windows", "freebsd"} {
+		if _, supported := browserCommand(goos); supported {
+			t.Fatalf("%s unexpectedly has a launcher", goos)
+		}
+		if err := browserOpener(goos, func() []string {
+			t.Fatal("unsupported OS attempted to prepare a launch")
+			return nil
+		})("https://issuer.example.com/device"); err == nil {
+			t.Fatalf("%s launch did not return an error", goos)
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := browserOpener("linux", os.Environ)("https://issuer.example.com/device"); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("missing launcher error = %v, want %v", err, exec.ErrNotFound)
+	}
+}
+
+func TestBrowserOpenerDoesNotWait(t *testing.T) {
+	dir := t.TempDir()
+	result := filepath.Join(dir, "result")
+	t.Setenv("PATH", dir)
+	writeBrowserLauncher(t, filepath.Join(dir, "xdg-open"), "/bin/sleep 2\n/bin/mv \"$SOURCE\" \"$RESULT\"\n")
+	source := filepath.Join(dir, "done")
+	if err := os.WriteFile(source, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opener := browserOpener("linux", func() []string { return []string{"SOURCE=" + source, "RESULT=" + result} })
+	start := time.Now()
+	if err := opener("https://issuer.example.com/device"); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	browserResult(t, result)
+	if elapsed >= time.Second {
+		t.Fatalf("launcher delayed polling by %s", elapsed)
+	}
+}

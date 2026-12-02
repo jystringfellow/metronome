@@ -765,6 +765,7 @@ func TestMCPStdioUsesServerAndCredentials(t *testing.T) {
 				t.Setenv("METRONOME_TOKEN", "")
 				login := deps
 				login.Wait = func(context.Context, time.Duration) error { return nil }
+				login.OpenBrowser = func(string) error { return nil }
 				var output bytes.Buffer
 				if code := cli.RunWithDeps(t.Context(), []string{"login", "--server", cs.url}, &output, &output, login); code != 0 {
 					t.Fatalf("device sign-in failed: %s", output.String())
@@ -928,6 +929,7 @@ func TestMCPRedactsEchoedCredentials(t *testing.T) {
 				t.Setenv("METRONOME_TOKEN", "")
 				login := deps
 				login.Wait = func(context.Context, time.Duration) error { return nil }
+				login.OpenBrowser = func(string) error { return nil }
 				var output bytes.Buffer
 				if code := cli.RunWithDeps(t.Context(), []string{"login", "--server", cs.url}, &output, &output, login); code != 0 {
 					t.Fatalf("device sign-in failed: %s", output.String())

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -44,10 +45,12 @@ Service:
         The instance configuration's branding block customizes the board (docs/theming.md).
 
 Sign-in:
-  login [--server URL]           sign in using the provider's device flow
-  logout [--server URL]          remove this server's cached credentials
-  METRONOME_TOKEN                use a supplied bearer instead of cached credentials
-  METRONOME_RUN_TOKEN            set by run and dispatch for report, ask --run, submit, drop and plan propose --run
+  login [--server URL] [--no-browser]  sign in using the provider's device flow
+                                      opens the verification page when possible (macOS open, Linux xdg-open)
+                                      use metronome login --server URL --no-browser for manual sign-in
+  logout [--server URL]                remove this server's cached credentials
+  METRONOME_TOKEN                      use a supplied bearer instead of cached credentials
+  METRONOME_RUN_TOKEN                  set by run and dispatch for report, ask --run, submit, drop and plan propose --run
 
 Looking:
   board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
@@ -162,6 +165,7 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 
 type app struct {
 	prOpener     github.PROpener
+	openBrowser  func(string) error
 	random       func() float64
 	childURL     string
 	group        bool
@@ -189,6 +193,7 @@ type app struct {
 type Deps struct {
 	ConfigDir    string
 	PROpener     github.PROpener
+	OpenBrowser  func(url string) error
 	Random       func() float64
 	Getenv       func(string) string
 	HTTP         *http.Client
@@ -241,6 +246,9 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.Wait == nil {
 		deps.Wait = waitDelay
 	}
+	if deps.OpenBrowser == nil {
+		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
+	}
 	global := flag.NewFlagSet("metronome", flag.ContinueOnError)
 	global.SetOutput(errOut)
 	global.Usage = func() { fmt.Fprint(errOut, usage) }
@@ -256,7 +264,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
+	a := &app{envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {

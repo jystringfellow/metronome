@@ -1319,6 +1319,16 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
 `audience`/`resource` device parameters, additional signing algorithms, logout revocation, GitHub identity
 linking and whether to hide authenticated subjects from anonymous feeds.
 
+## Agent decision (2026-12-02): open the device verification page (I62.1)
+
+- The plan records Tier 2 approval (F91), overriding the Tier 1 intake prediction. Desktop UAT and human
+  sign-off are release evidence.
+- After printing the manual sign-in instructions, fresh `login` opens only the exact base
+  `verification_uri`, not the complete link. `--no-browser` skips the launch; refresh and logout never launch.
+- Use `open` on macOS and `xdg-open` on Linux without a shell. Strip Metronome credentials and GitHub App
+  settings from the child environment, discard child output and reap the child without delaying polling.
+  A launch error prints a fixed manual sign-in reminder and does not affect authentication.
+
 ## Agent decision (2026-11-29): run tokens
 
 These are implementation decisions beyond the backlog's run-token criteria:
