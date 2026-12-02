@@ -186,6 +186,11 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			}
 			return Result{}, fail(CodeConflict, "request ID was already used outside this run credential")
 		}
+		op, _ := ctx.Value(handoffOpKey{}).(string)
+		priorOp := handoffOp(e.events[i])
+		if op != priorOp || (op != "" && e.events[i].Actor != actor) {
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or handoff actor")
+		}
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			ev := e.events[j]

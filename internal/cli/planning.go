@@ -174,6 +174,7 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	if p.Claim.AssignedTo != "" {
 		fmt.Fprintf(&text, "assigned:  %s by %s\n", metadata(p.Claim.AssignedTo), metadata(p.Claim.AssignedBy))
 	}
+	writeHandoffHistory(&text, p.History.Handoff)
 	tier := fmt.Sprint(p.Item.PredictedTier)
 	if p.Item.TierDefaulted {
 		tier += " (defaulted)"

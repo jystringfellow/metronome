@@ -2,6 +2,8 @@ import type { Board, Gate, Subject } from './api';
 import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
 
 type EventData = {
+  handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
+  restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
   flag_id?: string; head_sha?: string; item_id?: string; note?: string; notice_id?: string; outcome?: string;
   owner?: string; previous?: string; publisher?: string; question?: string; reason?: string; repo?: string;
@@ -54,6 +56,8 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
         break;
       case 'item_assigned': text = `${actor} assigned ${name} to runner ${data.runner}`; break;
       case 'item_unassigned': text = `${actor} unassigned ${name}`; break;
+      case 'item_handed_off': text = `${actor} handed off ${name} to runner ${data.runner} as ${data.handoff_id}`; break;
+      case 'item_handoff_taken_back': text = `${actor} took back handoff ${data.handoff_id} for ${name}`; break;
       case 'item_shelved': text = `${name} was shelved${data.reason ? `: ${data.claimed_by ? `claimed by ${data.claimed_by} in the source` : data.reason === 'missing' ? 'no longer in the source' : data.reason.replaceAll('_', ' ')}` : ''}`; break;
       case 'item_restored': text = `${name} returned to Ready`; break;
       case 'plan_started': text = `${actor} started planning ${name}`; break;

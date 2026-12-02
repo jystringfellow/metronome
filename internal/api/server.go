@@ -126,6 +126,24 @@ type AssignRequest struct {
 	Runner string `json:"runner"`
 }
 
+type HandoffRequest struct {
+	From           string `json:"from"`
+	To             string `json:"to"`
+	Workstream     string `json:"workstream,omitempty"`
+	Note           string `json:"note,omitempty"`
+	ReleaseRunning bool   `json:"release_running,omitempty"`
+}
+
+func (req *HandoffRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("handoff must be valid UTF-8")
+	}
+	type wire HandoffRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*wire)(req))
+}
+
 type ItemOwnerRequest struct {
 	Owner string `json:"owner"`
 }
@@ -326,6 +344,15 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
 		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
+	}))
+	mux.HandleFunc("POST /v1/handoffs", command(func(r *http.Request, c call, req HandoffRequest) (flow.Result, error) {
+		if flow.HoldsRunToken(req.Note) || githubapp.Redact(req.Note) != req.Note {
+			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "handoff note must not contain credentials"}
+		}
+		return eng.HandOff(r.Context(), c.actor, c.requestID, req.From, req.To, req.Workstream, req.Note, req.ReleaseRunning)
+	}))
+	mux.HandleFunc("POST /v1/handoffs/{id}/take-back", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.TakeBack(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/owner", command(func(r *http.Request, c call, req ItemOwnerRequest) (flow.Result, error) {
 		return eng.SetOwner(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner)

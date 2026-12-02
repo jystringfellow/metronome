@@ -773,8 +773,8 @@ the close diagnostic. No event or replay changes.
 - **No directory groups.** A workstream's settings list its members and their roles (owner or member). Owners
   change its limits and settings.
 - **Who is accountable for automatic cloud dispatch is a workstream setting:** a named service identity or the
-  item's owner. A slice can be moved from cloud to local and back by command. A move hands over the lease and
-  keeps the slice's slots, so it never frees or takes capacity.
+  item's owner. A runner handoff only changes assignments and, with `--release-running`, releases the
+  person's running claims through the existing release path, leaving their branches.
 - **Execution starts local only.** Runners on people's machines claim work through the CLI, the MCP server or
   the API, from one shared, hosted record. Authentication for cloud runners is deferred. The preferred design is
   a cloud runner platform that issues tokens with Metronome as their audience, bound to the run.
@@ -2114,3 +2114,17 @@ not match, the poller reports the mismatch rather than retrying silently.
 - The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
   a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
   code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Agent decision (2026-12-02): runner handoff and take-back (I77.1)
+
+- Allocate an `H<n>` ID only when items move. Replay records their previous assignments from
+  `item_handed_off` and restores them from `item_handoff_taken_back`; reassignment, unassignment and
+  owner changes clear the active handoff marker. Claim briefs snapshot the handoff ID, actor and note.
+- Only the handoff creator, an operator or the item's workstream owner can take it back. Report
+  `not_permitted`, `closed`, `release_stage` or `changed` as applicable. An unchanged shelved item can
+  be restored because assignment is only routing. Handoff reports `other_runner` or `already_on_runner`.
+- Release-only requests record `run_closed` with `via: handoff` and the existing handoff ID when present,
+  so retries can report the same releases without allocating an ID. The execute path fences request IDs
+  by handoff operation and actor after enforcing run-token lifetime and request ownership; this does not
+  extend to the separate tick or run-grant lookup paths.
+- No reservations, holds, acknowledgements, confirmation step, read route or MCP tool.
