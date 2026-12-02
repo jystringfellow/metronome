@@ -28,6 +28,41 @@ func submitted() flow.Slice {
 	return flow.Slice{ID: "I1.1", Repo: "acme/app", Branch: "metronome/I1.1", Status: flow.SliceSubmitted, Version: 3, Approvers: []string{"rev"}}
 }
 
+func TestDiscoveredPRReconcile(t *testing.T) {
+	settings := flow.DefaultMergeSettings()
+	merged := &Snapshot{Repo: "acme/app", Number: 7, State: PRMerged, HeadSHA: "abc", MergedBy: "pat", MergeCommit: "def", MergedAt: t0}
+	actions, notes := reconcile(submitted(), merged, settings, true)
+	if len(notes) != 0 || len(actions) != 2 || actions[0].Event != "pr-opened" || actions[1].Event != "merged" {
+		t.Fatal(actions, notes)
+	}
+	if req := actions[1].Request; req.By != "pat" || req.MergeCommit != "def" || !req.MergedAt.Equal(t0) {
+		t.Fatal(req)
+	}
+	withoutMerger := *merged
+	withoutMerger.MergedBy = ""
+	actions, notes = reconcile(submitted(), &withoutMerger, settings, true)
+	if len(actions) != 0 || !strings.Contains(strings.Join(notes, "\n"), "who merged") {
+		t.Fatal(actions, notes)
+	}
+	snap := open("abc", ChecksSuccess)
+	actions, notes = reconcile(submitted(), snap, settings, true)
+	wantActions, wantNotes := ReconcileWith(submitted(), snap, settings)
+	if !slices.EqualFunc(actions, wantActions, func(left, right Action) bool {
+		return left.Event == right.Event && left.RequestID == right.RequestID
+	}) || !slices.Equal(notes, wantNotes) {
+		t.Fatal(actions, notes, wantActions, wantNotes)
+	}
+	linked := inReview("abc")
+	for _, status := range []flow.SliceStatus{flow.SliceSubmitted, flow.SliceInReview} {
+		linked.Status = status
+		linked.PR.Number = 8
+		actions, notes = reconcile(linked, merged, settings, true)
+		if len(actions) != 0 || !strings.Contains(strings.Join(notes, "\n"), "never recorded") {
+			t.Fatal(status, actions, notes)
+		}
+	}
+}
+
 func inReview(head string) flow.Slice {
 	sl := submitted()
 	sl.Status = flow.SliceInReview
@@ -133,7 +168,7 @@ func TestReconcile(t *testing.T) {
 		{"a close of a stalled slice's PR is reported for a person to decide", stalled(), closed, nil, "a person must decide"},
 		{"an old merged PR on a stalled slice's branch is ignored", stalled(), &Snapshot{Repo: "acme/app", Number: 9, State: PRMerged, MergedBy: "pat"}, nil, "never recorded"},
 		{"an old closed PR on a stalled slice's branch is ignored", stalled(), &Snapshot{Repo: "acme/app", Number: 9, State: PRClosed}, nil, "never recorded"},
-		{"an old merged PR on a reused branch is ignored", submitted(), merged, nil, "never recorded"},
+		{"a merged PR found by legacy branch lookup is not recorded", submitted(), merged, nil, "never recorded"},
 		{"a PR closed without merging records nothing", inReview("aaa"), closed, nil, "closed without merging"},
 		{"a green head that moves after approval withdraws it", approvedSlice, open("bbb", ChecksSuccess), []string{"pr-opened", "checks", "ready-for-review"}, "withdraws the approval"},
 		{"a pending head withdraws approval", approvedSlice, open("bbb", ChecksPending), []string{"pr-opened"}, ""},

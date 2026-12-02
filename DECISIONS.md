@@ -1237,6 +1237,11 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
   still wait for the fixer. Otherwise, when that PR is merged or closed, the poll names the slice, the PR,
   what happened and who merged if known, and says a person must decide. The engine refuses a merge while
   the slice remains in rework. (Updated 2026-11-28.)
+  (Updated 2026-12-02.) A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
+  PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
+  then highest number), otherwise the most recently merged one (latest merge, then highest number).
+  Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
+  not recorded. An empty result changes nothing and is retried each poll.
 
 ## Verified on the development machine
 
@@ -1925,3 +1930,9 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - The plan gate cannot be set in the instance configuration file.
 - Merge, execution and release gates are separate items.
 - There is no hold window before an automatically approved plan's slices can be claimed.
+
+## Agent decision (2026-12-02): branch PR discovery (I65.1)
+
+Only validated branch discovery can record an already-merged PR on a submitted slice without a recorded PR.
+Legacy branch lookup is unchanged. Discovery retries every poll without a limit, pages the REST listing,
+and reads the selected PR with `gh pr view` to get the merger.

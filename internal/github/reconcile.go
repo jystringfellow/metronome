@@ -100,6 +100,10 @@ func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string)
 }
 
 func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (actions []Action, notes []string) {
+	return reconcile(sl, snap, settings, false)
+}
+
+func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, discovered bool) (actions []Action, notes []string) {
 	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
@@ -116,7 +120,8 @@ func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (
 	}
 
 	known := sl.PR != nil && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number
-	if snap.State != PROpen && !known {
+	discoveredMerge := discovered && snap.State == PRMerged && discovers(sl)
+	if snap.State != PROpen && !known && !discoveredMerge {
 		note("the only PR on branch %s is %s, which Metronome never recorded for this slice; nothing recorded", sl.Branch, strings.ToLower(string(snap.State)))
 		return actions, notes
 	}

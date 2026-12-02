@@ -1,0 +1,112 @@
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type BranchPRFinder interface {
+	BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error)
+}
+
+type BranchPRCandidate struct {
+	Number              int
+	State               string
+	UpdatedAt, MergedAt time.Time
+	HeadRef, HeadRepo   string
+}
+
+func ParseBranchPRCandidates(data []byte) ([]BranchPRCandidate, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	candidates := []BranchPRCandidate{}
+	for page := 0; ; page++ {
+		var entries []struct {
+			Number    int
+			State     string
+			UpdatedAt time.Time `json:"updated_at"`
+			MergedAt  time.Time `json:"merged_at"`
+			Head      struct {
+				Ref  string
+				Repo struct {
+					FullName string `json:"full_name"`
+				}
+			}
+		}
+		err := decoder.Decode(&entries)
+		if err == io.EOF && page > 0 {
+			return candidates, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("gh api pulls output: %w", err)
+		}
+		if entries == nil {
+			return nil, fmt.Errorf("gh api pulls output: expected an array")
+		}
+		for _, entry := range entries {
+			if entry.Number <= 0 {
+				return nil, fmt.Errorf("gh api pulls output: expected a positive PR number")
+			}
+			candidates = append(candidates, BranchPRCandidate{
+				Number: entry.Number, State: entry.State, UpdatedAt: entry.UpdatedAt, MergedAt: entry.MergedAt,
+				HeadRef: entry.Head.Ref, HeadRepo: entry.Head.Repo.FullName,
+			})
+		}
+	}
+}
+
+func ChooseBranchPR(repo, branch string, candidates []BranchPRCandidate) (number int, ok bool) {
+	var bestTime time.Time
+	var bestOpen bool
+	for _, candidate := range candidates {
+		if candidate.HeadRef != branch || !strings.EqualFold(candidate.HeadRepo, repo) {
+			continue
+		}
+		open := candidate.State == "open"
+		when := candidate.UpdatedAt
+		if !open {
+			if candidate.State != "closed" || candidate.MergedAt.IsZero() {
+				continue
+			}
+			when = candidate.MergedAt
+		}
+		if !ok || (open && !bestOpen) || (open == bestOpen &&
+			(when.After(bestTime) || (when.Equal(bestTime) && candidate.Number > number))) {
+			number, ok, bestOpen, bestTime = candidate.Number, true, open, when
+		}
+	}
+	return number, ok
+}
+
+func (g GH) BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error) {
+	owner, _, _ := strings.Cut(repo, "/")
+	query := url.Values{"head": {owner + ":" + branch}, "state": {"all"}, "per_page": {"100"}}
+	data, err := g.call(ctx, repo, "api", "--paginate", "repos/"+repo+"/pulls?"+query.Encode())
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := ParseBranchPRCandidates(data)
+	if err != nil {
+		return nil, err
+	}
+	number, ok := ChooseBranchPR(repo, branch, candidates)
+	if !ok {
+		return nil, nil
+	}
+	pr, err := g.PR(ctx, repo, number)
+	if err != nil || pr == nil {
+		return nil, err
+	}
+	if pr.HeadRef != branch || !strings.EqualFold(pr.HeadRepo, repo) || pr.CrossRepository {
+		return nil, fmt.Errorf("%s head changed between listing and fetch", FormatPRRef(repo, number))
+	}
+	if pr.State == PRClosed {
+		return nil, nil
+	}
+	return pr, nil
+}

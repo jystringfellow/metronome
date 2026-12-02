@@ -19,13 +19,57 @@ func (b branchPRs) PRForBranch(_ context.Context, _, branch string) (*github.Sna
 	return b[branch], nil
 }
 
-func (e *env) poll(prs branchPRs, args ...string) (string, int) {
+type discoveringPRs struct{ calls chan string }
+
+func (source discoveringPRs) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
+	return nil, nil
+}
+
+func (source discoveringPRs) BranchPR(_ context.Context, repo, branch string) (*github.PullRequest, error) {
+	select {
+	case source.calls <- repo + " " + branch:
+	default:
+	}
+	return &github.PullRequest{Snapshot: github.Snapshot{Repo: repo, Number: 42, HeadSHA: "abc1234", State: github.PROpen}}, nil
+}
+
+func (e *env) poll(prs github.Source, args ...string) (string, int) {
 	e.t.Helper()
 	var out, errOut bytes.Buffer
 	code := cli.RunWithDeps(context.Background(),
 		append([]string{"--server", "http://metronome.test", "--as", "github", "github", "poll"}, args...),
 		&out, &errOut, cli.Deps{HTTP: e.http, GitHub: prs})
 	return out.String() + errOut.String(), code
+}
+
+func submitBranchWithoutPR(e *env) {
+	e.t.Helper()
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}}}})
+	e.ok("pat", "backlog", "sync", backlog)
+	e.ok("pat", "plan", "start")
+	e.ok("pat", "plan", "approve", "I1")
+	e.ok("laptop", "next", "--runner", "laptop")
+	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
+}
+
+func TestGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
+	e := newEnv(t)
+	submitBranchWithoutPR(e)
+	source := discoveringPRs{calls: make(chan string, 1)}
+	if out, code := e.poll(source); code != 0 || !strings.Contains(out, "recorded I1.1 pr-opened acme/app#42") {
+		t.Fatalf("poll exited %d:\n%s", code, out)
+	}
+	select {
+	case got := <-source.calls:
+		if got != "acme/app metronome/I1.1" {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("poll did not use branch discovery")
+	}
+	if pr := e.board().Slices[0].PR; pr == nil || pr.Number != 42 {
+		t.Fatal(pr)
+	}
 }
 
 func TestGitHubPollMovesASliceThroughReviewFromTheCommandLine(t *testing.T) {
