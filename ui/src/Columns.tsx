@@ -1,6 +1,7 @@
 import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useContext } from 'react';
 import { stages, type Ask, type Board, type Item, type PR, type Run, type Slice, type Workstream } from './api';
+import { useNow } from './clock';
 import { duration, leaseState, validRepo, type Lookup } from './derive';
 import { emptyStage, workstreamLoops } from './Health';
 import { proposalText } from './nextStep';
@@ -11,6 +12,29 @@ import type { Tone } from './theme';
 
 export function statusText(status: string) {
   return status.replaceAll('_', ' ');
+}
+
+export function RelativeTime({ at }: { at: string }) {
+  const now = useNow();
+  return <time dateTime={at} title={new Date(at).toLocaleString()}>{duration((now - Date.parse(at)) / 1000)} ago</time>;
+}
+
+export function RunView({ run, state, now, leaseSeconds, full }: {
+  run: Run; state: string; now: number; leaseSeconds: number; full?: boolean;
+}) {
+  const { left, state: lease } = leaseState(run, now, leaseSeconds);
+  const expired = lease === 'lease-expired';
+  const countdown = expired ? `expired ${duration(-left)} ago · stale` :
+    `${duration(Math.ceil(left))} left${lease === 'lease-expiring' ? ' · expiring' : ''}`;
+  return <Stack gap={0.5} mt={1}>
+    <Stack direction="row" gap={0.75} flexWrap="wrap">
+      <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" />
+      <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" />
+      {expired && <Chip data-tone="danger" label="Stale lease" size="small" />}
+    </Stack>
+    {full && run.started_at && <Typography color="text.secondary">Started <RelativeTime at={run.started_at} /></Typography>}
+    {full && run.last_note && <Typography>{run.last_note}</Typography>}
+  </Stack>;
 }
 
 export function PRLink({ pr, ask, linkKey }: { pr: PR; ask?: Ask; linkKey?: string }) {
@@ -31,10 +55,12 @@ export function ReleaseReport({ item }: { item: Item }) {
   </Typography>;
 }
 
-export function SliceState({ slice, lookup }: { slice: Slice; lookup: Lookup }) {
+export function SliceState({ slice, lookup, claimed }: { slice: Slice; lookup: Lookup; claimed?: boolean }) {
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   return <>
-    <Typography variant="body2" color="text.secondary">{statusText(slice.status)}{slots.length ? ` · holds ${slots.join(' + ')}` : ''}</Typography>
+    {(!claimed || slots.length > 0) && <Typography variant="body2" color="text.secondary">
+      {claimed ? `Holds ${slots.join(' + ')}` : `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`}
+    </Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
       waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
     </Typography>}
@@ -49,16 +75,13 @@ export function SliceState({ slice, lookup }: { slice: Slice; lookup: Lookup }) 
   </>;
 }
 
-function badges(slices: Slice[], askCount: number, now: number, slice?: Slice, run?: Run) {
+function badges(slices: Slice[], askCount: number, now: number, slice?: Slice) {
   const chips: { label: string; tone: Tone }[] = [];
   const add = (label: string, tone: Tone) => chips.push({ label, tone });
   if (slices.length) add(`${slices.filter(part => part.status === 'merged').length}/${slices.length} slices merged`, 'info');
   if (askCount) add(`${askCount} ${askCount === 1 ? 'ask' : 'asks'}`, 'warn');
   if (slice?.status === 'stalled') {
-    const seconds = Math.max(0, Math.floor((now - Date.parse(slice.stalled_at ?? '')) / 1000));
-    const elapsed = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` :
-      `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-    add(slice.stalled_at ? `Stalled ${elapsed} ago` : 'Stalled', 'warn');
+    add(slice.stalled_at ? `Stalled ${duration((now - Date.parse(slice.stalled_at)) / 1000)} ago` : 'Stalled', 'warn');
   }
   if (slice?.rework) add(slice.rework_reason ? `Rework: ${statusText(slice.rework_reason)}` : 'Rework', 'warn');
   if (slice?.pr) {
@@ -67,42 +90,48 @@ function badges(slices: Slice[], askCount: number, now: number, slice?: Slice, r
     else add('Checks failed', 'danger');
     if (slice.merge_ask) add('Ready to merge', 'ok');
   }
-  if (run) {
-    add(`claimed by ${run.runner_id} · ${run.id}`, 'info');
-    if (Date.parse(run.lease_until) <= now) add('Stale lease', 'danger');
-  }
   return chips;
 }
 
-export function ItemCard({ item, slice, lookup, selection, now, changes }: {
-  item: Item; slice?: Slice; lookup: Lookup; selection: Selection; now: number; changes?: Set<string>;
+export function ItemCard({ item, slice, lookup, selection, changes }: {
+  item: Item; slice?: Slice; lookup: Lookup; selection: Selection; changes?: Set<string>;
 }) {
     const open = useContext(Navigation);
+    const now = useNow();
     const id = slice?.id ?? item.id;
     const kind = slice ? 'slice' : 'item';
     const cardID = `card-${kind}-${id}`;
     const url = boardURL({ ...selection, workstream: item.workstream, item: item.id });
     const parts = lookup.itemSlices.get(item.id) ?? [];
     const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
-    const run = slice ? lookup.openRuns.get(slice.id) : lookup.openPlans.get(item.id) ?? lookup.openReleases.get(item.id);
-    const chips = badges(parts, lookup.itemFlags.get(item.id)?.length ?? 0, now, slice, run);
+    const plan = !slice && item.status === 'planning' ? lookup.openPlans.get(item.id) : undefined;
+    const release = !slice ? lookup.openReleases.get(item.id) : undefined;
+    const runs = (slice ? [slice] : parts).flatMap(part => {
+      const run = lookup.openRuns.get(part.id);
+      return run ? [{ run, state: statusText(part.status) }] : [];
+    });
+    if (release) runs.unshift({ run: release, state: 'release' });
+    if (plan) runs.unshift({ run: plan, state: 'planning' });
+    const chips = badges(parts, lookup.itemFlags.get(item.id)?.length ?? 0, now, slice);
     const prParts = (slice ? [slice] : parts).filter(part => part.pr);
-    const changed = changes?.has(`item:${item.id}`) || slice && changes?.has(`slice:${slice.id}`) || run && changes?.has(`run:${run.id}`);
-    return <Card component="article" variant="outlined" className={changed ? 'changed' : undefined}
-      sx={{ overflowWrap: 'anywhere', '&.changed': { borderColor: 'var(--focus)' } }}>
+    const changed = changes?.has(`item:${item.id}`) || slice && changes?.has(`slice:${slice.id}`) || runs.some(({ run }) => changes?.has(`run:${run.id}`));
+    const classes = new Set(runs.map(({ run }) => leaseState(run, now, lookup.leaseSeconds).state).filter(Boolean));
+    return <Card component="article" variant="outlined" className={[changed ? 'changed' : '', ...classes].filter(Boolean).join(' ')}
+      sx={{ overflowWrap: 'anywhere', '&.changed': { borderColor: 'var(--focus)' },
+        '&.lease-expiring': { borderColor: 'var(--warn)' }, '&.lease-expired': { borderColor: 'var(--danger)' } }}>
       <CardActionArea component="a" href={url} onClick={event => open(event, url, cardID)}
         id={cardID} className="card-title" data-key={`${kind}:${id}:title`} data-card={item.id} data-kind={kind} data-id={id} aria-haspopup="dialog">
         <CardContent>
           <Typography className="card-ref" variant="caption" color="text.secondary">{item.ref}</Typography>
           <Typography component="h3" variant="subtitle1" fontWeight={700}>{item.title}</Typography>
           {slice && <Typography variant="body2">{slice.id} · {slice.title}</Typography>}
-          {slice ? <SliceState {...{ slice, lookup }} /> : <Typography variant="body2" color="text.secondary">{statusText(item.status)}</Typography>}
+          {slice ? <SliceState {...{ slice, lookup }} claimed={runs.length > 0} /> : <Typography variant="body2" color="text.secondary">{statusText(item.status)}</Typography>}
           {item.owner && <Typography variant="body2" color="text.secondary">Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>}
           {!!tier && <Typography variant="body2" color="text.secondary">Tier {tier}</Typography>}
           {item.assignment && <Typography variant="body2">assigned to {item.assignment.runner} by {item.assignment.by}</Typography>}
           {item.claimed_by && <Typography variant="body2">claimed by {item.claimed_by}</Typography>}
           {!slice && item.status === 'planning' && !!item.proposal?.length && <Typography variant="body2">{proposalText(item)}</Typography>}
-          {!slice && item.status === 'planning' && !run && !item.proposal?.length && item.plan_resume &&
+          {!slice && item.status === 'planning' && !plan && !item.proposal?.length && item.plan_resume &&
             <Typography variant="body2" color="text.secondary">{statusText(item.plan_resume)}</Typography>}
           {!slice && item.status === 'shelved' && item.shelved_reason &&
             <Typography variant="body2" color="text.secondary">{statusText(item.shelved_reason)}</Typography>}
@@ -110,7 +139,7 @@ export function ItemCard({ item, slice, lookup, selection, now, changes }: {
             after {item.dependencies.map(dependency => `${dependency.ref} (${[dependency.status,
               dependency.reason !== dependency.status && dependency.reason, !dependency.waiting && dependency.reason && 'not waited on'].filter(Boolean).join(', ')})`).join(', ')}
           </Typography>}
-          {run && <Typography variant="body2">Lease: {duration(leaseState(run, now).left)} left</Typography>}
+          {runs.map(({ run, state }) => <RunView key={run.id} {...{ run, state, now }} leaseSeconds={lookup.leaseSeconds} />)}
           {slice?.merge_ask && <Typography variant="body2">for @{slice.merge_ask.owner}</Typography>}
           {chips.length > 0 && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>
             {chips.map(({ label, tone }) => <Chip key={label} data-tone={tone} label={label} size="small" />)}
@@ -144,13 +173,13 @@ function stageGroups({ items, slices }: Board): [Array<Item | Slice>, Array<Item
   ];
 }
 
-export function Columns({ board, full, workstream, now, lookup, selection, changes }: {
-  board: Board; full: Board; workstream: Workstream; now: number; lookup: Lookup; selection: Selection; changes?: Set<string>;
+export function Columns({ board, full, workstream, lookup, selection, changes }: {
+  board: Board; full: Board; workstream: Workstream; lookup: Lookup; selection: Selection; changes?: Set<string>;
 }) {
   const groups = stageGroups(board);
   const totals = stageGroups(full);
   const loops = workstreamLoops(board, workstream.name);
-  const cards = (entries: Array<Item | Slice>) => entries.map(entry => <ItemCard key={entry.id} {...{ lookup, selection, now, changes }}
+  const cards = (entries: Array<Item | Slice>) => entries.map(entry => <ItemCard key={entry.id} {...{ lookup, selection, changes }}
     {...('item_id' in entry ? { item: lookup.items.get(entry.item_id)!, slice: entry } : { item: entry })} />);
   function collapse(key: string, title: string, entries: Array<Item | Slice>) {
     return <Accordion disableGutters elevation={0} data-key={key} slotProps={{ transition: { unmountOnExit: true } }}>

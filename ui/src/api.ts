@@ -46,6 +46,7 @@ export function useBoard() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState('');
   const [auth, setAuth] = useState<Auth>({ state: 'none' });
+  const [hidden, setHidden] = useState(document.hidden);
   useEffect(() => {
     const stop = new AbortController();
     let pending = false;
@@ -59,7 +60,7 @@ export function useBoard() {
     function requireSignIn() {
       stopped = true;
       window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
       if (!stop.signal.aborted) setAuth({ state: 'sign-in-required' });
     }
     async function refresh() {
@@ -108,14 +109,19 @@ export function useBoard() {
         pending = false;
       }
     }
+    function onVisibility() {
+      setHidden(document.hidden);
+      void refresh();
+    }
     const interval = window.setInterval(refresh, 5000);
-    document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
     void refresh();
     return () => {
       stop.abort();
       window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
-  return { snapshot, error, auth };
+  const connection = auth.state === 'sign-in-required' ? undefined : hidden ? 'Paused' : error ? 'Retrying' : 'Live';
+  return { snapshot, error, auth, connection };
 }

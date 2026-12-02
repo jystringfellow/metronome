@@ -1965,8 +1965,9 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - Read `/v1/whoami` once per load, before `/v1/board`, only to label sign-in state. Never use the signed-in
   actor as Me or Mine; the browser identity question stays Open for MET-58. A board or events 401 shows
   sign-in required and stops polling until reload. There is no browser sign-in flow.
-- Accept both `?item=` and `/ui-v2/items/<id>` for item details. Keep the first workstream as the default
-  in the All view when no workstream is specified.
+- Accept both `?item=` and `/ui-v2/items/<id>` for item details. With no selected workstream, All, Favorites
+  and Mine show the overview; Needs attention and Recent activity cover every workstream in view, as on `/`.
+- Match `/` for connection status, lease countdowns on open runs and relative last-activity times.
 - Browser tests require each allowed `(path, status)` error exactly once and reject all others.
   The legacy merge-handoff test now sets a wide viewport and focuses Me before typing; the original board
   is unchanged.

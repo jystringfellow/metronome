@@ -1,8 +1,9 @@
 import { Box, Button, Dialog, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
 import { useRef, useState, type ReactNode } from 'react';
-import type { Item, Run } from './api';
-import { PRLink, ReleaseReport, SliceState, statusText } from './Columns';
-import { duration, leaseState, planGateText, type Lookup } from './derive';
+import type { Item } from './api';
+import { useNow } from './clock';
+import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText } from './Columns';
+import { planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
@@ -12,18 +13,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return <Box component="section" mt={2}><Typography component="h3" variant="subtitle1" fontWeight={700}>{title}</Typography>{children}</Box>;
 }
 
-export function EventRow({ event, lookup, now, prefix = '' }: { event: BoardEvent; lookup: Lookup; now: number; prefix?: string }) {
-  return <li><Typography component="time" color="text.secondary" dateTime={event.at} title={new Date(event.at).toLocaleString()}>
-    {duration((now - Date.parse(event.at)) / 1000)} ago</Typography> · {prefix}{eventSentence(event, lookup)}</li>;
-}
-
-function RunStatus({ run, now }: { run: Run; now: number }) {
-  const { left } = leaseState(run, now);
-  return <>
-    <Typography>claimed by {run.runner_id} · {run.id} · {left <= 0 ? 'Stale lease' : `${duration(left)} left`}</Typography>
-    {run.started_at && <Typography color="text.secondary">Started {duration((now - Date.parse(run.started_at)) / 1000)} ago</Typography>}
-    {run.last_note && <Typography>{run.last_note}</Typography>}
-  </>;
+export function EventRow({ event, lookup, prefix = '' }: { event: BoardEvent; lookup: Lookup; prefix?: string }) {
+  return <li><Typography component="span" color="text.secondary"><RelativeTime at={event.at} /></Typography> · {prefix}{eventSentence(event, lookup)}</li>;
 }
 
 function Command({ command, alternative, release }: { command: string; alternative?: string | false; release?: boolean }) {
@@ -53,9 +44,10 @@ function Command({ command, alternative, release }: { command: string; alternati
   </>;
 }
 
-function Details({ item, lookup, events, selection, now }: {
-  item: Item; lookup: Lookup; events: BoardEvent[]; selection: Selection; now: number;
+function Details({ item, lookup, events, selection }: {
+  item: Item; lookup: Lookup; events: BoardEvent[]; selection: Selection;
 }) {
+  const now = useNow();
   const slices = lookup.itemSlices.get(item.id) ?? [];
   const asks = lookup.itemFlags.get(item.id) ?? [];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
@@ -76,11 +68,11 @@ function Details({ item, lookup, events, selection, now }: {
       {item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id) &&
         <code>metronome plan send-back {shellArg(item.id)} --reason TEXT</code>}
     </Section>}
-    {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunStatus run={planRun} now={now} /> :
+    {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :
       <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}
     {!!item.release_attempts && <Section title="Release">
       <Typography>Attempts: {item.release_attempts}</Typography>
-      {releaseRun && <RunStatus run={releaseRun} now={now} />}
+      {releaseRun && <RunView run={releaseRun} state="release" now={now} leaseSeconds={lookup.leaseSeconds} full />}
       <ReleaseReport item={item} />
     </Section>}
     <Section title="Slices">{slices.length ? <ul>{slices.map(slice => {
@@ -91,16 +83,16 @@ function Details({ item, lookup, events, selection, now }: {
         {slice.pr && <Typography><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
           {slice.merge_ask && ` · Ready to merge · for @${slice.merge_ask.owner}`}</Typography>}
-        {run ? <RunStatus run={run} now={now} /> : slice.last_run_id && <Typography color="text.secondary">Last run: {slice.last_run_id}</Typography>}
+        {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography color="text.secondary">Last run: {slice.last_run_id}</Typography>}
       </li>;
     })}</ul> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
     <Section title="Assignment"><Typography>{item.assignment ?
       `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography></Section>
     <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
       <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong><Typography>{ask.question}</Typography>
-      {ask.raised_at && <Typography color="text.secondary">Waiting since {duration((now - Date.parse(ask.raised_at)) / 1000)} ago</Typography>}
+      {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
     </li>)}</ul> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
-    <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} now={now} />)}</ol> :
+    <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
       <Typography color="text.secondary">No recent events.</Typography>}
       {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&
         <Typography color="text.secondary">Older events are not loaded. Run metronome events for the full log.</Typography>}
@@ -112,8 +104,8 @@ function Details({ item, lookup, events, selection, now }: {
   </DialogContent>;
 }
 
-export function ItemDialog({ selection, pending, item, lookup, events, now, close, restoreFocus }: {
-  selection: Selection; pending: boolean; item?: Item; lookup?: Lookup; events: BoardEvent[]; now: number;
+export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus }: {
+  selection: Selection; pending: boolean; item?: Item; lookup?: Lookup; events: BoardEvent[];
   close: () => void; restoreFocus: () => void;
 }) {
   return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
@@ -124,6 +116,6 @@ export function ItemDialog({ selection, pending, item, lookup, events, now, clos
       </DialogTitle>
       <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} disableRipple autoFocus>Close</Button>
     </Stack>
-    {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} now={now} />}
+    {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} />}
   </Dialog>;
 }

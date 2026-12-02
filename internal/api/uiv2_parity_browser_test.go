@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,7 @@ func uiV2Refresh(page *boardBrowser) {
 func TestUIV2Parity(t *testing.T) {
 	uiV2BrowserPath(t)
 	eng, _, _, _, _ := boardPageFixture(t)
+	uiV2RequireResult(t)(eng.RaiseFlag(t.Context(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I36"}, flow.AskAnswer, "Confirm scope", "sam"))
 	handler, _ := observeBoardRequests(t, api.Handler(eng), true)
 	page := uiV2Browser(t, handler)
 	page.open("/ui-v2/")
@@ -117,9 +119,11 @@ func TestUIV2Parity(t *testing.T) {
 			overview: collect('.overview-card', node => node.dataset.workstream),
 			finder: collect('#workstreams a[data-key]', node => node.dataset.key),
 			attention: collect('#attention a', node => node.textContent),
+			lastActivity: document.querySelectorAll('.overview-card .last-activity time').length,
 		};
 	})()`
 	for _, view := range []struct{ query, search string }{
+		{"?", ""}, {"?label=business", ""},
 		{"?workstream=example", ""}, {"?workstream=example&label=business", ""},
 		{"?workstream=example&filter=mine", ""}, {"?filter=mine", ""}, {"?filter=favorites", ""},
 		{"?workstream=example", "Report"}, {"?filter=mine", "Report"},
@@ -139,6 +143,11 @@ func TestUIV2Parity(t *testing.T) {
 			t.Errorf("view %s search %q differs:\nlegacy %s\nreact  %s", view.query, view.search, states[0], states[1])
 		}
 	}
+	page.open("/ui-v2/?")
+	page.check(`document.querySelectorAll('#workstreams .finder-link').length === 5 &&
+		document.querySelectorAll('.overview-card .last-activity time').length === 5 &&
+		new Set([...document.querySelectorAll('#attention a[data-key^="attention:flag:"]')].map(link => new URL(link.href).searchParams.get('workstream'))).size > 1 &&
+		[...document.querySelectorAll('#attention a')].some(link => link.textContent.includes('stale lease') && link.href.includes('workstream=team'))`)
 	page.open("/ui-v2/?workstream=example&item=I1")
 	page.waitFor(uiV2DialogOpen)
 	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').textContent.includes('Which format?') &&
@@ -162,7 +171,25 @@ func TestUIV2BoardPage(t *testing.T) {
 	origin := string(page.eval(`performance.timeOrigin`))
 	page.check(`document.querySelector('[data-auth="anonymous"]') && document.querySelectorAll('#workstreams .finder-link').length === 5 &&
 		document.querySelector('#finder-health-team').textContent === 'Intake failing' &&
-		document.querySelector('#finder-health-default').textContent === 'Loops healthy'`)
+		document.querySelector('#finder-health-default').textContent === 'Loops healthy' &&
+		document.querySelector('.overview-card') && !document.querySelector('[data-stage]') &&
+		document.querySelector('#host').textContent === location.host && document.querySelector('#live').textContent === 'Live'`)
+	page.eval(`Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange'))`)
+	page.waitFor(`document.querySelector('#live').textContent === 'Paused'`)
+	page.eval(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))`)
+	page.waitFor(`document.querySelector('#live').textContent === 'Live'`)
+	page.click(`[data-key="ws:example"]`)
+	page.waitFor(`location.search === '?workstream=example' && document.querySelector('[data-stage]')`)
+	page.click(`.brand-link`)
+	page.waitFor(`!location.search && document.querySelector('.overview-card') && !document.querySelector('[data-stage]')`)
+	page.check(`performance.timeOrigin === ` + origin + ` && document.activeElement.id === 'view-title'`)
+	page.key("/")
+	page.typeText("team")
+	page.waitFor(`document.querySelector('[data-key="ws:team"]') &&
+		document.querySelectorAll('#workstreams [data-key^="ws:"].finder-link').length === 1 &&
+		document.querySelectorAll('.search-results .finder-link').length > 1`)
+	page.key("Enter")
+	page.waitFor(`location.search === '?workstream=team' && document.querySelector('#search').value === ''`)
 	page.key("/")
 	page.check(`document.activeElement.id === 'search'`)
 	page.typeText("TeA")
@@ -447,14 +474,20 @@ func TestUIV2LoopHealthRefresh(t *testing.T) {
 	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
 	svc.Health(health)
 	svc.Ready(eng, st)
-	handler, requests := observeBoardRequests(t, svc, false)
+	var failBoard atomic.Bool
+	handler, requests := observeBoardRequests(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/board" && failBoard.Swap(false) {
+			http.Error(w, "refresh failed", http.StatusInternalServerError)
+			return
+		}
+		svc.ServeHTTP(w, r)
+	}), false)
 	page := uiV2Browser(t, handler)
-	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized}, browserErrorEntry{"/v1/board", http.StatusInternalServerError})
 	page.open("/ui-v2/?workstream=team")
 	origin := string(page.eval("performance.timeOrigin"))
 	page.check(`!document.querySelector('[id^="finder-health-"], .loop-health') &&
 		document.querySelector('[data-empty="ready"]').textContent.startsWith('Nothing Ready.')`)
-
 	wait := func(context.Context, time.Duration) error { return context.Canceled }
 	options := supervise.Options{Health: health, Wait: wait}
 	intake := supervise.Loop{Name: "intake team", Kind: "intake", Workstream: "team", Every: time.Hour}
@@ -539,6 +572,11 @@ func TestUIV2LoopHealthRefresh(t *testing.T) {
 	page.waitFor(uiV2DialogOpen)
 	page.check(noBoardWrites + ` && performance.timeOrigin === ` + origin)
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusOK)
+	failBoard.Store(true)
+	uiV2Refresh(page)
+	page.waitFor(`document.querySelector('#live').textContent === 'Retrying'`)
+	uiV2Refresh(page)
+	page.waitFor(`document.querySelector('#live').textContent === 'Live'`)
 	if got := eng.LastSeq(); got != before {
 		t.Fatalf("loop health wrote events: sequence %d -> %d", before, got)
 	}

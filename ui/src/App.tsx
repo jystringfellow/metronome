@@ -1,8 +1,9 @@
 import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { stages, useBoard, type Item, type Workstream } from './api';
 import { Attention } from './Attention';
-import { Columns, ItemCard } from './Columns';
+import { ClockContext } from './clock';
+import { Columns, ItemCard, RelativeTime } from './Columns';
 import { active, capacity, lookupBoard, mineItems, planGateText, scopedBoard, type Lookup } from './derive';
 import { eventPlacement, eventSentence, type BoardEvent } from './events';
 import { WorkstreamHealth } from './Health';
@@ -13,13 +14,21 @@ import { usePreferences } from './storage';
 
 const instanceName = document.querySelector<HTMLMetaElement>('meta[name="application-name"]')?.content || 'Metronome';
 
-function Brand() {
+function plainClick(event: MouseEvent) {
+  return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+function Brand({ home }: { home: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const template = document.querySelector<HTMLTemplateElement>('#brand')!;
     ref.current!.replaceChildren(template.content.cloneNode(true));
   }, []);
-  return <Stack ref={ref} direction="row" gap={2} alignItems="center" flexWrap="wrap" />;
+  return <Stack ref={ref} direction="row" gap={2} alignItems="center" flexWrap="wrap" onClick={event => {
+    if (!plainClick(event) || !(event.target instanceof Element) || !event.target.closest('.brand-link')) return;
+    event.preventDefault();
+    home();
+  }} />;
 }
 
 function Capacity({ stream }: { stream: Workstream }) {
@@ -28,8 +37,8 @@ function Capacity({ stream }: { stream: Workstream }) {
   </Stack>;
 }
 
-function Activity({ events, lookup, selection, mine, favorites, now }: {
-  events: BoardEvent[]; lookup: Lookup; selection: Selection; mine: Set<string>; favorites: Set<string>; now: number;
+function Activity({ events, lookup, selection, mine, favorites }: {
+  events: BoardEvent[]; lookup: Lookup; selection: Selection; mine: Set<string>; favorites: Set<string>;
 }) {
   let unplaced = 0;
   const entries = [];
@@ -47,7 +56,7 @@ function Activity({ events, lookup, selection, mine, favorites, now }: {
   }
   return <Box component="section" id="events">
     <Typography component="h2" variant="h6">Recent activity</Typography>
-    {entries.length ? <ol>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup, now }} />)}</ol> :
+    {entries.length ? <ol>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup }} />)}</ol> :
       <Typography color="text.secondary">No matching events</Typography>}
     {!!unplaced && <Typography color="text.secondary">{unplaced} recent events could not be placed in this view</Typography>}
   </Box>;
@@ -58,7 +67,7 @@ function visible(root: ParentNode, selector: string) {
 }
 
 export function App() {
-  const { snapshot, error, auth } = useBoard();
+  const { snapshot, error, auth, connection } = useBoard();
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
   const narrow = useMediaQuery('(max-width: 767px)');
@@ -70,7 +79,7 @@ export function App() {
   const lookup = board && lookupBoard(board, snapshot.events);
   const candidate = lookup?.items.get(route.item);
   const item = !route.workstream || route.workstream === candidate?.workstream ? candidate : undefined;
-  const workstream = route.workstream ?? item?.workstream ?? (route.filter === 'all' ? board?.workstreams[0]?.name : undefined);
+  const workstream = route.workstream ?? item?.workstream;
   const selection = { ...route, workstream };
   const selected = board?.workstreams.find(stream => stream.name === workstream);
   const signedOut = auth.state === 'sign-in-required';
@@ -110,7 +119,10 @@ export function App() {
         if (event.key === 'ArrowDown' && finder.length) {
           event.preventDefault();
           finder[0].focus();
-        } else if (event.key === 'Enter' && finder.length === 1) finder[0].click();
+        } else if (event.key === 'Enter') {
+          const workstreams = visible(document, '#workstreams [data-key^="ws:"].finder-link');
+          if (workstreams.length === 1) workstreams[0].click();
+        }
         return;
       }
       const finderIndex = finder.indexOf(target);
@@ -148,7 +160,7 @@ export function App() {
   }, [route.item]);
 
   const open: Open = (event, url, key) => {
-    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!plainClick(event)) return;
     event.preventDefault();
     navigate(url, key);
     if (event.currentTarget.matches('.finder-link')) {
@@ -157,6 +169,12 @@ export function App() {
     }
     setRailOpen(false);
   };
+  function home() {
+    navigate('/ui-v2/');
+    setQuery('');
+    setRailOpen(false);
+    document.getElementById('view-title')?.focus({ preventScroll: true });
+  }
   function close() {
     if (route.fromCard) history.back();
     else navigate(boardURL({ ...selection, item: undefined }), undefined, true);
@@ -202,11 +220,13 @@ export function App() {
   const now = snapshot?.now ?? Date.now();
   const changes = snapshot?.changes;
 
-  return <Navigation.Provider value={open}>
+  return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
     <AppBar position="static" color="default" elevation={0}>
-      <Toolbar sx={{ gap: 2, flexWrap: 'wrap', py: 1 }}><Brand />
+      <Toolbar sx={{ gap: 2, flexWrap: 'wrap', py: 1 }}><Brand home={home} />
+        <Typography id="host" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{location.host}</Typography>
         {auth.state === 'signed-in' && <Chip data-auth="signed-in" label={`Signed in as ${auth.actor}`} />}
         {auth.state === 'anonymous' && <Chip data-auth="anonymous" label="Anonymous · read-only" />}
+        {connection && <Typography id="live" data-live={connection === 'Live' || undefined} color="text.secondary">{connection}</Typography>}
       </Toolbar>
     </AppBar>
     <Stack direction="row" alignItems="flex-start">
@@ -236,14 +256,14 @@ export function App() {
                 <Capacity stream={selected} />
                 <Typography color="text.secondary">Plan gate: {planGateText(selected.plan_gate)}</Typography>
                 <Typography color="text.secondary">{full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped · {full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown</Typography>
-                <Typography color="text.secondary">{lastActivity(snapshot.events.activity.get(selected.name), lookup)}</Typography>
+                <LastActivity event={snapshot.events.activity.get(selected.name)} lookup={lookup} />
                 <WorkstreamHealth board={board} name={selected.name} />
-                <Columns board={scoped} workstream={selected} {...{ full, now, lookup, selection, changes }} />
+                <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
               </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
                 selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>
                 {myWork.length > 0 && <Box component="section" className="my-work">
                   <Typography component="h2" variant="h6">My work</Typography>
-                  <Stack spacing={1}>{myWork.map(entry => <ItemCard key={entry.id} item={entry} {...{ lookup, selection, now, changes }} />)}</Stack>
+                  <Stack spacing={1}>{myWork.map(entry => <ItemCard key={entry.id} item={entry} {...{ lookup, selection, changes }} />)}</Stack>
                 </Box>}
                 {streams.length ? <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px, 100%), 1fr))' }}>
                   {streams.map(({ ws, asks, runs, mineCount }) => <Paper component="section" className="overview-card" data-workstream={ws.name} key={ws.name} sx={{ p: 2 }}>
@@ -253,7 +273,7 @@ export function App() {
                     <Capacity stream={ws} />
                     <Typography color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
                     <Typography color="text.secondary">{ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{preferences.identity ? ` · ${mineCount} mine` : ''}</Typography>
-                    <Typography color="text.secondary">{lastActivity(snapshot.events.activity.get(ws.name), lookup)}</Typography>
+                    <LastActivity event={snapshot.events.activity.get(ws.name)} lookup={lookup} />
                   </Paper>)}
                 </Box> : <EmptyFinder {...empty} surface="overview" />}
               </Stack>}
@@ -263,7 +283,7 @@ export function App() {
               <Typography color="text.secondary">{Object.entries(board.usage?.per_approver ?? {}).sort().map(([name, count]) =>
                 `${name} ${count}/${board.limits?.per_approver ?? 0}${count > (board.limits?.per_approver ?? 0) ? ' over cap' : ''}`).join(' · ') || 'No PRs in review'}</Typography>
             </Box>
-            <Activity events={snapshot.events.recent} favorites={preferences.favorites} {...{ lookup, selection, mine, now }} />
+            <Activity events={snapshot.events.recent} favorites={preferences.favorites} {...{ lookup, selection, mine }} />
           </>}
         </>}
         {!error && !signedOut && !!changes?.size && <Typography role="status" color="text.secondary">
@@ -273,11 +293,13 @@ export function App() {
           signedOut ? 'Not yet updated' : ''}</Typography>
       </Stack>
     </Stack>
-    {!signedOut && <ItemDialog {...{ selection, item, lookup, now, close, restoreFocus }} pending={!board && !error}
+    {!signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
       events={snapshot?.events.recent ?? []} />}
-  </Navigation.Provider>;
+  </Navigation.Provider></ClockContext.Provider>;
 }
 
-function lastActivity(event: BoardEvent | undefined, lookup: Lookup) {
-  return event ? `${new Date(event.at).toLocaleTimeString()} · ${eventSentence(event, lookup)}` : 'No activity recorded';
+function LastActivity({ event, lookup }: { event?: BoardEvent; lookup: Lookup }) {
+  return <Typography className="last-activity" color="text.secondary">
+    {event ? <><RelativeTime at={event.at} /> · {eventSentence(event, lookup)}</> : 'No activity recorded'}
+  </Typography>;
 }

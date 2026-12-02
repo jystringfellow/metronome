@@ -67,14 +67,14 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
           selection={{ ...selection, workstream: explicitWorkstream, filter, item: undefined }}
           aria-current={(selection.filter ?? 'all') === filter ? 'page' : undefined}>{filter[0].toUpperCase() + filter.slice(1)}</BoardLink>)}
       </Stack>
-      <Stack spacing={1} id="workstreams" role="tablist" aria-label="Workstreams" aria-orientation="vertical">
+      <Stack spacing={1} id="workstreams" aria-label="Workstreams">
         {streams.map(({ ws, activeCount, mineCount }) => {
           const loops = workstreamLoops(board, ws.name);
           return <Box key={ws.name}>
             <Stack direction="row" alignItems="center" gap={1}>
-              <BoardLink role="tab" data-key={`ws:${ws.name}`} className="finder-link"
-                selection={{ ...selection, workstream: ws.name, item: undefined }} aria-selected={selection.workstream === ws.name}
-                sx={{ px: 0.5, '&[aria-selected="true"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' } }}
+              <BoardLink data-key={`ws:${ws.name}`} className="finder-link"
+                selection={{ ...selection, workstream: ws.name, item: undefined }}
+                sx={{ px: 0.5, '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' } }}
                 aria-current={selection.workstream === ws.name ? 'page' : undefined}
                 aria-describedby={loops.length ? `finder-health-${ws.name}` : undefined}>{ws.name}</BoardLink>
               <Typography variant="caption" color="text.secondary">{selection.filter === 'mine' ? `${mineCount} mine` : activeCount}</Typography>
