@@ -675,6 +675,8 @@ func TestReleaseWaitPrecedence(t *testing.T) {
 	delete(stream.Dispatchers, "deploy-a")
 	delete(stream.Dispatchers, "deploy-b")
 	want("unclaimed", "", "")
+	state.Flags["F2"].Closed = false
+	want("ask", "F2", "")
 }
 
 func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
