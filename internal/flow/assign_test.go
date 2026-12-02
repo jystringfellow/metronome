@@ -94,7 +94,7 @@ func TestAssignedSliceRoutingAndCapturedIdentity(t *testing.T) {
 	h.backlog(2)
 	h.approvedItem("I1", 1)
 	h.approvedItem("I2", 1)
-	h.ok(h.eng.SetRunAs(ctx(), "pat", "", "default", "svc-example"))
+	h.ok(h.eng.SetRunAs(ctx(), "operator", "", "default", "svc-example"))
 	h.ok(h.eng.Assign(ctx(), "pat@example.com", "", "I1", "platform"))
 
 	_, err := h.eng.Claim(ctx(), "sam", "", "Platform", "", "I1.1")
@@ -141,7 +141,7 @@ func TestAssignedSliceRoutingAndCapturedIdentity(t *testing.T) {
 func TestAssignedPlanningAndDependencyWaits(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(2)
-	h.ok(h.eng.SetRunAs(ctx(), "pat", "", "default", "svc-example"))
+	h.ok(h.eng.SetRunAs(ctx(), "operator", "", "default", "svc-example"))
 	h.ok(h.eng.Assign(ctx(), "pat@example.com", "", "I1", "platform"))
 	_, err := h.eng.ClaimPlan(ctx(), "sam", "", "laptop", "", "I1")
 	wantCode(t, err, flow.CodeConflict)

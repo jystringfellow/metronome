@@ -20,12 +20,33 @@ open.
   release slot, must be releasing and hold that slot.
 - 2026-12-02: merged main (I71.1 wait notifications) into I64.1; notify does not yet read
   `fallback_approvers` — wiring it is left to I64.2.
+- 2026-12-02: merged main (workstream settings need an owner or operator) into I64.1;
+  required AI reviewers and fallback approvers are review settings, so changing them needs workstream
+  management permissions like the rest.
 
 ## Open (2026-12-02): review-ready notices (I64.2)
 
 - The production approval selector is covered in I64.1. The read optimization must preserve existing rework
   behavior; positive proof of readiness and suppression of repeat notices on unchanged polls carry forward
   to I64.2.
+
+## Agent decision (2026-12-02): workstream settings use management permissions
+
+- Changing workstream limits, adopt label, run-as identity, merge, planning repositories, release and review
+  settings now uses workstream management permissions, like the plan gate, sources and dispatchers: a
+  workstream owner or instance operator, never a run token. Refusals return forbidden (HTTP 403) and write
+  nothing. Old logs replay unchanged.
+- Why: any authenticated actor could previously change these through `POST /v1/workstreams/{name}/...`.
+  That let an unprivileged actor change the identity remote work runs as, the merge rules, the release
+  policy and the review settings, including which bots are trusted to trigger rework.
+- Their events join workstream management for request-ID replay: an ID first used for a settings change
+  cannot be replayed through a non-management command or another workstream. An ID first used for an
+  ordinary command and repeated on a settings change returns the earlier result and changes nothing.
+  Like other management commands, a settings change no longer runs a tick before it applies.
+- `serve --config` still applies the file's workstream settings at startup without making the instance actor
+  an owner or operator. The service marks its own in-process configuration requests; HTTP callers cannot.
+- With sign-in off and no operators, a workstream without owners, including `default` unless the file seeds
+  owners, refuses settings changes. Add an `operators` entry to allow them.
 
 ## Agent decision (2026-12-02): notify people about waits (I71.1)
 

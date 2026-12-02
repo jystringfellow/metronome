@@ -160,7 +160,7 @@ type adoptLabelSet struct {
 }
 
 func (e *Engine) SetAdoptLabel(ctx context.Context, actor, requestID, ws, label string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, _ *Workstream) error {
 		label = strings.TrimSpace(label)
 		stream := d.s.Workstreams[ws]
 		if stream == nil {

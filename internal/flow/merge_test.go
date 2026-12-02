@@ -16,7 +16,7 @@ func TestMergeReworkReplay(t *testing.T) {
 	id := h.claimAndApprove()
 	head := h.slice(id).PR.HeadSHA
 	ignore := "ignore"
-	h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", "default", flow.PartialMergeSettings{OnBehind: &ignore}))
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &ignore}))
 	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head))
 	if result := h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head)); !result.Duplicate {
 		t.Fatal(result)
@@ -158,16 +158,16 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	h := newHarness(t, nil)
 	bad := "unexpected"
 	for _, settings := range []flow.PartialMergeSettings{{OnConflict: &bad}, {OnBehind: &bad}, {OnRedAfterApproval: &bad}} {
-		_, err := h.eng.SetMergeSettings(ctx(), "pat", "", "default", settings)
+		_, err := h.eng.SetMergeSettings(ctx(), "operator", "", "default", settings)
 		wantCode(t, err, flow.CodeInvalid)
 	}
 	update := "update"
-	result := h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", "default", flow.PartialMergeSettings{OnBehind: &update}))
+	result := h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &update}))
 	wantEventTypes(t, result)
 	ignore := "ignore"
 	partial := flow.PartialMergeSettings{OnBehind: &ignore}
-	wantEventTypes(t, h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", "default", partial)), flow.EvWorkstreamMergeSet)
-	wantEventTypes(t, h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", "default", partial)))
+	wantEventTypes(t, h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", partial)), flow.EvWorkstreamMergeSet)
+	wantEventTypes(t, h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", partial)))
 	h.eng.View(func(s *flow.State) {
 		want := flow.DefaultMergeSettings()
 		want.OnBehind = ignore

@@ -27,9 +27,15 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
+func operatedConfig() flow.Config {
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	return cfg
+}
+
 func testServer(t *testing.T, storage flow.Store) *httptest.Server {
 	t.Helper()
-	eng, err := flow.NewEngine(context.Background(), flow.DefaultConfig(), storage, nil)
+	eng, err := flow.NewEngine(context.Background(), operatedConfig(), storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +135,7 @@ func TestIntakeOwnerRefusalAPI(t *testing.T) {
 
 func TestReleaseAPI(t *testing.T) {
 	storage := store.NewMemory()
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +169,7 @@ func TestReleaseAPI(t *testing.T) {
 	}
 	const item = "/v1/items/I1"
 	post("/v1/backlog/sync", `{"items":[{"ref":"ACME-1","title":"Export","owner":"pat","predicted_tier":2}]}`)
-	post("/v1/workstreams/default/release", `{"claim_tiers":"all"}`)
+	request(http.MethodPost, "/v1/workstreams/default/release", "operator", "", `{"claim_tiers":"all"}`, http.StatusOK)
 	post("/v1/plan/start", `{"item_id":"I1"}`)
 	post(item+"/plan/propose", `{"slices":[{"title":"Export","repo":"acme/app"}]}`)
 	request(http.MethodPost, item+"/plan/approve", "pat", "", `{}`, http.StatusOK)
@@ -313,7 +319,9 @@ func TestPlanningAPI(t *testing.T) {
 		}
 	}
 	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Plan export", Owner: "pat"}, {Ref: "ACME-2", Title: "Execute export", Owner: "pat"}}}, nil)
+	client.Actor = "operator"
 	post("/v1/workstreams/default/repos", api.ReposRequest{Repos: []string{"Acme/App"}}, nil)
+	client.Actor = "pat"
 	post("/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}, nil)
 	client.Actor = "planner"
 	post("/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
@@ -411,6 +419,10 @@ func TestWorkstreamAIReviewSettings(t *testing.T) {
 	path := "/v1/workstreams/default/review"
 	var result flow.Result
 	settings := map[string][]string{"required_ai_reviewers": {" Example[bot] ", "example"}, "fallback_approvers": {"sam", "Pat", "Pat"}}
+	if err := client.Post(t.Context(), path, "", settings, nil); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "operator"
 	if err := client.Post(t.Context(), path, "", settings, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvWorkstreamReviewSet {
 		t.Fatal(result, err)
 	}
@@ -431,7 +443,7 @@ func TestWorkstreamAIReviewSettings(t *testing.T) {
 func TestReviewFooterUTF8(t *testing.T) {
 	storage := store.NewMemory()
 	server := testServer(t, storage)
-	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "operator"}
 	path := "/v1/workstreams/default/review"
 	var seeded flow.Result
 	if err := client.Post(t.Context(), path, "", map[string]string{"reply_footer": "Signed \uFFFD"}, &seeded); err != nil || len(seeded.Events) != 1 {
@@ -441,7 +453,7 @@ func TestReviewFooterUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(api.HeaderActor, "pat")
+	req.Header.Set(api.HeaderActor, "operator")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := server.Client().Do(req)
 	if err != nil {
@@ -467,9 +479,11 @@ func TestAdoptionAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result flow.Result
+	client.Actor = "operator"
 	if err := client.Post(t.Context(), "/v1/workstreams/default/adopt-label", "", api.AdoptLabelRequest{Label: "adopt"}, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvWorkstreamAdoptLabelSet {
 		t.Fatal(result, err)
 	}
+	client.Actor = "pat"
 	if err := client.Post(t.Context(), "/v1/github/adopt", "", api.AdoptRequest{Repo: "acme/app", Number: 12, HeadRepo: "acme/app", Branch: "feature-x", HeadSHA: "abc", Author: "pat", Title: "Export"}, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPRAdopted {
 		t.Fatal(result, err)
 	}
