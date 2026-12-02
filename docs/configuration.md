@@ -46,11 +46,16 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
-  The resolved instance actor applies workstream settings.
+  The resolved instance actor applies the file's workstream settings at startup. That does not make it
+  an owner or operator for later changes.
 - `operators`: optional list of distinct, nonempty, case-sensitive actor identities with no surrounding
-  spaces. The file grants operator access, not the database. Operators can manage workstream owners and
-  stored loops in any workstream, including recovery when no owner remains, and change any open item's
-  owner with `metronome owner ITEM WHO`. The instance `actor` is not an operator unless listed. Intake
+  spaces. The file grants operator access, not the database. Operators can manage workstream owners,
+  settings and stored loops in any workstream, including recovery when no owner remains, and change any
+  open item's owner with `metronome owner ITEM WHO`. The instance `actor` is not an operator unless listed.
+  Changing a workstream's settings at runtime (`metronome workstream set` or
+  `POST /v1/workstreams/{name}/...`) requires one of its owners or an operator, never a run token. With
+  sign-in off and no operators, a workstream without owners, such as `default` unless `owners` seeds it,
+  refuses these changes from everyone; add an `operators` entry to allow them. Intake
   applies source owner changes only for the resolved instance actor, configured intake loop actors,
   registered intake command actors and operators. With authentication off, actors are self-asserted;
   use [OIDC](authentication.md) to verify their identities.

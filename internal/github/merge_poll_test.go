@@ -104,7 +104,7 @@ func TestPollMergePolicies(t *testing.T) {
 				default:
 					partial.OnConflict = &tc.policy
 				}
-				result, err := eng.SetMergeSettings(t.Context(), "pat", "", "default", partial)
+				result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", partial)
 				must(t, result, err)
 			}
 			snap.Mergeable, snap.MergeState = tc.mergeable, tc.state
@@ -359,7 +359,7 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 		{"open behind", flow.SlicePROpen, "MERGEABLE", "BEHIND", false, "branch-update", flow.SlicePROpen},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+			eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -376,7 +376,7 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 			}
 			if test.ignoreConflict {
 				ignore := "ignore"
-				if err := poller.Client.Post(t.Context(), "/v1/workstreams/default/merge", "", flow.PartialMergeSettings{OnConflict: &ignore}, nil); err != nil {
+				if _, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{OnConflict: &ignore}); err != nil {
 					t.Fatal(err)
 				}
 				snap.Reviews = []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}}

@@ -82,14 +82,14 @@ func TestAdoptionCLIHelpAndWorkstreamFlags(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	e.ok("pat", "workstream", "set", "default", "--adopt-label", "adopt")
+	e.ok("operator", "workstream", "set", "default", "--adopt-label", "adopt")
 	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ADOPT LABEL") || !strings.Contains(out, "adopt") {
 		t.Fatal(out)
 	}
-	if out, code := e.run("pat", "workstream", "set", "default", "--adopt-label", "other", "--review", "3"); code != 2 || !strings.Contains(out, "give one of") {
+	if out, code := e.run("operator", "workstream", "set", "default", "--adopt-label", "other", "--review", "3"); code != 2 || !strings.Contains(out, "give one of") {
 		t.Fatal(code, out)
 	}
-	e.ok("pat", "workstream", "set", "default", "--adopt-label", "")
+	e.ok("operator", "workstream", "set", "default", "--adopt-label", "")
 	if out := e.ok("pat", "workstream", "list", "--json"); strings.Contains(out, "adopt_label") {
 		t.Fatal(out)
 	}
