@@ -96,6 +96,10 @@ func reworking(status flow.SliceStatus) bool {
 	return false
 }
 
+func canMergeRework(sl flow.Slice) bool {
+	return sl.Rework && (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled || sl.Status == flow.SliceRunning)
+}
+
 func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string) {
 	return ReconcileWith(sl, snap, flow.DefaultMergeSettings())
 }
@@ -135,18 +139,24 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, disco
 	if reworking(sl.Status) {
 		newReworkHead := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known && snap.HeadSHA != sl.PR.HeadSHA
 		fixable := newReworkHead && snap.HeadChecks == ChecksSuccess
-		if fixable && ((snap.State == PROpen && !snap.Draft) || (snap.State == PRMerged && snap.MergedBy != "")) {
+		if canMergeRework(sl) && known && snap.State == PRMerged && snap.MergedBy != "" {
+			req := base
+			req.By, req.PushedBy, req.ChecksGreen = snap.MergedBy, snap.HeadAuthor, snap.HeadChecks == ChecksSuccess
+			req.MergeCommit, req.MergedAt = snap.MergeCommit, snap.MergedAt
+			add("merged", "merged", req)
+			if fixable && snap.HeadAuthor == "" {
+				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
+			}
+			return actions, notes
+		}
+		if fixable && snap.State == PROpen && !snap.Draft {
 			req := base
 			req.By = snap.HeadAuthor
 			add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), req)
 			if snap.HeadAuthor == "" {
 				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
 			}
-			if snap.State == PRMerged {
-				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, By: snap.MergedBy, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
-			} else {
-				recordReviews(sl, snap, base, true, add, note)
-			}
+			recordReviews(sl, snap, base, true, add, note)
 			return actions, notes
 		}
 		decision := "nothing recorded, and a person must decide, for example drop the item or reopen the work"

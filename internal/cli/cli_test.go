@@ -113,6 +113,41 @@ func as(actor string, args ...string) []string {
 	return append([]string{"--server", "http://metronome.test", "--as", actor}, args...)
 }
 
+func TestGitHubMergedSendsPRIdentity(t *testing.T) {
+	e := newEnv(t)
+	deps := e.deps()
+	var calls int
+	deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/github/merged" {
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]any{"slice_id": "S", "repo": "acme/app", "number": float64(7), "head_sha": "abc", "by": "pat"} {
+			if payload[key] != want {
+				t.Errorf("%s = %v, want %v", key, payload[key], want)
+			}
+		}
+		return e.http.Transport.RoundTrip(req)
+	})}
+	var output bytes.Buffer
+	cli.RunWithDeps(t.Context(), as("pat", "github", "merged", "--slice", "S", "--repo", "acme/app", "--number", "7", "--head", "abc", "--by", "pat"), &output, &output, deps)
+	if calls != 1 {
+		t.Fatal(calls, output.String())
+	}
+	if help := e.ok("pat", "help"); !strings.Contains(help, "github merged --slice S [--repo OWNER/NAME --number N --head SHA]") {
+		t.Fatal("merged help is missing PR identity flags")
+	}
+}
+
 func (e *env) ok(as string, args ...string) string {
 	e.t.Helper()
 	out, code := e.run(as, args...)

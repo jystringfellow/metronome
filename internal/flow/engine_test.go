@@ -1178,7 +1178,7 @@ func TestAMergeIsRefusedWhileTheSliceIsBeingReworked(t *testing.T) {
 	c := h.claim("laptop")
 	h.toReview(c.SliceID)
 	h.ok(h.eng.PRChangesRequested(ctx(), "github", "", c.SliceID, "rev"))
-	_, err := h.eng.PRMerged(ctx(), "github", "", c.SliceID, "pat")
+	_, err := h.eng.PRMerged(ctx(), "github", "missing-identity", c.SliceID, "pat")
 	wantCode(t, err, flow.CodeConflict)
 }
 

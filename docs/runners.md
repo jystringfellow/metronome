@@ -396,9 +396,11 @@ The runner must not enter GitHub events by hand.
 
 A slice waiting for rework (queued or stalled) whose recorded PR gets a new green head, for example when a
 person pushes a fix, returns to review without a runner and is no longer claimable. The poller records the
-head commit's author as the pusher when available. Running rework is unaffected: the runner must still push
-and submit. If a run closes by drop or lease expiry after pushing a green head, the poller may return the
-slice to review.
+head commit's author as the pusher when available. An open PR still needs the runner to push and submit
+while a rework run is active. If a run closes by drop or lease expiry after pushing a green head, the
+poller may return the slice to review. If a named person merges the recorded PR while the slice is queued,
+stalled or running for rework, the poller records approval by the merger at the merged head, then the merge.
+An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 

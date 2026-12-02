@@ -177,13 +177,13 @@ func TestReconcile(t *testing.T) {
 		{"a merge before review is recorded and approves the slice", prOpen, merged, []string{"merged"}, ""},
 		{"a merge of a head Metronome has not seen records the head first", inReview("aaa"), mergedNewHead, []string{"pr-opened", "merged"}, ""},
 		{"a merge with no merger is reported, not recorded", inReview("aaa"), mergedByNobody, nil, "who merged"},
-		{"a merge while the slice is reworked is reported, not recorded", reworked(flow.SliceQueued), merged, nil, "merged by pat while the slice is queued for rework"},
+		{"a merge while the slice is queued for rework is recorded", reworked(flow.SliceQueued), merged, []string{"merged"}, ""},
 		{"a stalled slice with no PR snapshot records nothing", stalled(), nil, nil, ""},
 		{"a stalled slice's open PR records nothing, even with failed checks on its head", stalled(), open("aaa", ChecksFailure), nil, ""},
 		{"a stalled slice fixed outside a run returns to review and can be approved on the new head", stalled(), open("bbb", ChecksSuccess, review("r1", "rev", ReviewApproved, "bbb", 1)), []string{"rework-fixed", "approved"}, "who pushed"},
 		{"a stalled slice's unchecked head is ignored", stalled(), open("bbb", ChecksNone), nil, "no checks reported"},
 		{"a replacement open PR on a stalled slice's branch is ignored", stalled(), &Snapshot{Repo: "acme/app", Number: 9, HeadSHA: "bbb", State: PROpen, HeadChecks: ChecksSuccess}, nil, ""},
-		{"a merge of a stalled slice's PR is reported for a person to decide", stalled(), merged, nil, "a person must decide"},
+		{"a merge of a stalled slice's PR is recorded", stalled(), merged, []string{"merged"}, ""},
 		{"a merge of a stalled slice's PR with no merger is reported, not recorded", stalled(), mergedByNobody, nil, "who merged"},
 		{"a close of a stalled slice's PR is reported for a person to decide", stalled(), closed, nil, "a person must decide"},
 		{"an old merged PR on a stalled slice's branch is ignored", stalled(), &Snapshot{Repo: "acme/app", Number: 9, State: PRMerged, MergedBy: "pat"}, nil, "never recorded"},
@@ -208,11 +208,15 @@ func TestReconcile(t *testing.T) {
 		var fixed, approved []string
 		var fixedNote, uncheckedNote string
 		mergeNote := "a person must decide"
-		var fixedMerge []string
+		var reworkMerge []string
+		if status != flow.SliceFlagged {
+			reworkMerge, mergeNote = []string{"merged"}, ""
+		}
+		greenMergeNote := mergeNote
 		if status == flow.SliceQueued || status == flow.SliceStalled {
 			fixed, approved = []string{"rework-fixed"}, []string{"rework-fixed", "approved"}
 			fixedNote, uncheckedNote = "who pushed", "no checks reported"
-			fixedMerge, mergeNote = []string{"rework-fixed", "merged"}, "who pushed"
+			greenMergeNote = "who pushed"
 			cases = append(cases,
 				reconcileCase{prefix + "new change request", sl, open("bbb", ChecksSuccess, review("r2", "rev", ReviewChangesRequested, "bbb", 2)), []string{"rework-fixed", "changes-requested"}, fixedNote},
 				reconcileCase{prefix + "old change request", sl, open("bbb", ChecksSuccess, review("r1", "rev", ReviewChangesRequested, "aaa", 1)), fixed, fixedNote},
@@ -231,13 +235,13 @@ func TestReconcile(t *testing.T) {
 			reconcileCase{prefix + "new pending head", sl, open("bbb", ChecksPending), nil, ""},
 			reconcileCase{prefix + "new red head", sl, open("bbb", ChecksFailure), nil, ""},
 			reconcileCase{prefix + "unchecked head", sl, open("bbb", ChecksNone), nil, uncheckedNote},
-			reconcileCase{prefix + "new green merged head", sl, mergedNewHead, fixedMerge, mergeNote},
+			reconcileCase{prefix + "new green merged head", sl, mergedNewHead, reworkMerge, greenMergeNote},
 			reconcileCase{prefix + "new merged head without merger", sl, movedMergeByNobody, nil, "who merged"},
-			reconcileCase{prefix + "new red merged head", sl, redMerge, nil, "a person must decide"},
+			reconcileCase{prefix + "new red merged head", sl, redMerge, reworkMerge, mergeNote},
 			reconcileCase{prefix + "not rework", nonRework, open("bbb", ChecksSuccess), nil, ""},
 			reconcileCase{prefix + "new green draft head", sl, movedDraft, nil, ""},
 			reconcileCase{prefix + "replacement open PR", sl, &Snapshot{Repo: "acme/app", Number: 9, HeadSHA: "bbb", State: PROpen, HeadChecks: ChecksSuccess}, nil, ""},
-			reconcileCase{prefix + "merge", sl, merged, nil, "a person must decide"},
+			reconcileCase{prefix + "merge", sl, merged, reworkMerge, mergeNote},
 			reconcileCase{prefix + "merge with no merger", sl, mergedByNobody, nil, "who merged"},
 			reconcileCase{prefix + "close", sl, closed, nil, "a person must decide"},
 			reconcileCase{prefix + "old merged PR", sl, &Snapshot{Repo: "acme/app", Number: 9, State: PRMerged, MergedBy: "pat"}, nil, "never recorded"},
@@ -322,6 +326,9 @@ func TestAMergeOrCloseDuringReworkNamesTheSliceThePRWhatHappenedAndTheMerger(t *
 			{PRMerged, "", "who merged"},
 			{PRClosed, "", "closed without merging"},
 		} {
+			if scenario.merger != "" && status != flow.SliceFlagged {
+				continue
+			}
 			t.Run(string(status)+"/"+scenario.expected, func(t *testing.T) {
 				snap := open("aaa", ChecksFailure)
 				snap.State, snap.MergedBy = scenario.state, scenario.merger
@@ -335,6 +342,26 @@ func TestAMergeOrCloseDuringReworkNamesTheSliceThePRWhatHappenedAndTheMerger(t *
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestReworkMergeActionCarriesSnapshot(t *testing.T) {
+	for _, status := range []flow.SliceStatus{flow.SliceQueued, flow.SliceStalled, flow.SliceRunning} {
+		for _, checks := range []Checks{ChecksSuccess, ChecksFailure, ChecksNone, ChecksPending} {
+			for _, head := range []string{"aaa", "bbb"} {
+				snap := open(head, checks)
+				snap.State, snap.MergedBy, snap.HeadAuthor = PRMerged, "pat", "sam"
+				snap.MergeCommit, snap.MergedAt = strings.Repeat("a", 40), time.Unix(123, 0)
+				actions, notes := Reconcile(reworked(status), snap)
+				if len(actions) != 1 || actions[0].Event != "merged" || len(notes) != 0 {
+					t.Fatalf("%s %s %s: actions %v, notes %v", status, checks, head, actions, notes)
+				}
+				req := actions[0].Request
+				if req.SliceID != "I1.1" || req.Repo != snap.Repo || req.Number != snap.Number || req.HeadSHA != head || req.By != "pat" || req.PushedBy != "sam" || req.ChecksGreen != (checks == ChecksSuccess) || req.MergeCommit != snap.MergeCommit || !req.MergedAt.Equal(snap.MergedAt) {
+					t.Fatal(req)
+				}
+			}
 		}
 	}
 }
