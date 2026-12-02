@@ -3,6 +3,28 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-02): required AI reviewers and fallback approvers (I64.1)
+
+- Store `required_ai_reviewers` as normalized GitHub bot logins and `fallback_approvers` as sorted,
+  deduplicated, exact Metronome identities validated as both actors and identities. Both default to empty,
+  including when replaying older review settings events. Fallback approvers are stored for ownerless items;
+  a later slice uses them for notices.
+- `required_ai_reviewers` grants no rework trust. `CanApprove` excludes those logins and `trusted_bots`,
+  regardless of case or `[bot]` suffix. `PRApproved` rejects them with a conflict, and the poller filters
+  them before choosing an approval in both `follow` and the review-source `reviewActions` path, including
+  recovered rework. Standalone `Reconcile` and `ReconcileWith` use default review settings.
+- No legacy recovery is promised for slices already approved by a bot. Merge before approval remains
+  unchanged: the merger is recorded as approver. For a merge ask, `mergeReadinessBlocker` requires an
+  approved slice, a non-empty head matching both the recorded PR head and approved SHA, recorded green
+  checks, and every item slice approved or merged. The item must not be awaiting release and, if it needs a
+  release slot, must be releasing and hold that slot.
+
+## Open (2026-12-02): review-ready notices (I64.2)
+
+- The production approval selector is covered in I64.1. The read optimization must preserve existing rework
+  behavior; positive proof of readiness and suppression of repeat notices on unchanged polls carry forward
+  to I64.2.
+
 ## Agent decision (2026-12-01): built-in paired connectors
 
 - Run built-ins as child invocations of Metronome, not provider calls in the server. Validated

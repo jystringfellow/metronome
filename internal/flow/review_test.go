@@ -95,6 +95,107 @@ func TestReviewSettingsMergeAndReplay(t *testing.T) {
 	wantCode(t, err, flow.CodeInvalid)
 }
 
+func TestRequiredAIReviewersSettings(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		values, want []string
+	}{
+		{"valid", []string{"Acme-Reviewer[bot]"}, []string{"acme-reviewer"}},
+		{"whitespace", []string{" acme-reviewer "}, []string{"acme-reviewer"}},
+		{"sorted and deduplicated", []string{"b", "a", "A", "a[bot]"}, []string{"a", "b"}},
+		{"invalid login", []string{"!bad"}, nil},
+		{"empty login", []string{""}, nil},
+		{"clear", []string{}, []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := flow.DefaultReviewSettings()
+			settings.RequiredAIReviewers = []string{"previous"}
+			got, err := (flow.PartialReviewSettings{RequiredAIReviewers: &test.values}).Merge(settings)
+			if test.want == nil {
+				wantCode(t, err, flow.CodeInvalid)
+			} else if err != nil || !reflect.DeepEqual(got.RequiredAIReviewers, test.want) {
+				t.Fatal(got.RequiredAIReviewers, err)
+			}
+		})
+	}
+}
+
+func TestFallbackApproversSettings(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		values, want []string
+	}{
+		{"sorted identities", []string{"sam@example.com", "pat"}, []string{"pat", "sam@example.com"}},
+		{"preserve case and suffix", []string{"pat", "Pat", "example[bot]", "pat"}, []string{"Pat", "example[bot]", "pat"}},
+		{"empty identity", []string{""}, nil},
+		{"leading whitespace", []string{" pat"}, nil},
+		{"trailing whitespace", []string{"pat "}, nil},
+		{"control", []string{"pa\tt"}, nil},
+		{"actor length limit", []string{strings.Repeat("x", 201)}, nil},
+		{"identity length limit", []string{strings.Repeat("x", 257)}, nil},
+		{"clear", []string{}, []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := flow.DefaultReviewSettings()
+			settings.FallbackApprovers = []string{"previous"}
+			got, err := (flow.PartialReviewSettings{FallbackApprovers: &test.values}).Merge(settings)
+			if test.want == nil {
+				wantCode(t, err, flow.CodeInvalid)
+			} else if err != nil || !reflect.DeepEqual(got.FallbackApprovers, test.want) {
+				t.Fatal(got.FallbackApprovers, err)
+			}
+		})
+	}
+}
+
+func TestCanApprove(t *testing.T) {
+	settings := flow.ReviewSettings{RequiredAIReviewers: []string{"acme-reviewer"}, TrustedBots: []string{"example"}}
+	for _, test := range []struct {
+		login string
+		want  bool
+	}{
+		{"acme-reviewer", false}, {"Acme-Reviewer", false}, {"acme-reviewer[bot]", false},
+		{"EXAMPLE[BOT]", false}, {" example ", false}, {"pat", true}, {"", true},
+	} {
+		if got := settings.CanApprove(test.login); got != test.want {
+			t.Errorf("CanApprove(%q) = %v, want %v", test.login, got, test.want)
+		}
+		if !flow.DefaultReviewSettings().CanApprove(test.login) {
+			t.Errorf("default settings refused %q", test.login)
+		}
+	}
+}
+
+func TestPRApprovedRefusesAIReviewer(t *testing.T) {
+	h := newHarness(t, nil)
+	reviewers, bots := []string{"acme-reviewer"}, []string{"example"}
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: &reviewers, TrustedBots: &bots}))
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("example")
+	h.toReview(claim.SliceID)
+	head := h.slice(claim.SliceID).PR.HeadSHA
+	before, err := h.store.Load(ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, by := range []string{"acme-reviewer[bot]", "example"} {
+		result, err := h.eng.PRApproved(ctx(), "github", "", claim.SliceID, head, by)
+		wantCode(t, err, flow.CodeConflict)
+		if sl := h.slice(claim.SliceID); len(result.Events) != 0 || sl.Status != flow.SliceInReview || sl.PR.ApprovedSHA != "" {
+			t.Fatal(result, sl.Status, sl.PR)
+		}
+	}
+	after, err := h.store.Load(ctx())
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("event count changed from %d to %d: %v", len(before), len(after), err)
+	}
+	h.ok(h.eng.PRApproved(ctx(), "github", "", claim.SliceID, head, "pat"))
+	if sl := h.slice(claim.SliceID); sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != head {
+		t.Fatal(sl.Status, sl.PR)
+	}
+}
+
 func TestReviewReplyValidation(t *testing.T) {
 	comments := []flow.ReviewComment{{ID: "T1"}}
 	for _, replies := range [][]flow.ReviewReply{{{Comment: "T1"}, {Comment: "T1"}}, {{Comment: "unknown"}}, {{}}} {
@@ -222,7 +323,15 @@ func TestLegacyReviewReplay(t *testing.T) {
 		if !reflect.DeepEqual(state.Workstreams["default"].ReviewSettings(), flow.DefaultReviewSettings()) {
 			t.Fatal("legacy workstream defaults changed")
 		}
+		settings := state.Workstreams["default"].ReviewSettings()
+		if settings.RequiredAIReviewers == nil || settings.FallbackApprovers == nil {
+			t.Fatal("legacy review lists must be non-nil")
+		}
 	})
+	enabled := true
+	if result := h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{ChangesRequested: &enabled})); len(result.Events) != 0 {
+		t.Fatal(result)
+	}
 	rework := h.claim("example")
 	history := h.history(rework.RunID)
 	if history.ReviewTrigger != "changes_requested" || history.ChangesRequestedBy != "rev" || !history.Rework {

@@ -877,6 +877,36 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 	}
 }
 
+func TestWorkstreamAIReviewFlags(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "set", "default", "--required-ai-reviewers", "Acme-Reviewer[bot],acme-reviewer", "--fallback-approvers", "sam,pat")
+	checkJSON := func(wantReviewers, wantApprovers []string) {
+		t.Helper()
+		out := e.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 {
+			t.Fatal(out, err)
+		}
+		review := views[0].Review
+		if !reflect.DeepEqual(review.RequiredAIReviewers, wantReviewers) || !reflect.DeepEqual(review.FallbackApprovers, wantApprovers) {
+			t.Fatal(out)
+		}
+	}
+	checkJSON([]string{"acme-reviewer"}, []string{"pat", "sam"})
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ai:acme-reviewer,fallback:pat/sam") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--required-ai-reviewers", "!bad"}, {"--fallback-approvers", " pat"}, {"--fallback-approvers", "pat", "--run-as", "example"}} {
+		if out, code := e.run("pat", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(args, out)
+		}
+	}
+	e.ok("pat", "workstream", "set", "default", "--fallback-approvers", "")
+	checkJSON([]string{"acme-reviewer"}, []string{})
+	e.ok("pat", "workstream", "set", "default", "--required-ai-reviewers", "")
+	checkJSON([]string{}, []string{})
+}
+
 func TestWorkstreamPRFooterFlag(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "workstream", "set", "default", "--pr-footer", "For example")

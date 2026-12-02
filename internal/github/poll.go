@@ -159,7 +159,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if !exists || settings == (flow.MergeSettings{}) {
 		settings = flow.DefaultMergeSettings()
 	}
-	actions, notes := reconcile(sl, snap, settings, discovered)
+	review, exists := res.settings[sl.Workstream]
+	if !exists {
+		review = flow.DefaultReviewSettings()
+	}
+	actions, notes := reconcile(sl, snap, settings, review, discovered)
 	res.Notes = append(res.Notes, notes...)
 	if p.Reviews != nil && snap != nil && snap.State == PROpen {
 		normal := actions[:0]
@@ -338,7 +342,7 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if merge == (flow.MergeSettings{}) {
 		merge = flow.DefaultMergeSettings()
 	}
-	actions, _ := ReconcileWith(sl, snap, merge)
+	actions, _ := reconcile(sl, snap, merge, settings, false)
 	for _, action := range actions {
 		if action.Event == "approved" {
 			return []Action{action}

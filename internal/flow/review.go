@@ -112,18 +112,25 @@ func (e *Engine) ReviewRepliesPosted(ctx context.Context, actor, requestID strin
 }
 
 type ReviewSettings struct {
-	ChangesRequested bool     `json:"changes_requested"`
-	Command          string   `json:"command"`
-	QuietSeconds     int      `json:"quiet_seconds"`
-	Trust            string   `json:"trust"`
-	Logins           []string `json:"logins,omitempty"`
-	TrustedBots      []string `json:"trusted_bots"`
-	ReplyFooter      string   `json:"reply_footer"`
-	PRFooter         string   `json:"pr_footer"`
+	ChangesRequested    bool     `json:"changes_requested"`
+	Command             string   `json:"command"`
+	QuietSeconds        int      `json:"quiet_seconds"`
+	Trust               string   `json:"trust"`
+	Logins              []string `json:"logins,omitempty"`
+	TrustedBots         []string `json:"trusted_bots"`
+	RequiredAIReviewers []string `json:"required_ai_reviewers"`
+	FallbackApprovers   []string `json:"fallback_approvers"`
+	ReplyFooter         string   `json:"reply_footer"`
+	PRFooter            string   `json:"pr_footer"`
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}}
+	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+}
+
+func (s ReviewSettings) CanApprove(login string) bool {
+	login = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+	return !slices.Contains(s.RequiredAIReviewers, login) && !slices.Contains(s.TrustedBots, login)
 }
 
 func (ws Workstream) ReviewSettings() ReviewSettings {
@@ -143,14 +150,16 @@ func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
 }
 
 type PartialReviewSettings struct {
-	ChangesRequested *bool        `json:"changes_requested,omitempty"`
-	Command          *string      `json:"command,omitempty"`
-	QuietSeconds     *int         `json:"quiet_seconds,omitempty"`
-	Trust            *string      `json:"trust,omitempty"`
-	Logins           *[]string    `json:"logins,omitempty"`
-	TrustedBots      *[]string    `json:"trusted_bots,omitempty"`
-	ReplyFooter      *ReplyFooter `json:"reply_footer,omitempty"`
-	PRFooter         *ReplyFooter `json:"pr_footer,omitempty"`
+	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
+	Command             *string      `json:"command,omitempty"`
+	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
+	Trust               *string      `json:"trust,omitempty"`
+	Logins              *[]string    `json:"logins,omitempty"`
+	TrustedBots         *[]string    `json:"trusted_bots,omitempty"`
+	RequiredAIReviewers *[]string    `json:"required_ai_reviewers,omitempty"`
+	FallbackApprovers   *[]string    `json:"fallback_approvers,omitempty"`
+	ReplyFooter         *ReplyFooter `json:"reply_footer,omitempty"`
+	PRFooter            *ReplyFooter `json:"pr_footer,omitempty"`
 }
 
 func validFooter(footer string) bool {
@@ -180,6 +189,18 @@ func normalizeLogins(values []string, bots bool) ([]string, error) {
 		}
 		if !loginPattern.MatchString(value) {
 			return nil, fail(CodeInvalid, "invalid GitHub login %q", value)
+		}
+		result = append(result, value)
+	}
+	slices.Sort(result)
+	return slices.Compact(result), nil
+}
+
+func normalizeIdentities(values []string) ([]string, error) {
+	result := []string{}
+	for _, value := range values {
+		if !ValidActor(value) || !ValidIdentity(value) {
+			return nil, fail(CodeInvalid, "invalid fallback approver %q", value)
 		}
 		result = append(result, value)
 	}
@@ -234,6 +255,20 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 			return settings, err
 		}
 		settings.TrustedBots = bots
+	}
+	if p.RequiredAIReviewers != nil {
+		reviewers, err := normalizeLogins(*p.RequiredAIReviewers, true)
+		if err != nil {
+			return settings, err
+		}
+		settings.RequiredAIReviewers = reviewers
+	}
+	if p.FallbackApprovers != nil {
+		approvers, err := normalizeIdentities(*p.FallbackApprovers)
+		if err != nil {
+			return settings, err
+		}
+		settings.FallbackApprovers = approvers
 	}
 	if p.ReplyFooter != nil {
 		settings.ReplyFooter = string(*p.ReplyFooter)
