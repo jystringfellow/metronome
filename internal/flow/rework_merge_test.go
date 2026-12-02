@@ -26,11 +26,11 @@ func TestReworkMergeApprovesAtMergedHeadAndReplays(t *testing.T) {
 	for _, status := range []flow.SliceStatus{flow.SliceQueued, flow.SliceStalled, flow.SliceRunning} {
 		for _, moved := range []bool{false, true} {
 			for _, green := range []bool{false, true} {
-				for _, tier := range []int{1, 2} {
-					t.Run(fmt.Sprintf("%s/moved=%t/green=%t/tier=%d", status, moved, green, tier), func(t *testing.T) {
-						h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 1 })
+				for _, release := range []struct{ tier, limit int }{{1, 1}, {2, 1}, {2, 0}} {
+					t.Run(fmt.Sprintf("%s/moved=%t/green=%t/tier=%d/release-limit=%d", status, moved, green, release.tier, release.limit), func(t *testing.T) {
+						h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = release.limit })
 						h.backlog(1)
-						h.approvedItemAt("I1", 1, tier)
+						h.approvedItemAt("I1", 1, release.tier)
 						id := h.claim("laptop").SliceID
 						h.queueRework(id)
 						var run flow.Claim
@@ -59,9 +59,15 @@ func TestReworkMergeApprovesAtMergedHeadAndReplays(t *testing.T) {
 							want = append(want, flow.EvReworkMerged)
 						}
 						want = append(want, flow.EvPRApproved)
-						if tier == 2 {
+						wantItem := flow.ItemDone
+						switch {
+						case release.tier == 2 && release.limit == 0:
+							want = append(want, flow.EvItemAwaitsRelease, flow.EvPRMerged)
+							wantItem = flow.ItemAwaitingRelease
+						case release.tier == 2:
 							want = append(want, flow.EvReleaseSlotTaken, flow.EvPRMerged)
-						} else {
+							wantItem = flow.ItemReleasing
+						default:
 							want = append(want, flow.EvPRMerged, flow.EvItemDone)
 						}
 						result := h.mergeRework(id, flow.MergedPR{Repo: "acme/app", Number: 10, HeadSHA: head, PushedBy: "sam", ChecksGreen: green})
@@ -90,9 +96,15 @@ func TestReworkMergeApprovesAtMergedHeadAndReplays(t *testing.T) {
 						if sl.Status != flow.SliceMerged || sl.RunID != "" || sl.Rework || sl.HoldsExecute || sl.PR.HeadSHA != head || sl.PR.ApprovedSHA != head || (fixed && (!sl.PR.ChecksGreen || !sl.PR.ChecksRecorded)) || usage.Execute != 0 {
 							t.Fatal(sl, sl.PR, usage)
 						}
-						if tier == 2 {
+						if item.Status != wantItem {
+							t.Fatalf("item status = %s, want %s", item.Status, wantItem)
+						}
+						switch wantItem {
+						case flow.ItemAwaitingRelease:
+							h.wantSlots(1, 0)
+						case flow.ItemReleasing:
 							h.wantSlots(0, 1)
-						} else {
+						default:
 							h.wantSlots(0, 0)
 						}
 						h.eng = h.reload()
@@ -178,6 +190,8 @@ func TestMergeRefusesMismatchedPRAndHead(t *testing.T) {
 				refuse("flagged", "pat", pr)
 			case flow.SliceQueued, flow.SliceStalled, flow.SliceRunning:
 				refuse("no-merger", "", pr)
+				refuse("no-repo", "pat", flow.MergedPR{Number: pr.Number, HeadSHA: head})
+				refuse("no-number", "pat", flow.MergedPR{Repo: pr.Repo, HeadSHA: head})
 				pr.HeadSHA = ""
 				refuse("no-head", "pat", pr)
 			case flow.SliceMerged:
