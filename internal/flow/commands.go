@@ -14,18 +14,19 @@ import (
 )
 
 type BacklogItem struct {
-	Criteria      []string    `json:"criteria,omitempty"`
-	After         []string    `json:"after,omitempty"`
-	PRs           []string    `json:"prs,omitempty"`
-	Ref           string      `json:"ref"`
-	Title         string      `json:"title"`
-	Intent        string      `json:"intent"`
-	Labels        []string    `json:"labels,omitempty"`
-	Owner         string      `json:"owner"`
-	Value         float64     `json:"value"`
-	PredictedTier *int        `json:"predicted_tier,omitempty"`
-	Slices        []SliceSpec `json:"slices,omitempty"`
-	ClaimedBy     string      `json:"claimed_by,omitempty"`
+	Criteria       []string    `json:"criteria,omitempty"`
+	After          []string    `json:"after,omitempty"`
+	PRs            []string    `json:"prs,omitempty"`
+	Ref            string      `json:"ref"`
+	Title          string      `json:"title"`
+	Intent         string      `json:"intent"`
+	Labels         []string    `json:"labels,omitempty"`
+	Owner          string      `json:"owner"`
+	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
+	Value          float64     `json:"value"`
+	PredictedTier  *int        `json:"predicted_tier,omitempty"`
+	Slices         []SliceSpec `json:"slices,omitempty"`
+	ClaimedBy      string      `json:"claimed_by,omitempty"`
 }
 
 type workstreamLimits struct {
@@ -215,9 +216,10 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		Source:       source,
 		SourceTarget: d.s.sourceTarget(workstream, source),
 		ItemID:       d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
-		Labels: bi.Labels,
-		PRs:    bi.PRs,
-		Value:  bi.Value, PredictedTier: tier, Rank: rank,
+		OwnerDefaulted: bi.OwnerDefaulted,
+		Labels:         bi.Labels,
+		PRs:            bi.PRs,
+		Value:          bi.Value, PredictedTier: tier, Rank: rank,
 		Slices: bi.Slices, TierDefaulted: bi.PredictedTier == nil,
 	})
 }
@@ -279,6 +281,18 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			if rank != 0 {
 				bi = items[rank-1]
 				d.notePRDifferences(it, bi)
+				if it.Status != ItemDone && it.Status != ItemDropped && !bi.OwnerDefaulted && bi.Owner != it.SourceOwner {
+					switch {
+					case !d.cfg.mayApplySourceOwner(d.actor):
+						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
+					case it.SourceOwner == "":
+						d.changeOwner(it, bi.Owner, true)
+						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)
+					default:
+						d.changeOwner(it, bi.Owner, true)
+						d.note("%s (%s): the source changed owner from %s to %s", it.Ref, it.ID, it.SourceOwner, bi.Owner)
+					}
+				}
 			}
 			switch it.Status {
 			case ItemReady:
@@ -359,8 +373,8 @@ func (d *decider) noteBacklogDifferences(it *Item, bi BacklogItem) {
 	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, func(left, right SliceSpec) bool {
 		return left.Notes == right.Notes && left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
 	})
-	if it.Owner != bi.Owner || it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
-		d.note("%s (%s): the source changed owner, value, tier or slices; intake updates only rank, title, intent and labels, plus PR references and after", it.Ref, it.ID)
+	if it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
+		d.note("%s (%s): the source changed value, tier or slices; intake updates only rank, title, intent and labels, plus PR references, after and owner", it.Ref, it.ID)
 	}
 }
 
@@ -459,7 +473,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		if len(it.PlannedSlices) > 0 {
-			d.proposePlan(it, it.PlannedSlices, it.Owner, true, "")
+			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
 		}
 		return nil
 	})
@@ -480,7 +494,7 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 		if it.PlanRunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
 		}
-		d.proposePlan(it, slices, approver, false, "")
+		d.proposePlan(it, slices, approver, proposalHand, "")
 		return nil
 	})
 }
@@ -525,14 +539,18 @@ func validateSpecs(slices []SliceSpec) error {
 	return validateAfter(slices)
 }
 
-func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver string, fromBacklog bool, runID string) {
+func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, runID string) {
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by a new proposal")
-	d.emit(EvPlanProposed, planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Approver: approver})
+	proposal := planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Approver: approver, Source: source}
+	if source == proposalRun {
+		proposal.RunnerID = d.s.Runs[runID].RunnerID
+	}
+	d.emit(EvPlanProposed, proposal)
 	question := fmt.Sprintf("Approve the plan for %s (%d slices) and confirm tier %d?", it.Title, len(slices), it.PredictedTier)
 	if it.TierDefaulted {
 		question += " The backlog gave no tier, so tier 1 is the default."
 	}
-	if fromBacklog {
+	if source == proposalBacklog {
 		question += " The slices came from the backlog."
 	}
 	if runID != "" {
@@ -600,6 +618,9 @@ func validateAfter(specs []SliceSpec) error {
 }
 
 func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID string, confirmedTier *int) (Result, error) {
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		it, err := d.planningItem(itemID)
 		if err != nil {
@@ -608,8 +629,22 @@ func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID strin
 		if len(it.Proposal) == 0 {
 			return fail(CodeConflict, "item %s has no proposed plan", it.ID)
 		}
-		if it.ProposalRun != "" && (actor == it.ProposedBy || actor != it.Owner) {
-			return fail(CodeConflict, "only the owner, as a different actor from the planner, can approve this plan")
+		switch it.ProposalSource {
+		case proposalRun:
+			if actor != it.Owner {
+				return fail(CodeConflict, "only the item owner can approve a plan proposed under run %s", it.ProposalRun)
+			}
+		case proposalClaimant:
+			if actor == it.ProposedBy {
+				return fail(CodeConflict, "a plan proposed without a run token needs a different actor to approve it")
+			}
+			if it.ProposedBy != it.Owner && actor != it.Owner {
+				return fail(CodeConflict, "only the item owner can approve this plan proposed without a run token")
+			}
+		case proposalHand:
+			if actor == it.HandProposer {
+				return fail(CodeConflict, "a plan proposed by hand needs a different actor to approve it")
+			}
 		}
 		tier := it.PredictedTier
 		if confirmedTier != nil {
@@ -684,7 +719,16 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 }
 
 func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answer string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		if flag := e.state.Flags[flagID]; flag != nil && flag.Subject.Kind == SubjectItem {
+			if item := e.state.Items[flag.Subject.ID]; item != nil && item.ReleaseSignoff == flagID {
+				return Result{}, fail(CodeForbidden, "a run token cannot sign off releases")
+			}
+		}
+	}
+	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		f := d.s.Flags[flagID]
 		if f == nil {
 			return errUnknown("flag", flagID)
@@ -700,18 +744,21 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 		}
 		if f.Subject.Kind == SubjectItem {
 			if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
-				if actor != it.Owner || actor == it.ReleaseReporter || actor == d.s.Runs[it.LastReleaseRun].Claimant {
-					return fail(CodeConflict, "only the owner, as a different actor from the release runner, can sign off")
+				if actor != it.Owner {
+					return fail(CodeConflict, "only the item owner can sign off a release")
+				}
+				if !it.ReleaseVerified && (actor == it.ReleaseReporter || actor == d.s.Runs[it.LastReleaseRun].Claimant) {
+					return fail(CodeConflict, "a release reported without a run token needs an owner distinct from the reporter and claimant to sign off")
 				}
 				if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
 					return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 				}
-				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
 				d.finishRelease(it, it.LastReleaseRun, f.ID)
 				return nil
 			}
 		}
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
 		return nil
 	})
 }
@@ -837,6 +884,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
+		d.closePlanGateNotice(d.s.Items[chosen.ItemID], "a slice was claimed; the plan can no longer be sent back")
 		d.emit(EvSliceClaimed, sliceClaimed{
 			TokenHash:  d.issueRunToken(runID),
 			RunAs:      runAs,
@@ -1225,7 +1273,7 @@ func (d *decider) tick() {
 	parkItem := func(it *Item) {
 		if !parked[it.ID] {
 			parked[it.ID] = true
-			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item parked")
+			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", itemParkedAnswer)
 			d.emit(EvItemParked, itemRef{ItemID: it.ID})
 		}
 	}
@@ -1284,7 +1332,7 @@ func (d *decider) tick() {
 		case SubjectItem:
 			if it := d.s.Items[f.Subject.ID]; it != nil && it.Status == ItemPlanning && !parked[it.ID] {
 				parked[it.ID] = true
-				d.closeOpenFlags(f.Subject, "", "item parked")
+				d.closeOpenFlags(f.Subject, "", itemParkedAnswer)
 				d.emit(EvItemParked, itemRef{ItemID: it.ID})
 			}
 		}
@@ -1304,7 +1352,7 @@ func (d *decider) closeOpenFlags(subject Subject, ask AskType, answer string) {
 			continue
 		}
 		d.markClosed(f.ID)
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer})
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagClosedWithoutAnswer})
 	}
 }
 

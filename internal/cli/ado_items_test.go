@@ -31,13 +31,34 @@ func TestADOItemsInstance(t *testing.T) {
 		}
 		return []byte(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"Committed","System.AssignedTo":{"uniqueName":"pat@example.com"},"System.Tags":"metronome:claimed:laptop-a"}}]}`), nil
 	}}
-	var out, notes bytes.Buffer
-	args := append(adoArgs(), "--instance", "laptop-a")
-	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code != 0 || strings.Contains(out.String(), "claimed_by") || !strings.Contains(out.String(), "AB#12") {
-		t.Fatal(code, out.String(), notes.String())
-	}
-	if code := cli.RunWithDeps(t.Context(), append(adoArgs(), "--instance", "A"), &out, &notes, cli.Deps{Boards: az}); code != 2 {
-		t.Fatal(code, notes.String())
+	for _, test := range []struct {
+		flags []string
+		code  int
+		want  string
+	}{
+		{[]string{"--instance", "laptop-a", "--assignee", "PAT@example.com"}, 0, "pat"},
+		{[]string{"--instance", "laptop-a", "--assignee", "bot@example.com"}, 0, "pat@example.com"},
+		{[]string{"--instance", "laptop-a"}, 1, "AB#12 has this instance's claim and an Assigned To; pass --assignee"},
+		{[]string{"--assignee", "pat@example.com"}, 2, "--assignee requires --instance"},
+		{[]string{"--instance", "A"}, 2, "--instance must be a lowercase instance name"},
+	} {
+		var out, notes bytes.Buffer
+		if code := cli.RunWithDeps(t.Context(), append(adoArgs(), test.flags...), &out, &notes, cli.Deps{Boards: az}); code != test.code {
+			t.Fatal(test.flags, code, out.String(), notes.String())
+		}
+		if test.code != 0 {
+			if out.Len() != 0 || !strings.Contains(notes.String(), test.want) {
+				t.Fatal(out.String(), notes.String())
+			}
+			continue
+		}
+		var req api.BacklogRequest
+		if err := json.Unmarshal(out.Bytes(), &req); err != nil || len(req.Items) != 1 {
+			t.Fatal(out.String(), err)
+		}
+		if item := req.Items[0]; item.Ref != "AB#12" || item.ClaimedBy != "" || item.Owner != test.want || item.OwnerDefaulted != (test.want == "pat") {
+			t.Fatal(item)
+		}
 	}
 }
 

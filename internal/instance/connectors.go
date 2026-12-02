@@ -261,6 +261,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.Target += fmt.Sprintf(" project=%s/%d", strings.ToLower(ref.Owner), ref.Number)
 			intake = append(intake, "--project="+project)
 			intake = optionalFlag(intake, "rank-field", params["rank_field"])
+			intake = optionalFlag(intake, "assignee", c.Assignee)
 			resolved.Publish = []string{"github", "publish", "--project=" + project, "--instance=" + c.Instance}
 			resolved.Publish = optionalFlag(resolved.Publish, "status-field", params["status_field"])
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
@@ -279,6 +280,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		}
 		args := []string{"--org=" + c.Org, "--project=" + project, "--instance=" + c.Instance}
 		intake = append([]string{"ado", "items"}, args...)
+		intake = append(intake, "--assignee="+c.Assignee)
 		intake = optionalFlag(intake, "query", query)
 		intake = optionalFlag(intake, "wiql", c.WIQL[wiql])
 		intake = optionalFlag(intake, "ready-states", params["ready_states"])

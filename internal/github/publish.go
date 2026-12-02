@@ -159,14 +159,11 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		}
 	}
 	if options.Assignee == "" {
-		data, err := g.call(ctx, options.Project.Owner, "api", "user", "--jq", ".login")
+		login, err := g.Login(ctx, options.Project.Owner)
 		if err != nil {
 			return fmt.Errorf("could not read the signed-in login (give --assignee LOGIN; required with a GitHub App): %w", err)
 		}
-		options.Assignee = strings.TrimSpace(string(data))
-		if options.Assignee == "" {
-			return fmt.Errorf("gh returned no login")
-		}
+		options.Assignee = login
 	}
 	created := map[string]bool{}
 	scanner := bufio.NewScanner(input)

@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -44,10 +46,12 @@ Service:
         The instance configuration's branding block customizes the board (docs/theming.md).
 
 Sign-in:
-  login [--server URL]           sign in using the provider's device flow
-  logout [--server URL]          remove this server's cached credentials
-  METRONOME_TOKEN                use a supplied bearer instead of cached credentials
-  METRONOME_RUN_TOKEN            set by run and dispatch for report, ask --run, submit, drop and plan propose --run
+  login [--server URL] [--no-browser]  sign in using the provider's device flow
+                                      opens the verification page when possible (macOS open, Linux xdg-open)
+                                      use metronome login --server URL --no-browser for manual sign-in
+  logout [--server URL]                remove this server's cached credentials
+  METRONOME_TOKEN                      use a supplied bearer instead of cached credentials
+  METRONOME_RUN_TOKEN                  set by run and dispatch for report, ask --run, submit, drop and plan propose --run
 
 Looking:
   board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
@@ -61,6 +65,7 @@ Workstreams:
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --release-claim-tiers 2_and_3|all  choose which tiers require release
+  workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
@@ -88,6 +93,7 @@ Backlog and plan:
   plan propose ITEM --slices FILE [--approver WHO]
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N]
+  plan send-back ITEM --reason TEXT
   plan drop ITEM
 
 Runners (the connector operations):
@@ -119,6 +125,7 @@ Runners (the connector operations):
 People:
   assign ITEM --runner NAME       run planning and every slice of ITEM on NAME, as you
   unassign ITEM                   clear the runner assignment
+  owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
   answer FLAG TEXT
   release-done ITEM               finish a release by hand
 
@@ -126,7 +133,7 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -144,7 +151,7 @@ GitHub:
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
-  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]
+  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
   ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE]
                          read transitions and update work item state, assignee, claim tag and PR links
@@ -165,6 +172,7 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 type app struct {
 	self         []string
 	prOpener     github.PROpener
+	openBrowser  func(string) error
 	random       func() float64
 	childURL     string
 	group        bool
@@ -193,6 +201,7 @@ type Deps struct {
 	Self         []string
 	ConfigDir    string
 	PROpener     github.PROpener
+	OpenBrowser  func(url string) error
 	Random       func() float64
 	Getenv       func(string) string
 	HTTP         *http.Client
@@ -250,6 +259,9 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.Wait == nil {
 		deps.Wait = waitDelay
 	}
+	if deps.OpenBrowser == nil {
+		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
+	}
 	global := flag.NewFlagSet("metronome", flag.ContinueOnError)
 	global.SetOutput(errOut)
 	global.Usage = func() { fmt.Fprint(errOut, usage) }
@@ -265,7 +277,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait,
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
@@ -364,6 +376,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.board(ctx, args)
 	case "assign", "unassign":
 		return a.assign(ctx, cmd, args)
+	case "owner":
+		return a.owner(ctx, args)
 	case "inbox":
 		return a.inbox(ctx, args)
 	case "events":
@@ -453,6 +467,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			return usagef("config %s: %v", *configPath, err)
 		}
 	} else {
+		cfg.Actor = a.client.Actor
 		mergeAuth(&cfg)
 		if cfg.Auth != nil {
 			if err := cfg.Auth.Validate(); err != nil {
@@ -505,6 +520,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}()
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
+	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
+		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
+			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
+		}
+	}
 	if a.auth != nil {
 		engineConfig.GitHubWebURL = a.auth.source.WebURL()
 	}
@@ -516,7 +536,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		if address.IP.IsUnspecified() {
 			local.childURL = fmt.Sprintf("http://127.0.0.1:%d", address.Port)
 		}
-		local.client = &api.Client{BaseURL: "http://example.com", Actor: cfg.Actor, HTTP: api.LocalHTTP(svc)}
+		local.client = &api.Client{BaseURL: "http://127.0.0.1", Actor: cfg.Actor, HTTP: api.LocalHTTP(svc), Token: func(ctx context.Context) (string, error) {
+			token, _ := ctx.Value(heldRunTokenKey{}).(string)
+			return token, nil
+		}}
 		local.requestID = ""
 		local.out, local.errOut = synchronizedOutputs(a.out, a.errOut)
 		if local.auth != nil {
@@ -673,7 +696,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 	}
 	for _, ws := range b.Workstreams {
 		l, u := ws.Limits, ws.Usage
-		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release)
+		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d  plan gate %s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, ws.PlanGate)
 		for _, loop := range b.Loops {
 			if loop.Workstream == ws.Name {
 				fmt.Fprintln(a.out, "  "+loopHealthLine(loop, now))
@@ -692,7 +715,11 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if it.Assignment != nil {
 				assigned = fmt.Sprintf("%s (by %s)", it.Assignment.Runner, it.Assignment.By)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, it.Owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
+			owner := it.Owner
+			if it.PreviousOwner != "" && it.PreviousOwner != owner {
+				owner = fmt.Sprintf("%s (was %s)", owner, it.PreviousOwner)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
 		for _, sl := range b.Slices {
@@ -777,6 +804,9 @@ func sliceStatus(sl flow.Slice) string {
 
 func itemStatus(it flow.Item, releaseRun flow.Run) string {
 	var parts, waits []string
+	if it.Status == flow.ItemExecuting && it.AutoApproval != nil {
+		parts = append(parts, "approved automatically")
+	}
 	if it.Status == flow.ItemPlanning {
 		if it.PlanRunID != "" {
 			parts = append(parts, "planner run "+it.PlanRunID)
@@ -899,7 +929,7 @@ func (a *app) backlog(ctx context.Context, args []string) error {
 
 func (a *app) plan(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: plan start|propose|approve|drop")
+		return usagef("usage: plan start|propose|approve|send-back|drop")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -958,10 +988,30 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			req.Tier = tier
 		}
 		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/approve", req)
+	case "send-back":
+		fs := newFlags("plan send-back")
+		reason := fs.String("reason", "", "")
+		if err := parse(fs, args, 1); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*reason) == "" {
+			return usagef("--reason TEXT is required")
+		}
+		return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/send-back", api.SendBackRequest{Reason: *reason})
 	case "drop":
 		return a.itemOnly(ctx, args, "plan drop", "/plan/drop")
 	}
-	return usagef("usage: plan start|propose|approve|drop")
+	return usagef("usage: plan start|propose|approve|send-back|drop")
+}
+
+func (a *app) owner(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return usagef("usage: owner ITEM WHO")
+	}
+	if !utf8.ValidString(args[1]) {
+		return usagef("owner must be valid UTF-8")
+	}
+	return a.post(ctx, "/v1/items/"+url.PathEscape(args[0])+"/owner", api.ItemOwnerRequest{Owner: args[1]})
 }
 
 func (a *app) assign(ctx context.Context, cmd string, args []string) error {
@@ -1498,10 +1548,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			return writeJSON(a.out, views)
 		}
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE")
+		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval}, ","))
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval}, ","), ws.PlanGate)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -1522,9 +1572,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers *string
+	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers, planApproval *string
 	if sub == "set" {
 		releaseTiers = fs.String("release-claim-tiers", "", "")
+		planApproval = fs.String("plan-approval", "", "")
 		for name := range mergeValues {
 			mergeFlags[name] = fs.String(name, "", "")
 		}
@@ -1548,11 +1599,22 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet := false, false
+		reposSet, releaseSet, planGateSet := false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
+			planGateSet = planGateSet || f.Name == "plan-approval"
 		})
+		if planGateSet {
+			if fs.NFlag() != 1 {
+				return usagef("--plan-approval cannot be combined with other settings")
+			}
+			gate, err := flow.ParsePlanGate(*planApproval)
+			if err != nil {
+				return usagef("%s", err)
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/plan-gate", gate)
+		}
 		if releaseSet {
 			if fs.NFlag() != 1 {
 				return usagef("--release-claim-tiers cannot be combined with other settings")

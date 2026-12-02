@@ -27,6 +27,8 @@ open.
   `stalled`; do not rewind acknowledged cursors to replay cleanup.
 - 2026-12-01: In paired-source tests, propose hand plans as a different actor from the owner who
   approves them. PR CI tests the merge with `main`, where hand proposals require separate approvers.
+- 2026-12-02: Count resolved connector actors as intake actors for owner changes. Paired readers
+  use the publisher's assignee to exclude its assignment on items with their own claim marker.
 
 ## Open (2026-12-01): connector follow-up
 
@@ -38,6 +40,57 @@ open.
 - Tier-3 gate evidence remains pending: staged UAT against approved targets, rollback rehearsal,
   two human approvers including a domain owner, and the repository approver's verdict for the reviewed
   head. Maintainer confirmation against the original F78 wording remains open.
+
+## Agent decision (2026-12-01): who may change owners through intake
+
+The owner-change review (PR #121) found that an intake caller could bypass manual owner permissions,
+and that intake could mistake publisher assignments and configured fallbacks for source changes.
+
+- Intake applies source owner changes only for the resolved instance actor, configured intake loop
+  actors and operators. For anyone else, keep the owner, report a note and apply other intake updates
+  as before. With authentication off, actor identities are still self-asserted.
+- Mark fallback owners with `owner_defaulted`. New items still use the fallback, but it is not a
+  source assignment and never changes an existing owner. Old events replay as before.
+- Readers exclude the publisher's assignee on items bearing this instance's claim marker. Use matching
+  `--instance` and `--assignee` values; GitHub can default to the signed-in login.
+- Manual permission refusals return forbidden (HTTP 403), not conflict. Note a difference from the
+  last reported source owner when setting the owner by hand, not on each intake poll.
+- 2026-12-01, after merging runtime loop management: the instance `operators` list serves both
+  workstream/loop management and item owner changes. Entries must be valid identities with no
+  surrounding spaces. Registered intake commands' resolved actors count as intake actors; stored
+  sources can change owners only for their own items. The item-owner API type is `ItemOwnerRequest`,
+  distinct from workstream `OwnerRequest`.
+
+## Agent decision (2026-12-01): changing an item's owner
+
+- `metronome owner ITEM WHO` is limited to the current owner and explicitly configured instance
+  `operators`, matched exactly. The instance actor has no implicit permission. With auth off, actors
+  remain self-asserted. A refused actor gets forbidden (HTTP 403), even when requesting the existing owner.
+- Intake applies owner changes to listed items in the same workstream except Done and Dropped, which
+  also refuse manual changes. Add-only sync still does not update items.
+- Track the last source-reported owner separately, initialized from the owner on item creation
+  (including direct PR adoption and legacy events). An unchanged source owner does not undo a manual
+  change. If the source changes to the current owner, record a source-only sync with no ask moves or
+  change to the previous owner shown on the board.
+- `item_owner_changed` records the old and new owners, whether the change came from intake, and exactly
+  which open asks and plan approver move. Replay applies what the event records without rechecking
+  operator permissions. The board keeps the most recent prior owner; the feed keeps the history.
+- Move open item and slice asks addressed to the old owner and the plan approver if they are that
+  owner. Keep the ask clocks and leave other addressees, closed asks and named PR reviewers alone.
+  Active claims, leases, slots and assignments do not change; newly read briefs show the live owner.
+  Existing separate-person rules still govern planner approvals and release sign-off.
+- Owner changes do not emit publisher transitions.
+
+## Open (2026-12-01): owner follow-up
+
+- Should operators come from workstream roles once membership exists? Should the instance actor be
+  an operator by default?
+- Should publishers mirror owner changes back to the source?
+- Should intake also update value, tier or slices?
+- Should moving an ask notify the new addressee or restart its timeout?
+- Should Metronome learn the publisher's assignee instead of requiring a matching reader flag?
+- Should intake from untrusted actors be refused outright rather than noting the skipped owner change?
+- Should workstream owners be allowed to change item owners in their workstream?
 
 ## Agent decision (2026-12-01): implementing runtime loop management
 
@@ -79,7 +132,8 @@ shim, stored publishers and per-action roles are outside this slice.
   `release_reported` and closes the run as `reported`; the existing close reason `released` still means dropped.
 - Workstreams default to `claim_tiers: 2_and_3`; `all` is evaluated at final PR approval and does not
   change the path of items already approved. Opted-in tiers 0 and 1 finish on `released` without sign-off.
-- At tiers 2 and 3, only the item owner, as a different actor from the runner, can sign off a report.
+- At tiers 2 and 3, only the item owner can sign off a report without a run token. See F84 below for
+  the distinct-actor rule on unverified reports.
   Failure keeps the slot and creates an ask that blocks automatic claims until answered; an explicit
   `--item` claim supersedes that ask. Neither the sign-off nor the failure ask times out.
 - Drops and expired leases do not free the slot or park the item. `release-done` finishes by hand and
@@ -266,17 +320,19 @@ Planning runs share run IDs, reporting, asks and lease semantics with slice runs
 stage and item subject. Use `--stage plan` and prefer items holding Plan slots; pull eligible Ready items
 when capacity allows, skipping pre-planned and PR-bearing items. Expiry and release retain the Plan slot
 until the stall timeout parks the item. Proposals close the run as `proposed`; a human proposal or drop
-supersedes it. Only the owner's distinct actor can approve a planner proposal. The lease fences proposals;
-workstream repository settings optionally fence repo names. Item criteria and slice notes travel in briefs;
-source text is data and is quoted in planner text output. Planning transitions are distinct from slice
-transitions and built-in publishers ignore them. Existing slice event meanings are unchanged.
+supersedes it. The original distinct-actor approval rule is superseded by F84 (2026-12-01) below.
+The lease fences proposals; workstream repository settings optionally fence repo names. Item criteria
+and slice notes travel in briefs; source text is data and is quoted in planner text output. Planning
+transitions are distinct from slice transitions and built-in publishers ignore them. Existing slice event
+meanings are unchanged.
 
 Agent decision (2026-11-29): retain a nonempty plan in a private temporary file if a close cannot be
 confirmed, whether the lease expired or retries stopped before expiry. Recovery uses the planning claim
 and proposal commands, never the execute branch command. A timed-out planning ask is recorded as
 `ask_timed_out`; completing or superseding a proposal clears the planning stall timestamp. A new planning
 claim moves the item's resume reason into the run's history. Approval also clears any reason remaining
-on the item, including when the owner proposed a plan without a new claim.
+on the item, including when the owner proposed a plan by hand without a new claim (which now needs another
+actor to approve).
 
 ## Open (2026-11-29): planning follow-up
 
@@ -932,7 +988,8 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Two instances can take an unmarked item before either source command publishes a claim. Should Metronome
   detect this or write the marker itself?
 - Should a higher-ranked new item displace a lower-ranked Ready one?
-- Should intake update owner, value, tier or slices of Ready items?
+- Should intake update value, tier or slices of Ready items? The owner part of this question was
+  answered by MET-55 (2026-12-01).
 - Should shelved items expire?
 - Should an intake command have a timeout?
 - On merge with main, link `docs/intake.md` from `docs/runners.md` and list it alongside `docs/backlog.md`
@@ -1352,6 +1409,16 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
 `audience`/`resource` device parameters, additional signing algorithms, logout revocation, GitHub identity
 linking and whether to hide authenticated subjects from anonymous feeds.
 
+## Agent decision (2026-12-02): open the device verification page (I62.1)
+
+- The plan records Tier 2 approval (F91), overriding the Tier 1 intake prediction. Desktop UAT and human
+  sign-off are release evidence.
+- After printing the manual sign-in instructions, fresh `login` opens only the exact base
+  `verification_uri`, not the complete link. `--no-browser` skips the launch; refresh and logout never launch.
+- Use `open` on macOS and `xdg-open` on Linux without a shell. Strip Metronome credentials and GitHub App
+  settings from the child environment, discard child output and reap the child without delaying polling.
+  A launch error prints a fixed manual sign-in reminder and does not affect authentication.
+
 ## Agent decision (2026-11-29): run tokens
 
 These are implementation decisions beyond the backlog's run-token criteria:
@@ -1368,12 +1435,53 @@ These are implementation decisions beyond the backlog's run-token criteria:
   a replaced token cannot replay results.
 - Return the secret in the API claim response, not in `next` output or the brief. Run and dispatch
   pass it to local and remote adapters only for HTTPS or loopback URLs. The wrapper keeps using its
-  own credentials. With OIDC off, run tokens still work but are not required.
+  own credentials except for wrapped plan proposals and release reports, as decided in F84 below. With OIDC off, run tokens
+  still work but are not required by the API.
 
 **Open (2026-11-29):** whether intake and publish need scoped credentials; whether to offer explicit
-revocation or reissue; whether wrappers should use the run token; whether to hide token hashes from
-anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
+revocation or reissue; whether other wrapper commands should use the run token; whether to hide token
+hashes from anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
 credentials for cloud runners.
+
+## F84 maintainer decisions (2026-12-01): planning approval, release sign-off and wrapper credentials
+
+- A planning run accepts proposals using its own token or, without a token, from its claimant only.
+  This applies on signed-in and unsigned boards. The additive event `source` marks verified proposals and
+  release reports as `run`, unverified ones as `claimant`, and direct plans as `hand` or `backlog`.
+  Unscoped release reports retain their existing acceptance, including from actors other than the claimant.
+  Public `proposed_by` still names the actor of a proposal through a run. Verified proposals also record
+  `runner_id` and expose `proposal_runner` for display on the board and in history.
+- Wrappers use the fresh claim token for plan proposals and, when available, release reports on HTTPS or
+  loopback. They never retry a refused run token with the person's bearer. On a proposal 401, read the run
+  using the wrapper's credentials and preserve any unconfirmed plan privately. On unsigned non-loopback HTTP,
+  propose without a bearer. Other wrapper commands are unchanged.
+
+Same-actor rules and how runs are treated (2026-12-01):
+
+- Plan approval: only token-verified proposals and historical proposals with a run ID but no `source`
+  get the run-backed rule. The owner approves separately and may be the claimant. An unverified claimant
+  proposal needs a different actor: the owner approves if someone else proposed, or another actor approves
+  if the owner proposed. Direct hand proposals also need a different actor. The actor who started an authored
+  backlog proposal may still approve it.
+- Release sign-off: only the owner signs off. The owner may be the claimant or reporter on a token-verified
+  report or a historical run report with no `source`. On a new unverified report the owner must be distinct
+  from both the claimant and reporter. Run tokens never approve plans or sign off releases, including over
+  trusted in-process HTTP.
+
+Agent decisions (2026-12-01): a legacy proposal without a run or source is authored only if it immediately
+follows a start for the same item, actor and timestamp, reproduces the authored slices, and matches the request
+prefix when both events have one. A start alone never supplies a proposal. A credential-safe claim missing
+its token preserves nonempty plan output privately, drops the run and exits nonzero without proposing.
+
+Agent decision (2026-12-01): after a proposal 401, only `proposed` and `flagged` run closures confirm a
+proposal or ask. A drop or supersession is not confirmation: preserve nonempty plan output privately and
+exit nonzero, without retrying with the person's bearer.
+
+Agent decision (2026-12-01): after merging `main`, run-backed and hand-proposal approval rules apply unchanged
+to items from stored intake sources. `Item.Source` records intake provenance separately from the internal proposal source.
+
+Maintainer decision (2026-12-01): this item stays at tier 2, as confirmed at plan approval. Run-bearer
+handling on trusted in-process HTTP was surfaced as a Tier 3 authentication signal under SPEC.md §6.
 
 ## Agent decision (2026-11-30): credential-bearing branches
 
@@ -1805,3 +1913,53 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
 - Who resolves context for a bundle?
+
+## Agent decision (2026-12-01): per-workstream plan gate (I69.1)
+
+- This relaxes SPEC §2's human plan approval only for workstreams that opt in. The runtime setting is
+  `always` (the default), `never`, or `human_from_tier` with a threshold from 1 through 3. Changing it
+  uses workstream management permissions: owner or instance operator, never a run token. Old logs replay
+  unchanged and show the default gate.
+- For eligible run-backed proposals the tracker closes the newly raised approval ask and emits the existing
+  approval event as `metronome`, with a `plan_auto_approved` marker recording the gate, tier, run and notice.
+  Direct proposals and defaulted tiers require a person. An item question (`decide`, `answer` or `verify`)
+  is unanswered if open, timed out or closed by the tracker. Any such question or earlier send-back
+  requires human approval.
+- The verify notice can be acknowledged or ignored and is closed on the first slice claim. Before that
+  claim only the item owner can send back the plan. A new approval reuses slice IDs because none of the
+  withdrawn slices were claimed. The original rule that a veto retakes a Plan slot even at the limit is
+  superseded by the plan gate review decision below.
+- Board history identifies automatic approvals by the `plan_approved`, verify notice and
+  `plan_auto_approved` sequence, not the actor name. Ask resolutions record whether someone answered or
+  the tracker closed the ask without an answer. On replay, unmarked closures are treated as park closures
+  only when the item, actor, timestamp and standard park answer match a recorded park.
+
+## Agent decision (2026-12-01): plan gate review fixes (I69.1)
+
+- Only a proposal authenticated with its planning run's own token can be approved automatically.
+  Tokenless proposals still go to the owner for approval, even when submitted through a run.
+- A question answered by the proposer or any planning-run claimant for the item does not count as answered
+  for automatic approval.
+- Send-back closes open asks on withdrawn slices and excludes all their asks from the histories of future
+  slices that reuse those IDs.
+- Send-back retakes a Plan slot only if there is room. At the limit, the item moves to the front of Ready;
+  its next planning claim still carries the send-back reason.
+- The automatic approval and related ask events are attributed to Metronome without the proposer's auth.
+  The proposal events retain their original auth for audit and idempotent retries.
+- A release claim that supersedes a release-failure ask records it as closed without an answer.
+
+## Agent decision (2026-12-01): plan gate after MET-69 merge (I69.1)
+
+- The gate uses `plan_proposed` provenance: only `run` (verified with the planning run's own token) is
+  eligible for automatic approval. `claimant`, `hand`, `backlog` and historical proposals without a source
+  are never approved automatically. `ApprovePlan` keeps MET-69's human approval rules.
+- With PR #124 merged, `metronome run --stage plan` sends the run token on HTTPS and loopback HTTP, so its
+  proposals can qualify there. On non-loopback HTTP the proposal waits for a person.
+
+## Open (2026-12-01): plan gate follow-up
+
+- Publishers dedupe by item, slice and transition; a second `planning` transition after send-back may not
+  reach GitHub or Azure DevOps boards.
+- The plan gate cannot be set in the instance configuration file.
+- Merge, execution and release gates are separate items.
+- There is no hold window before an automatically approved plan's slices can be claimed.

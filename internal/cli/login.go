@@ -252,8 +252,11 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 
 func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 	fs := newFlags("login")
+	var noBrowser bool
 	if logout {
 		fs = newFlags("logout")
+	} else {
+		fs.BoolVar(&noBrowser, "no-browser", false, "use the printed link and code instead of opening a browser")
 	}
 	server := fs.String("server", a.client.BaseURL, "")
 	if err := parse(fs, args, 0); err != nil {
@@ -347,6 +350,11 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 			fmt.Fprintf(a.errOut, "To sign in, open %s and enter code %s\n", clean(device.URI), clean(device.UserCode))
 			if oidc.SecureURL(device.Complete) {
 				fmt.Fprintf(a.errOut, "Or open %s\n", clean(device.Complete))
+			}
+			if !noBrowser && clean(device.URI) == device.URI && opensInBrowser(device.URI, cfg.Issuer) {
+				if err := a.openBrowser(device.URI); err != nil {
+					fmt.Fprintln(a.errOut, "Could not open a browser; open the link above to continue.")
+				}
 			}
 		}, a.wait)
 		if err != nil {

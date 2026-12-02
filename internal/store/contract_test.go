@@ -295,7 +295,7 @@ func contractReplay(t *testing.T, factory storeFactory) {
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "example", Owner: "pat"}}
 	first := check(eng.SyncBacklog(ctx, "pat", "sync", "example", items))
 	check(eng.StartPlan(ctx, "pat", "start", "example", "I1"))
-	check(eng.ProposePlan(ctx, "pat", "propose", "I1", []flow.SliceSpec{{Title: "export", Repo: "acme/app"}}, ""))
+	check(eng.ProposePlan(ctx, "planner", "propose", "I1", []flow.SliceSpec{{Title: "export", Repo: "acme/app"}}, ""))
 	check(eng.ApprovePlan(ctx, "pat", "approve", "I1", nil))
 	check(eng.Claim(ctx, "pat", "claim", "runner", "example", ""))
 	check(eng.RaiseFlag(ctx, "pat", "ask", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))

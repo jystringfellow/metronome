@@ -1,6 +1,7 @@
 package github
 
 import (
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -29,18 +30,18 @@ func TestIssueBacklogMapsAnIssue(t *testing.T) {
 
 func TestIssueBacklogAfterLines(t *testing.T) {
 	issues := []Issue{{Number: 1, Title: "Adoption", Body: "After: #2\nafter: acme/app#2\nAfter: ACME-2\nAfter: #9\n\nAdopt the library.\n\n```\nAfter: #8\n```"}, {Number: 2, Title: "Library", Body: "Metronome: ACME-2"}}
-	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
 	if err != nil || !slices.Equal(items[0].After, []string{"ACME-2", "acme/app#9"}) || items[0].Intent != "Adopt the library." || len(notes) != 0 {
 		t.Fatal(items, notes, err)
 	}
 	issues[0].Body += "\nAfter: example/lib#4"
-	items, notes, err = IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+	items, notes, err = IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
 	if err != nil || !slices.Equal(items[0].After, []string{"ACME-2", "acme/app#9"}) || len(notes) != 1 || !strings.Contains(notes[0], "After: example/lib#4 is not an open labelled issue here") {
 		t.Fatal(items, notes, err)
 	}
 	for _, body := range []string{"After:", "After: #2 #3", "After: the page loads in 1s"} {
 		issues[0].Body = body
-		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
 		if err != nil || len(items) != 2 || len(items[0].After) != 0 || items[0].Intent != body || len(notes) != 0 {
 			t.Fatal(items, notes, err)
 		}
@@ -49,12 +50,12 @@ func TestIssueBacklogAfterLines(t *testing.T) {
 
 func TestIssueBacklogCarriesClosedIssues(t *testing.T) {
 	issues := []Issue{{Number: 1, Title: "Successor", Body: "After: #5\nAfter: ACME/App#5\nAfter: #6"}}
-	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
 	if err != nil || len(items) != 1 || !slices.Equal(items[0].After, []string{"acme/app#5", "acme/app#6"}) || len(notes) != 0 {
 		t.Fatal(items, notes, err)
 	}
 	issues[0].Body += "\nPR: acme/app#7"
-	items, notes, err = IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+	items, notes, err = IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
 	if err != nil || len(items) != 1 || len(items[0].After) != 0 || !slices.Equal(notes, []string{"acme/app#1 names PRs for adoption; after acme/app#5 is not carried", "acme/app#1 names PRs for adoption; after acme/app#6 is not carried"}) {
 		t.Fatal(items, notes, err)
 	}
@@ -62,7 +63,7 @@ func TestIssueBacklogCarriesClosedIssues(t *testing.T) {
 
 func TestIssueBacklogSkipsSelfReference(t *testing.T) {
 	issues := []Issue{{Number: 1, Title: "Predecessor"}, {Number: 3, Title: "Successor", Body: "After: #3\nAfter: acme/app#3\nAfter: #1"}, {Number: 4, Title: "Custom ref", Body: "Metronome: MET-17\nAfter: MET-17"}}
-	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", nil)
+	items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
 	if err != nil || len(items) != 3 || !slices.Equal(items[1].After, []string{"acme/app#1"}) || len(items[2].After) != 0 || !slices.Equal(notes, []string{"acme/app#3: After: #3 names this issue; not carried", "acme/app#3: After: acme/app#3 names this issue; not carried", "acme/app#4: After: MET-17 names this issue; not carried"}) {
 		t.Fatal(items, notes, err)
 	}
@@ -77,7 +78,7 @@ func TestIssueBacklogOmitsDependenciesForAdoption(t *testing.T) {
 		} else {
 			linked = map[int][]string{2: {"acme/app#7"}}
 		}
-		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", linked)
+		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", linked)
 		if err != nil || len(items) != 3 || len(items[1].After) != 0 || !slices.Equal(items[1].PRs, []string{"acme/app#7"}) || !slices.Equal(notes, []string{"acme/app#2 names PRs for adoption; after acme/app#1 is not carried"}) {
 			t.Fatal(items, notes, err)
 		}
@@ -116,6 +117,32 @@ func TestIssueBacklogForeignClaims(t *testing.T) {
 	if err != nil || items[0].ClaimedBy != "" {
 		t.Fatal(items, err)
 	}
+}
+
+func TestIssueBacklogIgnoresPublisherAssignment(t *testing.T) {
+	const repo, instance, label, endpoint = "acme/app", "laptop-a", "metronome:claimed:laptop-a", "repos/acme/app/issues/7"
+	issue := projectIssue{Repo: repo, Number: 7}
+	read := func(instance, fallback, owner string, defaulted bool) {
+		t.Helper()
+		items, _, err := IssueBacklogWithNotes(repo, fallback, []Issue{{Number: issue.Number, Title: "Export", Labels: issue.Labels, Assignees: issue.Assignees}}, nil, instance, "BOT", nil)
+		if err != nil || len(items) != 1 || items[0].Owner != owner || items[0].OwnerDefaulted != defaulted {
+			t.Fatal(items, err)
+		}
+	}
+	read(instance, "pat", "pat", true)
+	gh, check := exchanges(t, []ghExchange{
+		{args: []string{"label", "create", label, "--repo", repo, "--force", "--color", "BFDADC", "--description", "Claimed by Metronome instance " + instance}},
+		apiCall("-X", "POST", endpoint+"/labels", "-f", "labels[]="+label),
+		apiCall("-X", "POST", endpoint+"/assignees", "-f", "assignees[]=bot"),
+	})
+	if err := gh.publishRecord(t.Context(), PublishOptions{Instance: instance, Assignee: "bot"}, projectBoard{}, &issue, &publishedIssue{}, flow.Transition{Transition: "claimed"}, map[string]bool{}, func() error { return nil }, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	read(instance, "pat", "pat", true)
+	read("", "pat", "bot", false)
+	issue.Assignees = append(issue.Assignees, "lee")
+	read(instance, "pat", "lee", false)
 }
 
 func TestIssueBacklogOrdersByRankThenAge(t *testing.T) {

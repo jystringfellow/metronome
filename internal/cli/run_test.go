@@ -3,11 +3,13 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,6 +25,8 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -196,6 +200,101 @@ func TestRunReleaseProducesOwnerSignoff(t *testing.T) {
 		item.LastRelease.Outcome != "released" || item.LastRelease.Summary != "Deployment verified" ||
 		item.LastRelease.Evidence != "https://example.com/deployments/42" {
 		t.Fatalf("finished item lost its release outcome: %+v", item)
+	}
+}
+
+func TestRunReleaseReportUsesClaimToken(t *testing.T) {
+	for _, mode := range []string{"accepted", "unauthorized"} {
+		t.Run(mode, func(t *testing.T) {
+			log := store.NewMemory()
+			e := newEnvWithStore(t, log)
+			seedRelease(e)
+			issuer := oidctest.New(t)
+			person := oidctest.Sign(t, "RS256", "first", map[string]any{
+				"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+			})
+			t.Setenv("METRONOME_TOKEN", person)
+			t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), log, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+				Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+			}}})
+			svc.Ready(eng, log)
+			e.url = "http://127.0.0.1"
+			var reportToken string
+			var reports int
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				bearer := req.Header.Get("Authorization")
+				switch req.URL.Path {
+				case "/v1/release/claims":
+					if bearer != "Bearer "+person {
+						t.Fatal("release claim did not use person credentials")
+					}
+				case "/v1/runs/R2/release-report":
+					reports++
+					reportToken = strings.TrimPrefix(bearer, "Bearer ")
+					if !strings.HasPrefix(reportToken, "mrt_R2_") {
+						t.Fatal("release report did not use a run credential")
+					}
+					if mode == "unauthorized" {
+						rec := httptest.NewRecorder()
+						http.Error(rec, "unauthorized", http.StatusUnauthorized)
+						return rec.Result(), nil
+					}
+				}
+				return handlerTransport{svc}.RoundTrip(req)
+			})
+			args := append([]string{"run", "--stage", "release", "--runner", "laptop", "--"}, helper(t, "release-report", `{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}`)...)
+			out, code := e.run("pat", args...)
+			if reports != 1 || strings.Contains(out, reportToken) || strings.Contains(out, person) {
+				t.Fatal("release report was not sent exactly once or output leaked a bearer")
+			}
+			var claim, report *flow.Event
+			for _, event := range eng.EventsAfter(0, 0) {
+				switch event.Type {
+				case flow.EvReleaseClaimed:
+					claim = &event
+				case flow.EvReleaseReported:
+					report = &event
+				}
+				if bytes.Contains(event.Data, []byte(reportToken)) {
+					t.Fatal("event data leaked the release bearer")
+				}
+			}
+			var claimData struct {
+				RunID     string `json:"run_id"`
+				RunnerID  string `json:"runner_id"`
+				TokenHash string `json:"token_hash"`
+			}
+			identity := flow.EventAuth{Issuer: issuer.URL, Subject: "pat-id"}
+			if claim == nil || claim.Actor != "pat" || claim.Auth == nil || *claim.Auth != identity ||
+				json.Unmarshal(claim.Data, &claimData) != nil || claimData.RunID != "R2" || claimData.RunnerID != "laptop" ||
+				claimData.TokenHash != fmt.Sprintf("%x", sha256.Sum256([]byte(reportToken))) {
+				t.Fatal("release claim did not record person identity or issue the reporting token")
+			}
+			if mode == "unauthorized" {
+				if code == 0 || report != nil {
+					t.Fatal("refused report was treated as successful")
+				}
+				return
+			}
+			var reportData struct {
+				RunID  string `json:"run_id"`
+				Source string `json:"source"`
+			}
+			identity.RunToken = claimData.TokenHash[:16]
+			if code != 0 || report == nil || report.Actor != "pat" || report.Auth == nil || *report.Auth != identity ||
+				json.Unmarshal(report.Data, &reportData) != nil || reportData.RunID != claimData.RunID || reportData.Source != "run" {
+				t.Fatal("release report did not retain its fresh claim's audit identity")
+			}
+			e.ok("pat", "answer", e.board().Items[0].ReleaseSignoff, flow.SignoffAnswer)
+			if e.board().Items[0].Status != flow.ItemDone {
+				t.Fatal("owner could not sign off the release")
+			}
+		})
 	}
 }
 
@@ -1207,6 +1306,195 @@ func TestRunPlanningCloseGiveUpAndExpiryPreservePlan(t *testing.T) {
 			paths, err := filepath.Glob(filepath.Join(e.dir, "metronome-run-*"))
 			if err != nil || len(paths) != 0 {
 				t.Fatal(paths, err)
+			}
+		})
+	}
+}
+
+func TestRunPlanningCloseReplayAndUnauthorized(t *testing.T) {
+	const plan = `[{"title":"Export","repo":"acme/app"}]`
+	for _, test := range []struct {
+		name, message, closedReason string
+		attempts, reads, exit       int
+		preserve                    bool
+	}{
+		{"lost response", "proposed plan for I1", flow.CloseProposed, 2, 0, 0, false},
+		{"unticked expiry", "lease expired on R1", "", 1, 1, 1, true},
+		{"replaced", "proposal could not be confirmed", "", 1, 1, 1, true},
+		{"read fails", "proposal could not be confirmed", "", 1, 1, 1, true},
+		{"concurrent run drop", "proposal could not be confirmed", flow.CloseReleased, 1, 1, 1, true},
+		{"concurrent plan drop", "proposal could not be confirmed", flow.CloseSuperseded, 1, 1, 1, true},
+		{"prior proposal", "already closed", flow.CloseProposed, 1, 1, 0, false},
+		{"prior ask", "already closed", flow.CloseFlagged, 1, 1, 0, false},
+		{"missing token", "did not return a run token", flow.CloseReleased, 0, 0, 1, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newRunClock()
+			log := store.NewMemory()
+			e := newEnvWithClock(t, log, clock)
+			seedPlanning(e)
+			t.Setenv("TMPDIR", e.dir)
+			issuer := oidctest.New(t)
+			personToken := oidctest.Sign(t, "RS256", "first", map[string]any{
+				"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+			})
+			person := "Bearer " + personToken
+			t.Setenv("METRONOME_TOKEN", personToken)
+			t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), log, clock.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+				Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+			}}})
+			svc.Ready(eng, log)
+			original := handlerTransport{svc}
+			var claim flow.Result
+			var proposeCount, readCount int
+			var requestID string
+			prior := func(req *http.Request, path string, body any, id, bearer string, result any) {
+				t.Helper()
+				client := api.Client{BaseURL: "http://127.0.0.1", Actor: "pat", ExplicitActor: true, HTTP: &http.Client{Transport: original}, Token: func(context.Context) (string, error) { return bearer, nil }}
+				if err := client.Post(req.Context(), path, id, body, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				auth := req.Header.Get("Authorization")
+				switch req.URL.Path {
+				case "/v1/plan/claims":
+					if auth != person {
+						t.Fatal("claim did not use person credentials")
+					}
+					resp, err := original.RoundTrip(req)
+					if err != nil {
+						return nil, err
+					}
+					if err := json.NewDecoder(resp.Body).Decode(&claim); err != nil || claim.RunToken == "" {
+						t.Fatal("claim did not return a token", err)
+					}
+					_ = resp.Body.Close()
+					shown := claim
+					if test.name == "missing token" {
+						shown.RunToken = ""
+					}
+					payload, err := json.Marshal(shown)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(payload)), int64(len(payload))
+					return resp, nil
+				case "/v1/runs/R1/propose":
+					proposeCount++
+					id := req.Header.Get(api.HeaderRequestID)
+					if auth != "Bearer "+claim.RunToken || id == "" || (requestID != "" && requestID != id) {
+						t.Fatal("proposal or retry did not use the fresh run token and stable request ID")
+					}
+					requestID = id
+					switch test.name {
+					case "lost response":
+						if proposeCount == 1 {
+							resp, err := original.RoundTrip(req)
+							if err != nil || resp.StatusCode != http.StatusOK {
+								t.Fatal("first proposal did not commit", err)
+							}
+							_ = resp.Body.Close()
+							return nil, errors.New("lost response")
+						}
+					case "unticked expiry":
+						clock.advance(flow.DefaultConfig().Lease)
+					case "replaced", "read fails":
+						var replacement flow.Result
+						prior(req, "/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, "claim", personToken, &replacement)
+						if replacement.RunToken == "" || replacement.RunToken == claim.RunToken {
+							t.Fatal("expected a replacement token")
+						}
+					case "concurrent run drop":
+						prior(req, "/v1/runs/R1/release", struct{}{}, "drop", personToken, nil)
+					case "concurrent plan drop":
+						prior(req, "/v1/items/I1/plan/drop", struct{}{}, "drop", personToken, nil)
+					case "prior proposal":
+						prior(req, req.URL.Path, api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, "prior", claim.RunToken, nil)
+					case "prior ask":
+						prior(req, "/v1/runs/R1/flag", api.FlagRequest{Ask: flow.AskAnswer, Question: "CSV?"}, "prior", claim.RunToken, nil)
+					}
+				case "/v1/runs/R1":
+					readCount++
+					if auth != person {
+						t.Fatal("reconciliation did not use person credentials")
+					}
+					if test.name == "read fails" {
+						return nil, errors.New("read unavailable")
+					}
+				case "/v1/runs/R1/release":
+					if auth != person {
+						t.Fatal("drop did not use person credentials")
+					}
+				}
+				return original.RoundTrip(req)
+			})
+			args := append([]string{"--server", "http://127.0.0.1", "--as", "pat", "--request-id", "claim", "run", "--stage", "plan", "--runner", "laptop", "--item", "I1", "--"}, helper(t, "plan", plan)...)
+			var out bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), args, &out, &out, e.deps())
+			if code != test.exit || proposeCount != test.attempts || readCount != test.reads || !strings.Contains(out.String(), test.message) {
+				t.Fatalf("exit=%d proposals=%d reads=%d; expected %d/%d/%d and %q", code, proposeCount, readCount, test.exit, test.attempts, test.reads, test.message)
+			}
+			if strings.Contains(out.String(), claim.RunToken) || strings.Contains(out.String(), personToken) {
+				t.Fatal("wrapper printed the bearer")
+			}
+			copies, err := filepath.Glob(filepath.Join(e.dir, "metronome-plan-*.json"))
+			if err != nil || (test.preserve && len(copies) != 1) || (!test.preserve && len(copies) != 0) {
+				t.Fatal("unexpected preserved-plan count", len(copies), err)
+			}
+			if test.preserve {
+				data, readErr := os.ReadFile(copies[0])
+				info, statErr := os.Stat(copies[0])
+				if readErr != nil || statErr != nil || string(data) != plan || info.Mode().Perm() != 0600 || !strings.Contains(out.String(), "metronome plan propose I1 --run NEW --slices "+copies[0]) {
+					t.Fatal("plan was not preserved privately with recovery instructions", readErr, statErr)
+				}
+			}
+			client := api.Client{BaseURL: "http://127.0.0.1", Actor: "pat", HTTP: &http.Client{Transport: original}, Token: func(context.Context) (string, error) { return personToken, nil }}
+			var run flow.Run
+			if err := client.Get(t.Context(), "/v1/runs/R1", &run); err != nil || run.ClosedReason != test.closedReason {
+				t.Fatal("unexpected run close reason", run.ClosedReason, err)
+			}
+			events, err := log.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var proposals, asks int
+			for _, event := range events {
+				if event.Type == flow.EvPlanProposed {
+					proposals++
+				}
+				if event.Type == flow.EvFlagRaised {
+					asks++
+				}
+			}
+			wantProposals, wantAsks := 0, 0
+			if test.closedReason == flow.CloseProposed {
+				wantProposals, wantAsks = 1, 1
+			}
+			if test.closedReason == flow.CloseFlagged {
+				wantAsks = 1
+			}
+			if proposals != wantProposals || asks != wantAsks {
+				t.Fatal("unexpected proposal/ask counts", proposals, asks)
+			}
+			eng.View(func(s *flow.State) {
+				if len(s.Slices) != 0 {
+					t.Fatal("planning wrapper created slices")
+				}
+			})
+			if test.name == "concurrent run drop" {
+				var result flow.Result
+				if err := client.Post(t.Context(), "/v1/plan/claims", "recovery", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &result); err != nil {
+					t.Fatal(err)
+				}
+				if fresh, ok := flow.PlanClaimFrom(result); !ok || fresh.RunID == run.ID {
+					t.Fatal("dropped run did not allow a fresh claim")
+				}
 			}
 		})
 	}

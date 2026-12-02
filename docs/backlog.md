@@ -20,7 +20,8 @@ an [intake command](intake.md).
 | `intent` | string | No | `""` | Why the work is needed. |
 | `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
-| `owner` | string | Yes | — | Person responsible for the item and its plan approval. |
+| `owner` | string | Yes | — | Person responsible for the item and its plan approval. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |
+| `owner_defaulted` | boolean | No | `false` | True when `owner` is a fallback rather than a source assignment. Intake uses it for new items but does not use it to change an existing owner. |
 | `value` | number | No | `0` | Item value. |
 | `predicted_tier` | integer, 0 to 3 | No | `1` | Tier proposed for confirmation. If absent or `null`, the approval ask explains the default; explicit `0` stays 0. |
 | `slices` | array of slices | No | empty | Pre-planned slices. Absent, `null` or `[]` means the plan must be proposed in Plan. |
@@ -119,9 +120,12 @@ Known references are skipped in their entirety, including any new slices or tier
 `backlog sync` also skips and reports items with `claimed_by` set. For an actual mirror rather than
 add-only refill, use [intake](intake.md), which requires an explicit workstream and a non-null `items` array.
 The built-in `metronome github issues` and `metronome ado items` commands produce this contract; see [intake](intake.md).
-`plan start` proposes pre-planned slices and raises an approval ask for the owner. A person can replace
-the proposal with `plan propose`. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
+`plan start` proposes authored backlog slices and raises an approval ask for the owner, who can approve
+even if they started the plan. A person can replace the proposal with `plan propose`, but a hand proposal
+needs a different actor to approve it. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
 without `--tier`, the predicted tier is confirmed.
+For a planning run, only its token or its claimant can propose; a proposal made without the token still
+needs a different actor to approve it. See [planning work](runners.md#planning-work).
 
 ## Example
 

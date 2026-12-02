@@ -126,7 +126,7 @@ func TestServeConfigDispatcher(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
 	items := []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Unassigned", Owner: "pat", PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: "Unassigned", Repo: "acme/app"}}},
-		{Ref: "ACME-2", Title: "Assigned", Owner: "pat", PredictedTier: intp(1)},
+		{Ref: "ACME-2", Title: "Assigned", Owner: "pat", PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}},
 	}
 	for _, step := range []struct {
 		path string
@@ -137,7 +137,6 @@ func TestServeConfigDispatcher(t *testing.T) {
 		{"/v1/items/I1/plan/approve", api.ApproveRequest{}},
 		{"/v1/items/I2/assign", api.AssignRequest{Runner: "example"}},
 		{"/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}},
-		{"/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}}},
 		{"/v1/items/I2/plan/approve", api.ApproveRequest{}},
 	} {
 		if err := client.Post(ctx, step.path, "", step.body, nil); err != nil {
@@ -185,6 +184,97 @@ func TestServeConfigDispatcher(t *testing.T) {
 	}
 }
 
+func TestServeConfigPlanningDispatcher(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		signIn bool
+	}{
+		{"no sign-in", false},
+		{"signed in", true},
+	} {
+		t.Run(test.name, func(t *testing.T) { testServeConfigPlanningDispatcher(t, test.signIn) })
+	}
+}
+
+func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
+	t.Helper()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "tracker.db")
+	config := filepath.Join(dir, "config.json")
+	argv, err := json.Marshal(helper(t, "plan", `[{"title":"Export","repo":"acme/app"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config}
+	client := api.Client{Actor: "pat"}
+	var ownerAuth *flow.EventAuth
+	if signIn {
+		issuer := oidctest.New(t)
+		ownerAuth = &flow.EventAuth{Issuer: issuer.URL, Subject: "pat-id"}
+		token := oidctest.Sign(t, "RS256", "first", map[string]any{
+			"iss": ownerAuth.Issuer, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
+			"sub": ownerAuth.Subject, "preferred_username": client.Actor,
+		})
+		client.Token = func(context.Context) (string, error) { return token, nil }
+		args = append(args, "--auth-issuer", issuer.URL, "--auth-audience", "metronome",
+			"--auth-client-id", "example-cli", "--auth-actor-claim", "preferred_username")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	started, done := make(chan string, 1), make(chan struct{})
+	var log runOutputBuffer
+	var code int
+	go func() {
+		defer close(done)
+		code = cli.Run(ctx, args, serveOutput{&log, started}, &log)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case client.BaseURL = <-started:
+	case <-ctx.Done():
+		t.Fatal(log.String())
+	}
+	waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
+	if err := client.Post(ctx, "/v1/backlog/sync", "", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return strings.Contains(log.String(), "proposed plan for I1") })
+	if err := client.Post(ctx, "/v1/items/I1/plan/approve", "approve", api.ApproveRequest{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-done
+	if code != 0 {
+		t.Fatal(code, log.String())
+	}
+	database, err := store.OpenSQLite(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	events, err := database.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePlanProposalAudit(t, events, "R1", "example", "pat", flow.EventAuth{}, true)
+	approved := 0
+	for _, event := range events {
+		if event.Type != flow.EvPlanApproved {
+			continue
+		}
+		approved++
+		if event.Actor != client.Actor || !reflect.DeepEqual(event.Auth, ownerAuth) {
+			t.Fatal("plan approval did not record the owner's non-run identity")
+		}
+	}
+	if approved != 1 {
+		t.Fatalf("got %d plan approval events, want 1", approved)
+	}
+}
+
 func TestServeConfig(t *testing.T) {
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")
@@ -206,7 +296,7 @@ func TestServeConfig(t *testing.T) {
 	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})
-	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
+	writeConfig(fmt.Sprintf(`{"version":1,"actor":"pat","operators":["ops"],"branding":{"logo":"logo.svg"},"workstreams":[{"name":"example","run_as":"svc-example","review":{"changes_requested":false,"quiet_period":"2m","trust":["pat","sam"]},"merge":{"on_behind":"ignore"},"limits":{"execute":2},"intake":{"actor":"source","every":"10ms","command":%s},"publish":[{"name":"board","every":"10ms","command":%s}]}],"github_poll":{"every":"10ms"}}`, intake, publish))
 	start := func(check func(context.Context, *api.Client)) (string, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -214,7 +304,7 @@ func TestServeConfig(t *testing.T) {
 		started := make(chan string, 1)
 		done := make(chan int, 1)
 		go func() {
-			done <- cli.RunWithDeps(ctx, []string{"--as", "pat", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h"}, serveOutput{&out, started}, &errOut, cli.Deps{GitHub: branchPRs{}})
+			done <- cli.RunWithDeps(ctx, []string{"--as", "lee", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h"}, serveOutput{&out, started}, &errOut, cli.Deps{GitHub: branchPRs{}})
 		}()
 		func() {
 			defer func() {
@@ -273,6 +363,34 @@ func TestServeConfig(t *testing.T) {
 		limit := 7
 		if err := client.Post(ctx, "/v1/workstreams/example/limits", "", flow.PartialLimits{Plan: &limit}, nil); err != nil {
 			t.Fatal(err)
+		}
+		operator := &api.Client{BaseURL: client.BaseURL, Actor: "ops"}
+		if err := operator.Post(ctx, "/v1/items/I1/owner", "", api.ItemOwnerRequest{Owner: "sam"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Post(ctx, "/v1/items/I1/owner", "", api.ItemOwnerRequest{Owner: "lee"}, nil); flow.CodeOf(err) != flow.CodeForbidden {
+			t.Fatalf("instance actor implicitly changed owner: %v", err)
+		}
+		items := []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "lee"}}
+		for _, actor := range []string{"lee", "pat", "source"} {
+			caller := &api.Client{BaseURL: client.BaseURL, Actor: actor}
+			items[0].Owner = actor
+			if actor == "pat" {
+				items[0].Owner = "ops"
+			}
+			var result flow.Result
+			if err := caller.Post(ctx, "/v1/backlog/intake", "", api.IntakeRequest{Workstream: "example", Items: &items}, &result); err != nil {
+				t.Fatal(err)
+			}
+			if actor == "lee" {
+				var board api.Board
+				if err := client.Get(ctx, "/v1/board?workstream=example", &board); err != nil || len(board.Items) != 1 || board.Items[0].Owner != "sam" ||
+					!strings.Contains(strings.Join(result.Notes, "\n"), "only the instance's intake or an operator can change owners") {
+					t.Fatal(board.Items, result, err)
+				}
+			} else if !slices.ContainsFunc(result.Events, func(event flow.Event) bool { return event.Type == flow.EvItemOwnerChanged }) {
+				t.Fatal(actor, result)
+			}
 		}
 	})
 	if !strings.Contains(errOut, "intake example: round 1 failed") || !strings.Contains(out, "intake example: round 2 ok") || !strings.Contains(out, "github poll: round 1 ok") || strings.Contains(out+errOut, "s3cret") {

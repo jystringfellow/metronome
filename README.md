@@ -33,7 +33,8 @@ Metronome is a design and an early proof of concept.
 ## What runs today
 
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
-and propose slices from a plan file. The item owner approves separately; implementers receive item criteria,
+and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
+[automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
@@ -44,6 +45,9 @@ runner it only lists work and reads briefs; it has no approval or merge tools. S
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
+
+Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
+Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
 
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
@@ -95,7 +99,8 @@ that must be done first (including release at tiers 2 and 3). See [backlog](docs
 [intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
-owner to approve. If the backlog supplies no predicted tier, tier 1 is proposed for confirmation.
+owner to approve, even in workstreams that opt in to automatic approval for run-backed plans. If the backlog
+supplies no predicted tier, tier 1 is proposed for confirmation and the plan always needs a person.
 
 `metronome intake` runs a source command once or on a schedule and mirrors its ranked backlog into a
 workstream's Ready queue. The command owns source access and reports claims held by other instances.
@@ -127,18 +132,19 @@ between runs, comments with PR links, marks claims and closes done issues. `metr
 Azure Boards state, assignment, claim tags and PR hyperlinks through revision-guarded patches. See the
 [publish contract](docs/intake.md#publishing-back-to-the-source).
 
-For standalone loops, run the two commands (in separate terminals) with the same instance name:
+For standalone loops, run the two commands (in separate terminals) with the same instance name and
+assignee. With the GitHub CLI, you can omit `--assignee` from both commands to use the signed-in login:
 
 ```sh
 metronome workstream create example
-metronome intake --workstream example --every 10m -- metronome github issues --repo acme/app --project acme/3 --instance laptop-a --owner pat
-metronome publish --workstream example --name board --every 1m -- metronome github publish --project acme/3 --instance laptop-a
+metronome intake --workstream example --every 10m -- metronome github issues --repo acme/app --project acme/3 --instance laptop-a --assignee pat --owner pat
+metronome publish --workstream example --name board --every 1m -- metronome github publish --project acme/3 --instance laptop-a --assignee pat
 ```
 
-For a shared Azure Boards source, use the same instance name on both commands:
+For a shared Azure Boards source, use the same instance name and assignee on both commands:
 
 ```sh
-metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a
+metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a --assignee pat@example.com
 metronome publish --workstream example --name board --every 1m -- metronome ado publish --org https://dev.azure.com/example --project acme --instance laptop-a --assignee pat@example.com
 ```
 
@@ -152,7 +158,7 @@ export PATH="$PWD:$PATH"
 ./metronome backlog sync backlog.json        # {"items":[{"ref":"ACME-1","title":"…","intent":"…","owner":"pat"}]} (optional labels, predicted_tier and slices; see docs/backlog.md)
 ./metronome plan start
  # Alternatively: metronome --as planner-laptop run --stage plan --runner laptop -- ./plan-item.sh
-./metronome plan propose I1 --slices slices.json   # [{"title":"…","repo":"acme/app","criteria":["…"],"approvers":["rev"]},{"title":"…","repo":"acme/app","after":[1]}]
+./metronome --as planner plan propose I1 --slices slices.json   # [{"title":"…","repo":"acme/app","criteria":["…"],"approvers":["rev"]},{"title":"…","repo":"acme/app","after":[1]}]
 ./metronome --as pat plan approve I1
 
 ./metronome next --runner laptop             # claims a slice and prints its brief: run R1, lease 15 minutes
@@ -177,6 +183,10 @@ metronome intake --workstream default -- metronome ado items --org https://dev.a
 ```
 
 Run `metronome help` for every command.
+
+A hand proposal needs a different actor to approve it. A token-verified run proposal needs the item owner's
+approval in a separate request, even when the owner launched the planner. Without the run token only the
+claimant can propose through the run, and a different actor must approve.
 
 While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
 check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,

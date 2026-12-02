@@ -60,7 +60,7 @@ func TestBoardPage(t *testing.T) {
 	for _, id := range []string{"I1", "I2"} {
 		ok(eng.StartPlan(ctx, "pat", "", "example", id))
 		if id == "I2" {
-			ok(eng.ProposePlan(ctx, "pat", "", id, items[1].Slices, "merger"))
+			ok(eng.ProposePlan(ctx, "planner", "", id, items[1].Slices, "merger"))
 		}
 		ok(eng.ApprovePlan(ctx, "pat", "", id, nil))
 	}
@@ -78,11 +78,17 @@ func TestBoardPage(t *testing.T) {
 	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "lee"))
 	ok(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{
 		{Ref: "TEAM-1", Title: "Team-only work", Owner: "sam", Slices: []flow.SliceSpec{{Title: "Team-only slice", Repo: "acme/app"}}},
-		{Ref: "TEAM-2", Title: "Proposed <example>", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}},
+		{Ref: "TEAM-2", Title: "Proposed <example>", Owner: "pat"},
 	}))
 	ok(eng.StartPlan(ctx, "sam", "", "team", "I36"))
 	ok(eng.ApprovePlan(ctx, "sam", "", "I36", nil))
-	ok(eng.StartPlan(ctx, "pat", "", "team", "I37"))
+	planningClaim, err := eng.ClaimPlan(ctx, "pat", "", "laptop", "team", "I37")
+	ok(planningClaim, err)
+	planner, err := eng.RunGrant(planningClaim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok(eng.ProposePlanForRun(flow.WithRunGrant(ctx, planner), "pat", "", planner.RunID, "I37", []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}))
 	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
 		{Ref: "DEFAULT-1", Title: "Default Ready one", Owner: "pat"},
 		{Ref: "DEFAULT-2", Title: "Default Ready two", Owner: "pat"},
@@ -189,6 +195,9 @@ func TestBoardPage(t *testing.T) {
 				if _, err := eng.Assign(ctx, "pat@example.com", "", "I3", "platform<example>"); err != nil {
 					t.Errorf("assign: %v", err)
 				}
+				if _, err := eng.SetOwner(ctx, "pat", "", "I3", "lee"); err != nil {
+					t.Errorf("change owner: %v", err)
+				}
 			}
 		}
 	}))
@@ -259,7 +268,8 @@ func TestBoardPage(t *testing.T) {
 	page.check(`!document.querySelector('#detail').open && location.search === '?workstream=example' &&
 		document.activeElement.dataset.key === 'slice:I2.1:title'`)
 	page.open("/?workstream=example&item=I2")
-	page.check(`document.querySelector('#detail').open && document.querySelector('#detail-title').textContent.includes('ACME-2')`)
+	page.check(`document.querySelector('#detail').open && document.querySelector('#detail-title').textContent.includes('ACME-2') &&
+		document.querySelector('#detail .activity').textContent.includes('planner proposed 1 slices for ACME-2')`)
 	page.open("/?workstream=team&item=I2")
 	page.check(`document.querySelector('#detail-title').textContent === 'No item I2 on this board'`)
 	page.open("/?workstream=example&item=I999")
@@ -269,7 +279,10 @@ func TestBoardPage(t *testing.T) {
 		document.querySelector('#detail code').textContent === ` + strconv.Quote(`metronome answer `+answerFlag+` "ANSWER"`))
 	page.open("/?workstream=team&item=I37")
 	page.check(`document.querySelector('#detail code').textContent === 'metronome plan approve I37' &&
-		document.querySelector('#detail-title').textContent.includes('Proposed <example>') && !document.querySelector('example')`)
+		document.querySelector('#detail-title').textContent.includes('Proposed <example>') && !document.querySelector('example') &&
+		document.querySelector('#card-item-I37').textContent.includes('proposed by runner laptop, launched by pat') &&
+		Array.from(document.querySelectorAll('#detail section')).some(section => section.querySelector('h3')?.textContent === 'Proposed plan' && section.textContent.includes('proposed by runner laptop, launched by pat')) &&
+		document.querySelector('#detail .activity').textContent.includes('proposed by runner laptop, launched by pat, under run ')`)
 	page.open("/?workstream=example&item=I4")
 	page.check(`document.querySelector('#detail code').textContent === 'metronome plan start --workstream example I4'`)
 	for _, width := range []int{390, 430, 768, 1440} {
@@ -393,7 +406,9 @@ func TestBoardPage(t *testing.T) {
 		document.querySelector('[href*="label=report"]')`)
 	page.check(`!document.getElementById('card-slice-I1.1').innerText.includes('assigned to') &&
 		document.getElementById('card-item-I3').innerText.includes('assigned to platform<example> by pat@example.com') &&
+		document.getElementById('card-item-I3').innerText.includes('Owner: lee (was pat)') &&
 		document.querySelector('#events').innerText.includes('sam@example.com unassigned ACME-1') &&
+		document.querySelector('#events').innerText.includes('pat changed the owner of ACME-3 “Ready item 3” from pat to lee') &&
 		document.querySelector('#events').innerText.includes('pat@example.com assigned ACME-3') && !document.querySelector('example')`)
 	mu.Lock()
 	if pages != 1 || reads < 2 {
@@ -401,11 +416,116 @@ func TestBoardPage(t *testing.T) {
 	}
 	mu.Unlock()
 	after := eng.EventsAfter(0, 0)
-	if len(after) != len(before)+3 || !reflect.DeepEqual(before, after[:len(before)]) ||
+	if len(after) != len(before)+4 || !reflect.DeepEqual(before, after[:len(before)]) ||
 		after[len(before)].Type != flow.EvItemUpdated || after[len(before)+1].Type != flow.EvItemUnassigned ||
-		after[len(before)+2].Type != flow.EvItemAssigned {
+		after[len(before)+2].Type != flow.EvItemAssigned || after[len(before)+3].Type != flow.EvItemOwnerChanged {
 		t.Fatal("unexpected events during page refresh")
 	}
+}
+
+func TestBoardPageOwnerHandoff(t *testing.T) {
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	ok(eng.RaiseFlag(ctx, "runner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
+	server := httptest.NewServer(api.Handler(eng))
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.viewport(1440, 900)
+	page.open("/?workstream=default&item=I1")
+	page.check(`document.querySelector('#detail').innerText.includes('Owner: pat') &&
+		document.querySelector('#detail').innerText.includes('F1 · pat · answer · I1')`)
+	ok(eng.SetOwner(ctx, "pat", "", "I1", "lee"))
+	items[0].Owner = "lee"
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	items[0].Owner = "sam"
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	page.waitFor(`document.querySelector('#detail').innerText.includes('Owner: sam (was lee)') &&
+		document.querySelector('#events').innerText.includes('from lee to sam')`)
+	page.check(`document.getElementById('card-item-I1').innerText.includes('Owner: sam (was lee)') &&
+		document.querySelector('#detail').innerText.includes('F1 · sam · answer · I1') &&
+		['pat changed the owner of ACME-1 “Export” from pat to lee; moved 1 ask',
+		 'the source now names lee as owner of ACME-1 “Export”',
+		 'the source changed the owner of ACME-1 “Export” from lee to sam; moved 1 ask']
+		.every(text => document.querySelector('#events').innerText.includes(text) &&
+			document.querySelector('#detail .activity').innerText.includes(text))`)
+	page.open("/?workstream=default&filter=mine")
+	setIdentity := func(identity string) {
+		t.Helper()
+		page.eval(`document.getElementById('me').select()`)
+		page.typeText(identity)
+		page.key("Enter")
+		page.check(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity))
+	}
+	setIdentity("pat")
+	page.check(`!document.getElementById('card-item-I1')`)
+	setIdentity("sam")
+	page.check(`document.getElementById('card-item-I1').innerText.includes('Owner: sam (was lee)')`)
+}
+
+func TestBoardPagePlanGate(t *testing.T) {
+	browser := os.Getenv("METRONOME_BROWSER")
+	if browser == "" {
+		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
+	}
+	ctx := t.Context()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok(eng.CreateWorkstream(ctx, "pat", "", "example", flow.PartialLimits{}))
+	tier := 1
+	ok(eng.SyncBacklog(ctx, "pat", "", "example", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Import", Owner: "metronome", PredictedTier: &tier},
+	}))
+	ok(eng.StartPlan(ctx, "metronome", "", "example", "I2"))
+	ok(eng.ProposePlan(ctx, "planner", "", "I2", []flow.SliceSpec{{Title: "Import CSV", Repo: "acme/app"}}, "metronome"))
+	ok(eng.ApprovePlan(ctx, "metronome", "", "I2", nil))
+	ok(eng.SetPlanGate(ctx, "pat", "", "example", flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}))
+	claim, err := eng.ClaimPlan(ctx, "planner", "", "laptop", "example", "I1")
+	ok(claim, err)
+	grant, err := eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}))
+	server := httptest.NewServer(api.Handler(eng))
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.open("/")
+	page.check(`document.querySelector('.overview-card[data-workstream="example"]').innerText.includes('Plan gate: a person approves tier 2 and above')`)
+	page.open("/?workstream=example&item=I1")
+	page.check(`document.querySelector('.stream-header').innerText.includes('Plan gate: a person approves tier 2 and above') &&
+		document.querySelector('#detail').innerText.includes('plan send-back I1') &&
+		document.querySelector('#detail').innerText.includes('Claim the next available slice.') &&
+		Array.from(document.querySelectorAll('#detail .activity li')).filter(row =>
+			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
+	page.open("/?workstream=example&item=I2")
+	page.check(`document.querySelector('#detail .activity').innerText.includes('metronome approved the plan for ACME-2') &&
+		!document.querySelector('#detail .activity').innerText.includes('approved automatically')`)
 }
 
 func TestBoardPageMergeHandoff(t *testing.T) {

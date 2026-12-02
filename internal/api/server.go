@@ -100,6 +100,10 @@ type ApproveRequest struct {
 	Tier *int `json:"tier"`
 }
 
+type SendBackRequest struct {
+	Reason string `json:"reason"`
+}
+
 type FlagRequest struct {
 	Subject  flow.Subject `json:"subject"`
 	Ask      flow.AskType `json:"ask"`
@@ -120,6 +124,20 @@ type ClaimRequest struct {
 
 type AssignRequest struct {
 	Runner string `json:"runner"`
+}
+
+type ItemOwnerRequest struct {
+	Owner string `json:"owner"`
+}
+
+func (req *ItemOwnerRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("owner must be valid UTF-8")
+	}
+	type wire ItemOwnerRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*wire)(req))
 }
 
 func (req *AssignRequest) UnmarshalJSON(data []byte) error {
@@ -277,6 +295,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("POST /v1/workstreams/{name}/merge", command(func(r *http.Request, c call, req flow.PartialMergeSettings) (flow.Result, error) {
 		return eng.SetMergeSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
 	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/plan-gate", command(func(r *http.Request, c call, req flow.PlanGate) (flow.Result, error) {
+		return eng.SetPlanGate(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
+	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/release", command(func(r *http.Request, c call, req flow.ReleaseSettings) (flow.Result, error) {
 		return eng.SetReleaseSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
 	}))
@@ -307,6 +328,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
 		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
 	}))
+	mux.HandleFunc("POST /v1/items/{id}/owner", command(func(r *http.Request, c call, req ItemOwnerRequest) (flow.Result, error) {
+		return eng.SetOwner(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner)
+	}))
 	mux.HandleFunc("POST /v1/items/{id}/unassign", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.Unassign(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
@@ -315,6 +339,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/approve", command(func(r *http.Request, c call, req ApproveRequest) (flow.Result, error) {
 		return eng.ApprovePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier)
+	}))
+	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
+		return eng.SendBackPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))

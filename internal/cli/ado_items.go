@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -21,7 +22,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		return a.adoPublish(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "items" {
-		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE]")
+		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE]")
 	}
 	fs := newFlags("ado items")
 	org := fs.String("org", "", "")
@@ -31,6 +32,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	owner := fs.String("owner", "", "")
 	states := fs.String("ready-states", ado.DefaultReadyStates, "")
 	instance := fs.String("instance", "", "")
+	assignee := fs.String("assignee", "", "")
 	if err := parse(fs, args[1:], 0); err != nil {
 		return err
 	}
@@ -41,11 +43,20 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if *instance != "" && !github.InstanceName.MatchString(*instance) {
 		return usagef("--instance must be a lowercase instance name of 1 to 32 characters")
 	}
-	var fileSet, querySet bool
+	var fileSet, querySet, assigneeSet bool
 	fs.Visit(func(flagValue *flag.Flag) {
 		fileSet = fileSet || flagValue.Name == "wiql"
 		querySet = querySet || flagValue.Name == "query"
+		assigneeSet = assigneeSet || flagValue.Name == "assignee"
 	})
+	if assigneeSet {
+		if *instance == "" {
+			return usagef("--assignee requires --instance")
+		}
+		if strings.TrimSpace(*assignee) == "" || strings.ContainsFunc(*assignee, unicode.IsControl) {
+			return usagef("--assignee must be nonempty and contain no control characters")
+		}
+	}
 	if fileSet == querySet {
 		return usagef("specify exactly one of --wiql or --query")
 	}
@@ -84,7 +95,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance)
+	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee))
 	if err != nil {
 		return err
 	}

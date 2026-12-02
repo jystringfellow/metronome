@@ -176,6 +176,15 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 func intakeSummary(res flow.Result) string {
 	counts := make(map[string]int)
 	for _, event := range res.Events {
+		if event.Type == flow.EvItemOwnerChanged {
+			var change struct {
+				Owner    string `json:"owner"`
+				Previous string `json:"previous"`
+			}
+			if err := json.Unmarshal(event.Data, &change); err == nil && change.Owner == change.Previous {
+				continue
+			}
+		}
 		counts[event.Type]++
 	}
 	var parts []string
@@ -186,7 +195,7 @@ func intakeSummary(res flow.Result) string {
 	}
 	for _, change := range []struct{ event, verb string }{
 		{flow.EvItemUpdated, "updated"}, {flow.EvItemUnlisted, "unlisted"}, {flow.EvItemRestored, "restored"},
-		{flow.EvItemShelved, "shelved"},
+		{flow.EvItemShelved, "shelved"}, {flow.EvItemOwnerChanged, "changed owner of"},
 	} {
 		if n := counts[change.event]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", change.verb, n))

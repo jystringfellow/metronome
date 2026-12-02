@@ -17,11 +17,17 @@ var InstanceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 const claimPrefix = "metronome:claimed:"
 
 func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, error) {
-	items, _, err := IssueBacklogWithNotes(repo, fallbackOwner, issues, ranks, instance, linked)
+	items, _, err := IssueBacklogWithNotes(repo, fallbackOwner, issues, ranks, instance, "", linked)
 	return items, err
 }
 
-func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, []string, error) {
+func (issue Issue) HasClaim(instance string) bool {
+	return instance != "" && slices.ContainsFunc(issue.Labels, func(label string) bool {
+		return strings.EqualFold(label, claimPrefix+instance)
+	})
+}
+
+func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance, assignee string, linked map[int][]string) ([]flow.BacklogItem, []string, error) {
 	issues = slices.Clone(issues)
 	slices.SortStableFunc(issues, func(left, right Issue) int {
 		leftRank, leftRanked := ranks[left.Number]
@@ -63,9 +69,20 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 			problems = append(problems, fmt.Errorf("%s is the ref of %s and %s", ref, previous, id))
 		}
 		seen[ref] = id
-		owner := fallbackOwner
-		if len(issue.Assignees) > 0 && issue.Assignees[0] != "" {
-			owner = issue.Assignees[0]
+		own := issue.HasClaim(instance)
+		if own && len(issue.Assignees) > 0 && assignee == "" {
+			problems = append(problems, fmt.Errorf("%s has this instance's claim and an assignee; pass --assignee", id))
+		}
+		var owner string
+		for _, login := range issue.Assignees {
+			if login != "" && !(own && strings.EqualFold(login, assignee)) {
+				owner = login
+				break
+			}
+		}
+		defaulted := owner == ""
+		if defaulted {
+			owner = fallbackOwner
 		}
 		if owner == "" {
 			problems = append(problems, fmt.Errorf("%s has no assignee; pass --owner", id))
@@ -96,7 +113,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Owner: owner, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(body), Approvers: []string{}}}})
+		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(body), Approvers: []string{}}}})
 	}
 	var notes []string
 	refs := map[string]string{}

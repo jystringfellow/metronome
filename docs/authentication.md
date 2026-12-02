@@ -16,6 +16,11 @@ metronome --server https://metronome.example.com board
 metronome logout --server https://metronome.example.com
 ```
 
+On fresh sign-in, `login` prints the verification link and code, then tries to open the base link with
+`open` on macOS or `xdg-open` on Linux. The launcher does not receive Metronome credentials, and launch
+failures do not affect sign-in. If no browser opens, use the printed link and code. To skip the launch
+on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
+
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
@@ -55,15 +60,16 @@ auth-off listener directly to an untrusted network.
 
 ## Run tokens
 
-A successful slice or planning claim returns `run_token` in the API response. It is an opaque bearer
+A successful slice, planning or release claim returns `run_token` in the API response. It is an opaque bearer
 of the form `mrt_<run-id>_<random-secret>`. Treat the entire value as a secret. The event log contains
 only its hash at issuance and a short token ID on authenticated actions, not the bearer. Run-token
 requests are attributed to the claimant, including their OIDC issuer and subject when available.
 
 The token can report, ask, submit, propose, report a release outcome or drop on its own run, and read that
 run, its history and its brief (`GET /v1/runs/{id}/brief`).
-It cannot claim work, approve plans, change settings, use intake or act on another run. A valid token
-used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
+It cannot claim work, approve plans, sign off releases, change settings, use intake or act on another run,
+even through the trusted in-process HTTP transport. An explicit run bearer is authenticated before local trust applies.
+A valid token used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
 token gets 401 for reads and new commands. After closure or expiry, the same token and request ID
 can still retrieve that token's previously recorded command result without changing state.
 Renewing a lease extends the token's lifetime.
@@ -72,6 +78,7 @@ claimant identity issues a replacement and invalidates the previous token.
 
 Run tokens work even with OIDC off, where they are optional and clients without them retain their
 existing access. Run and dispatch pass the bearer to children over HTTPS or loopback configurations,
-not the person's credentials. See [runner credentials](runners.md#sign-in-and-child-credentials).
+not the person's credentials. Wrappers also use the fresh claim token to propose plans or report releases
+over those transports. See [runner credentials](runners.md#sign-in-and-child-credentials).
 Never write a run token to `METRONOME_BRANCH_FILE`. The wrapper and server refuse submitted branches
 containing a run-token or GitHub-token shape, whichever credential authenticates the submit.

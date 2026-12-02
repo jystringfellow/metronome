@@ -48,10 +48,15 @@ type connectorRound struct {
 
 func pairedMetronome(args []string) (int, error) {
 	round := connectorRound{Kind: args[1], Target: connectorArg(args, "--repo=")}
+	assignee := "team"
 	if args[0] == "ado" {
 		round.Target = connectorArg(args, "--project=")
+		assignee = "team@example.com"
 	} else if args[1] == "publish" {
 		round.Target = os.Getenv("METRONOME_PUBLISHER_REPO")
+	}
+	if connectorArg(args, "--assignee=") != assignee {
+		return 0, fmt.Errorf("unexpected %s %s assignee", args[0], args[1])
 	}
 	if round.Target == "acme/lib" {
 		lock, err := os.Open(filepath.Join(os.Getenv("EXAMPLE_FIXTURES"), "writer-lock"))
@@ -133,6 +138,9 @@ func fakePairedGitHub(args []string) (int, error) {
 		}
 		if fileExists(assignee(number)) {
 			people = append(people, map[string]string{"login": "team"})
+		}
+		if repo == "app" && number == 2 && fileExists(filepath.Join(dir, "app-2-source-owner")) {
+			people = append(people, map[string]string{"login": "owner"})
 		}
 		state := "open"
 		if fileExists(filepath.Join(dir, fmt.Sprintf("%s-%d-closed", repo, number))) {
@@ -345,9 +353,10 @@ func TestServePairedSources(t *testing.T) {
 	write("gh", "#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-gh \"$@\"\n", 0700)
 	write("az", "#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-az \"$@\"\n", 0700)
 	write("app-2-claim", "", 0600)
+	write("app-2-assignee", "", 0600)
 	write("fail-gh", "", 0600)
 	profiles := []instance.Connector{
-		{Name: "issues", Kind: "github", Instance: "hosted", Assignee: "team", Repos: []string{"acme/app", "acme/lib"}, Projects: []string{"acme/3"}},
+		{Name: "issues", Kind: "github", Actor: "connector-bot", Instance: "hosted", Assignee: "team", Repos: []string{"acme/app", "acme/lib"}, Projects: []string{"acme/3"}},
 		{Name: "boards", Kind: "ado", Instance: "boards", Org: "https://dev.azure.com/example", Assignee: "team@example.com", Projects: []string{"Team"}},
 	}
 	workstream := map[string]any{"name": "default", "owners": []string{"owner"}, "limits": map[string]int{"ready": 20}}
@@ -430,6 +439,18 @@ func TestServePairedSources(t *testing.T) {
 			t.Fatalf("own or unclaimed item %s not Ready: %+v", ref, items[ref])
 		}
 	}
+	if own := items["acme/app#2"]; own.Owner != "owner" || own.SourceOwner != "" {
+		t.Fatalf("publisher assignment did not fall back to configured owner: %+v", own)
+	}
+	if strings.Contains(log.String(), "team@example.com") {
+		t.Fatal("connector logs expose the Azure assignee")
+	}
+	write("app-2-source-owner", "", 0600)
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(board().Items, func(item flow.Item) bool {
+			return item.Ref == "acme/app#2" && item.Owner == "owner" && item.SourceOwner == "owner"
+		})
+	})
 	claimSlice := func(item flow.Item) (string, int64) {
 		t.Helper()
 		result := post("/v1/claims", api.ClaimRequest{Workstream: "default", RunnerID: "team", SliceID: item.ID + ".1"})

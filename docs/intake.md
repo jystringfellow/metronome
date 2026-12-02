@@ -27,6 +27,9 @@ missing or null `items`, unknown fields, duplicate refs, and invalid items are r
 and exit non-zero if the source could not be read completely. Never print a partial list as a successful
 result: incomplete is never clean.
 
+Set `owner_defaulted` when filling `owner` from a fallback rather than a source assignment. A reader
+paired with a publisher must not report the publisher's own assignment as the source owner.
+
 The command inherits the caller's environment and receives:
 
 - `METRONOME_WORKSTREAM`: the target workstream name.
@@ -76,7 +79,10 @@ it is intake only. Azure requires `project` and exactly one `query` GUID or prof
 also accepts `ready_states`. Both accept a fallback `owner`.
 
 A pair is one stored source and two supervised loops. They use the same target and claim instance;
-only that source and target's items appear in its intake snapshot and publisher batch. A failed
+only that source and target's items appear in its intake snapshot and publisher batch. Paired intake
+uses the profile's assignee (or the signed-in GitHub CLI login if none is set) to avoid reporting the
+publisher's own assignment as the source owner. The connector actor can apply source owner changes
+for items from its current source and target. A failed
 publish does not advance the batch cursor. Completed effects may be recorded so the retry can safely
 finish a partially applied batch. Changing a source stops its old loops before starting replacements.
 Changing a target shelves its prior Ready items; held items stay held, and the new target never
@@ -129,17 +135,25 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, criteria, labels, PR references and `after`; shelve items missing from the list or claimed elsewhere. |
-| Shelved | Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
-| Planning, executing, awaiting release, releasing | Keep unchanged; report a disappearance, foreign claim or changed PR references or `after`. |
+| Ready | Update rank, title, intent, criteria, labels, PR references and `after`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
+| Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
+| Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
 
 Rank is the item's 1-based position in the full source list, including skipped items. Previously parked
 items retain their front-of-queue priority. Shelving frees Ready room before refill. Adds and restores
 occur only when Ready is below the refill threshold, up to the workstream's Ready limit. New items never
-displace existing Ready items. Changes to owner, value, tier or slices on existing Ready or restored items
-are reported rather than applied. Shelved items retain the reason and claimant recorded when shelved,
+displace existing Ready items. Only the instance actor, a configured intake loop actor, a registered
+intake command actor or an operator can apply a source owner change. For other callers, intake keeps
+the current owner and reports a note; other updates still apply. The fallback and the publisher's
+own assignment are not source changes.
+Intake compares a source assignment with the last one reported, so `metronome owner ITEM WHO` survives
+until the source changes its owner. The manual command notes a difference from the last source owner once,
+when changing the owner, not on each poll. An owner change moves open asks and plan approvals addressed
+to the old owner without resetting ask timeouts or interrupting claims.
+Changes to value, tier or slices on existing Ready or restored items are reported rather than applied.
+Shelved items retain the reason and claimant recorded when shelved,
 unless `item_unlisted` changes a claim to missing and clears the claimant;
 they are visible through `board --json`, but not the text board or planning queue.
 
@@ -181,7 +195,7 @@ a person's login. Projects must be organisation-owned.
 | `ref` | `OWNER/NAME#N`, or the token in a standalone `Metronome: REF` line outside fenced code. Use the original ref to migrate existing backlog items. |
 | `title` | Issue title. |
 | `intent` | First prose paragraph, condensed to one line and capped at 500 characters; empty for no body. |
-| `owner` | First assignee's login, otherwise `--owner`. |
+| `owner` | First assignee's login after excluding this instance's publisher assignment, otherwise `--owner` with `owner_defaulted: true`. |
 | `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
@@ -193,6 +207,10 @@ Pull requests, non-issue or unreadable project items, and project items from oth
 Missing owners, invalid or conflicting tier labels, duplicate refs, missing or nonnumeric project fields,
 and failed reads exit nonzero without printing backlog JSON. With no matching issues, `items` is empty.
 The built-in intake command is read-only, reads claims written by `github publish`, and does not contact the Metronome service.
+Use the same `--instance` and `--assignee` as `github publish`. On issues marked by that instance, the
+reader ignores that assignee (case-insensitively) and keeps other assignees. Without `--assignee`, the
+reader looks up the signed-in login when it first needs it. With a GitHub App, pass `--assignee LOGIN`
+explicitly. `--assignee` requires `--instance`.
 Only an `After:` line with exactly one token declares a dependency and is excluded from intent and criteria;
 empty or multi-token lines remain ordinary prose. Issue numbers
 resolve to the ref of the target issue, including any `Metronome:` override. Duplicate targets are carried
@@ -231,7 +249,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `ref` | `AB#ID` from `id`. |
 | `title` | `System.Title`. |
 | `intent` | First prose paragraph of `System.Description`, converted from HTML to plain text and capped at 500 runes. |
-| `owner` | `System.AssignedTo.uniqueName`, then `displayName`, otherwise `--owner`. |
+| `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. When unassigned, use `--owner` with `owner_defaulted: true`. |
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
 | `slices` | One slice if Description or Acceptance Criteria has a standalone `Repo: OWNER/NAME` or `PR:` line; otherwise no pre-planned slices. |
@@ -256,6 +274,9 @@ ready-state list with `--ready-states 'New,Ready'` (case-insensitive). Assigned 
 items, including `Committed`, remain in the result with claims so intake skips them. `Done`, `Closed`
 and `Removed` are always omitted and noted on stderr, even if named in the ready-state list.
 Use `--instance NAME` with the same name as `ado publish` to ignore this instance's own claim tag.
+Give `--assignee WHO` the same value as the publisher. On a work item with this instance's claim tag,
+the reader ignores a matching assignee (case-insensitively). An assigned item with this instance's tag
+makes the read fail if `--assignee` is missing. `--assignee` requires `--instance`.
 Without it, every claim tag with a nonempty instance is foreign. Empty claim-tag suffixes are ignored;
 claim tags never become backlog labels.
 
@@ -425,7 +446,7 @@ not persist; use `metronome publish` for normal operation.
 metronome publish --workstream example --name board --every 1m -- metronome ado publish --org https://dev.azure.com/example --project acme --instance laptop-a --assignee pat@example.com
 ```
 
-Give the intake and publisher the same `--instance` name. Credentials stay with `az` (an az login or
+Give the intake and publisher the same `--instance` and `--assignee`. Credentials stay with `az` (an az login or
 `AZURE_DEVOPS_EXT_PAT`); the publisher needs permission to edit work items. `--assignee` is required and
 normally contains the identity's unique name or sign-in email. Only `AB#ID` references from ADO intake
 in the selected project are addressed; other refs and project mismatches are noted and skipped. No work

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,29 @@ func TestConnectorProfiles(t *testing.T) {
 	if _, err := cfg.LoopPolicy(nil, true); err == nil {
 		t.Fatal("GitHub App publisher without assignee accepted")
 	}
+	githubPair := map[string]string{"repo": "acme/app", "project": "acme/3"}
+	checkAssignee := func(policy *LoopRegistry, command string, params map[string]string, want string) {
+		t.Helper()
+		resolved, err := policy.ResolveSource("example", "alpha", command, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{resolved.Intake.Command, resolved.Publish} {
+			index := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--assignee=") })
+			if (want == "" && index >= 0) || (want != "" && (index < 0 || args[index] != "--assignee="+want)) {
+				t.Errorf("%s: assignee in %v, want %q", command, args, want)
+			}
+		}
+	}
+	checkAssignee(policy, "issues", githubPair, "")
+	cfg.Connectors[0].Assignee = "team"
+	policy, err = cfg.LoopPolicy(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAssignee(policy, "issues", githubPair, "team")
+	checkAssignee(policy, "issues", map[string]string{"repo": "acme/app"}, "")
+	checkAssignee(policy, "boards", map[string]string{"project": "Team Project", "wiql": "ready"}, "team@example.com")
 	for _, tt := range []struct {
 		command string
 		params  map[string]string
@@ -133,6 +157,36 @@ func TestPairedConnectorConfiguredLoopCollision(t *testing.T) {
 	target, paired, err := policy.SourceTarget("example", "pair", "issues", params)
 	if err != nil || target != "github acme/app instance=hosted project=acme/3" || !paired {
 		t.Fatalf("pair should resolve in another workstream: target %q, paired %t, %v", target, paired, err)
+	}
+}
+
+func TestIntakeActors(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{
+		"version":1,
+		"workstreams":[
+			{"name":"default","intake":{"actor":"file-bot","every":"1m","command":["example"]}},
+			{"name":"team","intake":{"every":"1m","command":["example"]}},
+			{"name":"example"}
+		],
+		"commands":[
+			{"name":"backlog","kind":"intake","actor":"source-bot","command":["example"]},
+			{"name":"other-backlog","kind":"intake","command":["example"]},
+			{"name":"worker","kind":"dispatch","actor":"dispatch-bot","command":["example"]}
+		],
+		"connectors":[
+			{"name":"issues","kind":"github","actor":"connector-bot","instance":"hosted","repos":["acme/app"]},
+			{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/api/"]}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveActors("instance-bot"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"file-bot", "instance-bot", "source-bot", "instance-bot", "connector-bot", "instance-bot"}
+	if got := cfg.IntakeActors(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("intake actors = %v, want %v", got, want)
 	}
 }
 
@@ -445,6 +499,11 @@ func TestMergeConfig(t *testing.T) {
 
 func TestInvalidConfig(t *testing.T) {
 	for _, test := range []struct{ input, message string }{
+		{`{"version":1,"operators":[""]}`, "operator"},
+		{`{"version":1,"operators":[" op"]}`, "operator"},
+		{`{"version":1,"operators":["a\nb"]}`, "operator"},
+		{`{"version":1,"operators":["` + "\xff" + `"]}`, "operator"},
+		{`{"version":1,"operators":["ops","ops"]}`, "operator"},
 		{`{"version":1,"workstreams":[{"name":"example","run_as":"a\nb"}]}`, "run_as"},
 		{`{}`, "version"}, {`{"version":2}`, "version"}, {`{"version":1,"token":"example"}`, "token"},
 		{`{"version":1,"workstreams":[{"name":"example","intake":{"env":{}}}]}`, "env"},
@@ -465,6 +524,13 @@ func TestInvalidConfig(t *testing.T) {
 		if _, err := Parse(strings.NewReader(test.input)); err == nil || !strings.Contains(err.Error(), test.message) {
 			t.Errorf("%s: wanted %q, got %v", test.input, test.message, err)
 		}
+	}
+}
+
+func TestOperators(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{"version":1,"operators":["ops","ops@example.com"]}`))
+	if err != nil || !reflect.DeepEqual(cfg.Operators, []string{"ops", "ops@example.com"}) {
+		t.Fatal(cfg.Operators, err)
 	}
 }
 

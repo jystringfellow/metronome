@@ -526,11 +526,29 @@ func newRunClose(runID, branch, reason string) runClose {
 func (a *app) closeAttempt(ctx context.Context, close runClose, requestID string) error {
 	ctx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
 	defer cancel()
-	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, nil)
+	var result flow.Result
+	var response any
+	if close.action == "propose" {
+		response = &result
+	}
+	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, response)
 	if err == nil {
-		fmt.Fprintln(a.errOut, "metronome run: "+close.message)
+		message := close.message
+		if planApprovedAutomatically(result) {
+			message += " (approved automatically by the workstream's plan gate)"
+		}
+		fmt.Fprintln(a.errOut, "metronome run: "+message)
 	}
 	return err
+}
+
+func planApprovedAutomatically(result flow.Result) bool {
+	for _, event := range result.Events {
+		if event.Type == flow.EvPlanAutoApproved {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) reportCloseError(close runClose, err error) error {
@@ -643,6 +661,18 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		operation.body = api.SubmitRequest{Branch: branch, Replies: replies}
 	}
+	attemptCtx := ctx
+	if operation.action == "propose" && oidc.SecureURL(a.client.BaseURL) {
+		if b.runToken == "" {
+			err := fmt.Errorf("planning claim %s did not return a run token; no proposal sent", b.Claim.RunID)
+			a.recoverPlan(b, runner, branch, err.Error())
+			_ = a.closeRun(ctx, b.Claim.RunID, "", "missing planning run token")
+			return err
+		}
+		attemptCtx = withHeldRunToken(ctx, b.runToken)
+	} else if operation.action == "release-report" && b.runToken != "" && oidc.SecureURL(a.client.BaseURL) {
+		attemptCtx = withHeldRunToken(ctx, b.runToken)
+	}
 	requestID := "metronome-run-" + b.Claim.RunID + "-close"
 	started := a.now()
 	leaseStop := leaseUntil.Add(closeLeaseGrace)
@@ -656,7 +686,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			err = ctx.Err()
 			break
 		}
-		err = a.closeAttempt(ctx, operation, requestID)
+		err = a.closeAttempt(attemptCtx, operation, requestID)
 		if err == nil {
 			if operation.action == "submit" {
 				result.branch = branch
@@ -666,6 +696,9 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code < http.StatusInternalServerError {
+			if operation.action == "propose" && status.Code == http.StatusUnauthorized {
+				return a.reconcileProposal(ctx, b, runner, branch, err)
+			}
 			if operation.action == "release-report" && flow.CodeOf(err) == flow.CodeInvalid {
 				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid release report")
 				return err
@@ -725,6 +758,24 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			fmt.Fprintf(a.errOut, "metronome run: gave up dropping run %s after %s (%s); run metronome drop %s, or let its lease expire at %s\n", b.Claim.RunID, elapsed, cause, b.Claim.RunID, deadline)
 		}
 	}
+	return err
+}
+
+func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path string, err error) error {
+	readCtx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
+	defer cancel()
+	var run flow.Run
+	if readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run); readErr == nil {
+		if run.Closed && (run.ClosedReason == flow.CloseProposed || run.ClosedReason == flow.CloseFlagged) {
+			fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to propose plan)\n", b.Claim.RunID)
+			return nil
+		}
+		if run.ClosedReason == flow.CloseLeaseExpired || (!run.Closed && !a.now().Before(run.LeaseUntil)) {
+			a.reportExpired(b, runner, path, run.LeaseUntil)
+			return err
+		}
+	}
+	a.recoverPlan(b, runner, path, fmt.Sprintf("the service refused the run token for %s and the proposal could not be confirmed", b.Claim.RunID))
 	return err
 }
 

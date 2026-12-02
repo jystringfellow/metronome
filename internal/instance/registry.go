@@ -33,6 +33,24 @@ type registered struct {
 
 var paramName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
+func (cfg Config) IntakeActors() []string {
+	var actors []string
+	for _, ws := range cfg.Workstreams {
+		if ws.Intake != nil {
+			actors = append(actors, ws.Intake.Actor)
+		}
+	}
+	for _, cmd := range cfg.Commands {
+		if cmd.Kind == "intake" {
+			actors = append(actors, cmd.Actor)
+		}
+	}
+	for _, connector := range cfg.Connectors {
+		actors = append(actors, connector.Actor)
+	}
+	return actors
+}
+
 func validateActors(actors []string) error {
 	seen := map[string]bool{}
 	for _, actor := range actors {
