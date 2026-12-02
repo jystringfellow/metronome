@@ -921,7 +921,7 @@ the close diagnostic. No event or replay changes.
 - A slice waiting for rework (queued or stalled, not claimed by a run) returns to review when its recorded
   PR gets a new green head. Record the pusher; no runner is needed. This avoids the stuck item seen in #48.
 - A subsequent merge is recorded as for any slice in review, counting as approval by whoever merged it.
-- Running rework is unaffected: the runner's push and submit remain the path.
+- Running rework is unaffected: the runner's push and submit remain the path. (Narrowed for merges by F130, 2026-12-02.)
 - A new red head or one without completed checks leaves the slice in rework.
 - Cover these rules in reconcile cases and end-to-end poll tests. This narrows the 2026-11-26 rule against
   recording merges during rework and the 2026-11-27 rule that open PRs wait for resubmit, for queued and
