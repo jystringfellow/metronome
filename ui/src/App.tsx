@@ -170,7 +170,7 @@ export function App() {
     setRailOpen(false);
   };
   function home() {
-    navigate('/ui-v2/');
+    navigate('/');
     setQuery('');
     setRailOpen(false);
     document.getElementById('view-title')?.focus({ preventScroll: true });

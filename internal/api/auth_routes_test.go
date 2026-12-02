@@ -13,20 +13,22 @@ import (
 )
 
 func TestAuthRouteTable(t *testing.T) {
-	eng, storage := uiV2Engine(t)
-	branding := uiV2Brand()
+	eng, storage := boardEngine(t)
+	branding := boardBrand()
 	branding.Theme = []byte(":root { --accent: red; }")
 	public := map[string]int{
-		"/": 200, "/board.js": 200, "/board.css": 200, "/favicon.svg": 200,
+		"/": 200, "/items/I1": 200, "/favicon.svg": 200,
 		"/brand/logo": 200, "/brand/logo-dark": 200, "/brand/favicon": 200, "/brand/theme.css": 200,
 		"/v1/auth/config": 200, "/healthz": 200, "/readyz": 200,
-		"/ui-v2": 301, "/ui-v2/": 200, "/ui-v2/items/I1": 200,
+		"/ui-v2": 301, "/ui-v2/": 301, "/ui-v2/items/I1": 301,
 	}
-	for _, asset := range uiV2AssetPaths(t) {
+	for _, asset := range boardAssetPaths(t) {
 		public[asset] = 200
 	}
 	reads := map[string]bool{"/v1/board": true, "/v1/events": true, "/v1/workstreams": true}
-	blocked := []string{"/ui-v2/assets/x", "/ui-v2/items/", "/ui-v2/items/I1/extra", "/ui-v2/items/..",
+	blocked := []string{"/board.js", "/board.css", "/ui-v2/assets/index.js", "/ui-v2/assets/index.css",
+		"/assets/x", "/items/", "/items/I1/extra", "/items/..", "/items/../v1/inbox/pat", "/items/I1%2Fx",
+		"/ui-v2/assets/x", "/ui-v2/items/", "/ui-v2/items/I1/extra", "/ui-v2/items/..",
 		"/ui-v2/../v1/whoami", "/ui-v2/items/I1%2Fx", "/nope"}
 
 	type route struct{ method, target string }
@@ -46,8 +48,11 @@ func TestAuthRouteTable(t *testing.T) {
 			method, target = "", pattern
 		}
 		target = wildcard.ReplaceAllString(strings.ReplaceAll(target, "{$}", ""), "sample")
-		if pattern == "GET /ui-v2/items/{id}" {
+		switch pattern {
+		case "GET /items/{id}":
 			public[target] = 200
+		case "GET /ui-v2/items/{id}":
+			public[target] = 301
 		}
 		routes = append(routes, route{method, target})
 	}

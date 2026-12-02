@@ -244,17 +244,17 @@ go vet ./...
 go test ./...
 ```
 
-The React + MUI board at `/ui-v2/` ships inside the Go binary alongside the original board at `/`.
-It matches the original board's read-only views and shows sign-in state without changing the local Me filter.
+The React + MUI board at `/` ships inside the Go binary. Item links use `/items/<id>`; old `/ui-v2`
+board and item links redirect to the new URLs. The board shows sign-in state without changing the local Me filter.
 Go builds and tests do not need Node. To change the React board, use the Node version pinned in
-`ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/ui-v2/`
+`ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/board/`
 files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding
 does not change the bundle.
 
-To run the new browser tests locally:
+To run the browser tests locally:
 
 ```sh
-METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^(TestUIV2|TestBoardPage)' ./internal/api
+METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^TestBoardPage' ./internal/api
 ```
 
 The `browser` CI job runs both checks.

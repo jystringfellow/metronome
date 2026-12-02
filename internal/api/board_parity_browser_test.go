@@ -23,7 +23,7 @@ import (
 )
 
 const noBoardWrites = `!document.querySelector('form, select, textarea, button:not([type=button]), input[name]')`
-const uiV2DialogOpen = `document.querySelector('[role="dialog"]') !== null`
+const boardDialogOpen = `document.querySelector('[role="dialog"]') !== null`
 
 type browserRequest struct {
 	Path   string
@@ -42,16 +42,15 @@ func (requests *boardRequests) apiReads() []browserRequest {
 	return append([]browserRequest(nil), requests.entries...)
 }
 
-func observeBoardRequests(t *testing.T, handler http.Handler, legacy bool) (http.Handler, *boardRequests) {
+func observeBoardRequests(t *testing.T, handler http.Handler) (http.Handler, *boardRequests) {
 	t.Helper()
 	requests := &boardRequests{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, query := r.URL.Path, r.URL.Query()
-		allowed := path == "/ui-v2/" || strings.HasPrefix(path, "/ui-v2/items/") || strings.HasPrefix(path, "/ui-v2/assets/") ||
+		allowed := path == "/" || strings.HasPrefix(path, "/items/") || strings.HasPrefix(path, "/assets/") ||
 			strings.HasPrefix(path, "/brand/") || path == "/favicon.svg" ||
 			(path == "/v1/whoami" || path == "/v1/board") && r.URL.RawQuery == "" ||
-			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1 ||
-			legacy && (path == "/" || path == "/board.css" || path == "/board.js")
+			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
 		if !allowed || r.Method != http.MethodGet {
 			t.Errorf("unexpected board request: %s %s", r.Method, r.URL)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
@@ -95,79 +94,48 @@ func checkAuthReads(t *testing.T, requests *boardRequests, status int, boardStat
 	}
 }
 
-func uiV2SetView(page *boardBrowser, path string) {
+func boardSetView(page *boardBrowser, path string) {
 	page.eval(`history.pushState(null, '', ` + strconv.Quote(path) + `); window.dispatchEvent(new PopStateEvent('popstate')); true`)
 }
 
-func uiV2Refresh(page *boardBrowser) {
+func boardRefresh(page *boardBrowser) {
 	page.eval(`document.dispatchEvent(new Event('visibilitychange'))`)
 }
 
-func TestUIV2Parity(t *testing.T) {
-	uiV2BrowserPath(t)
+func TestBoardPageViews(t *testing.T) {
+	boardBrowserPath(t)
 	eng, _, _, _, _ := boardPageFixture(t)
-	uiV2RequireResult(t)(eng.RaiseFlag(t.Context(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I36"}, flow.AskAnswer, "Confirm scope", "sam"))
-	handler, _ := observeBoardRequests(t, api.Handler(eng), true)
-	page := uiV2Browser(t, handler)
-	page.open("/ui-v2/")
+	boardRequireResult(t)(eng.RaiseFlag(t.Context(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I36"}, flow.AskAnswer, "Confirm scope", "sam"))
+	handler, _ := observeBoardRequests(t, api.Handler(eng))
+	page := openBoardBrowser(t, handler)
+	page.open("/")
 	page.eval(`localStorage.setItem('metronome.me', 'sam, Lee'); localStorage.setItem('metronome.favorites', '["team"]'); true`)
-	const views = `(() => {
-		const collect = (selector, key) => [...document.querySelectorAll(selector)].map(key).sort();
-		return {
-			cards: collect('#columns [data-card], .columns [data-card]', node => !node.closest('details:not([open])') ? node.id : '').filter(Boolean),
-			mine: collect('.my-work [data-card]', node => node.dataset.card),
-			overview: collect('.overview-card', node => node.dataset.workstream),
-			finder: collect('#workstreams a[data-key]', node => node.dataset.key),
-			attention: collect('#attention a', node => node.textContent),
-			lastActivity: document.querySelectorAll('.overview-card .last-activity time').length,
-		};
-	})()`
-	for _, view := range []struct{ query, search string }{
-		{"?", ""}, {"?label=business", ""},
-		{"?workstream=example", ""}, {"?workstream=example&label=business", ""},
-		{"?workstream=example&filter=mine", ""}, {"?filter=mine", ""}, {"?filter=favorites", ""},
-		{"?workstream=example", "Report"}, {"?filter=mine", "Report"},
-	} {
-		var states []json.RawMessage
-		for _, path := range []string{"/", "/ui-v2/"} {
-			page.open(path + view.query)
-			page.check(`document.querySelector('#me').value === 'sam, Lee'`)
-			if view.search != "" {
-				page.focus("#search")
-				page.typeText(view.search)
-				page.waitFor(`document.querySelector('[data-key="search:I1"]')?.textContent.includes('Report')`)
-			}
-			states = append(states, page.eval(views))
-		}
-		if !reflect.DeepEqual(states[0], states[1]) {
-			t.Errorf("view %s search %q differs:\nlegacy %s\nreact  %s", view.query, view.search, states[0], states[1])
-		}
-	}
-	page.open("/ui-v2/?")
+	page.open("/")
 	page.check(`document.querySelectorAll('#workstreams .finder-link').length === 5 &&
+		document.querySelector('#me').value === 'sam, Lee' &&
 		document.querySelectorAll('.overview-card .last-activity time').length === 5 &&
 		new Set([...document.querySelectorAll('#attention a[data-key^="attention:flag:"]')].map(link => new URL(link.href).searchParams.get('workstream'))).size > 1 &&
 		[...document.querySelectorAll('#attention a')].some(link => link.textContent.includes('stale lease') && link.href.includes('workstream=team'))`)
-	page.open("/ui-v2/?workstream=example&item=I1")
-	page.waitFor(uiV2DialogOpen)
+	page.open("/items/I1?workstream=example")
+	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').textContent.includes('Which format?') &&
 		/lee · F\d+ needs an answer/.test(document.querySelector('#attention').textContent)`)
-	uiV2SetView(page, "/ui-v2/?workstream=team&item=I2")
+	boardSetView(page, "/items/I2?workstream=team")
 	page.waitFor(`document.querySelector('#detail-title').textContent === 'No item I2 on this board'`)
 }
 
-func TestUIV2BoardPage(t *testing.T) {
-	uiV2BrowserPath(t)
+func TestBoardPage(t *testing.T) {
+	boardBrowserPath(t)
 	eng, storage, clock, answer, items := boardPageFixture(t)
 	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
 	svc.Health(boardPageHealth(t.Context(), clock))
 	svc.Ready(eng, storage)
-	handler, requests := observeBoardRequests(t, svc, false)
-	page := uiV2Browser(t, handler)
+	handler, requests := observeBoardRequests(t, svc)
+	page := openBoardBrowser(t, handler)
 	page.viewport(1440, 900)
 	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
 	before := eng.EventsAfter(0, 0)
-	page.open("/ui-v2/")
+	page.open("/")
 	origin := string(page.eval(`performance.timeOrigin`))
 	page.check(`document.querySelector('[data-auth="anonymous"]') && document.querySelectorAll('#workstreams .finder-link').length === 5 &&
 		document.querySelector('#finder-health-team').textContent === 'Intake failing' &&
@@ -207,7 +175,7 @@ func TestUIV2BoardPage(t *testing.T) {
 	page.waitFor(`document.querySelector('#workstreams').textContent.includes('No workstream matches')`)
 	page.eval(`document.querySelector('#search').select()`)
 	page.call("Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8}, true)
-	uiV2SetView(page, "/ui-v2/?workstream=example")
+	boardSetView(page, "/?workstream=example")
 	page.waitFor(`document.querySelector('[data-stage="ready"]').getAttribute('aria-label') === 'Ready: 30 of 35 used'`)
 	page.check(`Array.from(document.querySelectorAll('[data-stage] h2')).map(node => node.textContent).join(',') === 'Ready,Plan,Execute,Review,Release' &&
 		document.querySelectorAll('[data-stage="ready"] [data-card]').length === 20 &&
@@ -222,7 +190,7 @@ func TestUIV2BoardPage(t *testing.T) {
 	page.check(`document.activeElement.id === 'card-item-I4'`)
 	page.focus(`[id="card-slice-I2.1"]`)
 	page.key("Enter")
-	page.waitFor(`location.pathname === '/ui-v2/items/I2' && document.querySelector('[data-history]')`)
+	page.waitFor(`location.pathname === '/items/I2' && document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.activeElement.dataset.key === 'detail:close' && document.title.includes('ACME-2') &&
 		document.querySelector('[role="dialog"]').innerText.includes('merger is responsible') && !document.querySelector('[role="dialog"] code') &&
 		(() => { const rows = [...document.querySelectorAll('[data-history] li')].map(node => node.innerText);
@@ -231,17 +199,17 @@ func TestUIV2BoardPage(t *testing.T) {
 		})()`)
 	page.key("Escape")
 	page.waitFor(`!document.querySelector('[role="dialog"]') && document.activeElement.id === 'card-slice-I2.1'`)
-	for _, step := range []struct{ query, command, reason string }{
-		{"workstream=example&item=I1", `metronome answer ` + answer + ` "ANSWER"`, "Waiting for lee"},
-		{"workstream=team&item=I37", "metronome plan approve I37", "Plan awaiting"},
-		{"workstream=default&item=I40", "", "Waiting for GitHub PR adoption: acme/app#33."},
-		{"workstream=saturated&item=I41", "", "Waiting for capacity: Execute (0/0)."},
-		{"workstream=capacity&item=I44", "", "Waiting for capacity: Review (1/1)."},
-		{"workstream=saturated&item=I42", "", "Waiting for Plan capacity (0/0)."},
-		{"workstream=capacity&item=I43", "metronome next --runner NAME --slice I43.2", "Claim the next available slice."},
-		{"workstream=example&item=I4", "metronome plan start --workstream example I4", "Start planning this item."},
+	for _, step := range []struct{ path, command, reason string }{
+		{"/items/I1?workstream=example", `metronome answer ` + answer + ` "ANSWER"`, "Waiting for lee"},
+		{"/items/I37?workstream=team", "metronome plan approve I37", "Plan awaiting"},
+		{"/items/I40?workstream=default", "", "Waiting for GitHub PR adoption: acme/app#33."},
+		{"/items/I41?workstream=saturated", "", "Waiting for capacity: Execute (0/0)."},
+		{"/items/I44?workstream=capacity", "", "Waiting for capacity: Review (1/1)."},
+		{"/items/I42?workstream=saturated", "", "Waiting for Plan capacity (0/0)."},
+		{"/items/I43?workstream=capacity", "metronome next --runner NAME --slice I43.2", "Claim the next available slice."},
+		{"/items/I4?workstream=example", "metronome plan start --workstream example I4", "Start planning this item."},
 	} {
-		uiV2SetView(page, "/ui-v2/?"+step.query)
+		boardSetView(page, step.path)
 		page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes(` + strconv.Quote(step.reason) + `) &&
 			(document.querySelector('[role="dialog"] code')?.textContent ?? '') === ` + strconv.Quote(step.command))
 	}
@@ -258,11 +226,11 @@ func TestUIV2BoardPage(t *testing.T) {
 	page.check(`navigator.clipboard.readText().then(text => text === 'metronome plan start --workstream example I4')`)
 	page.key("Escape")
 	page.waitFor(`!document.querySelector('[role="dialog"]')`)
-	uiV2SetView(page, "/ui-v2/?workstream=example&label=business")
+	boardSetView(page, "/?workstream=example&label=business")
 	page.waitFor(`document.querySelector('[data-stage="ready"]').innerText.includes('Showing 1 of 33')`)
-	uiV2SetView(page, "/ui-v2/?workstream=nope")
+	boardSetView(page, "/?workstream=nope")
 	page.waitFor(`document.querySelector('#lanes').textContent.includes('No workstream named nope')`)
-	uiV2SetView(page, "/ui-v2/")
+	boardSetView(page, "/")
 	page.click(`#workstreams [aria-label="Favorite team"]`)
 	page.waitFor(`localStorage.getItem('metronome.favorites') === '["team"]'`)
 	page.click(`[data-key="tab:favorites"]`)
@@ -280,7 +248,7 @@ func TestUIV2BoardPage(t *testing.T) {
 		page.waitFor(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity.name) + ` &&
 			Array.from(document.querySelectorAll('.my-work [data-card]'), node => node.dataset.card).join(',') === ` + strconv.Quote(identity.items))
 	}
-	uiV2SetView(page, "/ui-v2/?workstream=example&filter=mine")
+	boardSetView(page, "/?workstream=example&filter=mine")
 	page.waitFor(`document.querySelector('[data-id="I1.1"]') && document.querySelector('[data-id="I2.1"]') && !document.querySelector('[data-id="I3"]')`)
 	page.viewport(390, 844)
 	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle')`)
@@ -298,19 +266,19 @@ func TestUIV2BoardPage(t *testing.T) {
 	page.viewport(1440, 900)
 	for _, scheme := range []string{"light", "dark"} {
 		page.media(scheme)
-		checkUIV2Contrast(page, scheme)
+		checkBoardContrast(page, scheme)
 	}
 	if !reflect.DeepEqual(before, eng.EventsAfter(0, 0)) {
 		t.Fatal("page reads changed the event log")
 	}
-	uiV2SetView(page, "/ui-v2/?workstream=example")
-	ok := uiV2RequireResult(t)
+	boardSetView(page, "/?workstream=example")
+	ok := boardRequireResult(t)
 	items[2].Labels = []string{" Report "}
 	ok(eng.IntakeBacklog(t.Context(), "pat", "", "example", items))
 	ok(eng.Unassign(t.Context(), "sam@example.com", "", "I1"))
 	ok(eng.Assign(t.Context(), "pat@example.com", "", "I3", "platform<example>"))
 	ok(eng.SetOwner(t.Context(), "pat", "", "I3", "lee"))
-	uiV2Refresh(page)
+	boardRefresh(page)
 	page.waitFor(`document.querySelector('[data-id="I3"]')?.textContent.includes('Owner: lee (was pat)') &&
 		document.querySelector('[data-id="I3"]').closest('article').classList.contains('changed') &&
 		document.querySelector('[data-id="I3"]').textContent.includes('assigned to platform<example> by pat@example.com') &&
@@ -322,7 +290,7 @@ func TestUIV2BoardPage(t *testing.T) {
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusOK)
 }
 
-func checkUIV2Contrast(page *boardBrowser, scheme string) {
+func checkBoardContrast(page *boardBrowser, scheme string) {
 	page.waitFor(`(() => {
 		const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(part => Number(part) / 255)
 			.map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
@@ -342,29 +310,83 @@ func checkUIV2Contrast(page *boardBrowser, scheme string) {
 	})()`)
 }
 
-func TestUIV2PlanGate(t *testing.T) {
-	uiV2BrowserPath(t)
-	handler, _ := observeBoardRequests(t, api.Handler(planGateFixture(t)), false)
-	page := uiV2Browser(t, handler)
-	page.open("/ui-v2/?workstream=example&item=I1")
+func TestBoardPageOwnerHandoff(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	ok(eng.RaiseFlag(ctx, "runner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.viewport(1440, 900)
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Owner: pat') &&
+		document.querySelector('[role="dialog"]')?.textContent.includes('F1 · pat · answer · I1') &&
+		document.querySelector('[role="dialog"]')?.textContent.includes('Which format?')`)
+	ok(eng.SetOwner(ctx, "pat", "", "I1", "lee"))
+	items[0].Owner = "lee"
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	items[0].Owner = "sam"
+	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Owner: sam (was lee)') &&
+		document.querySelector('#events').innerText.includes('from lee to sam')`)
+	page.waitFor(`document.querySelector('#columns [data-card="I1"]')?.textContent.includes('Owner: sam (was lee)') &&
+		document.querySelector('[role="dialog"]')?.textContent.includes('F1 · sam · answer · I1') &&
+		['pat changed the owner of ACME-1 “Export” from pat to lee; moved 1 ask',
+		 'the source now names lee as owner of ACME-1 “Export”',
+		 'the source changed the owner of ACME-1 “Export” from lee to sam; moved 1 ask']
+		.every(text => document.querySelector('#events').innerText.includes(text) &&
+			document.querySelector('[data-history]').textContent.includes(text))`)
+	page.open("/?workstream=default&filter=mine")
+	setIdentity := func(identity string) {
+		t.Helper()
+		page.focus("#me")
+		page.eval(`document.getElementById('me').select()`)
+		page.typeText(identity)
+		page.key("Enter")
+		page.check(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity))
+	}
+	setIdentity("pat")
+	page.waitFor(`!document.querySelector('[data-card="I1"]')`)
+	setIdentity("sam")
+	page.waitFor(`document.querySelector('#columns [data-card="I1"]')?.textContent.includes('Owner: sam (was lee)')`)
+}
+
+func TestBoardPagePlanGate(t *testing.T) {
+	boardBrowserPath(t)
+	handler, _ := observeBoardRequests(t, api.Handler(planGateFixture(t)))
+	page := openBoardBrowser(t, handler)
+	page.open("/items/I1?workstream=example")
 	page.waitFor(`document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.querySelector('main').innerText.includes('Plan gate: a person approves tier 2 and above') &&
 		document.querySelector('[role="dialog"]').innerText.includes('plan send-back I1') &&
 		document.querySelector('[role="dialog"]').innerText.includes('Claim the next available slice.') &&
 		Array.from(document.querySelectorAll('[data-history] li')).filter(row =>
 			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
-	uiV2SetView(page, "/ui-v2/?workstream=example&item=I2")
+	boardSetView(page, "/items/I2?workstream=example")
 	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('metronome approved the plan for ACME-2') &&
 		!document.querySelector('[data-history]').innerText.includes('approved automatically')`)
 }
 
-func TestUIV2MergeHandoff(t *testing.T) {
-	uiV2BrowserPath(t)
+func TestBoardPageMergeHandoff(t *testing.T) {
+	boardBrowserPath(t)
 	eng := mergeHandoffFixture(t)
-	ok := uiV2RequireResult(t)
-	handler, _ := observeBoardRequests(t, api.Handler(eng), false)
-	page := uiV2Browser(t, handler)
-	page.open("/ui-v2/?filter=mine")
+	ok := boardRequireResult(t)
+	handler, _ := observeBoardRequests(t, api.Handler(eng))
+	page := openBoardBrowser(t, handler)
+	page.open("/?filter=mine")
 	setIdentity := func(identity string) {
 		t.Helper()
 		page.focus("#me")
@@ -379,14 +401,14 @@ func TestUIV2MergeHandoff(t *testing.T) {
 	page.check(`document.querySelectorAll('.my-work article').length === 1 &&
 		document.querySelector('.overview-card[data-workstream="default"]').innerText.includes('2 asks · 1 mine') &&
 		document.querySelector('.my-work article').innerText.match(/Ready to merge/g).length === 2`)
-	uiV2SetView(page, "/ui-v2/?workstream=default&filter=mine")
+	boardSetView(page, "/?workstream=default&filter=mine")
 	page.waitFor(`document.getElementById('card-slice-I1.1')`)
 	page.check(`['I1.1', 'I1.2'].every(id => document.getElementById('card-slice-' + id).innerText.includes('Ready to merge')) &&
 		['merger · I1.1 ready to merge acme/app#7', 'merger · I1.2 ready to merge acme/app#8']
 			.every(text => document.querySelector('#attention').innerText.includes(text))`)
 	page.focus(`#card-slice-I1\.1`)
 	page.key("Enter")
-	page.waitFor(uiV2DialogOpen)
+	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites + ` && ['Ready to merge', 'for @merger', 'Merge acme/app#7', 'merger is responsible']
 			.every(text => document.querySelector('[role="dialog"]').innerText.includes(text)) &&
 		document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/7' &&
@@ -396,7 +418,7 @@ func TestUIV2MergeHandoff(t *testing.T) {
 		number              int
 	}{{"I1.1", "export-1", "PR closed without merging", 7}, {"I1.2", "export-2", "no longer ready: behind its base", 8}} {
 		ok(eng.MergeReadiness(t.Context(), "github", "", change.slice, "acme/app", change.number, change.head, "", false, change.reason))
-		uiV2Refresh(page)
+		boardRefresh(page)
 		page.waitFor(`document.querySelector('[data-history]')?.innerText.includes(` + strconv.Quote(change.slice+" merge ask closed: "+change.reason) + `)`)
 		page.check(`!document.querySelector('#attention').innerText.includes(` + strconv.Quote("ready to merge acme/app#"+strconv.Itoa(change.number)) + `)`)
 		if change.number == 7 {
@@ -407,8 +429,8 @@ func TestUIV2MergeHandoff(t *testing.T) {
 		!document.querySelector('[role="dialog"]').innerText.includes('merger is responsible')`)
 }
 
-func TestUIV2Themed(t *testing.T) {
-	uiV2BrowserPath(t)
+func TestBoardPageThemed(t *testing.T) {
+	boardBrowserPath(t)
 	assets := themedBoardFixture(t)
 	st := store.NewMemory()
 	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
@@ -418,11 +440,11 @@ func TestUIV2Themed(t *testing.T) {
 	svc := api.NewService()
 	svc.Brand(assets)
 	svc.Ready(eng, st)
-	handler, requests := observeBoardRequests(t, svc, false)
-	page := uiV2Browser(t, handler)
+	handler, requests := observeBoardRequests(t, svc)
+	page := openBoardBrowser(t, handler)
 	page.media("light")
-	page.open("/ui-v2/?workstream=default&item=I999")
-	page.waitFor(uiV2DialogOpen)
+	page.open("/items/I999?workstream=default")
+	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites)
 	page.key("Escape")
 	page.waitFor(`!document.querySelector('[role="dialog"]')`)
@@ -453,8 +475,8 @@ func TestUIV2Themed(t *testing.T) {
 	checkAuthReads(t, requests, http.StatusOK, http.StatusOK)
 }
 
-func TestUIV2LoopHealthRefresh(t *testing.T) {
-	uiV2BrowserPath(t)
+func TestBoardPageLoopHealthRefresh(t *testing.T) {
+	boardBrowserPath(t)
 	ctx := t.Context()
 	st := store.NewMemory()
 	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
@@ -481,10 +503,10 @@ func TestUIV2LoopHealthRefresh(t *testing.T) {
 			return
 		}
 		svc.ServeHTTP(w, r)
-	}), false)
-	page := uiV2Browser(t, handler)
+	}))
+	page := openBoardBrowser(t, handler)
 	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized}, browserErrorEntry{"/v1/board", http.StatusInternalServerError})
-	page.open("/ui-v2/?workstream=team")
+	page.open("/?workstream=team")
 	origin := string(page.eval("performance.timeOrigin"))
 	page.check(`!document.querySelector('[id^="finder-health-"], .loop-health') &&
 		document.querySelector('[data-empty="ready"]').textContent.startsWith('Nothing Ready.')`)
@@ -514,7 +536,7 @@ func TestUIV2LoopHealthRefresh(t *testing.T) {
 	}
 	refresh := func(condition string) {
 		t.Helper()
-		uiV2Refresh(page)
+		boardRefresh(page)
 		page.waitFor(condition)
 		page.check(`performance.timeOrigin === ` + origin + ` && !document.querySelector('[role="status"]')`)
 	}
@@ -563,29 +585,29 @@ func TestUIV2LoopHealthRefresh(t *testing.T) {
 	page.check(`document.querySelector('[data-key="ws:team"]').getAttribute('aria-describedby') === 'finder-health-team' &&
 		document.querySelector('#finder-health-team .dot[data-tone="warn"][aria-hidden=true]') &&
 		document.querySelector('main').textContent.includes('Loop health since')`)
-	uiV2SetView(page, "/ui-v2/?workstream=default&label=other")
+	boardSetView(page, "/?workstream=default&label=other")
 	page.waitFor(`document.querySelector('[data-stage=ready]').textContent.includes('No matching cards in Ready.') &&
 		document.querySelector('#finder-health-default').textContent === 'Loops healthy'`)
-	uiV2SetView(page, "/ui-v2/?workstream=default&filter=mine")
+	boardSetView(page, "/?workstream=default&filter=mine")
 	page.waitFor(`document.querySelector('[data-stage=ready]').textContent.includes('No matching cards in Ready.')`)
-	uiV2SetView(page, "/ui-v2/?workstream=default&item=I1")
-	page.waitFor(uiV2DialogOpen)
+	boardSetView(page, "/items/I1?workstream=default")
+	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites + ` && performance.timeOrigin === ` + origin)
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusOK)
 	failBoard.Store(true)
-	uiV2Refresh(page)
+	boardRefresh(page)
 	page.waitFor(`document.querySelector('#live').textContent === 'Retrying'`)
-	uiV2Refresh(page)
+	boardRefresh(page)
 	page.waitFor(`document.querySelector('#live').textContent === 'Live'`)
 	if got := eng.LastSeq(); got != before {
 		t.Fatalf("loop health wrote events: sequence %d -> %d", before, got)
 	}
 }
 
-func uiV2AuthFixture(t *testing.T, anonymous bool) (http.Handler, string) {
+func boardAuthFixture(t *testing.T, anonymous bool) (http.Handler, string) {
 	t.Helper()
-	eng, storage := uiV2Engine(t)
-	uiV2RequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{
+	eng, storage := boardEngine(t)
+	boardRequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{
 		{Ref: "EX-1", Title: "Pat work", Owner: "pat"}, {Ref: "EX-2", Title: "Lee work", Owner: "lee"},
 	}))
 	issuer := oidctest.New(t)
@@ -599,13 +621,13 @@ func uiV2AuthFixture(t *testing.T, anonymous bool) (http.Handler, string) {
 	return svc, token
 }
 
-func TestUIV2SignedIn(t *testing.T) {
-	uiV2BrowserPath(t)
-	svc, token := uiV2AuthFixture(t, false)
-	handler, requests := observeBoardRequests(t, svc, false)
-	page := uiV2Browser(t, handler)
+func TestBoardPageSignedIn(t *testing.T) {
+	boardBrowserPath(t)
+	svc, token := boardAuthFixture(t, false)
+	handler, requests := observeBoardRequests(t, svc)
+	page := openBoardBrowser(t, handler)
 	page.extraHeaders(map[string]string{"Authorization": "Bearer " + token})
-	page.open("/ui-v2/?filter=mine")
+	page.open("/?filter=mine")
 	page.check(`document.querySelector('[data-auth="signed-in"]').textContent === 'Signed in as pat' &&
 		document.querySelector('#me').value === '' && !localStorage.getItem('metronome.me') &&
 		document.querySelector('[data-key="overview:set-me"]') && !document.querySelector('.my-work article')`)
@@ -614,20 +636,20 @@ func TestUIV2SignedIn(t *testing.T) {
 	page.key("Enter")
 	page.waitFor(`document.querySelector('.my-work [data-card="I2"]') && !document.querySelector('.my-work [data-card="I1"]')`)
 	page.check(`document.querySelector('#me').value === 'lee' && localStorage.getItem('metronome.me') === 'lee'`)
-	uiV2SetView(page, "/ui-v2/?filter=mine&item=I2")
-	page.waitFor(uiV2DialogOpen)
+	boardSetView(page, "/items/I2?filter=mine")
+	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites)
 	checkAuthReads(t, requests, http.StatusOK, http.StatusOK)
 }
 
-func TestUIV2AnonymousReadOnly(t *testing.T) {
-	uiV2BrowserPath(t)
-	svc, _ := uiV2AuthFixture(t, true)
-	handler, requests := observeBoardRequests(t, svc, false)
-	page := uiV2Browser(t, handler)
+func TestBoardPageAnonymousReadOnly(t *testing.T) {
+	boardBrowserPath(t)
+	svc, _ := boardAuthFixture(t, true)
+	handler, requests := observeBoardRequests(t, svc)
+	page := openBoardBrowser(t, handler)
 	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
-	page.open("/ui-v2/?item=I1")
-	page.waitFor(uiV2DialogOpen)
+	page.open("/items/I1")
+	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites + ` && document.querySelector('[data-auth="anonymous"]').textContent === 'Anonymous · read-only' &&
 		document.querySelector('[data-card="I1"]') && document.querySelector('[data-history] li')`)
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusOK)
@@ -637,28 +659,28 @@ func TestUIV2AnonymousReadOnly(t *testing.T) {
 	}
 }
 
-func TestUIV2SignInRequired(t *testing.T) {
-	uiV2BrowserPath(t)
-	svc, _ := uiV2AuthFixture(t, false)
-	handler, requests := observeBoardRequests(t, svc, false)
-	page := uiV2Browser(t, handler)
+func TestBoardPageSignInRequired(t *testing.T) {
+	boardBrowserPath(t)
+	svc, _ := boardAuthFixture(t, false)
+	handler, requests := observeBoardRequests(t, svc)
+	page := openBoardBrowser(t, handler)
 	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized}, browserErrorEntry{"/v1/board", http.StatusUnauthorized})
-	page.navigate("/ui-v2/")
+	page.navigate("/")
 	page.waitFor(`document.querySelector('[data-auth="sign-in-required"]')`)
 	page.check(noBoardWrites + ` && document.querySelector('#updated') && !document.querySelector('[data-card]')`)
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusUnauthorized)
-	uiV2Refresh(page)
+	boardRefresh(page)
 	time.Sleep(12 * time.Second)
 	if reads := requests.apiReads(); len(reads) != 2 {
 		t.Errorf("sign-in-required board continued polling: %v", reads)
 	}
 	t.Run("authentication off", func(t *testing.T) {
-		eng, _ := uiV2Engine(t)
-		uiV2RequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Work", Owner: "pat"}}))
-		handler, requests := observeBoardRequests(t, api.Handler(eng), false)
-		page := uiV2Browser(t, handler)
-		page.open("/ui-v2/?item=I1")
-		page.waitFor(uiV2DialogOpen)
+		eng, _ := boardEngine(t)
+		boardRequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Work", Owner: "pat"}}))
+		handler, requests := observeBoardRequests(t, api.Handler(eng))
+		page := openBoardBrowser(t, handler)
+		page.open("/items/I1")
+		page.waitFor(boardDialogOpen)
 		page.check(noBoardWrites + ` && !document.querySelector('[data-auth]')`)
 		checkAuthReads(t, requests, http.StatusOK, http.StatusOK)
 		requests.mu.Lock()

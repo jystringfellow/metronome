@@ -17,7 +17,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func uiV2BrowserPath(t *testing.T) string {
+func boardBrowserPath(t *testing.T) string {
 	t.Helper()
 	if browser := os.Getenv("METRONOME_BROWSER"); browser != "" {
 		return browser
@@ -26,9 +26,9 @@ func uiV2BrowserPath(t *testing.T) string {
 	return ""
 }
 
-func uiV2Browser(t *testing.T, handler http.Handler) *boardBrowser {
+func openBoardBrowser(t *testing.T, handler http.Handler) *boardBrowser {
 	t.Helper()
-	browser := uiV2BrowserPath(t)
+	browser := boardBrowserPath(t)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	page := newBoardBrowser(t, browser, server.URL)
@@ -37,7 +37,7 @@ func uiV2Browser(t *testing.T, handler http.Handler) *boardBrowser {
 	return page
 }
 
-func uiV2RequireResult(t *testing.T) func(flow.Result, error) {
+func boardRequireResult(t *testing.T) func(flow.Result, error) {
 	t.Helper()
 	return func(_ flow.Result, err error) {
 		t.Helper()
@@ -47,29 +47,29 @@ func uiV2RequireResult(t *testing.T) func(flow.Result, error) {
 	}
 }
 
-func uiV2ClickAt(page *boardBrowser, x, y int) {
+func boardClickAt(page *boardBrowser, x, y int) {
 	params := map[string]any{"x": x, "y": y, "button": "left", "clickCount": 1, "type": "mousePressed"}
 	page.call("Input.dispatchMouseEvent", params, true)
 	params["type"] = "mouseReleased"
 	page.call("Input.dispatchMouseEvent", params, true)
 }
 
-func TestUIV2CSP(t *testing.T) {
-	uiV2BrowserPath(t)
-	eng, _ := uiV2Engine(t)
-	uiV2RequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
+func TestBoardPageCSP(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	boardRequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
 	var lock sync.Mutex
 	var header string
 	handler := api.Handler(eng)
-	page := uiV2Browser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r)
-		if r.URL.Path == "/ui-v2/" && r.Method == http.MethodGet {
+		if r.URL.Path == "/" && r.Method == http.MethodGet {
 			lock.Lock()
 			header = w.Header().Get("Content-Security-Policy")
 			lock.Unlock()
 		}
 	}))
-	page.open("/ui-v2/?workstream=default")
+	page.open("/?workstream=default")
 	page.check(`document.querySelector('[data-card="I1"]') && document.querySelectorAll('style').length > 0`)
 	lock.Lock()
 	match := pageNonce.FindStringSubmatch(header)
@@ -84,12 +84,12 @@ func TestUIV2CSP(t *testing.T) {
 	})()`)
 }
 
-type uiV2ThemeProperty struct {
+type boardThemeProperty struct {
 	name, selector, css string
 	color               bool
 }
 
-var uiV2ThemeProperties = []uiV2ThemeProperty{
+var boardThemeProperties = []boardThemeProperty{
 	{"--bg", "body", "background-color", true},
 	{"--surface", ".MuiCard-root", "background-color", true},
 	{"--surface-2", "[data-stage]", "background-color", true},
@@ -116,8 +116,8 @@ var uiV2ThemeProperties = []uiV2ThemeProperty{
 	{"--brand-logo-height", ".brand-logo", "height", false},
 }
 
-func TestUIV2Theme(t *testing.T) {
-	uiV2BrowserPath(t)
+func TestBoardPageTheme(t *testing.T) {
+	boardBrowserPath(t)
 	var theme strings.Builder
 	light, dark := map[string]string{}, map[string]string{}
 	for index, palette := range []map[string]string{light, dark} {
@@ -125,7 +125,7 @@ func TestUIV2Theme(t *testing.T) {
 			theme.WriteString("@media (prefers-color-scheme: dark) {")
 		}
 		theme.WriteString(":root {")
-		for propIndex, property := range uiV2ThemeProperties {
+		for propIndex, property := range boardThemeProperties {
 			value := fmt.Sprintf("%dpx", 6+propIndex+index*10)
 			if property.color {
 				value = fmt.Sprintf("#%02x%02x%02x", 0x48+propIndex, 0x22+index*25, 0x90-propIndex)
@@ -144,8 +144,8 @@ func TestUIV2Theme(t *testing.T) {
 			theme.WriteString("}")
 		}
 	}
-	defaultLight, defaultDark := uiV2ThemeDefaults(t, "web/board.css")
-	for _, property := range uiV2ThemeProperties {
+	defaultLight, defaultDark := boardThemeDefaults(t, "../../ui/src/theme-defaults.css")
+	for _, property := range boardThemeProperties {
 		if defaultDark[property.name] == "" {
 			defaultDark[property.name] = defaultLight[property.name]
 		}
@@ -159,21 +159,21 @@ func TestUIV2Theme(t *testing.T) {
 		{"defaults", nil, defaultLight, defaultDark},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			branding := uiV2Brand()
+			branding := boardBrand()
 			branding.Theme = fixture.css
-			page := uiV2Browser(t, uiV2BadgeServer(t, branding))
-			page.open("/ui-v2/?workstream=example")
+			page := openBoardBrowser(t, boardBadgeServer(t, branding))
+			page.open("/?workstream=example")
 			for _, scheme := range []struct {
 				name    string
 				palette map[string]string
 			}{{"light", fixture.light}, {"dark", fixture.dark}, {"light", fixture.light}} {
 				page.media(scheme.name)
 				page.focus(`[data-id="I1"]`)
-				for _, property := range uiV2ThemeProperties {
+				for _, property := range boardThemeProperties {
 					if property.name == "--radius-l" {
 						page.key("Enter")
 					}
-					page.waitFor(uiV2StyleCheck(t, property, scheme.palette))
+					page.waitFor(boardStyleCheck(t, property, scheme.palette))
 					if property.name == "--radius-l" {
 						page.key("Escape")
 						page.waitFor(`!document.querySelector('.MuiDialog-paper') && document.activeElement.dataset.id === 'I1'`)
@@ -184,7 +184,7 @@ func TestUIV2Theme(t *testing.T) {
 	}
 }
 
-func uiV2StyleCheck(t *testing.T, property uiV2ThemeProperty, palette map[string]string) string {
+func boardStyleCheck(t *testing.T, property boardThemeProperty, palette map[string]string) string {
 	t.Helper()
 	value := palette[property.name]
 	if name, ok := strings.CutPrefix(value, "var("); ok {
@@ -213,20 +213,20 @@ func uiV2StyleCheck(t *testing.T, property uiV2ThemeProperty, palette map[string
 	})()`, property.selector, property.css, value)
 }
 
-func TestUIV2Workstreams(t *testing.T) {
-	uiV2BrowserPath(t)
-	eng, _ := uiV2Engine(t)
-	ok := uiV2RequireResult(t)
+func TestBoardPageWorkstreams(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok := boardRequireResult(t)
 	ok(eng.CreateWorkstream(t.Context(), "pat", "", "team", flow.PartialLimits{}))
 	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Default work", Owner: "pat"}}))
 	ok(eng.SyncBacklog(t.Context(), "pat", "", "team", []flow.BacklogItem{{Ref: "TEAM-1", Title: "Team work", Owner: "pat"}}))
-	page := uiV2Browser(t, api.Handler(eng))
-	page.open("/ui-v2/")
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/")
 	const overview = `document.querySelectorAll('.overview-card').length === 2 && !document.querySelector('[data-card]')`
 	const first = `location.search === '?workstream=default' &&
 		document.querySelector('#workstreams a[aria-current="page"]')?.textContent === 'default' &&
 		document.querySelector('[data-card="I1"]') && !document.querySelector('[data-card="I2"]')`
-	const second = `location.pathname + location.search === '/ui-v2/?workstream=team' &&
+	const second = `location.pathname + location.search === '/?workstream=team' &&
 		document.querySelector('#workstreams a[aria-current="page"]')?.textContent === 'team' &&
 		document.querySelector('[data-card="I2"]') && !document.querySelector('[data-card="I1"]')`
 	page.check(overview)
@@ -236,22 +236,22 @@ func TestUIV2Workstreams(t *testing.T) {
 	page.waitFor(second)
 	page.eval(`history.back()`)
 	page.waitFor(first)
-	uiV2SetView(page, "/ui-v2/?filter=favorites")
+	boardSetView(page, "/?filter=favorites")
 	page.click(`[data-key="tab:all"]`)
 	page.waitFor(`!location.search && ` + overview)
-	page.open("/ui-v2/?workstream=team")
+	page.open("/?workstream=team")
 	page.check(second)
 }
 
-func TestUIV2Columns(t *testing.T) {
-	uiV2BrowserPath(t)
-	eng, _ := uiV2Engine(t)
-	ok := uiV2RequireResult(t)
+func TestBoardPageColumns(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok := boardRequireResult(t)
 	zero, one := 0, 1
 	ok(eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Ready: &one, Execute: &zero}))
 	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
-	page := uiV2Browser(t, api.Handler(eng))
-	page.open("/ui-v2/?workstream=default")
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/?workstream=default")
 	for _, column := range []struct {
 		stage, capacity string
 		used, limit     int
@@ -268,7 +268,7 @@ func TestUIV2Columns(t *testing.T) {
 	page.waitFor(`document.querySelector('[role="group"][aria-label="Ready: 1 of 0 used"]')?.innerText.includes('Over limit')`)
 }
 
-func uiV2BadgeBoard() api.Board {
+func boardBadgeBoard() api.Board {
 	now := time.Now()
 	merge := flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I5.2"}, Question: "Merge this change", Owner: "pat"}
 	return api.Board{
@@ -296,13 +296,13 @@ func uiV2BadgeBoard() api.Board {
 	}
 }
 
-func uiV2BadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
+func boardBadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
 	t.Helper()
-	eng, storage := uiV2Engine(t)
+	eng, storage := boardEngine(t)
 	svc := api.NewService()
 	svc.Brand(branding)
 	svc.Ready(eng, storage)
-	snapshot := uiV2BadgeBoard()
+	snapshot := boardBadgeBoard()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
 			w.Header().Set("Content-Type", "application/json")
@@ -315,11 +315,11 @@ func uiV2BadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
 	})
 }
 
-func TestUIV2Badges(t *testing.T) {
-	uiV2BrowserPath(t)
-	handler, requests := observeBoardRequests(t, uiV2BadgeServer(t, nil), false)
-	page := uiV2Browser(t, handler)
-	page.open("/ui-v2/?workstream=example")
+func TestBoardPageBadges(t *testing.T) {
+	boardBrowserPath(t)
+	handler, requests := observeBoardRequests(t, boardBadgeServer(t, nil))
+	page := openBoardBrowser(t, handler)
+	page.open("/?workstream=example")
 	reads := requests.apiReads()
 	const expiring = `document.querySelector('.lease-expiring [data-id="I2"] .lease-countdown').textContent`
 	page.check(`(() => {
@@ -368,26 +368,26 @@ func TestUIV2Badges(t *testing.T) {
 	page.typeText("pat")
 	page.key("Enter")
 	page.waitFor(`localStorage.getItem('metronome.me') === 'pat'`)
-	uiV2SetView(page, "/ui-v2/?filter=mine")
+	boardSetView(page, "/?filter=mine")
 	page.waitFor(`document.querySelector('.my-work [data-id="I4"]')?.textContent.includes('claimed by team-runner · R1')`)
 }
 
-func TestUIV2LiveUpdates(t *testing.T) {
-	uiV2BrowserPath(t)
-	eng, storage := uiV2Engine(t)
-	ok := uiV2RequireResult(t)
+func TestBoardPageLiveUpdates(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	ok := boardRequireResult(t)
 	ctx := t.Context()
 	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat",
 		Slices: []flow.SliceSpec{{Title: "Example slice", Repo: "acme/app"}}}}))
 	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
 	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 	svc := api.NewService()
-	svc.Brand(uiV2Brand())
+	svc.Brand(boardBrand())
 	svc.Ready(eng, storage)
 	requests := make(map[string]int)
 	var whoamiStatus int
 	var lock sync.Mutex
-	page := uiV2Browser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/whoami" {
 			recorder := httptest.NewRecorder()
 			svc.ServeHTTP(recorder, r)
@@ -408,7 +408,7 @@ func TestUIV2LiveUpdates(t *testing.T) {
 		requests[r.Method+" "+r.URL.Path]++
 		lock.Unlock()
 	}))
-	page.open("/ui-v2/?workstream=default")
+	page.open("/?workstream=default")
 	page.check(`document.querySelector('[aria-label="Ready: 0 of 10 used"]') &&
 		document.querySelector('[aria-label="Execute: 0 of 5 used"]') && document.querySelector('[data-id="I1.1"]')`)
 	origin := page.eval(`performance.timeOrigin`)
@@ -424,38 +424,38 @@ func TestUIV2LiveUpdates(t *testing.T) {
 	page.check(`performance.timeOrigin === ` + string(origin) + ` && ` + updated)
 	lock.Lock()
 	defer lock.Unlock()
-	if requests["GET /ui-v2/"] != 1 || requests["GET /v1/board"] < 2 {
+	if requests["GET /"] != 1 || requests["GET /v1/board"] < 2 {
 		t.Errorf("expected one navigation and at least two board reads: %v", requests)
 	}
 	if requests["GET /v1/whoami"] != 1 || whoamiStatus != http.StatusOK {
 		t.Errorf("expected one successful whoami: %v, status %d", requests, whoamiStatus)
 	}
 	for request := range requests {
-		if request != "GET /ui-v2/" && request != "GET /v1/board" && request != "GET /v1/events" && request != "GET /v1/whoami" &&
-			!strings.HasPrefix(request, "GET /ui-v2/assets/") && !strings.HasPrefix(request, "GET /brand/") {
+		if request != "GET /" && request != "GET /favicon.svg" && request != "GET /v1/board" && request != "GET /v1/events" && request != "GET /v1/whoami" &&
+			!strings.HasPrefix(request, "GET /assets/") && !strings.HasPrefix(request, "GET /brand/") {
 			t.Errorf("unexpected request: %s", request)
 		}
 	}
 }
 
-func TestUIV2Dialog(t *testing.T) {
-	uiV2BrowserPath(t)
-	page := uiV2Browser(t, uiV2BadgeServer(t, nil))
-	const board = "/ui-v2/?workstream=example"
+func TestBoardPageDialog(t *testing.T) {
+	boardBrowserPath(t)
+	page := openBoardBrowser(t, boardBadgeServer(t, nil))
+	const board = "/?workstream=example"
 	const card = `[data-id="I1"]`
 	const opened = `document.querySelector('[role="dialog"]')?.textContent.includes('Ready item')`
-	const restored = `!document.querySelector('[role="dialog"]') && location.pathname + location.search === '/ui-v2/?workstream=example' &&
+	const restored = `!document.querySelector('[role="dialog"]') && location.pathname + location.search === '/?workstream=example' &&
 		document.activeElement === document.querySelector('[data-id="I1"]')`
 	page.open(board)
-	for _, dismiss := range []func(){func() { page.key("Escape") }, func() { uiV2ClickAt(page, 5, 5) }} {
+	for _, dismiss := range []func(){func() { page.key("Escape") }, func() { boardClickAt(page, 5, 5) }} {
 		page.focus(card)
 		page.key("Enter")
-		page.waitFor(opened + ` && location.pathname + location.search === '/ui-v2/items/I1?workstream=example'`)
+		page.waitFor(opened + ` && location.pathname + location.search === '/items/I1?workstream=example'`)
 		page.check(`document.querySelector('[role="dialog"]').textContent.includes('EX-1 · pat · ready')`)
 		dismiss()
 		page.waitFor(restored)
 	}
-	page.open("/ui-v2/items/I1")
+	page.open("/items/I1")
 	page.waitFor(opened)
 	page.key("Escape")
 	page.waitFor(restored)

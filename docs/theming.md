@@ -43,10 +43,9 @@ opened directly cannot run scripts. The board's own CSP is unchanged.
 
 ## Stable theme properties
 
-`theme.css` loads after `board.css`. Set light colors on `:root` and dark colors on `:root` inside
-`@media (prefers-color-scheme: dark)`. A light-only override also applies in dark mode unless your
-theme sets a dark value. Omit properties to retain the built-in values.
-The same 24 properties also theme the React board at `/ui-v2/`.
+`theme.css` loads after the board's bundled stylesheet (`/assets/index.css`). Set light colors on `:root`
+and dark colors on `:root` inside `@media (prefers-color-scheme: dark)`. A light-only override also
+applies in dark mode unless your theme sets a dark value. Omit properties to retain the built-in values.
 
 | Group | Supported custom properties |
 | --- | --- |

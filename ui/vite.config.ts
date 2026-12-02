@@ -2,10 +2,10 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
-  base: '/ui-v2/',
+  base: '/',
   plugins: [react()],
   build: {
-    outDir: '../internal/api/ui-v2',
+    outDir: '../internal/api/board',
     emptyOutDir: true,
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
