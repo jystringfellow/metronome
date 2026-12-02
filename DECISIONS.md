@@ -1237,6 +1237,12 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
   still wait for the fixer. Otherwise, when that PR is merged or closed, the poll names the slice, the PR,
   what happened and who merged if known, and says a person must decide. The engine refuses a merge while
   the slice remains in rework. (Updated 2026-11-28.)
+  (Updated 2026-12-02.) A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
+  PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
+  then highest number), otherwise the most recently merged one (latest merge, then highest number), if it
+  merged after the slice was submitted.
+  Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
+  not recorded. An empty result changes nothing and is retried each poll.
 
 ## Verified on the development machine
 
@@ -1875,6 +1881,19 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
 - Who resolves context for a bundle?
+
+## Agent decision (2026-12-02): branch PR discovery (I65.1)
+
+Only validated branch discovery can record an already-merged PR on a submitted slice without a recorded PR.
+Legacy branch lookup is unchanged. Discovery retries every poll without a limit, pages the REST listing,
+and reads the selected PR with `gh pr view` to get the merger.
+
+Updated after review (2026-12-02): GitHub's merge time must be strictly after the slice's latest submit
+time, projected from the submit event's timestamp on replay. The poller compares the two clocks directly.
+Earlier merges, including a PR merged by hand before submission, and merges without timing evidence are
+reported as never recorded; a person decides. Matching the submitted head instead would require changes to
+the submit API, CLI and event. If GitHub returns PRs for the exact branch but the head repository name does
+not match, the poller reports the mismatch rather than retrying silently.
 
 ## Agent decision (2026-12-01): per-workstream plan gate (I69.1)
 

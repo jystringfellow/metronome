@@ -179,6 +179,7 @@ type Slice struct {
 	Front              bool             `json:"front"`
 	RunID              string           `json:"run_id,omitempty"`
 	StalledAt          time.Time        `json:"stalled_at,omitzero"`
+	SubmittedAt        time.Time        `json:"submitted_at,omitzero"`
 	Branch             string           `json:"branch,omitempty"`
 	Version            int              `json:"version"`
 	PR                 *PR              `json:"pr,omitempty"`

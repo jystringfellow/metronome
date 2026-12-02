@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -100,6 +101,10 @@ func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string)
 }
 
 func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (actions []Action, notes []string) {
+	return reconcile(sl, snap, settings, false)
+}
+
+func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, discovered bool) (actions []Action, notes []string) {
 	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
@@ -116,8 +121,15 @@ func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (
 	}
 
 	known := sl.PR != nil && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number
-	if snap.State != PROpen && !known {
-		note("the only PR on branch %s is %s, which Metronome never recorded for this slice; nothing recorded", sl.Branch, strings.ToLower(string(snap.State)))
+	discoveredMerge := discovered && snap.State == PRMerged && discovers(sl)
+	hasMergeTimes := !sl.SubmittedAt.IsZero() && !snap.MergedAt.IsZero()
+	mergedAfterSubmit := hasMergeTimes && snap.MergedAt.After(sl.SubmittedAt)
+	if snap.State != PROpen && !known && !(discoveredMerge && mergedAfterSubmit) {
+		if discoveredMerge && hasMergeTimes {
+			note("PR on branch %s merged at %s, not after this slice was submitted at %s; Metronome never recorded it for this slice; nothing recorded", sl.Branch, snap.MergedAt.Format(time.RFC3339Nano), sl.SubmittedAt.Format(time.RFC3339Nano))
+		} else {
+			note("the only PR on branch %s is %s, which Metronome never recorded for this slice; nothing recorded", sl.Branch, strings.ToLower(string(snap.State)))
+		}
 		return actions, notes
 	}
 	if reworking(sl.Status) {

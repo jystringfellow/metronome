@@ -994,6 +994,35 @@ func TestRunTokenReplayReissueAndLease(t *testing.T) {
 	}
 }
 
+func TestSubmitTimeUpdatesOnResubmitAndReplays(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("runner")
+	sliceID := claim.SliceID
+	if got := h.slice(sliceID).SubmittedAt; !got.IsZero() {
+		t.Fatal(got)
+	}
+	submit := func(claim flow.Claim) {
+		t.Helper()
+		h.clock.advance(time.Minute)
+		result := h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
+		wantEventTypes(t, result, flow.EvRunClosed)
+		want := result.Events[0].At
+		if got := h.slice(sliceID).SubmittedAt; !got.Equal(want) || !got.Equal(h.clock.Now()) {
+			t.Fatalf("submitted at %s, want %s", got, want)
+		}
+		h.eng = h.reload()
+		if got := h.slice(sliceID).SubmittedAt; !got.Equal(want) {
+			t.Fatalf("replayed submission at %s, want %s", got, want)
+		}
+	}
+	submit(claim)
+	h.ok(h.eng.PROpened(ctx(), "github", "", sliceID, "acme/app", 10, "abc"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sliceID, "abc", false))
+	submit(h.claim("runner"))
+}
+
 func TestSubmitRejectsRunTokenBranches(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)

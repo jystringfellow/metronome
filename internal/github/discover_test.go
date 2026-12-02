@@ -1,0 +1,144 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseBranchPRCandidates(t *testing.T) {
+	data := `[{"number":1,"state":"open","updated_at":"2026-11-26T12:00:00Z","merged_at":null,"head":{"ref":"topic","repo":null}}]
+[{"number":2,"state":"closed","merged_at":"2026-11-26T12:00:00Z","head":{"ref":"topic","repo":{"full_name":"acme/app"}}}][]`
+	got, err := ParseBranchPRCandidates([]byte(data))
+	want := []BranchPRCandidate{
+		{Number: 1, State: "open", UpdatedAt: t0, HeadRef: "topic"},
+		{Number: 2, State: "closed", MergedAt: t0, HeadRef: "topic", HeadRepo: "acme/app"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatal(got, err)
+	}
+	for _, data := range []string{"", "{}", "null", "[] garbage", `[{"number":0}]`} {
+		if _, err := ParseBranchPRCandidates([]byte(data)); err == nil {
+			t.Errorf("accepted %q", data)
+		}
+	}
+}
+
+func TestChooseBranchPR(t *testing.T) {
+	open := BranchPRCandidate{Number: 1, State: "open", UpdatedAt: t0, HeadRef: "metronome/I1.1", HeadRepo: "ACME/App"}
+	later := t0.Add(time.Hour)
+	merged := BranchPRCandidate{Number: 2, State: "closed", UpdatedAt: later, MergedAt: later, HeadRef: open.HeadRef, HeadRepo: open.HeadRepo}
+	closed := merged
+	closed.MergedAt = time.Time{}
+	for _, tt := range []struct {
+		name       string
+		candidates []BranchPRCandidate
+		want       int
+	}{
+		{"exact head", []BranchPRCandidate{
+			{Number: 3, State: "open", UpdatedAt: later, HeadRef: open.HeadRef + "0", HeadRepo: open.HeadRepo},
+			{Number: 4, State: "open", UpdatedAt: later, HeadRef: "Metronome/I1.1", HeadRepo: open.HeadRepo},
+			{Number: 5, State: "open", UpdatedAt: later, HeadRef: open.HeadRef, HeadRepo: "other/app"},
+			{Number: 6, State: "open", UpdatedAt: later, HeadRef: open.HeadRef}, open,
+		}, 1},
+		{"closed only", []BranchPRCandidate{closed}, 0},
+		{"open beats merged regardless of order", []BranchPRCandidate{merged, open, merged}, 1},
+		{"open recency then number", []BranchPRCandidate{
+			{Number: 9, State: "open", UpdatedAt: t0, HeadRef: open.HeadRef, HeadRepo: open.HeadRepo},
+			{Number: 4, State: "open", UpdatedAt: later, HeadRef: open.HeadRef, HeadRepo: open.HeadRepo},
+			{Number: 3, State: "open", UpdatedAt: later, HeadRef: open.HeadRef, HeadRepo: open.HeadRepo},
+		}, 4},
+		{"merged recency then number", []BranchPRCandidate{
+			{Number: 9, State: "closed", UpdatedAt: later.Add(time.Hour), MergedAt: t0, HeadRef: open.HeadRef, HeadRepo: open.HeadRepo},
+			{Number: 4, State: "closed", MergedAt: later, HeadRef: open.HeadRef, HeadRepo: open.HeadRepo}, merged,
+		}, 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if number, ok := ChooseBranchPR("acme/app", open.HeadRef, tt.candidates); number != tt.want || ok != (tt.want != 0) {
+				t.Fatalf("got %d, %t; want %d", number, ok, tt.want)
+			}
+		})
+	}
+}
+
+func TestOtherHeadRepos(t *testing.T) {
+	const branch = "topic"
+	candidates := []BranchPRCandidate{
+		{State: "open", HeadRef: branch, HeadRepo: "acme/renamed"},
+		{State: "open", HeadRef: branch, HeadRepo: "acme/renamed"},
+		{State: "closed", HeadRef: branch, HeadRepo: "acme/moved", MergedAt: t0},
+		{State: "open", HeadRef: branch, HeadRepo: "ACME/App"},
+		{State: "open", HeadRef: "Topic", HeadRepo: "acme/wrong-branch"},
+		{State: "closed", HeadRef: branch, HeadRepo: "acme/unmerged"},
+		{State: "open", HeadRef: branch},
+	}
+	if got := otherHeadRepos("acme/app", branch, candidates); !slices.Equal(got, []string{"acme/moved", "acme/renamed"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestGHBranchPRRepoMismatch(t *testing.T) {
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] != "api" {
+			t.Fatalf("unexpected GitHub command: %v", args)
+		}
+		return []byte(`[{"number":1,"state":"open","head":{"ref":"topic","repo":{"full_name":"acme/renamed"}}}]`), nil
+	}}
+	pr, err := gh.BranchPR(t.Context(), "acme/app", "topic")
+	var mismatch *BranchRepoMismatchError
+	if pr != nil || !errors.As(err, &mismatch) || mismatch.Repo != "acme/app" || mismatch.Branch != "topic" || !slices.Equal(mismatch.Found, []string{"acme/renamed"}) {
+		t.Fatal(pr, err)
+	}
+}
+
+func TestGHBranchPR(t *testing.T) {
+	const endpoint = "repos/acme/app/pulls?head=acme%3Ametronome%2FI1.1&per_page=100&state=all"
+	const pages = `[{"number":1,"state":"closed","merged_at":"2026-11-25T12:00:00Z","head":{"ref":"metronome/I1.1","repo":{"full_name":"acme/app"}}}]
+[{"number":2,"state":"closed","merged_at":"2026-11-26T12:00:00Z","head":{"ref":"metronome/I1.1","repo":{"full_name":"acme/app"}}}]`
+	const view = `{"number":2,"state":"MERGED","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"mergedBy":{"login":"pat"},"mergeCommit":{"oid":"def"},"mergedAt":"2026-11-26T12:00:00Z"}`
+	lookupErr := errors.New("lookup failed")
+	for _, tt := range []struct {
+		name, list, view string
+		listErr, viewErr error
+		wantErr          string
+		wantPR           bool
+	}{
+		{name: "second page winner", list: pages, view: view, wantPR: true},
+		{name: "ref changed", list: pages, view: strings.Replace(view, "metronome/I1.1", "topic", 1), wantErr: "head changed"},
+		{name: "fork", list: pages, view: strings.Replace(view, `"login":"acme"`, `"login":"other"`, 1), wantErr: "head changed"},
+		{name: "cross repository", list: pages, view: `{"isCrossRepository":true,` + view[1:], wantErr: "head changed"},
+		{name: "closed", list: pages, view: strings.Replace(view, "MERGED", "CLOSED", 1)},
+		{name: "missing", list: pages, viewErr: errors.New("Could not resolve to a PullRequest with the number of 2.")},
+		{name: "list error", listErr: lookupErr, wantErr: lookupErr.Error()},
+		{name: "no matches", list: `[]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls++
+				if calls == 1 && slices.Equal(args, []string{"api", "--paginate", endpoint}) {
+					return []byte(tt.list), tt.listErr
+				}
+				if calls == 2 && tt.list == pages && len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "2", "--repo", "acme/app", "--json"}) {
+					return []byte(tt.view), tt.viewErr
+				}
+				t.Fatalf("unexpected call %d: %v", calls, args)
+				return nil, nil
+			}}
+			pr, err := gh.BranchPR(t.Context(), "acme/app", "metronome/I1.1")
+			if (tt.wantErr == "" && err != nil) || (tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr))) || (tt.listErr != nil && err != tt.listErr) {
+				t.Fatalf("error = %v, want %q", err, tt.wantErr)
+			}
+			if (tt.wantPR != (pr != nil)) || (pr != nil && (pr.Number != 2 || pr.MergedBy != "pat" || pr.MergeCommit != "def" || !pr.MergedAt.Equal(t0))) {
+				t.Fatalf("unexpected PR: %+v", pr)
+			}
+			if tt.list == pages && calls != 2 {
+				t.Fatalf("got %d calls, want listing and view", calls)
+			}
+		})
+	}
+}

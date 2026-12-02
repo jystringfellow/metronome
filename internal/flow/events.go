@@ -799,6 +799,7 @@ func (s *State) apply(e Event) error {
 		case CloseSubmitted:
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
+			sl.SubmittedAt = e.At
 			sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		case CloseReleased:
 			sl.Status, sl.StalledAt = SliceStalled, e.At

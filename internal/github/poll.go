@@ -118,14 +118,31 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 
 type dependencyWaiter struct{ sliceID, itemRef string }
 
+func discovers(sl flow.Slice) bool {
+	return sl.Status == flow.SliceSubmitted && sl.PR == nil && sl.Adopted == nil && !sl.Rework && sl.Repo != "" && sl.Branch != ""
+}
+
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
 	var snap *Snapshot
 	var err error
+	var discovered bool
+	finder, canDiscover := p.Source.(BranchPRFinder)
 	if sl.Adopted != nil && p.Adopt != nil {
 		var pr *PullRequest
 		pr, err = p.Adopt.PR(ctx, sl.Adopted.Repo, sl.Adopted.Number)
 		if pr != nil {
 			snap = &pr.Snapshot
+		}
+	} else if canDiscover && discovers(sl) {
+		var pr *PullRequest
+		pr, err = finder.BranchPR(ctx, sl.Repo, sl.Branch)
+		var mismatch *BranchRepoMismatchError
+		if errors.As(err, &mismatch) {
+			res.Notes = append(res.Notes, sl.ID+": "+mismatch.Error())
+			return
+		}
+		if pr != nil {
+			snap, discovered = &pr.Snapshot, true
 		}
 	} else {
 		snap, err = p.Source.PRForBranch(ctx, sl.Repo, sl.Branch)
@@ -142,7 +159,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if !exists || settings == (flow.MergeSettings{}) {
 		settings = flow.DefaultMergeSettings()
 	}
-	actions, notes := ReconcileWith(sl, snap, settings)
+	actions, notes := reconcile(sl, snap, settings, discovered)
 	res.Notes = append(res.Notes, notes...)
 	if p.Reviews != nil && snap != nil && snap.State == PROpen {
 		normal := actions[:0]

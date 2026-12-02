@@ -275,6 +275,53 @@ func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
 	}
 }
 
+func TestServeGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "instance.json")
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","github_poll":{"every":"10ms"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	var log runOutputBuffer
+	started := make(chan string, 1)
+	done := make(chan int, 1)
+	source := discoveringPRs{calls: make(chan string, 1)}
+	go func() {
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db"), "--config", config}, serveOutput{&log, started}, &log, cli.Deps{GitHub: source})
+	}()
+	defer func() {
+		cancel()
+		if code := <-done; code != 0 || t.Failed() {
+			t.Logf("serve exited %d: %s", code, log.String())
+			if code != 0 {
+				t.Fail()
+			}
+		}
+	}()
+	var address string
+	select {
+	case address = <-started:
+	case <-ctx.Done():
+		t.Fatal("serve did not start")
+	}
+	client := api.Client{BaseURL: address, Actor: "pat"}
+	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", new(api.Board)) == nil })
+	e := &env{t: t, dir: dir, url: address}
+	submitBranchWithoutPR(e)
+	select {
+	case got := <-source.calls:
+		if got != "acme/app metronome/I1.1" {
+			t.Fatal(got)
+		}
+	case <-ctx.Done():
+		t.Fatal("supervised poll did not use branch discovery")
+	}
+	waitFor(t, func() bool {
+		board := e.board()
+		return len(board.Slices) == 1 && board.Slices[0].PR != nil && board.Slices[0].PR.Number == 42
+	})
+}
+
 func TestServeConfig(t *testing.T) {
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")
