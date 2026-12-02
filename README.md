@@ -259,6 +259,17 @@ METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^TestBoardPage' ./int
 
 The `browser` CI job runs both checks.
 
+The seeded board monkey tests are for nightly or on-demand runs, not PR CI. Run them with Chromium:
+
+```sh
+METRONOME_MONKEY=1 METRONOME_BROWSER=/path/to/chromium go test -count=1 -v -run '^TestMonkey' ./internal/api
+METRONOME_MONKEY=1 METRONOME_BROWSER=/path/to/chromium METRONOME_MONKEY_SEED=42 METRONOME_MONKEY_ACTIONS=120 go test -count=1 -v -run '^TestMonkeyBoard$' ./internal/api
+```
+
+`TestMonkeyBoard` logs its seed before opening Chromium and runs 300 actions by default. Set
+`METRONOME_MONKEY_SEED` to replay a seed and `METRONOME_MONKEY_ACTIONS` to run at least 100 actions.
+This slice does not add a scheduled workflow or file issues automatically.
+
 ## License
 
 [Apache-2.0](LICENSE)

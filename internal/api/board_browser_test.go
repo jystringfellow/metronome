@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,25 +269,42 @@ type boardCDPMessage struct {
 }
 
 type boardBrowser struct {
-	t       *testing.T
-	origin  string
-	session string
-	id      int
-	input   *os.File
-	output  <-chan boardCDPMessage
-	errors  errorAllowance
+	t                 *testing.T
+	origin            string
+	session           string
+	id                int
+	input             *os.File
+	output            <-chan boardCDPMessage
+	errors            errorAllowance
+	observe           func(boardCDPMessage)
+	highestResponseID atomic.Int64
+	shutdownErr       error
 }
 
 func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 	t.Helper()
-	readCommands, sendCommands, err := os.Pipe()
+	b, err := newBoardBrowserWith(t, browser, origin, boardBrowserOptions{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	return b
+}
+
+type boardBrowserOptions struct {
+	lossless bool
+	observe  func(boardCDPMessage)
+}
+
+func newBoardBrowserWith(t *testing.T, browser, origin string, options boardBrowserOptions) (*boardBrowser, error) {
+	t.Helper()
+	readCommands, sendCommands, err := os.Pipe()
+	if err != nil {
+		return nil, err
 	}
 	t.Cleanup(func() { sendCommands.Close(); readCommands.Close() })
 	readMessages, sendMessages, err := os.Pipe()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	t.Cleanup(func() { readMessages.Close(); sendMessages.Close() })
 	args := []string{"--headless", "--remote-debugging-pipe", "--no-first-run", "--disable-background-networking",
@@ -297,18 +316,58 @@ func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 	cmd.ExtraFiles = []*os.File{readCommands, sendMessages}
 	browserLog, err := os.CreateTemp(t.TempDir(), "chromium-")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	defer browserLog.Close()
 	cmd.Stderr = browserLog
 	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	readCommands.Close()
 	sendMessages.Close()
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+	b := &boardBrowser{t: t, origin: origin, input: sendCommands, observe: options.observe}
+	if options.lossless {
+		b.startLosslessReader(readMessages, cmd, exited)
+	} else {
+		b.startLegacyReader(readMessages, cmd, exited, browserLog.Name())
+	}
+	call := func(method string, params any, session bool) (json.RawMessage, error) {
+		if options.observe == nil {
+			return b.call(method, params, session), nil
+		}
+		return b.tryCall(method, params, session)
+	}
+	target, err := call("Target.createTarget", map[string]string{"url": "about:blank"}, false)
+	if err != nil {
+		return b, err
+	}
+	var created struct{ TargetID string }
+	if err := json.Unmarshal(target, &created); err != nil {
+		return b, fmt.Errorf("decode Chromium response %s: %v", target, err)
+	}
+	attachedRaw, err := call("Target.attachToTarget", map[string]any{"targetId": created.TargetID, "flatten": true}, false)
+	if err != nil {
+		return b, err
+	}
+	var attached struct{ SessionID string }
+	if err := json.Unmarshal(attachedRaw, &attached); err != nil {
+		return b, fmt.Errorf("decode Chromium response %s: %v", attachedRaw, err)
+	}
+	b.session = attached.SessionID
+	for _, method := range []string{"Runtime.enable", "Page.enable", "Log.enable"} {
+		if _, err := call(method, nil, true); err != nil {
+			return b, err
+		}
+	}
+	return b, nil
+}
+
+func (b *boardBrowser) startLegacyReader(readMessages *os.File, cmd *exec.Cmd, exited <-chan error, logPath string) {
+	t := b.t
 	messages := make(chan boardCDPMessage, 32)
+	b.output = messages
 	done := make(chan struct{})
 	readerDone := make(chan struct{})
 	go func() {
@@ -325,6 +384,9 @@ func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 				t.Errorf("Chromium message: %v", err)
 				return
 			}
+			if b.observe != nil {
+				b.noteResponse(message)
+			}
 			select {
 			case messages <- message:
 			case <-done:
@@ -332,7 +394,6 @@ func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 			}
 		}
 	}()
-	b := &boardBrowser{t: t, origin: origin, input: sendCommands, output: messages}
 	t.Cleanup(func() {
 		b.send("Browser.close", nil, false)
 		select {
@@ -355,21 +416,106 @@ func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 			t.Errorf("missing Chromium error entries: %v", missing)
 		}
 		if t.Failed() {
-			if log, err := os.ReadFile(browserLog.Name()); err == nil {
+			if log, err := os.ReadFile(logPath); err == nil {
 				t.Logf("Chromium stderr:\n%s", log)
 			}
 		}
 	})
-	target := b.call("Target.createTarget", map[string]string{"url": "about:blank"}, false)
-	var created struct{ TargetID string }
-	b.decode(target, &created)
-	var attached struct{ SessionID string }
-	b.decode(b.call("Target.attachToTarget", map[string]any{"targetId": created.TargetID, "flatten": true}, false), &attached)
-	b.session = attached.SessionID
-	for _, method := range []string{"Runtime.enable", "Page.enable", "Log.enable"} {
-		b.call(method, nil, true)
+}
+
+func (b *boardBrowser) noteResponse(message boardCDPMessage) {
+	if id := int64(message.ID); id > b.highestResponseID.Load() {
+		b.highestResponseID.Store(id)
 	}
-	return b
+}
+
+func (b *boardBrowser) startLosslessReader(pipe *os.File, cmd *exec.Cmd, exited <-chan error) {
+	output := make(chan boardCDPMessage)
+	b.output = output
+	queue := []boardCDPMessage(nil)
+	ready := sync.NewCond(&sync.Mutex{})
+	finished := false
+	var readerErr error
+	go func() {
+		defer func() {
+			ready.L.Lock()
+			finished = true
+			ready.Signal()
+			ready.L.Unlock()
+		}()
+		reader := bufio.NewReader(pipe)
+		for {
+			raw, err := reader.ReadBytes(0)
+			if err != nil {
+				if !errors.Is(err, io.EOF) || len(raw) != 0 {
+					readerErr = err
+				}
+				return
+			}
+			var message boardCDPMessage
+			if err := json.Unmarshal(raw[:len(raw)-1], &message); err != nil {
+				readerErr = err
+				return
+			}
+			ready.L.Lock()
+			queue = append(queue, message)
+			b.noteResponse(message)
+			ready.Signal()
+			ready.L.Unlock()
+		}
+	}()
+	go func() {
+		defer close(output)
+		for {
+			ready.L.Lock()
+			for len(queue) == 0 && !finished {
+				ready.Wait()
+			}
+			if len(queue) == 0 {
+				ready.L.Unlock()
+				return
+			}
+			batch := queue
+			queue = nil
+			ready.L.Unlock()
+			for _, message := range batch {
+				output <- message
+			}
+		}
+	}()
+	b.t.Cleanup(func() {
+		_ = b.input.SetWriteDeadline(time.Now().Add(time.Second))
+		b.shutdownErr = b.send("Browser.close", nil, false)
+		wait := time.NewTimer(5 * time.Second)
+		defer wait.Stop()
+		deadline := wait.C
+		messages := b.output
+		for exited != nil || messages != nil {
+			select {
+			case err := <-exited:
+				b.shutdownErr = errors.Join(b.shutdownErr, err)
+				exited = nil
+				wait.Reset(5 * time.Second)
+				deadline = wait.C
+			case message, open := <-messages:
+				if open {
+					b.checkEvent(message)
+				} else {
+					messages = nil
+				}
+			case <-deadline:
+				deadline = nil
+				if exited != nil {
+					_ = cmd.Process.Kill()
+					b.shutdownErr = errors.Join(b.shutdownErr, errors.New("Chromium did not exit after Browser.close"))
+				} else {
+					_ = pipe.Close()
+					b.shutdownErr = errors.Join(b.shutdownErr, errors.New("Chromium pipe did not reach EOF"))
+				}
+			}
+		}
+		b.shutdownErr = errors.Join(b.shutdownErr, readerErr)
+	})
 }
 
 func (b *boardBrowser) decode(raw json.RawMessage, dst any) {
@@ -397,6 +543,10 @@ func (b *boardBrowser) send(method string, params any, session bool) error {
 }
 
 func (b *boardBrowser) checkEvent(message boardCDPMessage) {
+	if b.observe != nil {
+		b.observe(message)
+		return
+	}
 	switch message.Method {
 	case "Runtime.exceptionThrown":
 		b.t.Errorf("Chromium exception: %s", message.Params)
@@ -430,41 +580,100 @@ func (b *boardBrowser) extraHeaders(headers map[string]string) {
 
 func (b *boardBrowser) call(method string, params any, session bool) json.RawMessage {
 	b.t.Helper()
-	if err := b.send(method, params, session); err != nil {
-		b.t.Fatalf("Chromium %s: %v", method, err)
+	result, err := b.tryCall(method, params, session)
+	if err != nil {
+		b.t.Fatalf("%v", err)
 	}
-	deadline := time.NewTimer(10 * time.Second)
+	return result
+}
+
+func (b *boardBrowser) sendOnly(method string, params any) (int, error) {
+	err := b.sendUntil(method, params, true, time.Now().Add(10*time.Second))
+	return b.id, err
+}
+
+func (b *boardBrowser) sendUntil(method string, params any, session bool, until time.Time) error {
+	_ = b.input.SetWriteDeadline(until)
+	err := b.send(method, params, session)
+	_ = b.input.SetWriteDeadline(time.Time{})
+	return err
+}
+
+func (b *boardBrowser) tryCall(method string, params any, session bool) (json.RawMessage, error) {
+	return b.tryCallUntil(method, params, session, time.Now().Add(10*time.Second))
+}
+
+type boardCDPTimeout struct{ method string }
+
+func (err boardCDPTimeout) Error() string { return "Chromium " + err.method + " timed out" }
+func (err boardCDPTimeout) Unwrap() error { return context.DeadlineExceeded }
+
+func (b *boardBrowser) tryCallUntil(method string, params any, session bool, until time.Time) (json.RawMessage, error) {
+	if !until.After(time.Now()) {
+		return nil, boardCDPTimeout{method}
+	}
+	var err error
+	if b.observe != nil {
+		err = b.sendUntil(method, params, session, until)
+	} else {
+		err = b.send(method, params, session)
+	}
+	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil, boardCDPTimeout{method}
+		}
+		return nil, fmt.Errorf("Chromium %s: %w", method, err)
+	}
+	deadline := time.NewTimer(time.Until(until))
 	defer deadline.Stop()
 	for {
 		select {
 		case message, open := <-b.output:
 			if !open {
-				b.t.Fatalf("Chromium %s: %v", method, io.EOF)
+				return nil, fmt.Errorf("Chromium %s: %w", method, io.EOF)
 			}
 			b.checkEvent(message)
 			if message.ID == b.id {
 				if message.Error != nil {
-					b.t.Fatalf("Chromium %s: %s", method, message.Error)
+					return nil, fmt.Errorf("Chromium %s: %s", method, message.Error)
 				}
-				return message.Result
+				return message.Result, nil
 			}
 		case <-deadline.C:
-			b.t.Fatalf("Chromium %s timed out", method)
+			return nil, boardCDPTimeout{method}
 		}
 	}
 }
 
 func (b *boardBrowser) eval(expression string) json.RawMessage {
 	b.t.Helper()
+	value, err := b.tryEval(expression)
+	if err != nil {
+		b.t.Fatalf("%v", err)
+	}
+	return value
+}
+
+func (b *boardBrowser) tryEval(expression string) (json.RawMessage, error) {
+	return b.tryEvalUntil(expression, time.Now().Add(10*time.Second))
+}
+
+func (b *boardBrowser) tryEvalUntil(expression string, until time.Time) (json.RawMessage, error) {
 	var result struct {
 		Result           struct{ Value json.RawMessage }
 		ExceptionDetails json.RawMessage
 	}
-	b.decode(b.call("Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true}, true), &result)
-	if result.ExceptionDetails != nil {
-		b.t.Fatalf("Chromium evaluate %s: %s", expression, result.ExceptionDetails)
+	raw, err := b.tryCallUntil("Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true}, true, until)
+	if err != nil {
+		return nil, err
 	}
-	return result.Result.Value
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode Chromium response %s: %v", raw, err)
+	}
+	if result.ExceptionDetails != nil {
+		return nil, fmt.Errorf("Chromium evaluate %s: %s", expression, result.ExceptionDetails)
+	}
+	return result.Result.Value, nil
 }
 
 func (b *boardBrowser) dom() string {
@@ -482,12 +691,30 @@ func (b *boardBrowser) check(expression string) {
 
 func (b *boardBrowser) waitFor(expression string) {
 	b.t.Helper()
-	for until := time.Now().Add(10 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
-		if string(b.eval("Boolean("+expression+")")) == "true" {
-			return
+	if err := b.tryWaitFor(expression, 10*time.Second); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			b.t.Fatalf("browser timed out waiting for %s\n%s", expression, b.dom())
 		}
+		b.t.Fatalf("%v", err)
 	}
-	b.t.Fatalf("browser timed out waiting for %s\n%s", expression, b.dom())
+}
+
+func (b *boardBrowser) tryWaitFor(expression string, timeout time.Duration) error {
+	until := time.Now().Add(timeout)
+	for time.Now().Before(until) {
+		raw, err := b.tryEvalUntil("Boolean("+expression+")", until)
+		if errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if string(raw) == "true" {
+			return nil
+		}
+		time.Sleep(min(50*time.Millisecond, time.Until(until)))
+	}
+	return fmt.Errorf("browser timed out waiting for %s: %w", expression, context.DeadlineExceeded)
 }
 
 func (b *boardBrowser) open(path string) {
@@ -510,20 +737,34 @@ func (b *boardBrowser) focus(selector string) {
 
 func (b *boardBrowser) key(key string) {
 	b.t.Helper()
-	shift := key == "Shift+Tab"
-	key = strings.TrimPrefix(key, "Shift+")
+	modifiers := 0
+	if key == "Shift+Tab" {
+		modifiers = 8
+	}
+	if err := b.keyWith(strings.TrimPrefix(key, "Shift+"), modifiers, time.Now().Add(10*time.Second)); err != nil {
+		b.t.Fatalf("%v", err)
+	}
+}
+
+func (b *boardBrowser) keyWith(key string, modifiers int, until time.Time) error {
 	code := key
-	if key == "/" {
+	switch key {
+	case "/":
 		code = "Slash"
+	case "a":
+		code = "KeyA"
 	}
-	keys := map[string]int{"Tab": 9, "Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "/": 191}
+	keys := map[string]int{"Tab": 9, "Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "/": 191, "a": 65, "Backspace": 8, "Home": 36, "End": 35}
 	params := map[string]any{"key": key, "code": code, "windowsVirtualKeyCode": keys[key], "type": "keyDown"}
-	if shift {
-		params["modifiers"] = 8
+	if modifiers != 0 {
+		params["modifiers"] = modifiers
 	}
-	b.call("Input.dispatchKeyEvent", params, true)
+	if _, err := b.tryCallUntil("Input.dispatchKeyEvent", params, true, until); err != nil {
+		return err
+	}
 	params["type"] = "keyUp"
-	b.call("Input.dispatchKeyEvent", params, true)
+	_, err := b.tryCallUntil("Input.dispatchKeyEvent", params, true, until)
+	return err
 }
 
 func (b *boardBrowser) typeText(text string) {

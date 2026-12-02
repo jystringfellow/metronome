@@ -2053,3 +2053,24 @@ not match, the poller reports the mismatch rather than retrying silently.
 ## Open (2026-12-02): Browser CI filter cleanup
 
 - Drop the obsolete `TestUIV2` alternative from the CI browser test filter in a change that can edit `.github/`.
+
+## Agent decision (2026-12-02): nightly seeded monkey test (I25.1)
+
+- F106, F108, F112 and F117 are final. This slice uses an opt-in seeded schedule with trusted input witnesses and
+  a periodic interaction probe, reconciles armed and delivered faults against Chromium's completed requests,
+  and verifies both replay signatures and shutdown draining. The lossless CDP transport and raw observer are
+  monkey-only for now; PR browser CI keeps the existing filter and transport.
+- A restart means service recovery in one test server: swap to a new engine and service over the same event
+  store, and require the first completed post-swap board request to return 200 before checking the renamed card.
+  Persist the rename through an unserved engine, so even an overrun of the bounded 503 window cannot expose
+  the renamed card from the old service. Intake and replay do not hold the request routing lock.
+- In Chromium 158, the shutdown sentinel arrived before its evaluate response, and HTTP error logs carried
+  `networkRequestId` without a separate app `console.error`. An explicit fetch abort reported `canceled=true` and
+  `net::ERR_ABORTED`; a reload with a deliberately held response did not emit a terminal event for that old request.
+  Scheduled document changes wait for outstanding API requests first; the oracle still treats any missing terminal
+  event as a finding.
+
+## Open (2026-12-02): Schedule and file monkey findings
+
+- Add the nightly workflow in a slice allowed to edit `.github/`. Issue filing from actionable findings is also
+  follow-up work.
