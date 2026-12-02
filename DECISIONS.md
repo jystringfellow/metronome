@@ -31,6 +31,8 @@ open.
   `--checks-green`. The poller sends a single `merged` action. For non-adopted rework slices eligible
   for this rule, it looks up the recorded PR by number when branch lookup does not find it, using
   that snapshot only if merged. A lookup error is reported without recording anything for the slice.
+- On 2026-12-02, clarified the lookup diagnostic: ordinary failures name the slice and the recorded
+  repository and PR number. A missing GitHub App installation keeps its once-per-repository note.
 
 ## Agent decision (2026-12-02): workstream settings use management permissions
 

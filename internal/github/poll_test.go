@@ -1611,7 +1611,7 @@ func TestPollRecordsQueuedAndRunningReworkMergesAndRecovers(t *testing.T) {
 			}
 			numberSource := &adoptionSource{prs: map[int]*github.PullRequest{7: {Snapshot: *snap}}, reads: map[int]int{}}
 			switch scenario {
-			case "missing branch PR":
+			case "missing branch PR", "running new green head":
 				delete(branch, key)
 				p.Adopt = recordedPRSource{adoptionSource: numberSource}
 			case "number lookup error", "competing PR and POST retry":
@@ -1619,19 +1619,26 @@ func TestPollRecordsQueuedAndRunningReworkMergesAndRecovers(t *testing.T) {
 				numberSource.prs[7].Snapshot = *snap
 				branch[key] = &github.Snapshot{Repo: "acme/app", Number: 8, HeadSHA: "ccc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
 				if scenario == "number lookup error" {
-					p.Adopt = recordedPRSource{adoptionSource: numberSource, err: errors.New("number lookup failed")}
+					p.Adopt = recordedPRSource{adoptionSource: numberSource, err: &githubapp.NotInstalledError{Owner: "acme"}}
 					posts := transport.posts
 					before := slice(t, eng)
 					res := poll()
-					if !slices.Equal(res.Errors, []string{"I1.1: number lookup failed"}) || len(res.Recorded) != 0 || transport.posts != posts || !reflect.DeepEqual(slice(t, eng), before) {
+					if !slices.Equal(res.Errors, []string{"acme/app: GitHub App is not installed for acme; skipped this round"}) || len(res.Recorded) != 0 || transport.posts != posts || !reflect.DeepEqual(slice(t, eng), before) {
 						t.Fatal(res, slice(t, eng))
 					}
 					return
 				}
+				p.Adopt = recordedPRSource{adoptionSource: numberSource, err: errors.New("gh pr view: exit status 1: injected recorded PR lookup failure")}
+				posts := transport.posts
+				before := slice(t, eng)
+				eventsBefore := len(eng.EventsAfter(0, 0))
+				res := poll()
+				if !slices.Equal(res.Errors, []string{"I1.1 acme/app#7: gh pr view: exit status 1: injected recorded PR lookup failure"}) || len(res.Recorded) != 0 || transport.posts != posts || len(eng.EventsAfter(0, 0)) != eventsBefore || !reflect.DeepEqual(slice(t, eng), before) {
+					t.Fatal(res, slice(t, eng))
+				}
 				p.Adopt = recordedPRSource{adoptionSource: numberSource}
 				transport.failFirst = true
-				before := slice(t, eng)
-				res := poll()
+				res = poll()
 				if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "temporary POST failure") || len(res.Recorded) != 0 || !reflect.DeepEqual(slice(t, eng), before) {
 					t.Fatal(res, slice(t, eng))
 				}
@@ -1658,7 +1665,7 @@ func TestPollRecordsQueuedAndRunningReworkMergesAndRecovers(t *testing.T) {
 			if res := poll(); len(res.Recorded) != 0 || len(res.Errors) != 0 || transport.posts != posts {
 				t.Fatal(res)
 			}
-			if scenario == "missing branch PR" && numberSource.reads[7] != 1 {
+			if (scenario == "missing branch PR" || runID != "") && numberSource.reads[7] != 1 {
 				t.Fatal(numberSource.reads)
 			}
 			if transport.failFirst && (numberSource.reads[7] != 2 || len(transport.requests) != 2 || transport.requests[0] == "" || transport.requests[0] != transport.requests[1]) {
@@ -1736,7 +1743,7 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 			case "merged between polls":
 				snap.State, snap.MergedBy = github.PRMerged, "pat"
 				wantRecorded(t, poll(), "merged")
-				if sl := slice(t, eng); sl.Status != flow.SliceMerged || sl.PR.ApprovedSHA != "ccc" {
+				if sl := slice(t, eng); sl.Status != flow.SliceMerged || sl.PR.HeadSHA != "ccc" || sl.PR.ApprovedSHA != "ccc" {
 					t.Fatal(sl)
 				}
 				if !slices.ContainsFunc(eng.EventsAfter(0, 0), func(event flow.Event) bool {
@@ -1744,6 +1751,7 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 				}) {
 					t.Fatal("missing rework_fixed by sam")
 				}
+				pollWithoutWrites(t, eng, transport, poll)
 				return
 			default:
 				wantRecorded(t, poll(), "rework-fixed")

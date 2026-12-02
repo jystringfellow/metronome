@@ -137,19 +137,25 @@ func TestGitHubMergedSendsPRIdentity(t *testing.T) {
 		if err := json.NewDecoder(body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		for key, want := range map[string]any{"slice_id": "S", "repo": "acme/app", "number": float64(7), "head_sha": "abc", "by": "pat"} {
+		for key, want := range map[string]any{
+			"slice_id": "S", "repo": "acme/app", "number": float64(7), "head_sha": "abc", "by": "pat",
+			"pushed_by": "sam", "checks_green": true,
+		} {
 			if payload[key] != want {
 				t.Errorf("%s = %v, want %v", key, payload[key], want)
 			}
 		}
-		return e.http.Transport.RoundTrip(req)
+		return handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "{}")
+		})}.RoundTrip(req)
 	})}
 	var output bytes.Buffer
-	cli.RunWithDeps(t.Context(), as("pat", "github", "merged", "--slice", "S", "--repo", "acme/app", "--number", "7", "--head", "abc", "--by", "pat"), &output, &output, deps)
-	if calls != 1 {
-		t.Fatal(calls, output.String())
+	code := cli.RunWithDeps(t.Context(), as("pat", "github", "merged", "--slice", "S", "--repo", "acme/app", "--number", "7", "--head", "abc", "--by", "pat", "--pushed-by", "sam", "--checks-green"), &output, &output, deps)
+	if code != 0 || calls != 1 {
+		t.Fatal(code, calls, output.String())
 	}
-	if help := e.ok("pat", "help"); !strings.Contains(help, "github merged --slice S [--repo OWNER/NAME --number N --head SHA]") {
+	if help := e.ok("pat", "help"); !strings.Contains(help, "github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green]") {
 		t.Fatal("merged help is missing PR identity flags")
 	}
 }
