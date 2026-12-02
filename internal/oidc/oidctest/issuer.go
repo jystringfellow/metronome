@@ -34,6 +34,7 @@ type Issuer struct {
 	URL     string
 	Fetches atomic.Int64
 	Kid     atomic.Pointer[string]
+	Device  func(url.Values) map[string]any
 	Token   func(url.Values) map[string]any
 }
 
@@ -54,7 +55,15 @@ func New(t testing.TB) *Issuer {
 				{"kid": "ec", "kty": "EC", "crv": "P-256", "x": enc(ec.X.FillBytes(make([]byte, 32))), "y": enc(ec.Y.FillBytes(make([]byte, 32)))},
 			}}
 		case "/device":
-			response = map[string]any{"device_code": "example-secret-device", "user_code": "EXAMPLE", "verification_uri": i.URL + "/verify", "expires_in": 600}
+			if i.Device == nil {
+				response = map[string]any{"device_code": "example-secret-device", "user_code": "EXAMPLE", "verification_uri": i.URL + "/verify", "expires_in": 600}
+				break
+			}
+			if r.ParseForm() != nil {
+				w.WriteHeader(400)
+				return
+			}
+			response = i.Device(r.PostForm)
 		case "/token":
 			if r.ParseForm() != nil || i.Token == nil {
 				w.WriteHeader(400)

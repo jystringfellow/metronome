@@ -16,6 +16,11 @@ metronome --server https://metronome.example.com board
 metronome logout --server https://metronome.example.com
 ```
 
+On fresh sign-in, `login` prints the verification link and code, then tries to open the base link with
+`open` on macOS or `xdg-open` on Linux. The launcher does not receive Metronome credentials, and launch
+failures do not affect sign-in. If no browser opens, use the printed link and code. To skip the launch
+on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
+
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
