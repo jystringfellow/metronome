@@ -49,7 +49,7 @@ func staticAsset(data []byte, contentType, csp string) http.HandlerFunc {
 	}
 }
 
-func registerBoard(mux *http.ServeMux, assets *brand.Assets) {
+func registerBoard(mux *routeMux, assets *brand.Assets) {
 	page := embeddedAsset("index.html")
 	if assets != nil {
 		page = []byte(brandedPage(string(page), assets))

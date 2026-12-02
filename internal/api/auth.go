@@ -52,6 +52,9 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if uiV2Public(r.URL.Path) || uiV2ItemRoute(r) {
+			return r
+		}
 		switch r.URL.Path {
 		case "/", "/board.js", "/board.css", "/favicon.svg", brandLogo, brandDarkLogo, brandFavicon, brandTheme,
 			"/v1/auth/config", "/healthz", "/readyz":

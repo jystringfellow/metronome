@@ -191,8 +191,9 @@ func Handler(eng *flow.Engine) http.Handler {
 
 func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets) http.Handler {
 	s := &server{eng: eng, health: health}
-	mux := http.NewServeMux()
+	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
+	registerUIV2(mux, branding)
 	mux.HandleFunc("GET /board.js", asset("board.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /board.css", asset("board.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))

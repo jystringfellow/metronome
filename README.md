@@ -236,6 +236,36 @@ go vet ./...
 go test ./...
 ```
 
+The React + MUI board at `/ui-v2/` ships inside the Go binary alongside the original board at `/`.
+Go builds and tests do not need Node. To change the React board, use the Node version pinned in
+`ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/ui-v2/`
+files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding
+does not change the bundle.
+
+To run the new browser tests locally:
+
+```sh
+METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^TestUIV2' ./internal/api
+```
+
+The [proposed CI job](DECISIONS.md#open-2026-12-02-ui-v2-follow-up) runs both checks:
+
+```yaml
+  ui-v2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version-file: ui/.nvmrc, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - run: ui/check-bundle.sh
+      - id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - run: go test -count=1 -v -run '^TestUIV2' ./internal/api
+        env: { METRONOME_BROWSER: "${{ steps.chrome.outputs.chrome-path }}" }
+```
+
 ## License
 
 [Apache-2.0](LICENSE)

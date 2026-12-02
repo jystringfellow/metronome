@@ -1863,3 +1863,56 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 - The plan gate cannot be set in the instance configuration file.
 - Merge, execution and release gates are separate items.
 - There is no hold window before an automatically approved plan's slices can be claimed.
+
+## Agent decision (2026-12-02): React + MUI board at /ui-v2/ (I63.1)
+
+- Use Vite with Node 24.13.0 pinned in `ui/.nvmrc`. Commit the generated bundle under
+  `internal/api/ui-v2/` so Go can embed it without Node. The bundle has fixed asset names and Vite
+  clears the output directory on each build. `ui/check-bundle.sh` checks for changes before and after
+  a rebuild, including untracked files that Vite would otherwise erase.
+- Serve `/ui-v2/` alongside the unchanged `/`. Register only the page, redirect, single-segment
+  item route, and exact embedded asset paths, with no SPA catch-all. Record mux registrations for
+  the auth table test; keep the anonymous data reads and bearer rules unchanged.
+- MUI alone supplies interactive component behaviour, including tabs, dialog dismissal and focus trapping.
+  Use React and the browser history API for state and URLs, without a second behaviour library.
+  Poll the read-only board snapshot while the page is visible.
+- Generate a fresh `crypto/rand` nonce per page response and add it only to `style-src`. Pass it through
+  a meta element to Emotion's cache. Serve the page with `Cache-Control: no-store`.
+- Use the same 24 properties as the original board. Load the hosted stylesheet after the bundle CSS.
+  Read the computed colours through a CSSOM probe and normalise them to RGB, including named colours,
+  before passing them to MUI. Rebuild the theme when the system colour scheme changes.
+- Chromium checks wait for each mapped style after switching schemes. The body colour can settle before
+  MUI's chip backgrounds do; test both directions without disabling those transitions.
+
+| Properties | UI mapping |
+| --- | --- |
+| `--bg`, `--text`, `--font` | CssBaseline body background, foreground and font |
+| `--surface`, `--surface-2` | Card and column Paper backgrounds |
+| `--muted`, `--border`, `--focus` | Secondary text, outlined card border and button focus outline |
+| `--accent`, `--accent-text` | Active Tab background and text; accent text also supplies primary colour |
+| `--ok`, `--ok-bg`, `--warn`, `--warn-bg` | Positive and warning Chip text and background |
+| `--danger`, `--danger-bg`, `--info`, `--info-bg` | Danger and information Chip text and background |
+| `--radius-s`, `--radius-m`, `--radius-l` | Chip, Card and Dialog Paper radii |
+| `--brand-ink`, `--brand-pendulum`, `--brand-logo-height` | Mark path fills and hosted logo height |
+
+## Open (2026-12-02): /ui-v2/ follow-up
+
+- Maintainer to add the `ui-v2` job to `ci.yml`; the implementation run cannot change `.github/`.
+- Decide when `/ui-v2/` replaces `/`.
+- Recent activity, search, labels and the “Me” filter are not yet ported.
+
+```yaml
+  ui-v2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version-file: ui/.nvmrc, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - run: ui/check-bundle.sh
+      - id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - run: go test -count=1 -v -run '^TestUIV2' ./internal/api
+        env: { METRONOME_BROWSER: "${{ steps.chrome.outputs.chrome-path }}" }
+```

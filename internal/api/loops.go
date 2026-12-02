@@ -64,7 +64,7 @@ func managementRead[T any](eng *flow.Engine, view func(*flow.Workstream) T) http
 	}
 }
 
-func registerLoopRoutes[S, P, V any](mux *http.ServeMux, eng *flow.Engine, kind string,
+func registerLoopRoutes[S, P, V any](mux *routeMux, eng *flow.Engine, kind string,
 	list func(*flow.Workstream) map[string]*V,
 	add func(context.Context, string, string, string, S) (flow.Result, error),
 	set func(context.Context, string, string, string, string, P) (flow.Result, error),
@@ -91,7 +91,7 @@ func registerLoopRoutes[S, P, V any](mux *http.ServeMux, eng *flow.Engine, kind 
 	}))
 }
 
-func (s *server) registerManagement(mux *http.ServeMux) {
+func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
 	const owners = "/v1/workstreams/{name}/owners"
 	mux.HandleFunc("GET "+owners, managementRead(eng, func(ws *flow.Workstream) OwnersResponse {
