@@ -277,6 +277,7 @@ type boardBrowser struct {
 	output            <-chan boardCDPMessage
 	errors            errorAllowance
 	observe           func(boardCDPMessage)
+	read              func(boardCDPMessage)
 	highestResponseID atomic.Int64
 	shutdownErr       error
 }
@@ -293,6 +294,8 @@ func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 type boardBrowserOptions struct {
 	lossless bool
 	observe  func(boardCDPMessage)
+	// read runs on the lossless reader goroutine and must be cheap and goroutine-safe.
+	read func(boardCDPMessage)
 }
 
 func newBoardBrowserWith(t *testing.T, browser, origin string, options boardBrowserOptions) (*boardBrowser, error) {
@@ -327,7 +330,7 @@ func newBoardBrowserWith(t *testing.T, browser, origin string, options boardBrow
 	sendMessages.Close()
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	b := &boardBrowser{t: t, origin: origin, input: sendCommands, observe: options.observe}
+	b := &boardBrowser{t: t, origin: origin, input: sendCommands, observe: options.observe, read: options.read}
 	if options.lossless {
 		b.startLosslessReader(readMessages, cmd, exited)
 	} else {
@@ -460,6 +463,9 @@ func (b *boardBrowser) startLosslessReader(pipe *os.File, cmd *exec.Cmd, exited 
 			ready.L.Lock()
 			queue = append(queue, message)
 			b.noteResponse(message)
+			if b.read != nil {
+				b.read(message)
+			}
 			ready.Signal()
 			ready.L.Unlock()
 		}

@@ -2070,12 +2070,16 @@ not match, the poller reports the mismatch rather than retrying silently.
   store, and require the first completed post-swap board request to return 200 before checking the renamed card.
   Persist the rename through an unserved engine, so even an overrun of the bounded 503 window cannot expose
   the renamed card from the old service. Intake and replay do not hold the request routing lock.
-- In Chromium 158, the shutdown sentinel arrived before its evaluate response, and HTTP error logs carried
+- In a Chromium 158 run, the shutdown sentinel happened to arrive before its evaluate response. HTTP error logs carried
   `networkRequestId` without a separate app `console.error`. An explicit fetch abort reported `canceled=true` and
   `net::ERR_ABORTED`; a reload with a deliberately held response did not emit a terminal event for that old request.
   Scheduled document changes wait for outstanding API requests first; the oracle still treats any missing terminal
   event as a finding.
 - Merged main (dialog fit #145, I73.1 #148) without changing the monkey test design.
+- Updated after review (2026-12-02): Clear inputs with the `selectAll` editing command and a trusted Backspace,
+  not platform modifiers. Identify the first post-swap board request by the serving handler's ticket sequence,
+  not Chromium's `wallTime`. Wait for the shutdown sentinel and evaluate response in either order. Include seed
+  and action overrides in the replay command only for `TestMonkeyBoard`.
 
 ## Open (2026-12-02): Schedule and file monkey findings
 

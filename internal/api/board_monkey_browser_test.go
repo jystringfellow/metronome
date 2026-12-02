@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
@@ -155,15 +156,17 @@ type monkeyService struct {
 }
 
 type monkeyServer struct {
-	service     atomic.Pointer[monkeyService]
-	inFlight    atomic.Int64
-	mu          sync.Mutex
-	sequence    int
-	ledger      []*monkeyInjection
-	windowUntil time.Time
-	unplanned   bool
-	hold        *monkeyHold
-	unexpected  []monkeyFinding
+	service        atomic.Pointer[monkeyService]
+	inFlight       atomic.Int64
+	mu             sync.Mutex
+	sequence       int
+	swapSequence   int
+	boardAfterSwap string
+	ledger         []*monkeyInjection
+	windowUntil    time.Time
+	unplanned      bool
+	hold           *monkeyHold
+	unexpected     []monkeyFinding
 }
 
 func monkeyNewService(eng *flow.Engine, mem *store.Memory, generation int) *monkeyService {
@@ -226,6 +229,9 @@ func (server *monkeyServer) ServeHTTP(writer http.ResponseWriter, request *http.
 	service := server.service.Load()
 	server.sequence++
 	ticket := fmt.Sprintf("%d-%d", server.sequence, service.generation)
+	if route == monkeyBoardRoute && server.swapSequence != 0 && server.sequence > server.swapSequence && server.boardAfterSwap == "" {
+		server.boardAfterSwap = ticket
+	}
 	var injection *monkeyInjection
 	unplanned := server.unplanned && route == monkeyBoardRoute
 	if unplanned {
@@ -315,7 +321,6 @@ type monkeyFinding struct {
 type monkeyRequest struct {
 	id, loader, href, ticket, failure string
 	route                             monkeyRoute
-	sent                              float64
 	order                             int
 	status                            int
 	terminal, failed, canceled        bool
@@ -329,18 +334,16 @@ type monkeyNetworkLog struct {
 }
 
 type monkeyOracle struct {
-	requests               map[string]*monkeyRequest
-	order                  []*monkeyRequest
-	lastStart              time.Time
-	loader                 string
-	replaced               map[string]bool
-	logs                   []monkeyNetworkLog
-	findings               []monkeyFinding
-	console                map[string]int
-	expected               map[string]int
-	consumed               map[string]int
-	lateResponse           int
-	sentinelBeforeResponse bool
+	requests  map[string]*monkeyRequest
+	order     []*monkeyRequest
+	lastStart time.Time
+	loader    string
+	replaced  map[string]bool
+	logs      []monkeyNetworkLog
+	findings  []monkeyFinding
+	console   map[string]int
+	expected  map[string]int
+	consumed  map[string]int
 }
 
 func newMonkeyOracle() *monkeyOracle {
@@ -358,9 +361,6 @@ func (oracle *monkeyOracle) request(id string) *monkeyRequest {
 }
 
 func (oracle *monkeyOracle) observe(message boardCDPMessage) {
-	if message.ID != 0 && message.ID == oracle.lateResponse {
-		oracle.sentinelBeforeResponse = oracle.console["monkey-late-sentinel"] == 1
-	}
 	var event struct {
 		RequestID string `json:"requestId"`
 		LoaderID  string `json:"loaderId"`
@@ -375,7 +375,6 @@ func (oracle *monkeyOracle) observe(message boardCDPMessage) {
 		}
 		ErrorText string
 		Canceled  bool
-		WallTime  float64
 		Entry     monkeyNetworkLog
 		Type      string
 		Args      []struct {
@@ -405,7 +404,6 @@ func (oracle *monkeyOracle) observe(message boardCDPMessage) {
 		}
 		request := oracle.request(event.RequestID)
 		request.href, request.loader = event.Request.URL, event.LoaderID
-		request.sent = event.WallTime
 		request.route = monkeyRoute{event.Request.Method, parsed.Path, parsed.RawQuery}
 		request.order = len(oracle.order)
 		oracle.order = append(oracle.order, request)
@@ -552,14 +550,16 @@ type monkeyEvent struct {
 }
 
 type monkeyRun struct {
-	fixture monkeyFixture
-	server  *monkeyServer
-	oracle  *monkeyOracle
-	page    *boardBrowser
-	until   time.Time
-	seed    uint64
-	actions []monkeyAction
-	length  int
+	fixture          monkeyFixture
+	server           *monkeyServer
+	oracle           *monkeyOracle
+	page             *boardBrowser
+	until            time.Time
+	seed             uint64
+	actions          []monkeyAction
+	length           int
+	replayable       bool
+	lateSentinelRead atomic.Bool
 }
 
 func newMonkeyRun(seed uint64, length int) *monkeyRun {
@@ -577,7 +577,15 @@ func openMonkeyBrowser(t *testing.T, run *monkeyRun) error {
 	run.server.service.Store(monkeyNewService(fixture.engine, fixture.mem, 1))
 	server := httptest.NewServer(run.server)
 	t.Cleanup(server.Close)
-	run.page, err = newBoardBrowserWith(t, path, server.URL, boardBrowserOptions{lossless: true, observe: run.oracle.observe})
+	run.page, err = newBoardBrowserWith(t, path, server.URL, boardBrowserOptions{
+		lossless: true,
+		observe:  run.oracle.observe,
+		read: func(message boardCDPMessage) {
+			if message.Method == "Runtime.consoleAPICalled" && bytes.Contains(message.Params, []byte(`"monkey-late-sentinel"`)) {
+				run.lateSentinelRead.Store(true)
+			}
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -719,21 +727,29 @@ func (run *monkeyRun) clear(selector string) error {
 	if err := run.focus(selector); err != nil {
 		return err
 	}
-	var mac bool
-	if err := run.eval(`navigator.platform.startsWith('Mac')`, &mac); err != nil {
+	params := map[string]any{"type": "keyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "commands": []string{"selectAll"}}
+	if err := run.call("Input.dispatchKeyEvent", params); err != nil {
 		return err
 	}
-	modifier := 2
-	if mac {
-		modifier = 4
-	}
-	if err := run.key("a", modifier); err != nil {
+	params["type"] = "keyUp"
+	delete(params, "commands")
+	if err := run.call("Input.dispatchKeyEvent", params); err != nil {
 		return err
 	}
 	if err := run.key("Backspace", 0); err != nil {
 		return err
 	}
-	return run.check(monkeyQuery(selector) + `.value === ''`)
+	valueExpr := monkeyQuery(selector) + `.value`
+	if err := run.page.tryWaitFor(valueExpr+` === ''`, time.Until(run.until)-250*time.Millisecond); err != nil {
+		var value string
+		if valueErr := run.eval(valueExpr, &value); valueErr != nil {
+			return fmt.Errorf("clear %s: %w (value unavailable: %v)", selector, err, valueErr)
+		}
+		if value != "" {
+			return fmt.Errorf("clear %s: value remained %q: %w", selector, value, err)
+		}
+	}
+	return nil
 }
 
 func (run *monkeyRun) resize(width int) error {
@@ -1033,7 +1049,12 @@ func (run *monkeyRun) restart(ctx context.Context, count int) error {
 	server.mu.Lock()
 	server.windowUntil = time.Now().Add(3 * time.Second)
 	server.mu.Unlock()
-	defer func() { server.mu.Lock(); server.windowUntil = time.Time{}; server.mu.Unlock() }()
+	defer func() {
+		server.mu.Lock()
+		server.windowUntil = time.Time{}
+		server.swapSequence = 0
+		server.mu.Unlock()
+	}()
 	beforeWindow := len(run.oracle.order)
 	if err := run.refreshNow(); err != nil {
 		return err
@@ -1048,13 +1069,11 @@ func (run *monkeyRun) restart(ctx context.Context, count int) error {
 	if _, err := writer.IntakeBacklog(ctx, "pat", "", monkeyWorkstream, items); err != nil {
 		return err
 	}
-	// This is service recovery over the same store, not a process restart.
 	engine, err := flow.NewEngine(ctx, flow.DefaultConfig(), run.fixture.mem, monkeyClock)
 	if err != nil {
 		return err
 	}
 	replacement := monkeyNewService(engine, run.fixture.mem, 2)
-	var swapTime float64
 	err = func() error {
 		server.mu.Lock()
 		defer server.mu.Unlock()
@@ -1069,7 +1088,8 @@ func (run *monkeyRun) restart(ctx context.Context, count int) error {
 		if server.inFlight.Load() != 0 {
 			return errors.New("/v1 not quiescent at service swap")
 		}
-		swapTime = float64(time.Now().UnixNano()) / float64(time.Second)
+		server.swapSequence = server.sequence
+		server.boardAfterSwap = ""
 		server.service.Store(replacement)
 		server.windowUntil = time.Time{}
 		return nil
@@ -1079,23 +1099,27 @@ func (run *monkeyRun) restart(ctx context.Context, count int) error {
 	}
 	var first *monkeyRequest
 	if err := run.drainUntil(run.until, func() bool {
+		server.mu.Lock()
+		ticket := server.boardAfterSwap
+		server.mu.Unlock()
+		if ticket == "" {
+			return false
+		}
 		for _, request := range run.oracle.order[beforeWindow:] {
-			if request.route == monkeyBoardRoute && request.sent >= swapTime {
+			if request.ticket == ticket && request.terminal {
 				first = request
-				return request.terminal
+				return true
 			}
 		}
 		return false
 	}); err != nil {
-		return fmt.Errorf("no completed /v1/board after swap: %w", err)
+		server.mu.Lock()
+		ticket := server.boardAfterSwap
+		server.mu.Unlock()
+		return fmt.Errorf("no completed /v1/board after swap (ticket %q): %w", ticket, err)
 	}
 	if first.status != 200 || first.failed || !strings.HasSuffix(first.ticket, "-2") {
 		return fmt.Errorf("first /v1/board after swap did not complete with 200 from the new service: %+v", first)
-	}
-	for _, request := range run.oracle.order[beforeWindow:first.order] {
-		if request.route == monkeyBoardRoute && strings.HasSuffix(request.ticket, "-2") {
-			return errors.New("pre-swap /v1/board was served by the replacement service")
-		}
 	}
 	if err := run.wait(card + `?.textContent.includes(` + strconv.Quote(title) + `)`); err != nil {
 		return fmt.Errorf("card did not show %s after the completed refresh: %w", title, err)
@@ -1516,8 +1540,15 @@ func (run *monkeyRun) report(t *testing.T, findings []monkeyFinding) {
 	for _, action := range run.actions[max(0, len(run.actions)-20):] {
 		fmt.Fprintf(&history, "\n  %03d %-13s arg=%d target=%q recorded=%d", action.index, action.kind, action.arg, action.target, action.witnesses)
 	}
-	t.Errorf("seed=%d signature=%s\nfindings:%s\nlast actions:%s\nreplay: METRONOME_MONKEY=1 METRONOME_BROWSER=%s METRONOME_MONKEY_SEED=%d METRONOME_MONKEY_ACTIONS=%d go test -count=1 -v -run %s ./internal/api",
-		run.seed, monkeySignature(findings[0]), detail.String(), history.String(), monkeyShellQuote(os.Getenv("METRONOME_BROWSER")), run.seed, max(100, run.length), monkeyShellQuote("^"+strings.Split(t.Name(), "/")[0]+"$"))
+	command := "METRONOME_MONKEY=1 METRONOME_BROWSER=" + monkeyShellQuote(os.Getenv("METRONOME_BROWSER"))
+	label := "seed fixed by the test; rerun"
+	if run.replayable {
+		label = "replay"
+		command += fmt.Sprintf(" METRONOME_MONKEY_SEED=%d METRONOME_MONKEY_ACTIONS=%d", run.seed, run.length)
+	}
+	command += " go test -count=1 -v -run " + monkeyShellQuote("^"+strings.Split(t.Name(), "/")[0]+"$") + " ./internal/api"
+	t.Errorf("seed=%d signature=%s\nfindings:%s\nlast actions:%s\n%s: %s",
+		run.seed, monkeySignature(findings[0]), detail.String(), history.String(), label, command)
 }
 
 func (run *monkeyRun) verdict() monkeyVerdict {
@@ -1541,6 +1572,7 @@ func TestMonkeyBoard(t *testing.T) {
 	t.Logf("seed=%d", seed)
 	length := 300
 	run := newMonkeyRun(seed, length)
+	run.replayable = true
 	t.Cleanup(func() { run.report(t, run.verdict().findings) })
 	if err != nil {
 		run.finding("configuration", fmt.Errorf("METRONOME_MONKEY_SEED: %w", err))
@@ -1609,8 +1641,8 @@ func TestMonkeyShutdown(t *testing.T) {
 	t.Cleanup(func() {
 		verdict := run.verdict()
 		logs, sentinel := run.oracle.console["monkey-late"], run.oracle.console["monkey-late-sentinel"]
-		if logs != 200 || sentinel != 1 || run.oracle.consumed["monkey-late-sentinel"] != 1 || !run.oracle.sentinelBeforeResponse {
-			verdict.findings = append(verdict.findings, monkeyFinding{"shutdown", "", fmt.Sprintf("late console drain: judged %d logs and %d sentinel; consumed=%d before evaluate response=%t", logs, sentinel, run.oracle.consumed["monkey-late-sentinel"], run.oracle.sentinelBeforeResponse), 0})
+		if logs != 200 || sentinel != 1 || run.oracle.consumed["monkey-late-sentinel"] != 1 {
+			verdict.findings = append(verdict.findings, monkeyFinding{"shutdown", "", fmt.Sprintf("late console drain: judged %d logs and %d sentinel; consumed=%d", logs, sentinel, run.oracle.consumed["monkey-late-sentinel"]), 0})
 		}
 		request := verdict.judged[held]
 		if held == "" || request == nil || request.failed || request.status != 200 || request.route.path != "/v1/events" {
@@ -1654,10 +1686,14 @@ func TestMonkeyShutdown(t *testing.T) {
 		run.finding("shutdown", err)
 		return
 	}
-	run.oracle.lateResponse = id
-	for until := time.Now().Add(5 * time.Second); run.page.highestResponseID.Load() < int64(id); time.Sleep(10 * time.Millisecond) {
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		responseRead := run.page.highestResponseID.Load() >= int64(id)
+		sentinelRead := run.lateSentinelRead.Load()
+		if responseRead && sentinelRead {
+			break
+		}
 		if time.Now().After(until) {
-			run.finding("shutdown", errors.New("forwarder did not read the evaluate response"))
+			run.finding("shutdown", fmt.Errorf("forwarder timed out: evaluate response read=%t, console sentinel read=%t", responseRead, sentinelRead))
 			return
 		}
 	}
