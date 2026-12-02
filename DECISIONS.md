@@ -1957,9 +1957,21 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 | `--radius-s`, `--radius-m`, `--radius-l` | Chip, Card and Dialog Paper radii |
 | `--brand-ink`, `--brand-pendulum`, `--brand-logo-height` | Mark path fills and hosted logo height |
 
+## Agent decision (2026-12-02): /ui-v2/ parity (I63.2)
+
+- Build Needs attention and Mine from `/v1/board` and read recent history from `/v1/events`. Keep Me and
+  favorites in `metronome.me` and `metronome.favorites` in local storage. The personal inbox remains proposed;
+  the board does not call `/v1/inbox/{owner}`. CLI commands remain read-only previews.
+- Read `/v1/whoami` once per load, before `/v1/board`, only to label sign-in state. Never use the signed-in
+  actor as Me or Mine; the browser identity question stays Open for MET-58. A board or events 401 shows
+  sign-in required and stops polling until reload. There is no browser sign-in flow.
+- Accept both `?item=` and `/ui-v2/items/<id>` for item details. Keep the first workstream as the default
+  in the All view when no workstream is specified.
+- Browser tests require each allowed `(path, status)` error exactly once and reject all others.
+  The legacy merge-handoff test now sets a wide viewport and focuses Me before typing; the original board
+  is unchanged.
+
 ## Open (2026-12-02): /ui-v2/ follow-up
 
 - Decide when `/ui-v2/` replaces `/`.
-- Recent activity, search, labels and the “Me” filter are not yet ported.
-- `TestBoardPageMergeHandoff` fails on `main` because `localStorage['metronome.me']` is no longer
-  `observer`; the `browser` CI job skips it until it is fixed.
+- Remove the CI skip for the fixed `TestBoardPageMergeHandoff` in `.github/workflows/ci.yml`.

@@ -29,7 +29,8 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-func TestBoardPage(t *testing.T) {
+func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Time, string, []flow.BacklogItem) {
+	t.Helper()
 	ctx := t.Context()
 	now := time.Now()
 	log := store.NewMemory()
@@ -137,32 +138,19 @@ func TestBoardPage(t *testing.T) {
 	if answerFlag == "" {
 		t.Fatal("fixture is missing its answer flag")
 	}
+	return eng, log, func() time.Time { return now }, answerFlag, items
+}
+
+func TestBoardPage(t *testing.T) {
+	ctx := t.Context()
+	eng, log, clock, answerFlag, items := boardPageFixture(t)
 	browser := os.Getenv("METRONOME_BROWSER")
 	if browser == "" {
 		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
 	}
 	before := eng.EventsAfter(0, 0)
 	handler := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
-	clock := func() time.Time { return now }
-	health := supervise.NewHealth(clock, nil)
-	loops := []supervise.Loop{
-		{Name: "intake default", Workstream: "default", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
-			supervise.ReporterFrom(ctx).Summarize("added 2 items")
-			return nil
-		}},
-		{Name: "intake team", Workstream: "team", Kind: "intake", Every: time.Minute, Round: func(context.Context) error {
-			return errors.New("exit 1 <b>bold</b>")
-		}},
-		{Name: "dispatch team/laptop", Workstream: "team", Kind: "dispatch", Target: "laptop", Stage: "execute", Every: time.Minute, Round: func(ctx context.Context) error {
-			supervise.ReporterFrom(ctx).Stopped(errors.New("failed runs"))
-			return nil
-		}},
-	}
-	health.Register(append(loops, supervise.Loop{Name: "publish team/board", Workstream: "team", Kind: "publish", Target: "board"}))
-	supervise.Run(ctx, loops, supervise.Options{
-		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
-	})
-	handler.Health(health)
+	handler.Health(boardPageHealth(ctx, clock))
 	handler.Ready(eng, log)
 	var mu sync.Mutex
 	var change bool
@@ -423,6 +411,28 @@ func TestBoardPage(t *testing.T) {
 	}
 }
 
+func boardPageHealth(ctx context.Context, clock func() time.Time) *supervise.Health {
+	health := supervise.NewHealth(clock, nil)
+	loops := []supervise.Loop{
+		{Name: "intake default", Workstream: "default", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("added 2 items")
+			return nil
+		}},
+		{Name: "intake team", Workstream: "team", Kind: "intake", Every: time.Minute, Round: func(context.Context) error {
+			return errors.New("exit 1 <b>bold</b>")
+		}},
+		{Name: "dispatch team/laptop", Workstream: "team", Kind: "dispatch", Target: "laptop", Stage: "execute", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Stopped(errors.New("failed runs"))
+			return nil
+		}},
+	}
+	health.Register(append(loops, supervise.Loop{Name: "publish team/board", Workstream: "team", Kind: "publish", Target: "board"}))
+	supervise.Run(ctx, loops, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	return health
+}
+
 func TestBoardPageOwnerHandoff(t *testing.T) {
 	browser := os.Getenv("METRONOME_BROWSER")
 	if browser == "" {
@@ -484,6 +494,25 @@ func TestBoardPagePlanGate(t *testing.T) {
 	if browser == "" {
 		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
 	}
+	eng := planGateFixture(t)
+	server := httptest.NewServer(api.Handler(eng))
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.open("/")
+	page.check(`document.querySelector('.overview-card[data-workstream="example"]').innerText.includes('Plan gate: a person approves tier 2 and above')`)
+	page.open("/?workstream=example&item=I1")
+	page.check(`document.querySelector('.stream-header').innerText.includes('Plan gate: a person approves tier 2 and above') &&
+		document.querySelector('#detail').innerText.includes('plan send-back I1') &&
+		document.querySelector('#detail').innerText.includes('Claim the next available slice.') &&
+		Array.from(document.querySelectorAll('#detail .activity li')).filter(row =>
+			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
+	page.open("/?workstream=example&item=I2")
+	page.check(`document.querySelector('#detail .activity').innerText.includes('metronome approved the plan for ACME-2') &&
+		!document.querySelector('#detail .activity').innerText.includes('approved automatically')`)
+}
+
+func planGateFixture(t *testing.T) *flow.Engine {
+	t.Helper()
 	ctx := t.Context()
 	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
 	if err != nil {
@@ -512,23 +541,11 @@ func TestBoardPagePlanGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}))
-	server := httptest.NewServer(api.Handler(eng))
-	t.Cleanup(server.Close)
-	page := newBoardBrowser(t, browser, server.URL)
-	page.open("/")
-	page.check(`document.querySelector('.overview-card[data-workstream="example"]').innerText.includes('Plan gate: a person approves tier 2 and above')`)
-	page.open("/?workstream=example&item=I1")
-	page.check(`document.querySelector('.stream-header').innerText.includes('Plan gate: a person approves tier 2 and above') &&
-		document.querySelector('#detail').innerText.includes('plan send-back I1') &&
-		document.querySelector('#detail').innerText.includes('Claim the next available slice.') &&
-		Array.from(document.querySelectorAll('#detail .activity li')).filter(row =>
-			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
-	page.open("/?workstream=example&item=I2")
-	page.check(`document.querySelector('#detail .activity').innerText.includes('metronome approved the plan for ACME-2') &&
-		!document.querySelector('#detail .activity').innerText.includes('approved automatically')`)
+	return eng
 }
 
-func TestBoardPageMergeHandoff(t *testing.T) {
+func mergeHandoffFixture(t *testing.T) *flow.Engine {
+	t.Helper()
 	ctx := t.Context()
 	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
 	if err != nil {
@@ -565,6 +582,14 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "export-1", "", true, ""))
 	ok(eng.MergeReadiness(ctx, "github", "", "I1.2", "acme/app", 8, "export-2", "", true, ""))
 
+	return eng
+}
+
+func TestBoardPageMergeHandoff(t *testing.T) {
+	ctx := t.Context()
+	ok := uiV2RequireResult(t)
+	eng := mergeHandoffFixture(t)
+
 	browser := os.Getenv("METRONOME_BROWSER")
 	if browser == "" {
 		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
@@ -572,9 +597,11 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 	server := httptest.NewServer(api.Handler(eng))
 	t.Cleanup(server.Close)
 	page := newBoardBrowser(t, browser, server.URL)
+	page.viewport(1440, 900)
 	page.open("/?filter=mine")
 	setIdentity := func(identity string) {
 		t.Helper()
+		page.focus("#me")
 		page.eval(`document.getElementById('me').select()`)
 		page.typeText(identity)
 		page.key("Enter")
@@ -618,28 +645,7 @@ func TestBoardPageThemed(t *testing.T) {
 	if browser == "" {
 		t.Skip("set METRONOME_BROWSER to a Chromium executable to test live board rendering")
 	}
-	dir := t.TempDir()
-	const logo = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>`
-	const theme = `:root { --accent-text: #005648; --font: monospace; }
-@media (prefers-color-scheme: dark) { :root { --accent-text: #adf6e5; } }`
-	for file, data := range map[string]string{"logo.svg": logo, "dark.svg": logo, "theme.css": theme} {
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	icon, err := os.Create(filepath.Join(dir, "icon.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	encodeErr := png.Encode(icon, image.NewRGBA(image.Rect(0, 0, 16, 16)))
-	if err := icon.Close(); encodeErr != nil || err != nil {
-		t.Fatal(encodeErr, err)
-	}
-	name := "Acme Delivery"
-	assets, err := brand.Load(&brand.Config{Name: &name, Logo: "logo.svg", LogoDark: "dark.svg", Favicon: "icon.png", Theme: "theme.css"}, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	assets := themedBoardFixture(t)
 	st := store.NewMemory()
 	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
 	if err != nil {
@@ -692,6 +698,33 @@ func TestBoardPageThemed(t *testing.T) {
 	})()`)
 	page.check(`performance.getEntriesByType('resource').every(entry => new URL(entry.name).origin === location.origin) &&
 		performance.getEntriesByName(location.origin + '/brand/theme.css').length > 0`)
+}
+
+func themedBoardFixture(t *testing.T) *brand.Assets {
+	t.Helper()
+	dir := t.TempDir()
+	const logo = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>`
+	const theme = `:root { --accent-text: #005648; --font: monospace; }
+@media (prefers-color-scheme: dark) { :root { --accent-text: #adf6e5; } }`
+	for file, data := range map[string]string{"logo.svg": logo, "dark.svg": logo, "theme.css": theme} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	icon, err := os.Create(filepath.Join(dir, "icon.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodeErr := png.Encode(icon, image.NewRGBA(image.Rect(0, 0, 16, 16)))
+	if err := icon.Close(); encodeErr != nil || err != nil {
+		t.Fatal(encodeErr, err)
+	}
+	name := "Acme Delivery"
+	assets, err := brand.Load(&brand.Config{Name: &name, Logo: "logo.svg", LogoDark: "dark.svg", Favicon: "icon.png", Theme: "theme.css"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return assets
 }
 
 func TestBoardPageLoopHealthRefresh(t *testing.T) {
@@ -826,6 +859,7 @@ type boardBrowser struct {
 	id      int
 	input   *os.File
 	output  <-chan boardCDPMessage
+	errors  errorAllowance
 }
 
 func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
@@ -903,6 +937,9 @@ func newBoardBrowser(t *testing.T, browser, origin string) *boardBrowser {
 		for message := range messages {
 			b.checkEvent(message)
 		}
+		if missing := b.errors.missing(); len(missing) != 0 {
+			t.Errorf("missing Chromium error entries: %v", missing)
+		}
 		if t.Failed() {
 			if log, err := os.ReadFile(browserLog.Name()); err == nil {
 				t.Logf("Chromium stderr:\n%s", log)
@@ -949,16 +986,32 @@ func (b *boardBrowser) checkEvent(message boardCDPMessage) {
 	switch message.Method {
 	case "Runtime.exceptionThrown":
 		b.t.Errorf("Chromium exception: %s", message.Params)
-	case "Runtime.consoleAPICalled", "Log.entryAdded":
-		var details struct {
-			Type  string
-			Entry struct{ Level string }
-		}
+	case "Runtime.consoleAPICalled":
+		var details struct{ Type string }
 		b.decode(message.Params, &details)
-		if details.Type == "error" || details.Entry.Level == "error" {
+		if details.Type == "error" {
 			b.t.Errorf("Chromium %s: %s", message.Method, message.Params)
 		}
+	case "Log.entryAdded":
+		var details struct{ Entry browserLogEntry }
+		b.decode(message.Params, &details)
+		if details.Entry.Level != "error" {
+			return
+		}
+		entry, ok := details.Entry.httpError()
+		if !ok || b.errors.observe(entry) != nil {
+			b.t.Errorf("unexpected Chromium error: %s", message.Params)
+		}
 	}
+}
+
+func (b *boardBrowser) allowErrors(entries ...browserErrorEntry) {
+	b.errors = errorAllowance{remaining: append([]browserErrorEntry(nil), entries...)}
+}
+
+func (b *boardBrowser) extraHeaders(headers map[string]string) {
+	b.call("Network.enable", nil, true)
+	b.call("Network.setExtraHTTPHeaders", map[string]any{"headers": headers}, true)
 }
 
 func (b *boardBrowser) call(method string, params any, session bool) json.RawMessage {
@@ -1025,10 +1078,15 @@ func (b *boardBrowser) waitFor(expression string) {
 
 func (b *boardBrowser) open(path string) {
 	b.t.Helper()
+	b.navigate(path)
+	b.waitFor(`document.getElementById('updated')?.textContent.startsWith('Last updated')`)
+}
+
+func (b *boardBrowser) navigate(path string) {
+	b.t.Helper()
 	previous := b.eval(`performance.timeOrigin`)
 	b.call("Page.navigate", map[string]string{"url": b.origin + path}, true)
-	b.waitFor(`performance.timeOrigin !== ` + string(previous) + ` && location.href === ` + strconv.Quote(b.origin+path) + ` &&
-		document.getElementById('updated')?.textContent.startsWith('Last updated')`)
+	b.waitFor(`performance.timeOrigin !== ` + string(previous) + ` && location.href === ` + strconv.Quote(b.origin+path))
 }
 
 func (b *boardBrowser) focus(selector string) {

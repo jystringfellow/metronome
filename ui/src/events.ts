@@ -1,0 +1,167 @@
+import type { Board, Gate, Subject } from './api';
+import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
+
+type EventData = {
+  answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
+  flag_id?: string; head_sha?: string; item_id?: string; note?: string; notice_id?: string; outcome?: string;
+  owner?: string; previous?: string; publisher?: string; question?: string; reason?: string; repo?: string;
+  run_id?: string; runner?: string; runner_id?: string; signoff?: boolean; slice_id?: string; source?: string;
+  summary?: string; trigger?: string; workstream?: string;
+  subject?: Subject; flags?: string[]; slices?: unknown[]; slice_ids?: string[];
+  gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
+  tier?: number; confirmed_tier?: number;
+};
+export type BoardEvent = { id: string; seq: number; at: string; actor?: string; type: string; data?: EventData };
+export type EventState = {
+  recent: BoardEvent[]; pending: BoardEvent[]; activity: Map<string, BoardEvent>;
+  index: { runs: Map<string | undefined, string | undefined>; planRuns: Map<string | undefined, string | undefined>;
+    releaseRuns: Map<string | undefined, string | undefined>; flags: Map<string | undefined, { subject?: Subject; ask?: string }> };
+};
+const pageSize = 500;
+export const eventLimit = 300;
+export function emptyEvents(): EventState {
+  return { recent: [], pending: [], activity: new Map(),
+    index: { runs: new Map(), planRuns: new Map(), releaseRuns: new Map(), flags: new Map() } };
+}
+
+export function eventPlacement(event: BoardEvent, lookup: Lookup) {
+  const data = event.data || {};
+  const subject = data.subject || lookup.flags.get(data.flag_id)?.subject;
+  const sliceID = data.slice_id || lookup.runs.get(data.run_id) || (subject?.kind === 'slice' ? subject.id : undefined);
+  const item = lookup.items.get(data.item_id) || lookup.items.get(lookup.planRuns.get(data.run_id)) || lookup.items.get(lookup.releaseRuns.get(data.run_id)) || lookup.items.get(lookup.slices.get(sliceID)?.item_id) || subjectItem(subject, lookup);
+  return {workstream: data.workstream || item?.workstream || lookup.slices.get(sliceID)?.workstream, item};
+}
+
+export function eventSentence(event: BoardEvent, lookup: Lookup) {
+  const data = event.data || {};
+  const actor = event.actor || 'Metronome';
+  const item = lookup.items.get(data.item_id);
+  const name = item ? `${item.ref} “${item.title}”` : data.item_id;
+  const slice = data.slice_id;
+  const run = data.run_id;
+  const ws = data.workstream || item?.workstream;
+  const flag = data.flag_id;
+  let text;
+  if (name) {
+    switch (event.type) {
+      case 'item_added': text = `${actor} added ${name}${ws ? ` to ${ws}` : ''}`; break;
+      case 'item_updated': text = `${name} was updated from the source`; break;
+      case 'item_owner_changed':
+        text = data.owner === data.previous
+          ? `the source now names ${data.owner} as owner of ${name}`
+          : `${data.source ? 'the source' : actor} changed the owner of ${name} from ${data.previous} to ${data.owner}`;
+        if (data.flags?.length) text += `; moved ${data.flags.length} ${data.flags.length === 1 ? 'ask' : 'asks'}`;
+        break;
+      case 'item_assigned': text = `${actor} assigned ${name} to runner ${data.runner}`; break;
+      case 'item_unassigned': text = `${actor} unassigned ${name}`; break;
+      case 'item_shelved': text = `${name} was shelved${data.reason ? `: ${data.claimed_by ? `claimed by ${data.claimed_by} in the source` : data.reason === 'missing' ? 'no longer in the source' : data.reason.replaceAll('_', ' ')}` : ''}`; break;
+      case 'item_restored': text = `${name} returned to Ready`; break;
+      case 'plan_started': text = `${actor} started planning ${name}`; break;
+      case 'plan_claimed': text = `${data.runner_id} claimed ${name} for planning as run ${run}`; break;
+      case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = data.runner_id
+        ? `${data.slices.length} slices for ${name} proposed by runner ${data.runner_id}, launched by ${actor}, under run ${run} for ${data.approver} to approve`
+        : `${actor} proposed ${data.slices.length} slices for ${name}${run ? ` under run ${run}` : ''} for ${data.approver} to approve`; break;
+      case 'plan_approved': if (Array.isArray(data.slice_ids) && Number.isInteger(data.confirmed_tier)) text = lookup.automaticApprovals.has(event.id) ?
+        `The plan for ${name} was approved automatically by the workstream's plan gate at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}` :
+        `${actor} approved the plan for ${name} at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}`; break;
+      case 'plan_auto_approved': text = `Plan for ${name} approved automatically by the workstream's plan gate (${planGateText(data.gate)}) at tier ${data.tier}`; break;
+      case 'plan_sent_back': text = `${actor} sent the plan for ${name} back to planning: “${data.reason}”`; break;
+      case 'plan_dropped': text = `${actor} dropped the plan for ${name}`; break;
+      case 'item_parked': text = `${name} went back to the front of Ready`; break;
+      case 'item_awaits_release': text = `${name} is awaiting release`; break;
+      case 'release_slot_taken': text = `${name} took a Release slot`; break;
+      case 'release_claimed': text = `${data.runner_id} claimed ${name} for release as run ${run}`; break;
+      case 'release_reported': text = data.outcome === 'failed' ? `Release of ${name} failed: ${data.reason}` : `${actor} reported release of ${name}: ${data.summary}`; break;
+      case 'item_done': text = `${name} is done`; break;
+      case 'release_done': text = `${actor} ${data.signoff ? 'signed off on' : 'completed'} release for ${name}`; break;
+    }
+  }
+  if (slice) {
+    switch (event.type) {
+      case 'slice_claimed': if (run && data.runner_id) text = `${data.runner_id} claimed ${slice} as run ${run}`; break;
+      case 'slice_parked': text = `${slice} was parked`; break;
+      case 'pr_opened': if (data.repo && data.number) text = `${actor} recorded PR ${data.repo}#${data.number} for ${slice}`; break;
+      case 'checks_completed': if (typeof data.success === 'boolean' && data.head_sha) text = `Checks ${data.success ? 'passed' : 'failed'} for ${slice} at ${data.head_sha.slice(0, 7)}`; break;
+      case 'pr_ready_for_review': text = `${slice} is ready for review`; break;
+      case 'rework_fixed': if (data.head_sha) text = `${slice} is back in review at ${data.head_sha.slice(0, 7)}${data.by ? `, pushed by ${data.by}` : ''}`; break;
+      case 'pr_approved': if (data.by && data.head_sha) text = `${data.by} approved ${slice} at ${data.head_sha.slice(0, 7)}`; break;
+      case 'approval_withdrawn': text = `Approval was withdrawn for ${slice}`; break;
+      case 'pr_changes_requested': if (data.by) text = `${data.by} requested changes on ${slice}`; break;
+      case 'review_rework_requested': text = `${slice} needs review rework (${data.trigger})`; break;
+      case 'review_replies_submitted': text = `Review replies submitted for ${slice}`; break;
+      case 'review_replies_posted': text = `Review replies posted for ${slice}`; break;
+      case 'pr_merged': text = `${slice} was merged`; break;
+    }
+  }
+  switch (event.type) {
+    case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
+    case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
+    case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
+    case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits?.[stage.toLowerCase()]}`).join(', ')}`; break;
+    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'merge' ?
+      `${data.subject.id} ready to merge, asked ${data.owner}` : `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
+    case 'flag_resolved': if (flag && data.answer !== undefined) {
+      const raised = lookup.flags.get(flag);
+      text = raised?.ask === 'merge' ? `${raised.subject?.id} merge ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
+    } break;
+    case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
+    case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;
+    case 'run_closed': if (run) {
+      const reasons = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired', proposed: 'proposed a plan', reported: 'reported a release outcome', superseded: 'was superseded'};
+      const reason = reasons[data.reason as keyof typeof reasons];
+      if (reason) text = `${run} ${reason}`;
+    } break;
+    case 'publisher_advanced': if (ws && data.publisher) text = `${actor} advanced publisher ${data.publisher} in ${ws}`; break;
+  }
+  text = text || `${actor} recorded ${event.type.replaceAll('_', ' ')}`;
+  return text.length > 140 ? `${text.slice(0, 139)}…` : text;
+}
+
+export async function readEvents(board: Board, previous: EventState, eventPage: (after: number, limit: number) => Promise<BoardEvent[]>): Promise<EventState> {
+  const { recent, index: eventIndex, activity: lastActivity, pending: pendingEvents } = previous;
+  let events = recent.slice();
+  let last = events.at(-1);
+  let reset = false;
+  if (last) {
+    const anchor = (await eventPage(last.seq - 1, 1))[0];
+    if (!anchor || anchor.seq !== last.seq || anchor.id !== last.id) {
+      events = [];
+      last = undefined;
+      reset = true;
+    }
+  }
+  const index = {runs: new Map(reset ? [] : eventIndex.runs), planRuns: new Map(reset ? [] : eventIndex.planRuns),
+    releaseRuns: new Map(reset ? [] : eventIndex.releaseRuns),
+    flags: new Map(reset ? [] : eventIndex.flags)};
+  for (const run of board.runs) index.runs.set(run.id, run.slice_id);
+  for (const run of board.plan_runs || []) index.planRuns.set(run.id, run.item_id);
+  for (const run of board.release_runs || []) index.releaseRuns.set(run.id, run.item_id);
+  for (const flag of board.flags) index.flags.set(flag.id, flag);
+  const lookup = lookupBoard(board, { ...emptyEvents(), index });
+  const activity = new Map(reset ? [] : lastActivity);
+  let pending: BoardEvent[] = [];
+  function place(page: BoardEvent[]) {
+    for (const event of page) {
+      const data = event.data || {};
+      if (event.type === 'slice_claimed') index.runs.set(data.run_id, data.slice_id);
+      if (event.type === 'plan_claimed') index.planRuns.set(data.run_id, data.item_id);
+      if (event.type === 'release_claimed') index.releaseRuns.set(data.run_id, data.item_id);
+      if (event.type === 'flag_raised') index.flags.set(data.flag_id, { subject: data.subject, ask: data.ask });
+      const {workstream} = eventPlacement(event, lookup);
+      if (workstream) {
+        if (!activity.has(workstream) || event.seq > (activity.get(workstream)?.seq ?? 0)) activity.set(workstream, event);
+      } else if (data.item_id || data.slice_id || data.run_id || data.subject || data.flag_id) pending.push(event);
+    }
+    pending = pending.slice(-eventLimit);
+  }
+  if (!reset) place(pendingEvents);
+  let after = last ? last.seq : 0;
+  while (true) {
+    const page = await eventPage(after, pageSize);
+    if (page.some((event, index) => event.seq <= (index ? page[index - 1].seq : after))) throw new Error('Event sequence changed; retrying');
+    place(page);
+    events = events.concat(page).slice(-eventLimit);
+    if (page.length < pageSize) return {recent: events, index, activity, pending};
+    after = page[page.length - 1].seq;
+  }
+}

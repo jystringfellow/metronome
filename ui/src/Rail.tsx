@@ -1,0 +1,109 @@
+import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
+import { createContext, useContext, useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
+import type { Board, Item, Workstream } from './api';
+import { active } from './derive';
+import { FinderHealth, workstreamLoops } from './Health';
+import { boardURL, type Filter, type Selection } from './route';
+import type { Preferences } from './storage';
+
+export type Open = (event: MouseEvent<HTMLAnchorElement>, url: string, key?: string) => void;
+export const Navigation = createContext<Open>(() => {});
+export function BoardLink({ selection, ...props }: { selection: Selection } & ComponentProps<typeof Link>) {
+  const open = useContext(Navigation);
+  const url = boardURL(selection);
+  return <Link {...props} href={url} onClick={event => open(event, url, selection.item ? event.currentTarget.dataset.key : undefined)} />;
+}
+
+export function Star({ name, preferences }: { name: string; preferences: Preferences }) {
+  const selected = preferences.favorites.has(name);
+  return <IconButton aria-label={`Favorite ${name}`} aria-pressed={selected} onClick={() => preferences.toggleFavorite(name)}>
+    <span aria-hidden="true">{selected ? '★' : '☆'}</span>
+  </IconButton>;
+}
+
+export type StreamCount = { ws: Workstream; activeCount: number; mineCount: number; runs: number; asks: number };
+export const hasIdentity = (value: string) => value.split(',').some(name => name.trim());
+export function EmptyFinder({ filter, identity, query, focusMe, surface }: {
+  filter?: Filter; identity: string; query: string; focusMe: () => void; surface: string;
+}) {
+  if (filter === 'mine' && !hasIdentity(identity)) return <Button data-key={`${surface}:set-me`} onClick={focusMe}>
+    Set who you are in the Me field to see your work
+  </Button>;
+  return <Typography color="text.secondary">{query ? `No workstream matches “${query}”` :
+    filter === 'favorites' ? 'No favorites yet. Star a workstream to keep it here.' :
+    filter === 'mine' ? 'No matching work for your identity.' : 'No workstreams'}</Typography>;
+}
+
+export function Rail({ board, selection, explicitWorkstream, streams, matches, labelsFrom, preferences, query, setQuery, narrow, shown, close, opened, focusMe }: {
+  board: Board; selection: Selection; streams: StreamCount[]; matches: Item[]; labelsFrom: Item[]; preferences: Preferences;
+  query: string; setQuery: (value: string) => void; narrow: boolean; shown: boolean; close: () => void; opened: () => void; focusMe: () => void;
+  explicitWorkstream?: string;
+}) {
+  const [identity, setIdentity] = useState(preferences.identity);
+  useEffect(() => setIdentity(preferences.identity), [preferences.identity]);
+  function save() {
+    const trimmed = identity.trim();
+    setIdentity(trimmed);
+    if (trimmed !== preferences.identity) preferences.setIdentity(trimmed);
+  }
+  const counts = new Map<string, number>();
+  for (const item of labelsFrom.filter(active)) {
+    for (const label of item.labels ?? []) counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const labels = [...counts].sort(([left, count], [right, other]) => other - count || left.localeCompare(right));
+  if (selection.label && !counts.has(selection.label)) labels.unshift([selection.label, 0]);
+  const labelLink = ([label, count]: [string, number]) => <BoardLink key={label} data-key={`label:${label}`}
+    selection={{ ...selection, item: undefined, label }} aria-current={selection.label === label ? 'page' : undefined}>{label} · {count}</BoardLink>;
+  return <Drawer variant={narrow ? 'temporary' : 'permanent'} open={!narrow || shown} onClose={close}
+    slotProps={{ transition: { onEnter: opened } }}
+    ModalProps={{ disableAutoFocus: true }} sx={{ flex: '0 0 256px', '& .MuiDrawer-paper': {
+      width: 256, position: narrow ? 'fixed' : 'relative', overflowWrap: 'anywhere',
+    } }}>
+    <Stack component="nav" aria-label="Workstream finder" id="rail" spacing={2} p={2}>
+      <TextField id="search" label="Search" size="small" value={query} onChange={event => setQuery(event.target.value)}
+        slotProps={{ htmlInput: { 'aria-label': 'Find a workstream or item' } }} />
+      <Stack direction="row" gap={1} id="tabs">
+        {(['all', 'favorites', 'mine'] as const).map(filter => <BoardLink key={filter} data-key={`tab:${filter}`}
+          selection={{ ...selection, workstream: explicitWorkstream, filter, item: undefined }}
+          aria-current={(selection.filter ?? 'all') === filter ? 'page' : undefined}>{filter[0].toUpperCase() + filter.slice(1)}</BoardLink>)}
+      </Stack>
+      <Stack spacing={1} id="workstreams" role="tablist" aria-label="Workstreams" aria-orientation="vertical">
+        {streams.map(({ ws, activeCount, mineCount }) => {
+          const loops = workstreamLoops(board, ws.name);
+          return <Box key={ws.name}>
+            <Stack direction="row" alignItems="center" gap={1}>
+              <BoardLink role="tab" data-key={`ws:${ws.name}`} className="finder-link"
+                selection={{ ...selection, workstream: ws.name, item: undefined }} aria-selected={selection.workstream === ws.name}
+                sx={{ px: 0.5, '&[aria-selected="true"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' } }}
+                aria-current={selection.workstream === ws.name ? 'page' : undefined}
+                aria-describedby={loops.length ? `finder-health-${ws.name}` : undefined}>{ws.name}</BoardLink>
+              <Typography variant="caption" color="text.secondary">{selection.filter === 'mine' ? `${mineCount} mine` : activeCount}</Typography>
+              <Star name={ws.name} preferences={preferences} />
+            </Stack>
+            <FinderHealth name={ws.name} loops={loops} />
+          </Box>;
+        })}
+        {!streams.length && <EmptyFinder filter={selection.filter} identity={preferences.identity}
+          query={query} focusMe={focusMe} surface="finder" />}
+        {!!matches.length && <Stack className="search-results" spacing={0.5}>
+          <Typography component="h3" variant="subtitle2">Matching items</Typography>
+          {matches.map(item => <BoardLink key={item.id} className="finder-link" data-key={`search:${item.id}`}
+            selection={{ ...selection, workstream: item.workstream, item: item.id }}>{item.ref} {item.title}</BoardLink>)}
+        </Stack>}
+      </Stack>
+      <TextField id="me" label="Me" size="small" value={identity} helperText="Your names: login, email or runner names, separated by commas. Kept in this browser."
+        autoComplete="off" slotProps={{ htmlInput: { spellCheck: false } }}
+        onChange={event => setIdentity(event.target.value)} onBlur={save}
+        onKeyDown={event => { if (event.key === 'Enter') save(); }} />
+      {!!labels.length && <Stack id="labels" spacing={0.5}>
+        <BoardLink data-key="label:" selection={{ ...selection, item: undefined, label: undefined }}
+          aria-current={!selection.label ? 'page' : undefined}>Any label</BoardLink>
+        {labels.slice(0, 12).map(labelLink)}
+        {labels.length > 12 && <Accordion defaultExpanded={labels.slice(12).some(([label]) => label === selection.label)}>
+          <AccordionSummary>{labels.length - 12} more labels</AccordionSummary>
+          <AccordionDetails><Stack>{labels.slice(12).map(labelLink)}</Stack></AccordionDetails>
+        </Accordion>}
+      </Stack>}
+    </Stack>
+  </Drawer>;
+}

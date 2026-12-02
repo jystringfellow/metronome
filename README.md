@@ -240,6 +240,7 @@ go test ./...
 ```
 
 The React + MUI board at `/ui-v2/` ships inside the Go binary alongside the original board at `/`.
+It matches the original board's read-only views and shows sign-in state without changing the local Me filter.
 Go builds and tests do not need Node. To change the React board, use the Node version pinned in
 `ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/ui-v2/`
 files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding

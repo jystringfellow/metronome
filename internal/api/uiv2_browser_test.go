@@ -97,8 +97,8 @@ var uiV2ThemeProperties = []uiV2ThemeProperty{
 	{"--muted", ".card-ref", "color", true},
 	{"--border", ".MuiCard-root", "border-top-color", true},
 	{"--focus", `[data-id="I1"]`, "outline-color", true},
-	{"--accent", ".MuiTab-root.Mui-selected", "background-color", true},
-	{"--accent-text", ".MuiTab-root.Mui-selected", "color", true},
+	{"--accent", `[role="tab"][aria-selected="true"]`, "background-color", true},
+	{"--accent-text", `[role="tab"][aria-selected="true"]`, "color", true},
 	{"--ok", `[data-tone="ok"]`, "color", true},
 	{"--ok-bg", `[data-tone="ok"]`, "background-color", true},
 	{"--warn", `[data-tone="warn"]`, "color", true},
@@ -228,7 +228,7 @@ func TestUIV2Workstreams(t *testing.T) {
 		document.querySelector('[role="tab"][aria-selected="true"]').textContent === 'team' &&
 		document.querySelector('[data-card="I2"]') && !document.querySelector('[data-card="I1"]')`
 	page.check(first)
-	page.click(`[role="tab"]:nth-of-type(2)`)
+	page.click(`[data-key="ws:team"]`)
 	page.waitFor(second)
 	page.eval(`history.back()`)
 	page.waitFor(`location.pathname + location.search === '/ui-v2/' && ` + first)
@@ -353,12 +353,28 @@ func TestUIV2LiveUpdates(t *testing.T) {
 	svc.Brand(uiV2Brand())
 	svc.Ready(eng, storage)
 	requests := make(map[string]int)
+	var whoamiStatus int
 	var lock sync.Mutex
 	page := uiV2Browser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/whoami" {
+			recorder := httptest.NewRecorder()
+			svc.ServeHTTP(recorder, r)
+			lock.Lock()
+			whoamiStatus = recorder.Code
+			lock.Unlock()
+			response := recorder.Result()
+			defer response.Body.Close()
+			for key, values := range response.Header {
+				w.Header()[key] = values
+			}
+			w.WriteHeader(response.StatusCode)
+			_, _ = w.Write(recorder.Body.Bytes())
+		} else {
+			svc.ServeHTTP(w, r)
+		}
 		lock.Lock()
 		requests[r.Method+" "+r.URL.Path]++
 		lock.Unlock()
-		svc.ServeHTTP(w, r)
 	}))
 	page.open("/ui-v2/")
 	page.check(`document.querySelector('[aria-label="Ready: 0 of 10 used"]') &&
@@ -379,8 +395,11 @@ func TestUIV2LiveUpdates(t *testing.T) {
 	if requests["GET /ui-v2/"] != 1 || requests["GET /v1/board"] < 2 {
 		t.Errorf("expected one navigation and at least two board reads: %v", requests)
 	}
+	if requests["GET /v1/whoami"] != 1 || whoamiStatus != http.StatusOK {
+		t.Errorf("expected one successful whoami: %v, status %d", requests, whoamiStatus)
+	}
 	for request := range requests {
-		if request != "GET /ui-v2/" && request != "GET /v1/board" && request != "GET /v1/events" &&
+		if request != "GET /ui-v2/" && request != "GET /v1/board" && request != "GET /v1/events" && request != "GET /v1/whoami" &&
 			!strings.HasPrefix(request, "GET /ui-v2/assets/") && !strings.HasPrefix(request, "GET /brand/") {
 			t.Errorf("unexpected request: %s", request)
 		}

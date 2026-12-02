@@ -1,22 +1,52 @@
-import { Card, CardActionArea, CardContent, Chip, Paper, Stack, Typography } from '@mui/material';
-import type { MouseEvent } from 'react';
-import { stages, type Board, type Item, type Run, type Slice, type Workstream } from './api';
+import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
+import { useContext } from 'react';
+import { stages, type Ask, type Board, type Item, type PR, type Run, type Slice, type Workstream } from './api';
+import { duration, leaseState, validRepo, type Lookup } from './derive';
+import { emptyStage, workstreamLoops } from './Health';
+import { proposalText } from './nextStep';
+import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
+import type { Selection } from './route';
 import type { Tone } from './theme';
 
 export function statusText(status: string) {
   return status.replaceAll('_', ' ');
 }
 
-function groupBy<Value, Key>(values: Value[], keyOf: (value: Value) => Key) {
-  const groups = new Map<Key, Value[]>();
-  for (const value of values) {
-    const key = keyOf(value);
-    const group = groups.get(key);
-    if (group) group.push(value);
-    else groups.set(key, [value]);
-  }
-  return groups;
+export function PRLink({ pr, ask, linkKey }: { pr: PR; ask?: Ask; linkKey?: string }) {
+  const label = `${pr.repo}#${pr.number}`;
+  if (!validRepo(pr.repo) || !Number.isInteger(pr.number) || pr.number <= 0) return <>{label}</>;
+  const origin = ask?.question?.split(' ').at(-1)?.match(/^https?:\/\/[A-Za-z0-9.:\[\]-]+\//)?.[0];
+  return <Link href={`${origin || 'https://github.com/'}${pr.repo}/pull/${pr.number}`} data-key={linkKey}
+    title={label} target="_blank" rel="noopener noreferrer">#{pr.number}</Link>;
+}
+
+export function ReleaseReport({ item }: { item: Item }) {
+  const report = item.last_release;
+  if (!report) return null;
+  if (report.outcome === 'failed') return <Typography color="error">Release failed: {report.reason}</Typography>;
+  if (report.outcome !== 'released') return <Typography color="text.secondary">Release run {statusText(report.outcome)}</Typography>;
+  return <Typography>Released: {report.summary}{item.release_signoff && ` · awaiting sign-off ${item.release_signoff}`}
+    {report.evidence && /^https?:\/\//i.test(report.evidence) && <> · <Link href={report.evidence} target="_blank" rel="noopener noreferrer">Evidence</Link></>}
+  </Typography>;
+}
+
+export function SliceState({ slice, lookup }: { slice: Slice; lookup: Lookup }) {
+  const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
+  return <>
+    <Typography variant="body2" color="text.secondary">{statusText(slice.status)}{slots.length ? ` · holds ${slots.join(' + ')}` : ''}</Typography>
+    {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
+      waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
+    </Typography>}
+    {slice.item_dependencies?.map(dependency => {
+      const waiting = slice.waits_on_items?.includes(dependency.ref);
+      return (waiting || !dependency.waiting && dependency.reason) && <Typography key={dependency.ref} variant="body2" color="text.secondary">
+        {waiting ? `waits on item ${dependency.ref} (${dependency.status}${dependency.reason ? `: ${dependency.reason}` : ''})` :
+          `not waiting on item ${dependency.ref}: ${dependency.reason}`}
+      </Typography>;
+    })}
+    {!!slice.approvers?.length && <Typography variant="body2" color="text.secondary">Approvers: {slice.approvers.join(', ')}</Typography>}
+  </>;
 }
 
 function badges(slices: Slice[], askCount: number, now: number, slice?: Slice, run?: Run) {
@@ -44,66 +74,120 @@ function badges(slices: Slice[], askCount: number, now: number, slice?: Slice, r
   return chips;
 }
 
-export function Columns({ board, workstream, now, open }: {
-  board: Board; workstream: Workstream; now: number;
-  open: (event: MouseEvent<HTMLAnchorElement>, url: string, cardID: string) => void;
+export function ItemCard({ item, slice, lookup, selection, now, changes }: {
+  item: Item; slice?: Slice; lookup: Lookup; selection: Selection; now: number; changes?: Set<string>;
 }) {
-  const items = board.items.filter(item => item.workstream === workstream.name);
-  const itemByID = new Map(items.map(item => [item.id, item]));
-  const slices = board.slices.filter(slice => itemByID.has(slice.item_id));
-  const slicesByItem = groupBy(slices, slice => slice.item_id);
-  const itemBySlice = new Map(slices.map(slice => [slice.id, slice.item_id]));
-  const asksByItem = groupBy(board.flags, ask => ask.subject.kind === 'item' ? ask.subject.id : itemBySlice.get(ask.subject.id));
-  const runBySlice = new Map(board.runs.map(run => [run.slice_id, run]));
-  const runByItem = new Map([...(board.plan_runs ?? []), ...(board.release_runs ?? [])].map(run => [run.item_id, run]));
-  const renderCard = (item: Item, slice?: Slice) => {
+    const open = useContext(Navigation);
     const id = slice?.id ?? item.id;
     const kind = slice ? 'slice' : 'item';
     const cardID = `card-${kind}-${id}`;
-    const url = boardURL(workstream.name, item.id);
-    const chips = badges(slicesByItem.get(item.id) ?? [], asksByItem.get(item.id)?.length ?? 0, now,
-      slice, slice ? runBySlice.get(slice.id) : runByItem.get(item.id));
-    return <Card key={cardID} component="article" variant="outlined">
+    const url = boardURL({ ...selection, workstream: item.workstream, item: item.id });
+    const parts = lookup.itemSlices.get(item.id) ?? [];
+    const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
+    const run = slice ? lookup.openRuns.get(slice.id) : lookup.openPlans.get(item.id) ?? lookup.openReleases.get(item.id);
+    const chips = badges(parts, lookup.itemFlags.get(item.id)?.length ?? 0, now, slice, run);
+    const prParts = (slice ? [slice] : parts).filter(part => part.pr);
+    const changed = changes?.has(`item:${item.id}`) || slice && changes?.has(`slice:${slice.id}`) || run && changes?.has(`run:${run.id}`);
+    return <Card component="article" variant="outlined" className={changed ? 'changed' : undefined}
+      sx={{ overflowWrap: 'anywhere', '&.changed': { borderColor: 'var(--focus)' } }}>
       <CardActionArea component="a" href={url} onClick={event => open(event, url, cardID)}
-        id={cardID} data-card={item.id} data-kind={kind} data-id={id} aria-haspopup="dialog" sx={{ height: '100%' }}>
+        id={cardID} className="card-title" data-key={`${kind}:${id}:title`} data-card={item.id} data-kind={kind} data-id={id} aria-haspopup="dialog">
         <CardContent>
           <Typography className="card-ref" variant="caption" color="text.secondary">{item.ref}</Typography>
           <Typography component="h3" variant="subtitle1" fontWeight={700}>{item.title}</Typography>
           {slice && <Typography variant="body2">{slice.id} · {slice.title}</Typography>}
-          <Typography variant="body2" color="text.secondary">{statusText(slice?.status ?? item.status)}</Typography>
+          {slice ? <SliceState {...{ slice, lookup }} /> : <Typography variant="body2" color="text.secondary">{statusText(item.status)}</Typography>}
+          {item.owner && <Typography variant="body2" color="text.secondary">Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>}
+          {!!tier && <Typography variant="body2" color="text.secondary">Tier {tier}</Typography>}
+          {item.assignment && <Typography variant="body2">assigned to {item.assignment.runner} by {item.assignment.by}</Typography>}
+          {item.claimed_by && <Typography variant="body2">claimed by {item.claimed_by}</Typography>}
+          {!slice && item.status === 'planning' && !!item.proposal?.length && <Typography variant="body2">{proposalText(item)}</Typography>}
+          {!slice && item.status === 'planning' && !run && !item.proposal?.length && item.plan_resume &&
+            <Typography variant="body2" color="text.secondary">{statusText(item.plan_resume)}</Typography>}
+          {!slice && item.status === 'shelved' && item.shelved_reason &&
+            <Typography variant="body2" color="text.secondary">{statusText(item.shelved_reason)}</Typography>}
+          {!!item.dependencies?.length && <Typography variant="body2" color="text.secondary">
+            after {item.dependencies.map(dependency => `${dependency.ref} (${[dependency.status,
+              dependency.reason !== dependency.status && dependency.reason, !dependency.waiting && dependency.reason && 'not waited on'].filter(Boolean).join(', ')})`).join(', ')}
+          </Typography>}
+          {run && <Typography variant="body2">Lease: {duration(leaseState(run, now).left)} left</Typography>}
+          {slice?.merge_ask && <Typography variant="body2">for @{slice.merge_ask.owner}</Typography>}
           {chips.length > 0 && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>
             {chips.map(({ label, tone }) => <Chip key={label} data-tone={tone} label={label} size="small" />)}
           </Stack>}
         </CardContent>
       </CardActionArea>
+      {!slice && item.last_release && <Stack px={2} pb={1}><ReleaseReport item={item} /></Stack>}
+      {!!item.labels?.length && <Stack direction="row" flexWrap="wrap" gap={1} px={2} pb={1}>
+        {item.labels.map(label => <BoardLink key={label} variant="body2"
+          selection={{ ...selection, workstream: item.workstream, item: undefined, label }}>{label}</BoardLink>)}
+      </Stack>}
+      {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
+        {prParts.map(part => <Typography key={part.id} variant="body2">
+          <PRLink pr={part.pr!} ask={part.merge_ask} />
+          {!slice && part.merge_ask && ` · Ready to merge · for @${part.merge_ask.owner}`}
+        </Typography>)}
+      </Stack>}
     </Card>;
-  };
-  const renderSlice = (slice: Slice) => renderCard(itemByID.get(slice.item_id)!, slice);
-  const renderItem = (item: Item) => renderCard(item);
+}
+
+function stageGroups({ items, slices }: Board): [Array<Item | Slice>, Array<Item | Slice>][] {
   const ready = items.filter(item => item.status === 'ready').sort((left, right) =>
     Number(!!right.front) - Number(!!left.front) || left.rank - right.rank || left.id.localeCompare(right.id, undefined, { numeric: true }));
-  const groups = [
-    [...ready, ...items.filter(item => item.status === 'shelved')].map(renderItem),
-    items.filter(item => item.status === 'planning').map(renderItem),
-    [...slices.filter(slice => ['running', 'flagged', 'stalled'].includes(slice.status) || slice.status === 'queued' && slice.holds_execute),
-      ...slices.filter(slice => slice.status === 'queued' && !slice.holds_execute)].map(renderSlice),
-    slices.filter(slice => ['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)).map(renderSlice),
-    [...items.filter(item => item.holds_release), ...items.filter(item => item.status === 'awaiting_release' && !item.holds_release)].map(renderItem),
+  return [
+    [ready, items.filter(item => item.status === 'shelved')],
+    [items.filter(item => item.status === 'planning'), []],
+    [slices.filter(slice => ['running', 'flagged', 'stalled'].includes(slice.status) || slice.status === 'queued' && slice.holds_execute),
+      slices.filter(slice => slice.status === 'queued' && !slice.holds_execute)],
+    [slices.filter(slice => ['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)), []],
+    [items.filter(item => item.holds_release), items.filter(item => item.status === 'awaiting_release' && !item.holds_release)],
   ];
-  return <Stack direction="row" spacing={2} sx={{ overflowX: 'auto', pb: 2 }}>
+}
+
+export function Columns({ board, full, workstream, now, lookup, selection, changes }: {
+  board: Board; full: Board; workstream: Workstream; now: number; lookup: Lookup; selection: Selection; changes?: Set<string>;
+}) {
+  const groups = stageGroups(board);
+  const totals = stageGroups(full);
+  const loops = workstreamLoops(board, workstream.name);
+  const cards = (entries: Array<Item | Slice>) => entries.map(entry => <ItemCard key={entry.id} {...{ lookup, selection, now, changes }}
+    {...('item_id' in entry ? { item: lookup.items.get(entry.item_id)!, slice: entry } : { item: entry })} />);
+  function collapse(key: string, title: string, entries: Array<Item | Slice>) {
+    return <Accordion disableGutters elevation={0} data-key={key} slotProps={{ transition: { unmountOnExit: true } }}>
+      <AccordionSummary>{title}</AccordionSummary><AccordionDetails><Stack spacing={1}>{cards(entries)}</Stack></AccordionDetails>
+    </Accordion>;
+  }
+  return <Stack id="columns" direction="row" gap={2} sx={{ overflowX: 'auto', pb: 2,
+    '@media (max-width: 767px)': { flexDirection: 'column' } }}>
     {stages.map((stage, index) => {
       const key = stage.toLowerCase() as Lowercase<typeof stage>;
       const used = workstream.usage[key];
       const limit = workstream.limits[key];
       const state = used > limit ? 'Over limit' : limit === 0 ? 'No capacity' : used === limit ? 'Full' : '';
+      const [primary, secondary] = groups[index];
+      const [allPrimary, allSecondary] = totals[index];
+      const shown = stage === 'Ready' ? primary.slice(0, 20) : primary;
       return <Paper key={stage} data-stage={key} role="group" aria-label={`${stage}: ${used} of ${limit} used`}
-        elevation={0} sx={{ flex: '1 0 230px', minWidth: 0, p: 1.5, bgcolor: theme => theme.palette.surface2 }}>
+        elevation={0} sx={{ flex: '1 0 210px', minWidth: 0, p: 1.5, bgcolor: theme => theme.palette.surface2,
+          '@media (max-width: 767px)': { flexBasis: 'auto' } }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center">
-          <Typography component="h2" variant="h6">{stage}</Typography>
+          <Typography id={`stage-${key}`} component="h2" variant="h6">{stage}</Typography>
           <Typography variant="body2" color="text.secondary">{used}/{limit}</Typography>
         </Stack>
         {state && <Typography variant="body2" color="text.secondary">{state}</Typography>}
-        <Stack spacing={1} mt={1}>{groups[index]}</Stack>
+        <Stack spacing={1} mt={1}>
+          {(selection.label || selection.filter === 'mine') && <Typography color="text.secondary">
+            Showing {primary.length + secondary.length} of {allPrimary.length + allSecondary.length}
+          </Typography>}
+          {shown.length ? cards(shown) : <Typography data-empty={key} color="text.secondary">
+            {allPrimary.length ? `No matching cards in ${stage}.` : emptyStage(stage, loops)}
+          </Typography>}
+          {primary.length > shown.length && collapse(`ready:${workstream.name}`, `${primary.length - shown.length} more in Ready`, primary.slice(20))}
+          {!!secondary.length && (stage === 'Ready' ? collapse(`shelved:${workstream.name}`, `${secondary.length} shelved`, secondary) : <>
+            <Typography color="text.secondary">{stage === 'Execute' ? 'Up next (not counted)' : 'Awaiting release (not counted)'}</Typography>
+            {cards(secondary)}
+          </>)}
+        </Stack>
       </Paper>;
     })}
   </Stack>;
