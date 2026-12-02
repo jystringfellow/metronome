@@ -1367,13 +1367,13 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
   or stalled slices return to review on a new green head. A merge of the recorded PR by a named merger
   is recorded for queued, stalled or running rework, regardless of checks. A close, a merge of a flagged
   slice's PR, or a merge without a named merger still gets a note naming the slice, the PR, what happened
-  and who merged if known, saying a person must decide. (Updated 2026-12-02.)
-  (Updated 2026-12-02.) A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
+  and who merged if known, saying a person must decide.
+  A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
   PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
   then highest number), otherwise the most recently merged one (latest merge, then highest number), if it
   merged after the slice was submitted.
   Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
-  not recorded. An empty result changes nothing and is retried each poll.
+  not recorded. An empty result changes nothing and is retried each poll. (Updated 2026-12-02.)
 
 ## Verified on the development machine
 
