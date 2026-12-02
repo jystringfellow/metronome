@@ -118,9 +118,12 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 			type report struct{ path, token string }
 			reports := make(chan report, 16)
 			proposals := make(chan report, 4)
-			var concurrentReports, submits atomic.Int32
+			var claims, concurrentReports, submits atomic.Int32
 			bothRunning := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/claims" {
+					claims.Add(1)
+				}
 				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 				if strings.HasSuffix(r.URL.Path, "/submit") {
 					submits.Add(1)
@@ -189,7 +192,15 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				command = "dispatch"
 				flags = []string{"--concurrency", "2"}
 				child[1] = mode
-				deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+				if refusedBranch {
+					flags = append(flags, "--max-failures", "2")
+					deps.Wait = func(ctx context.Context, _ time.Duration) error {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+				} else {
+					deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+				}
 			case "remote", "remote-failure", "remote-malformed", "remote-branch-token":
 				flags = []string{"--remote", "--poll", "5ms"}
 				child[1] = mode
@@ -234,8 +245,17 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 					strings.Count(stderr.String(), "(branch file contained a credential)") != tc.runs {
 					t.Fatal("wrapper did not refuse the branch before submit and explain the drop")
 				}
-				if dispatch && strings.Count(stderr.String(), "failed (released, command exited 1)") != tc.runs {
-					t.Fatal("dispatch did not report the failed runs")
+				if dispatch {
+					if strings.Count(stderr.String(), "failed (released, command exited 1)") != tc.runs {
+						t.Fatal("dispatch did not report the failed runs")
+					}
+					const stop = "metronome dispatch: stopped dispatching for runner example (execute) after 2 consecutive failed runs"
+					if count := strings.Count(stderr.String(), stop); count != 1 {
+						t.Fatalf("got %d failure-limit stop messages, want 1: %s", count, output)
+					}
+					if count := claims.Load(); count != 2 {
+						t.Fatalf("got %d POST /v1/claims requests, want 2: %s", count, output)
+					}
 				}
 			}
 			parent := api.Client{BaseURL: server.URL, Actor: "pat"}
