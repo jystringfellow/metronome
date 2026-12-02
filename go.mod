@@ -2,6 +2,8 @@ module github.com/jystringfellow/metronome
 
 go 1.26.0
 
+ignore ./ui
+
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mattn/go-isatty v0.0.24

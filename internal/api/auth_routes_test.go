@@ -1,0 +1,124 @@
+package api_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/oidc"
+)
+
+func TestAuthRouteTable(t *testing.T) {
+	eng, storage := uiV2Engine(t)
+	branding := uiV2Brand()
+	branding.Theme = []byte(":root { --accent: red; }")
+	public := map[string]int{
+		"/": 200, "/board.js": 200, "/board.css": 200, "/favicon.svg": 200,
+		"/brand/logo": 200, "/brand/logo-dark": 200, "/brand/favicon": 200, "/brand/theme.css": 200,
+		"/v1/auth/config": 200, "/healthz": 200, "/readyz": 200,
+		"/ui-v2": 301, "/ui-v2/": 200, "/ui-v2/items/I1": 200,
+	}
+	for _, asset := range uiV2AssetPaths(t) {
+		public[asset] = 200
+	}
+	reads := map[string]bool{"/v1/board": true, "/v1/events": true, "/v1/workstreams": true}
+	blocked := []string{"/ui-v2/assets/x", "/ui-v2/items/", "/ui-v2/items/I1/extra", "/ui-v2/items/..",
+		"/ui-v2/../v1/whoami", "/ui-v2/items/I1%2Fx", "/nope"}
+
+	type route struct{ method, target string }
+	var routes []route
+	seen := map[string]bool{}
+	wildcard := regexp.MustCompile(`\{[^}]+\}`)
+	for _, pattern := range api.RoutePatterns(eng, branding) {
+		if seen[pattern] {
+			t.Fatalf("duplicate pattern %q", pattern)
+		}
+		seen[pattern] = true
+		method, target, specified := strings.Cut(pattern, " ")
+		if !specified {
+			if strings.HasPrefix(pattern, "/v1/") {
+				t.Fatalf("API pattern %q has no method", pattern)
+			}
+			method, target = "", pattern
+		}
+		target = wildcard.ReplaceAllString(strings.ReplaceAll(target, "{$}", ""), "sample")
+		if pattern == "GET /ui-v2/items/{id}" {
+			public[target] = 200
+		}
+		routes = append(routes, route{method, target})
+	}
+	management := []string{"GET /owners", "POST /owners/add", "POST /owners/remove"}
+	for _, kind := range []string{"/sources", "/dispatchers"} {
+		management = append(management, "GET "+kind, "POST "+kind, "POST "+kind+"/{loop}", "POST "+kind+"/{loop}/remove")
+	}
+	for _, pattern := range management {
+		method, suffix, _ := strings.Cut(pattern, " ")
+		full := method + " /v1/workstreams/{name}" + suffix
+		if !seen[full] {
+			t.Errorf("missing recorded management pattern %q", full)
+		}
+	}
+
+	for _, anonymous := range []bool{false, true} {
+		t.Run(fmt.Sprintf("anonymous=%t", anonymous), func(t *testing.T) {
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: anonymous})
+			svc.Brand(branding)
+			svc.Ready(eng, storage)
+			check := func(method, target, auth string, want int) {
+				t.Helper()
+				req := httptest.NewRequest(method, target, nil)
+				if auth != "" {
+					req.Header.Set("Authorization", auth)
+				}
+				rec := httptest.NewRecorder()
+				svc.ServeHTTP(rec, req)
+				if rec.Code != want {
+					t.Errorf("%s %s (Authorization %q): %d, want %d", method, target, auth, rec.Code, want)
+				}
+			}
+			paths := map[string]bool{}
+			for target := range public {
+				paths[target] = true
+			}
+			for _, target := range blocked {
+				paths[target] = true
+			}
+			for target := range reads {
+				paths[target] = true
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					check(method, target, "Bearer invalid", 401)
+					check(method, target, "Basic invalid", 401)
+				}
+			}
+			for _, row := range routes {
+				paths[row.target] = true
+				if !strings.HasPrefix(row.target, "/v1/") {
+					continue
+				}
+				want := 401
+				if anonymous && reads[row.target] && (row.method == http.MethodGet || row.method == http.MethodHead) {
+					want = 200
+				}
+				check(row.method, row.target, "", want)
+			}
+			for target := range paths {
+				want := 401
+				if status, ok := public[target]; ok {
+					want = status
+				} else if anonymous && reads[target] {
+					want = 200
+				}
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					check(method, target, "", want)
+				}
+				for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+					check(method, target, "", 401)
+				}
+			}
+		})
+	}
+}

@@ -239,6 +239,20 @@ go vet ./...
 go test ./...
 ```
 
+The React + MUI board at `/ui-v2/` ships inside the Go binary alongside the original board at `/`.
+Go builds and tests do not need Node. To change the React board, use the Node version pinned in
+`ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/ui-v2/`
+files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding
+does not change the bundle.
+
+To run the new browser tests locally:
+
+```sh
+METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^(TestUIV2|TestBoardPage)' ./internal/api
+```
+
+The `browser` CI job runs both checks.
+
 ## License
 
 [Apache-2.0](LICENSE)

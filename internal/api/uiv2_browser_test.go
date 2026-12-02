@@ -1,0 +1,411 @@
+package api_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/brand"
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func uiV2BrowserPath(t *testing.T) string {
+	t.Helper()
+	if browser := os.Getenv("METRONOME_BROWSER"); browser != "" {
+		return browser
+	}
+	t.Skip("set METRONOME_BROWSER to a Chromium executable")
+	return ""
+}
+
+func uiV2Browser(t *testing.T, handler http.Handler) *boardBrowser {
+	t.Helper()
+	browser := uiV2BrowserPath(t)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	page := newBoardBrowser(t, browser, server.URL)
+	page.viewport(1360, 900)
+	page.media("light")
+	return page
+}
+
+func uiV2RequireResult(t *testing.T) func(flow.Result, error) {
+	t.Helper()
+	return func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func uiV2ClickAt(page *boardBrowser, x, y int) {
+	params := map[string]any{"x": x, "y": y, "button": "left", "clickCount": 1, "type": "mousePressed"}
+	page.call("Input.dispatchMouseEvent", params, true)
+	params["type"] = "mouseReleased"
+	page.call("Input.dispatchMouseEvent", params, true)
+}
+
+func TestUIV2CSP(t *testing.T) {
+	uiV2BrowserPath(t)
+	eng, _ := uiV2Engine(t)
+	uiV2RequireResult(t)(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
+	var lock sync.Mutex
+	var header string
+	handler := api.Handler(eng)
+	page := uiV2Browser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		if r.URL.Path == "/ui-v2/" && r.Method == http.MethodGet {
+			lock.Lock()
+			header = w.Header().Get("Content-Security-Policy")
+			lock.Unlock()
+		}
+	}))
+	page.open("/ui-v2/")
+	page.check(`document.querySelector('[data-card="I1"]') && document.querySelectorAll('style').length > 0`)
+	lock.Lock()
+	match := pageNonce.FindStringSubmatch(header)
+	lock.Unlock()
+	if match == nil {
+		t.Fatal("browser response lacks a CSP nonce")
+	}
+	page.check(`(() => {
+		const nonce = ` + strconv.Quote(match[1]) + `;
+		return document.querySelector('meta[name="csp-nonce"]').content === nonce &&
+			Array.from(document.querySelectorAll('style')).every(style => style.nonce === nonce);
+	})()`)
+}
+
+type uiV2ThemeProperty struct {
+	name, selector, css string
+	color               bool
+}
+
+var uiV2ThemeProperties = []uiV2ThemeProperty{
+	{"--bg", "body", "background-color", true},
+	{"--surface", ".MuiCard-root", "background-color", true},
+	{"--surface-2", "[data-stage]", "background-color", true},
+	{"--text", "body", "color", true},
+	{"--muted", ".card-ref", "color", true},
+	{"--border", ".MuiCard-root", "border-top-color", true},
+	{"--focus", `[data-id="I1"]`, "outline-color", true},
+	{"--accent", ".MuiTab-root.Mui-selected", "background-color", true},
+	{"--accent-text", ".MuiTab-root.Mui-selected", "color", true},
+	{"--ok", `[data-tone="ok"]`, "color", true},
+	{"--ok-bg", `[data-tone="ok"]`, "background-color", true},
+	{"--warn", `[data-tone="warn"]`, "color", true},
+	{"--warn-bg", `[data-tone="warn"]`, "background-color", true},
+	{"--danger", `[data-tone="danger"]`, "color", true},
+	{"--danger-bg", `[data-tone="danger"]`, "background-color", true},
+	{"--info", `[data-tone="info"]`, "color", true},
+	{"--info-bg", `[data-tone="info"]`, "background-color", true},
+	{"--brand-ink", ".mark-ink", "fill", true},
+	{"--brand-pendulum", ".mark-pendulum", "fill", true},
+	{"--radius-s", ".MuiChip-root", "border-radius", false},
+	{"--radius-m", ".MuiCard-root", "border-radius", false},
+	{"--radius-l", ".MuiDialog-paper", "border-radius", false},
+	{"--font", "body", "font-family", false},
+	{"--brand-logo-height", ".brand-logo", "height", false},
+}
+
+func TestUIV2Theme(t *testing.T) {
+	uiV2BrowserPath(t)
+	var theme strings.Builder
+	light, dark := map[string]string{}, map[string]string{}
+	for index, palette := range []map[string]string{light, dark} {
+		if index != 0 {
+			theme.WriteString("@media (prefers-color-scheme: dark) {")
+		}
+		theme.WriteString(":root {")
+		for propIndex, property := range uiV2ThemeProperties {
+			value := fmt.Sprintf("%dpx", 6+propIndex+index*10)
+			if property.color {
+				value = fmt.Sprintf("#%02x%02x%02x", 0x48+propIndex, 0x22+index*25, 0x90-propIndex)
+			}
+			if property.name == "--accent-text" && index == 0 {
+				value = "rebeccapurple"
+			}
+			if property.name == "--font" {
+				value = []string{"Georgia, serif", "monospace"}[index]
+			}
+			palette[property.name] = value
+			fmt.Fprintf(&theme, "%s: %s;", property.name, value)
+		}
+		theme.WriteString("}")
+		if index != 0 {
+			theme.WriteString("}")
+		}
+	}
+	defaultLight, defaultDark := uiV2ThemeDefaults(t, "web/board.css")
+	for _, property := range uiV2ThemeProperties {
+		if defaultDark[property.name] == "" {
+			defaultDark[property.name] = defaultLight[property.name]
+		}
+	}
+	for _, fixture := range []struct {
+		name        string
+		css         []byte
+		light, dark map[string]string
+	}{
+		{"hosted", []byte(theme.String()), light, dark},
+		{"defaults", nil, defaultLight, defaultDark},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			branding := uiV2Brand()
+			branding.Theme = fixture.css
+			page := uiV2Browser(t, uiV2BadgeServer(t, branding))
+			page.open("/ui-v2/?workstream=example")
+			for _, scheme := range []struct {
+				name    string
+				palette map[string]string
+			}{{"light", fixture.light}, {"dark", fixture.dark}, {"light", fixture.light}} {
+				page.media(scheme.name)
+				page.focus(`[data-id="I1"]`)
+				for _, property := range uiV2ThemeProperties {
+					if property.name == "--radius-l" {
+						page.key("Enter")
+					}
+					page.waitFor(uiV2StyleCheck(t, property, scheme.palette))
+					if property.name == "--radius-l" {
+						page.key("Escape")
+						page.waitFor(`!document.querySelector('.MuiDialog-paper') && document.activeElement.dataset.id === 'I1'`)
+					}
+				}
+			}
+		})
+	}
+}
+
+func uiV2StyleCheck(t *testing.T, property uiV2ThemeProperty, palette map[string]string) string {
+	t.Helper()
+	value := palette[property.name]
+	if name, ok := strings.CutPrefix(value, "var("); ok {
+		value = palette[strings.TrimSuffix(name, ")")]
+	}
+	if property.color {
+		if value == "rebeccapurple" {
+			value = "rgb(102, 51, 153)"
+		} else {
+			hex := strings.TrimPrefix(value, "#")
+			if len(hex) == 3 {
+				hex = fmt.Sprintf("%c%c%c%c%c%c", hex[0], hex[0], hex[1], hex[1], hex[2], hex[2])
+			}
+			number, err := strconv.ParseUint(hex, 16, 24)
+			if err != nil {
+				t.Fatalf("%s: invalid fixture color %q", property.name, value)
+			}
+			value = fmt.Sprintf("rgb(%d, %d, %d)", number>>16, number>>8&255, number&255)
+		}
+	} else if value == "2rem" {
+		value = "32px"
+	}
+	return fmt.Sprintf(`(() => {
+		const element = document.querySelector(%q);
+		return element !== null && getComputedStyle(element).getPropertyValue(%q) === %q;
+	})()`, property.selector, property.css, value)
+}
+
+func TestUIV2Workstreams(t *testing.T) {
+	uiV2BrowserPath(t)
+	eng, _ := uiV2Engine(t)
+	ok := uiV2RequireResult(t)
+	ok(eng.CreateWorkstream(t.Context(), "pat", "", "team", flow.PartialLimits{}))
+	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Default work", Owner: "pat"}}))
+	ok(eng.SyncBacklog(t.Context(), "pat", "", "team", []flow.BacklogItem{{Ref: "TEAM-1", Title: "Team work", Owner: "pat"}}))
+	page := uiV2Browser(t, api.Handler(eng))
+	page.open("/ui-v2/")
+	const first = `document.querySelector('[role="tab"][aria-selected="true"]').textContent === 'default' &&
+		document.querySelector('[data-card="I1"]') && !document.querySelector('[data-card="I2"]')`
+	const second = `location.pathname + location.search === '/ui-v2/?workstream=team' &&
+		document.querySelector('[role="tab"][aria-selected="true"]').textContent === 'team' &&
+		document.querySelector('[data-card="I2"]') && !document.querySelector('[data-card="I1"]')`
+	page.check(first)
+	page.click(`[role="tab"]:nth-of-type(2)`)
+	page.waitFor(second)
+	page.eval(`history.back()`)
+	page.waitFor(`location.pathname + location.search === '/ui-v2/' && ` + first)
+	page.open("/ui-v2/?workstream=team")
+	page.check(second)
+}
+
+func TestUIV2Columns(t *testing.T) {
+	uiV2BrowserPath(t)
+	eng, _ := uiV2Engine(t)
+	ok := uiV2RequireResult(t)
+	zero, one := 0, 1
+	ok(eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Ready: &one, Execute: &zero}))
+	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
+	page := uiV2Browser(t, api.Handler(eng))
+	page.open("/ui-v2/")
+	for _, column := range []struct {
+		stage, capacity string
+		used, limit     int
+	}{{"Ready", "Full", 1, 1}, {"Plan", "", 0, 3}, {"Execute", "No capacity", 0, 0}, {"Review", "", 0, 8}, {"Release", "", 0, 2}} {
+		label := fmt.Sprintf("%s: %d of %d used", column.stage, column.used, column.limit)
+		page.check(fmt.Sprintf(`(() => {
+			const group = document.querySelector(%q);
+			return group?.innerText.includes(%q) && group.innerText.includes(%q) &&
+				(%q ? group.innerText.includes(%q) : !/Full|Over limit|No capacity/.test(group.innerText));
+		})()`, `[role="group"][aria-label="`+label+`"]`, column.stage,
+			fmt.Sprintf("%d/%d", column.used, column.limit), column.capacity, column.capacity))
+	}
+	ok(eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Ready: &zero}))
+	page.waitFor(`document.querySelector('[role="group"][aria-label="Ready: 1 of 0 used"]')?.innerText.includes('Over limit')`)
+}
+
+func uiV2BadgeBoard() api.Board {
+	now := time.Now()
+	merge := flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I5.2"}, Question: "Merge this change", Owner: "pat"}
+	return api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Status: flow.ItemReady, Ref: "EX-1", Title: "Ready item", Owner: "pat"},
+			{ID: "I2", Workstream: "example", Status: flow.ItemPlanning, Ref: "EX-2", Title: "Planning item"},
+			{ID: "I3", Workstream: "example", HoldsRelease: true, Ref: "EX-3", Title: "Release item"},
+			{ID: "I4", Workstream: "example", Ref: "EX-4", Title: "Execute item"},
+			{ID: "I5", Workstream: "example", Ref: "EX-5", Title: "Review item"},
+		},
+		Slices: []flow.Slice{
+			{ID: "I3.1", ItemID: "I3", Status: flow.SliceMerged},
+			{ID: "I4.1", ItemID: "I4", Status: flow.SliceRunning, Title: "Claimed slice"},
+			{ID: "I4.2", ItemID: "I4", Status: flow.SliceStalled, StalledAt: now.Add(-time.Hour), Rework: true, ReworkReason: "checks_failed"},
+			{ID: "I5.1", ItemID: "I5", Status: flow.SlicePROpen, PR: &flow.PR{}},
+			{ID: "I5.2", ItemID: "I5", Status: flow.SliceApproved, PR: &flow.PR{ChecksRecorded: true, ChecksGreen: true}, MergeAsk: &merge},
+			{ID: "I5.3", ItemID: "I5", Status: flow.SlicePROpen, PR: &flow.PR{ChecksRecorded: true}},
+		},
+		Runs:  []flow.Run{{ID: "R1", SliceID: "I4.1", RunnerID: "team-runner", LeaseUntil: now.Add(-time.Minute)}},
+		Flags: []flow.Flag{merge, {ID: "F2", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I5"}, Question: "Confirm scope", Owner: "lee"}},
+	}
+}
+
+func uiV2BadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
+	t.Helper()
+	eng, storage := uiV2Engine(t)
+	svc := api.NewService()
+	svc.Brand(branding)
+	svc.Ready(eng, storage)
+	snapshot := uiV2BadgeBoard()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		svc.ServeHTTP(w, r)
+	})
+}
+
+func TestUIV2Badges(t *testing.T) {
+	uiV2BrowserPath(t)
+	page := uiV2Browser(t, uiV2BadgeServer(t, nil))
+	page.open("/ui-v2/")
+	for _, badge := range []struct{ id, tone, label string }{
+		{"I3", "info", "1/1 slices merged"}, {"I4.1", "info", "claimed by team-runner · R1"},
+		{"I4.1", "danger", "Stale lease"}, {"I4.2", "warn", "Stalled "}, {"I4.2", "warn", "Rework: checks failed"},
+		{"I5.1", "info", "Checks not recorded"}, {"I5.2", "ok", "Checks passed"}, {"I5.2", "ok", "Ready to merge"},
+		{"I5.3", "danger", "Checks failed"}, {"I5.2", "warn", "2 asks"},
+	} {
+		selector := fmt.Sprintf(`[data-id="%s"] [data-tone="%s"]`, badge.id, badge.tone)
+		expect := `chip.textContent === ` + strconv.Quote(badge.label)
+		if badge.label == "Stalled " {
+			expect = `chip.textContent.startsWith('Stalled ') && chip.textContent.endsWith(' ago')`
+		}
+		page.check(fmt.Sprintf(`Array.from(document.querySelectorAll(%q)).some(chip => {
+			const probe = document.createElement('span');
+			probe.style.color = 'var(--%s)';
+			document.body.append(probe);
+			const toneMatches = getComputedStyle(chip).color === getComputedStyle(probe).color;
+			probe.remove();
+			return (%s) && toneMatches;
+		})`, selector, badge.tone, expect))
+	}
+	for _, stage := range []struct{ name, kind, ids string }{
+		{"ready", "item", "I1"}, {"plan", "item", "I2"}, {"execute", "slice", "I4.1,I4.2"},
+		{"review", "slice", "I5.1,I5.2,I5.3"}, {"release", "item", "I3"},
+	} {
+		page.check(fmt.Sprintf(`(() => {
+			const cards = Array.from(document.querySelectorAll(%q));
+			return cards.map(card => card.dataset.id).join(',') === %q && cards.every(card => card.dataset.kind === %q);
+		})()`, `[data-stage="`+stage.name+`"] [data-card]`, stage.ids, stage.kind))
+	}
+}
+
+func TestUIV2LiveUpdates(t *testing.T) {
+	uiV2BrowserPath(t)
+	eng, storage := uiV2Engine(t)
+	ok := uiV2RequireResult(t)
+	ctx := t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat",
+		Slices: []flow.SliceSpec{{Title: "Example slice", Repo: "acme/app"}}}}))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	svc := api.NewService()
+	svc.Brand(uiV2Brand())
+	svc.Ready(eng, storage)
+	requests := make(map[string]int)
+	var lock sync.Mutex
+	page := uiV2Browser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lock.Lock()
+		requests[r.Method+" "+r.URL.Path]++
+		lock.Unlock()
+		svc.ServeHTTP(w, r)
+	}))
+	page.open("/ui-v2/")
+	page.check(`document.querySelector('[aria-label="Ready: 0 of 10 used"]') &&
+		document.querySelector('[aria-label="Execute: 0 of 5 used"]') && document.querySelector('[data-id="I1.1"]')`)
+	origin := page.eval(`performance.timeOrigin`)
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-2", Title: "New work", Owner: "pat"}}))
+	ok(eng.Claim(ctx, "pat", "", "team-runner", "default", "I1.1"))
+	const updated = `document.querySelector('[data-id="I2"]')?.textContent.includes('New work') &&
+		document.querySelector('[data-id="I1.1"]')?.textContent.includes('claimed by team-runner') &&
+		document.querySelector('[aria-label="Ready: 1 of 10 used"]') && document.querySelector('[aria-label="Execute: 1 of 5 used"]')`
+	deadline := time.Now().Add(15 * time.Second)
+	for string(page.eval(`Boolean(`+updated+`)`)) != "true" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	page.check(`performance.timeOrigin === ` + string(origin) + ` && ` + updated)
+	lock.Lock()
+	defer lock.Unlock()
+	if requests["GET /ui-v2/"] != 1 || requests["GET /v1/board"] < 2 {
+		t.Errorf("expected one navigation and at least two board reads: %v", requests)
+	}
+	for request := range requests {
+		if request != "GET /ui-v2/" && request != "GET /v1/board" && request != "GET /v1/events" &&
+			!strings.HasPrefix(request, "GET /ui-v2/assets/") && !strings.HasPrefix(request, "GET /brand/") {
+			t.Errorf("unexpected request: %s", request)
+		}
+	}
+}
+
+func TestUIV2Dialog(t *testing.T) {
+	uiV2BrowserPath(t)
+	page := uiV2Browser(t, uiV2BadgeServer(t, nil))
+	const board = "/ui-v2/?workstream=example"
+	const card = `[data-id="I1"]`
+	const opened = `document.querySelector('[role="dialog"]')?.textContent.includes('Ready item')`
+	const restored = `!document.querySelector('[role="dialog"]') && location.pathname + location.search === '/ui-v2/?workstream=example' &&
+		document.activeElement === document.querySelector('[data-id="I1"]')`
+	page.open(board)
+	for _, dismiss := range []func(){func() { page.key("Escape") }, func() { uiV2ClickAt(page, 5, 5) }} {
+		page.focus(card)
+		page.key("Enter")
+		page.waitFor(opened + ` && location.pathname + location.search === '/ui-v2/items/I1?workstream=example'`)
+		page.check(`document.querySelector('[role="dialog"]').textContent.includes('EX-1 · pat · ready')`)
+		dismiss()
+		page.waitFor(restored)
+	}
+	page.open("/ui-v2/items/I1")
+	page.waitFor(opened)
+	page.key("Escape")
+	page.waitFor(restored)
+}
