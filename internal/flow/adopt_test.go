@@ -60,7 +60,7 @@ func TestAdoptRefusesForkAndFullReview(t *testing.T) {
 	if !strings.Contains(err.Error(), "fork") || h.usage().Review != 0 {
 		t.Fatal(err)
 	}
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Review: intp(1)}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Review: intp(1)}))
 	req = adoption()
 	h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
 	req.Number++
@@ -209,11 +209,11 @@ func TestSetAdoptLabel(t *testing.T) {
 		ws, label string
 		code      flow.ErrorCode
 	}{{"default", "a,b", flow.CodeInvalid}, {"default", strings.Repeat("é", 51), flow.CodeInvalid}, {"missing", "adopt", flow.CodeNotFound}} {
-		_, err := h.eng.SetAdoptLabel(ctx(), "pat", "", test.ws, test.label)
+		_, err := h.eng.SetAdoptLabel(ctx(), "operator", "", test.ws, test.label)
 		wantCode(t, err, test.code)
 	}
-	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "pat", "", "default", " Adopt ")), flow.EvWorkstreamAdoptLabelSet)
-	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "pat", "", "default", "Adopt")))
+	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "operator", "", "default", " Adopt ")), flow.EvWorkstreamAdoptLabelSet)
+	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "operator", "", "default", "Adopt")))
 	_, err := h.eng.SetAdoptLabel(ctx(), "pat", "", "example", "aDOPT")
 	wantCode(t, err, flow.CodeConflict)
 	h.eng = h.reload()
@@ -222,7 +222,7 @@ func TestSetAdoptLabel(t *testing.T) {
 			t.Fatal(s.WorkstreamViews())
 		}
 	})
-	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "pat", "", "default", "")), flow.EvWorkstreamAdoptLabelSet)
+	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "operator", "", "default", "")), flow.EvWorkstreamAdoptLabelSet)
 	h.eng = h.reload()
 	h.eng.View(func(s *flow.State) {
 		if s.Workstreams["default"].AdoptLabel != "" {

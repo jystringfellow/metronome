@@ -17,6 +17,7 @@ import (
 )
 
 func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
+	ctx = flow.WithInstanceConfig(ctx)
 	var current []flow.WorkstreamView
 	if err := a.client.Get(ctx, "/v1/workstreams", &current); err != nil {
 		return err

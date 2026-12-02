@@ -58,6 +58,12 @@ func (source *discoverySource) BranchPR(_ context.Context, repo, branch string) 
 	return source.lookup(repo, branch)
 }
 
+func operatedConfig() flow.Config {
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	return cfg
+}
+
 func discoveryEngine(t *testing.T, specs ...flow.SliceSpec) *flow.Engine {
 	t.Helper()
 	return discoveryEngineWithClock(t, nil, specs...)
@@ -461,12 +467,12 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			ctx := t.Context()
 			clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 			now := func() time.Time { return clock }
-			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), now)
+			eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), now)
 			if err != nil {
 				t.Fatal(err)
 			}
 			submittedSlice(t, eng)
-			result, err := eng.SetReviewSettings(ctx, "pat", "", "default", flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&test.footer)})
+			result, err := eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&test.footer)})
 			must(t, result, err)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc1234", State: github.PROpen, HeadChecks: github.ChecksSuccess}
 			source := fakeGitHub{"acme/app metronome/I1.1": snap}
@@ -524,7 +530,7 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 					t.Fatal(failed, err, reviews)
 				}
 				changed := flow.ReplyFooter("New signature")
-				result, err = eng.SetReviewSettings(ctx, "pat", "", "default", flow.PartialReviewSettings{ReplyFooter: &changed})
+				result, err = eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{ReplyFooter: &changed})
 				must(t, result, err)
 			}
 			transport.fail = true
@@ -722,7 +728,7 @@ func (source *missingAdoption) LabelledPRs(_ context.Context, repo, label string
 }
 
 func TestPollReportsMissingInstallationOnce(t *testing.T) {
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,9 +737,9 @@ func TestPollReportsMissingInstallationOnce(t *testing.T) {
 	must(t, r, err)
 	r, err = eng.CreateWorkstream(ctx, "pat", "", "example", flow.PartialLimits{})
 	must(t, r, err)
-	r, err = eng.SetAdoptLabel(ctx, "pat", "", "default", "adopt")
+	r, err = eng.SetAdoptLabel(ctx, "operator", "", "default", "adopt")
 	must(t, r, err)
-	r, err = eng.SetAdoptLabel(ctx, "pat", "", "example", "example-adopt")
+	r, err = eng.SetAdoptLabel(ctx, "operator", "", "example", "example-adopt")
 	must(t, r, err)
 	r, err = eng.StartPlan(ctx, "pat", "", "", "")
 	must(t, r, err)
@@ -799,7 +805,7 @@ func openAdoptionPR(number int, labels ...string) *github.PullRequest {
 
 func adoptionPoller(t *testing.T, source *adoptionSource) (*flow.Engine, *countingTransport, func() github.PollResult) {
 	t.Helper()
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,9 +831,9 @@ func TestLabelAdoptionRefusesForkAndAmbiguity(t *testing.T) {
 	eng, transport, poll := adoptionPoller(t, source)
 	result, err := eng.CreateWorkstream(t.Context(), "pat", "", "example", flow.PartialLimits{})
 	must(t, result, err)
-	result, err = eng.SetAdoptLabel(t.Context(), "pat", "", "default", "adopt")
+	result, err = eng.SetAdoptLabel(t.Context(), "operator", "", "default", "adopt")
 	must(t, result, err)
-	result, err = eng.SetAdoptLabel(t.Context(), "pat", "", "example", "example-adopt")
+	result, err = eng.SetAdoptLabel(t.Context(), "operator", "", "example", "example-adopt")
 	must(t, result, err)
 	res := pollWithoutWrites(t, eng, transport, poll)
 	notes := strings.Join(res.Notes, "\n")
@@ -841,9 +847,9 @@ func TestLabelAdoptionLifecycleAndCapacity(t *testing.T) {
 	source := &adoptionSource{prs: map[int]*github.PullRequest{12: pr}, reads: map[int]int{}}
 	eng, transport, poll := adoptionPoller(t, source)
 	ctx := t.Context()
-	result, err := eng.SetWorkstreamLimits(ctx, "pat", "", "default", flow.PartialLimits{Review: intp(1)})
+	result, err := eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Review: intp(1)})
 	must(t, result, err)
-	result, err = eng.SetAdoptLabel(ctx, "pat", "", "default", "adopt")
+	result, err = eng.SetAdoptLabel(ctx, "operator", "", "default", "adopt")
 	must(t, result, err)
 	wantRecorded(t, poll(), "adopted", "checks", "ready-for-review")
 	pollWithoutWrites(t, eng, transport, poll)
@@ -893,9 +899,9 @@ func TestLabelAdoptionWaitsForReviewCapacity(t *testing.T) {
 	first := openAdoptionPR(12, "adopt")
 	source := &adoptionSource{prs: map[int]*github.PullRequest{12: first}, reads: map[int]int{}}
 	eng, _, poll := adoptionPoller(t, source)
-	result, err := eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Review: intp(1)})
+	result, err := eng.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Review: intp(1)})
 	must(t, result, err)
-	result, err = eng.SetAdoptLabel(t.Context(), "pat", "", "default", "adopt")
+	result, err = eng.SetAdoptLabel(t.Context(), "operator", "", "default", "adopt")
 	must(t, result, err)
 	wantRecorded(t, poll(), "adopted", "checks", "ready-for-review")
 	second := openAdoptionPR(13, "adopt")
@@ -922,7 +928,7 @@ func TestSourceAdoptionRefusesFollowedForkAndAmbiguity(t *testing.T) {
 	fork.HeadRepo = "other/app"
 	source := &adoptionSource{prs: map[int]*github.PullRequest{12: known, 13: fork, 14: openAdoptionPR(14), 15: openAdoptionPR(15)}, reads: map[int]int{}}
 	eng, transport, poll := adoptionPoller(t, source)
-	result, err := eng.SetAdoptLabel(t.Context(), "pat", "", "default", "adopt")
+	result, err := eng.SetAdoptLabel(t.Context(), "operator", "", "default", "adopt")
 	must(t, result, err)
 	wantRecorded(t, poll(), "adopted", "checks", "ready-for-review")
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Known", Owner: "sam", PRs: []string{"acme/app#12"}}, {Ref: "ACME-2", Title: "Fork", Owner: "sam", PRs: []string{"acme/app#13"}}, {Ref: "ACME-3", Title: "Ambiguous", Owner: "sam", PRs: []string{"acme/app#14", "acme/app#15"}}}
@@ -1119,7 +1125,7 @@ func pollingApprovedSlice(t *testing.T) (*flow.Engine, *api.Client, *github.Snap
 
 func pollingApprovedSliceWithApprovers(t *testing.T, approvers ...string) (*flow.Engine, *api.Client, *github.Snapshot, func() github.PollResult) {
 	t.Helper()
-	eng, err := flow.NewEngine(context.Background(), flow.DefaultConfig(), store.NewMemory(), nil)
+	eng, err := flow.NewEngine(context.Background(), operatedConfig(), store.NewMemory(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
