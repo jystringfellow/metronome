@@ -69,7 +69,7 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 }
 
 func (e *Engine) SetWorkstreamLimits(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, name, func(d *decider, _ *Workstream) error {
 		ws := d.s.Workstreams[name]
 		if ws == nil {
 			return errUnknown("workstream", name)

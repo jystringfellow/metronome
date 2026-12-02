@@ -28,7 +28,7 @@ func TestReviewReworkAndRepliesReplay(t *testing.T) {
 	}
 	h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "command", "pat", comments))
 	footer := "Written by an agent.\nFor pat."
-	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", sl.Workstream, flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&footer)}))
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&footer)}))
 	rework := h.claim("example")
 	history := h.history(rework.RunID)
 	_, err = h.eng.Submit(ctx(), "example", "", rework.RunID, "other-branch")
@@ -44,7 +44,7 @@ func TestReviewReworkAndRepliesReplay(t *testing.T) {
 		t.Fatalf("pending=%+v", pending)
 	}
 	changed := flow.ReplyFooter("New signature")
-	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", sl.Workstream, flow.PartialReviewSettings{ReplyFooter: &changed}))
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{ReplyFooter: &changed}))
 	if h.slice(sl.ID).PendingReplies[0].Footer != footer {
 		t.Fatal("pending footer changed")
 	}
@@ -76,8 +76,8 @@ func TestReviewSettingsMergeAndReplay(t *testing.T) {
 	off := false
 	quiet := 0
 	partial := flow.PartialReviewSettings{Trust: &trust, TrustedBots: &bots, ChangesRequested: &off, QuietSeconds: &quiet}
-	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", partial))
-	if result := h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", partial)); len(result.Events) != 0 {
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", partial))
+	if result := h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", partial)); len(result.Events) != 0 {
 		t.Fatal(result)
 	}
 	h.eng = h.reload()
@@ -88,10 +88,10 @@ func TestReviewSettingsMergeAndReplay(t *testing.T) {
 		}
 	})
 	invalid := -1
-	_, err := h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{QuietSeconds: &invalid})
+	_, err := h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{QuietSeconds: &invalid})
 	wantCode(t, err, flow.CodeInvalid)
 	reserved := "logins"
-	_, err = h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{Trust: &reserved})
+	_, err = h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{Trust: &reserved})
 	wantCode(t, err, flow.CodeInvalid)
 }
 
@@ -112,7 +112,7 @@ func TestReviewReplyValidation(t *testing.T) {
 func TestReplyFooter(t *testing.T) {
 	h := newHarness(t, nil)
 	set := func(footer string) (flow.Result, error) {
-		return h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&footer)})
+		return h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{ReplyFooter: (*flow.ReplyFooter)(&footer)})
 	}
 	check := func(want string) {
 		t.Helper()
@@ -164,12 +164,12 @@ func TestPRFooter(t *testing.T) {
 	h := newHarness(t, nil)
 	footer := flow.ReplyFooter("Written for example.\nBy pat.")
 	reply := flow.ReplyFooter("Reply only")
-	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &footer, ReplyFooter: &reply}))
-	if len(h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &footer})).Events) != 0 {
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PRFooter: &footer, ReplyFooter: &reply}))
+	if len(h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PRFooter: &footer})).Events) != 0 {
 		t.Fatal("same footer emitted an event")
 	}
 	for _, invalid := range []flow.ReplyFooter{"<!--", "\xff", "```", " x", flow.ReplyFooter(strings.Repeat("x", 1001))} {
-		_, err := h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &invalid})
+		_, err := h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PRFooter: &invalid})
 		wantCode(t, err, flow.CodeInvalid)
 	}
 	h.eng = h.reload()
@@ -180,7 +180,7 @@ func TestPRFooter(t *testing.T) {
 		}
 	})
 	cleared := flow.ReplyFooter("")
-	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "default", flow.PartialReviewSettings{PRFooter: &cleared}))
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PRFooter: &cleared}))
 	h.eng.View(func(state *flow.State) {
 		settings := state.Workstreams["default"].ReviewSettings()
 		if settings.PRFooter != "" || settings.ReplyFooter != string(reply) {

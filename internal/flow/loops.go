@@ -194,7 +194,9 @@ type dispatcherSet struct {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved, EvWorkstreamPlanGateSet:
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved, EvWorkstreamPlanGateSet,
+		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamMergeSet, EvWorkstreamReposSet,
+		EvWorkstreamReleaseSet, EvWorkstreamReviewSet:
 		var ref loopRef
 		// Replay has already validated the payload.
 		_ = json.Unmarshal(ev.Data, &ref)
@@ -268,6 +270,12 @@ func (e *Engine) canManage(ws *Workstream, actor string) bool {
 	return ws != nil && (slices.Contains(ws.Owners, actor) || slices.Contains(e.cfg.Operators, actor))
 }
 
+type instanceConfigKey struct{}
+
+func WithInstanceConfig(ctx context.Context) context.Context {
+	return context.WithValue(ctx, instanceConfigKey{}, true)
+}
+
 func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn func(*decider, *Workstream) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -278,7 +286,7 @@ func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn f
 	if ws == nil {
 		return Result{}, errUnknown("workstream", name)
 	}
-	if !e.canManage(ws, actor) {
+	if !e.canManage(ws, actor) && ctx.Value(instanceConfigKey{}) != true {
 		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
 	}
 	return e.executeScoped(ctx, actor, requestID, name, false, func(d *decider) error { return fn(d, ws) })

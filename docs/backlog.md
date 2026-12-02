@@ -61,8 +61,8 @@ slice itself and not form a cycle. Unknown JSON fields are refused. All items ar
 even known refs; an invalid slice refuses the entire sync and names its item by ref.
 
 Planner proposals additionally require `OWNER/NAME` repositories and respect the workstream restriction
-set by `metronome workstream set default --repos acme/app,acme/docs`. An empty restriction permits any valid
-repository name. Owner approval is still required.
+set by `metronome workstream set default --repos acme/app,acme/docs`, run as a workstream owner or instance
+operator. An empty restriction permits any valid repository name. Owner approval is still required.
 
 ## Dependencies between items
 

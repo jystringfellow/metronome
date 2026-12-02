@@ -13,7 +13,7 @@ import (
 func TestPlanningClaimFenceAndReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Save records", Criteria: []string{"Records exported"}}}))
-	h.ok(h.eng.SetWorkstreamRepos(ctx(), "pat", "", "default", []string{"Acme/App"}))
+	h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"Acme/App"}))
 	claim, ok := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "claim", "laptop", "", "")))
 	if !ok || claim.ItemID != "I1" || claim.Stage != "plan" || !claim.LeaseUntil.Equal(h.clock.now.Add(h.cfg.Lease)) {
 		t.Fatal(claim)
@@ -112,7 +112,7 @@ func TestPlanningExistingSlotsAndCapacity(t *testing.T) {
 	h := newHarness(t, func(c *flow.Config) { c.Limits.Plan = 1 })
 	h.backlog(2)
 	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Plan: intp(0)}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Plan: intp(0)}))
 	claim, ok := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "")))
 	if !ok || claim.ItemID != "I1" || h.usage().Plan != 1 {
 		t.Fatal(claim, h.usage())
@@ -584,19 +584,19 @@ func TestPlanningIntakeCriteriaAndNotesValidation(t *testing.T) {
 
 func TestPlanningReposNormaliseClearAndReplay(t *testing.T) {
 	h := newHarness(t, nil)
-	h.ok(h.eng.SetWorkstreamRepos(ctx(), "pat", "", "default", []string{"Acme/Web", "acme/app", "ACME/WEB"}))
+	h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"Acme/Web", "acme/app", "ACME/WEB"}))
 	h.eng = h.reload()
 	h.eng.View(func(s *flow.State) {
 		if got := s.Workstreams["default"].Repos; !reflect.DeepEqual(got, []string{"acme/app", "acme/web"}) {
 			t.Fatal(got)
 		}
 	})
-	if res := h.ok(h.eng.SetWorkstreamRepos(ctx(), "pat", "", "default", []string{"acme/web", "acme/app"})); len(res.Events) != 0 {
+	if res := h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"acme/web", "acme/app"})); len(res.Events) != 0 {
 		t.Fatal(res)
 	}
-	_, err := h.eng.SetWorkstreamRepos(ctx(), "pat", "", "default", []string{"invalid"})
+	_, err := h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"invalid"})
 	wantCode(t, err, flow.CodeInvalid)
-	h.ok(h.eng.SetWorkstreamRepos(ctx(), "pat", "", "default", nil))
+	h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", nil))
 	h.eng = h.reload()
 	h.eng.View(func(s *flow.State) {
 		if len(s.Workstreams["default"].Repos) != 0 {

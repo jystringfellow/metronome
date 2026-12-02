@@ -173,7 +173,7 @@ func TestIntakeReranksAndUpdatesReadyItems(t *testing.T) {
 
 func TestIntakeShelvesAndRestoresReadyItems(t *testing.T) {
 	h := newHarness(t, nil)
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Ready: intp(2)}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Ready: intp(2)}))
 	h.intake(sourceItems(1, 2, 3)...)
 	wantEventTypes(t, h.intake(sourceItems(2, 3)...), flow.EvItemShelved, flow.EvItemUpdated, flow.EvItemAdded)
 	if it := h.item("I1"); it.Status != flow.ItemShelved || it.ShelvedReason != "missing" || h.usage().Ready != 2 {
