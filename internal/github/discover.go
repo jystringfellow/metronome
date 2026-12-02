@@ -6,13 +6,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
 
 type BranchPRFinder interface {
 	BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error)
+}
+
+type BranchRepoMismatchError struct {
+	Repo, Branch string
+	Found        []string
+}
+
+func (e *BranchRepoMismatchError) Error() string {
+	return fmt.Sprintf("no PR on branch %s in %s; PRs on that branch come from %s; if the repository was renamed or transferred, a person must update it; nothing recorded", e.Branch, e.Repo, strings.Join(e.Found, ", "))
 }
 
 type BranchPRCandidate struct {
@@ -83,6 +94,19 @@ func ChooseBranchPR(repo, branch string, candidates []BranchPRCandidate) (number
 	return number, ok
 }
 
+func otherHeadRepos(repo, branch string, candidates []BranchPRCandidate) []string {
+	found := map[string]struct{}{}
+	for _, candidate := range candidates {
+		if candidate.HeadRef != branch || candidate.HeadRepo == "" || strings.EqualFold(candidate.HeadRepo, repo) {
+			continue
+		}
+		if candidate.State == "open" || (candidate.State == "closed" && !candidate.MergedAt.IsZero()) {
+			found[candidate.HeadRepo] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
 func (g GH) BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error) {
 	owner, _, _ := strings.Cut(repo, "/")
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"all"}, "per_page": {"100"}}
@@ -96,6 +120,9 @@ func (g GH) BranchPR(ctx context.Context, repo, branch string) (*PullRequest, er
 	}
 	number, ok := ChooseBranchPR(repo, branch, candidates)
 	if !ok {
+		if found := otherHeadRepos(repo, branch, candidates); len(found) > 0 {
+			return nil, &BranchRepoMismatchError{Repo: repo, Branch: branch, Found: found}
+		}
 		return nil, nil
 	}
 	pr, err := g.PR(ctx, repo, number)

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -121,8 +122,14 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, disco
 
 	known := sl.PR != nil && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number
 	discoveredMerge := discovered && snap.State == PRMerged && discovers(sl)
-	if snap.State != PROpen && !known && !discoveredMerge {
-		note("the only PR on branch %s is %s, which Metronome never recorded for this slice; nothing recorded", sl.Branch, strings.ToLower(string(snap.State)))
+	hasMergeTimes := !sl.SubmittedAt.IsZero() && !snap.MergedAt.IsZero()
+	mergedAfterSubmit := hasMergeTimes && snap.MergedAt.After(sl.SubmittedAt)
+	if snap.State != PROpen && !known && !(discoveredMerge && mergedAfterSubmit) {
+		if discoveredMerge && hasMergeTimes {
+			note("PR on branch %s merged at %s, not after this slice was submitted at %s; Metronome never recorded it for this slice; nothing recorded", sl.Branch, snap.MergedAt.Format(time.RFC3339Nano), sl.SubmittedAt.Format(time.RFC3339Nano))
+		} else {
+			note("the only PR on branch %s is %s, which Metronome never recorded for this slice; nothing recorded", sl.Branch, strings.ToLower(string(snap.State)))
+		}
 		return actions, notes
 	}
 	if reworking(sl.Status) {

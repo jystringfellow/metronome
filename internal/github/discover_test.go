@@ -65,6 +65,36 @@ func TestChooseBranchPR(t *testing.T) {
 	}
 }
 
+func TestOtherHeadRepos(t *testing.T) {
+	const branch = "topic"
+	candidates := []BranchPRCandidate{
+		{State: "open", HeadRef: branch, HeadRepo: "acme/renamed"},
+		{State: "open", HeadRef: branch, HeadRepo: "acme/renamed"},
+		{State: "closed", HeadRef: branch, HeadRepo: "acme/moved", MergedAt: t0},
+		{State: "open", HeadRef: branch, HeadRepo: "ACME/App"},
+		{State: "open", HeadRef: "Topic", HeadRepo: "acme/wrong-branch"},
+		{State: "closed", HeadRef: branch, HeadRepo: "acme/unmerged"},
+		{State: "open", HeadRef: branch},
+	}
+	if got := otherHeadRepos("acme/app", branch, candidates); !slices.Equal(got, []string{"acme/moved", "acme/renamed"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestGHBranchPRRepoMismatch(t *testing.T) {
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] != "api" {
+			t.Fatalf("unexpected GitHub command: %v", args)
+		}
+		return []byte(`[{"number":1,"state":"open","head":{"ref":"topic","repo":{"full_name":"acme/renamed"}}}]`), nil
+	}}
+	pr, err := gh.BranchPR(t.Context(), "acme/app", "topic")
+	var mismatch *BranchRepoMismatchError
+	if pr != nil || !errors.As(err, &mismatch) || mismatch.Repo != "acme/app" || mismatch.Branch != "topic" || !slices.Equal(mismatch.Found, []string{"acme/renamed"}) {
+		t.Fatal(pr, err)
+	}
+}
+
 func TestGHBranchPR(t *testing.T) {
 	const endpoint = "repos/acme/app/pulls?head=acme%3Ametronome%2FI1.1&per_page=100&state=all"
 	const pages = `[{"number":1,"state":"closed","merged_at":"2026-11-25T12:00:00Z","head":{"ref":"metronome/I1.1","repo":{"full_name":"acme/app"}}}]

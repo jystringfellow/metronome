@@ -30,23 +30,43 @@ func submitted() flow.Slice {
 
 func TestDiscoveredPRReconcile(t *testing.T) {
 	settings := flow.DefaultMergeSettings()
-	merged := &Snapshot{Repo: "acme/app", Number: 7, State: PRMerged, HeadSHA: "abc", MergedBy: "pat", MergeCommit: "def", MergedAt: t0}
-	actions, notes := reconcile(submitted(), merged, settings, true)
+	sl := submitted()
+	sl.SubmittedAt = t0
+	merged := &Snapshot{Repo: "acme/app", Number: 7, State: PRMerged, HeadSHA: "abc", MergedBy: "pat", MergeCommit: "def", MergedAt: t0.Add(time.Minute)}
+	actions, notes := reconcile(sl, merged, settings, true)
 	if len(notes) != 0 || len(actions) != 2 || actions[0].Event != "pr-opened" || actions[1].Event != "merged" {
 		t.Fatal(actions, notes)
 	}
-	if req := actions[1].Request; req.By != "pat" || req.MergeCommit != "def" || !req.MergedAt.Equal(t0) {
+	if req := actions[1].Request; req.By != "pat" || req.MergeCommit != "def" || !req.MergedAt.Equal(merged.MergedAt) {
 		t.Fatal(req)
+	}
+	for _, tt := range []struct {
+		name                  string
+		submittedAt, mergedAt time.Time
+	}{
+		{"an old merged PR on a reused branch is ignored", t0, t0.Add(-time.Minute)},
+		{"merge at the submit time", t0, t0},
+		{"missing submit time", time.Time{}, merged.MergedAt},
+		{"missing merge time", t0, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			submission, candidate := sl, *merged
+			submission.SubmittedAt, candidate.MergedAt = tt.submittedAt, tt.mergedAt
+			actions, notes := reconcile(submission, &candidate, settings, true)
+			if len(actions) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "never recorded") {
+				t.Fatal(actions, notes)
+			}
+		})
 	}
 	withoutMerger := *merged
 	withoutMerger.MergedBy = ""
-	actions, notes = reconcile(submitted(), &withoutMerger, settings, true)
+	actions, notes = reconcile(sl, &withoutMerger, settings, true)
 	if len(actions) != 0 || !strings.Contains(strings.Join(notes, "\n"), "who merged") {
 		t.Fatal(actions, notes)
 	}
 	snap := open("abc", ChecksSuccess)
-	actions, notes = reconcile(submitted(), snap, settings, true)
-	wantActions, wantNotes := ReconcileWith(submitted(), snap, settings)
+	actions, notes = reconcile(sl, snap, settings, true)
+	wantActions, wantNotes := ReconcileWith(sl, snap, settings)
 	if !slices.EqualFunc(actions, wantActions, func(left, right Action) bool {
 		return left.Event == right.Event && left.RequestID == right.RequestID
 	}) || !slices.Equal(notes, wantNotes) {
@@ -168,7 +188,7 @@ func TestReconcile(t *testing.T) {
 		{"a close of a stalled slice's PR is reported for a person to decide", stalled(), closed, nil, "a person must decide"},
 		{"an old merged PR on a stalled slice's branch is ignored", stalled(), &Snapshot{Repo: "acme/app", Number: 9, State: PRMerged, MergedBy: "pat"}, nil, "never recorded"},
 		{"an old closed PR on a stalled slice's branch is ignored", stalled(), &Snapshot{Repo: "acme/app", Number: 9, State: PRClosed}, nil, "never recorded"},
-		{"a merged PR found by legacy branch lookup is not recorded", submitted(), merged, nil, "never recorded"},
+		{"an old merged PR on a reused branch is ignored", submitted(), merged, nil, "never recorded"},
 		{"a PR closed without merging records nothing", inReview("aaa"), closed, nil, "closed without merging"},
 		{"a green head that moves after approval withdraws it", approvedSlice, open("bbb", ChecksSuccess), []string{"pr-opened", "checks", "ready-for-review"}, "withdraws the approval"},
 		{"a pending head withdraws approval", approvedSlice, open("bbb", ChecksPending), []string{"pr-opened"}, ""},

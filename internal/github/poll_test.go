@@ -143,7 +143,7 @@ func TestPollDiscoversMergedPR(t *testing.T) {
 	for _, missingMerger := range []bool{false, true} {
 		t.Run(fmt.Sprintf("missing merger=%t", missingMerger), func(t *testing.T) {
 			eng := discoveryEngine(t, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
-			mergedAt := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
+			mergedAt := slice(t, eng).SubmittedAt.Add(time.Minute)
 			mergeCommit := strings.Repeat("a", 40)
 			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PRMerged, MergedBy: "pat", MergeCommit: mergeCommit, MergedAt: mergedAt}}
 			source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return pr, nil }}
@@ -197,6 +197,31 @@ func TestPollDiscoversMergedPR(t *testing.T) {
 				t.Fatal(source.discovered, source.legacy)
 			}
 		})
+	}
+}
+
+func TestPollIgnoresOldMergedPRFromReusedBranch(t *testing.T) {
+	eng := discoveryEngine(t, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+	before := slice(t, eng)
+	status, usage := discoveryItemState(eng)
+	pr := &github.PullRequest{Snapshot: github.Snapshot{
+		Repo: before.Repo, Number: 7, HeadSHA: "abc", State: github.PRMerged,
+		MergedBy: "pat", MergedAt: before.SubmittedAt.Add(-time.Hour),
+	}}
+	source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return pr, nil }}
+	transport, poll := discoveryPoll(t, eng, source)
+	for range 2 {
+		res := pollWithoutWrites(t, eng, transport, poll)
+		afterStatus, afterUsage := discoveryItemState(eng)
+		if len(res.Errors) != 0 || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "never recorded") ||
+			!reflect.DeepEqual(slice(t, eng), before) || afterStatus != status || afterUsage != usage {
+			t.Fatal(res, slice(t, eng), afterStatus, afterUsage)
+		}
+	}
+	pr = &github.PullRequest{Snapshot: github.Snapshot{Repo: before.Repo, Number: 8, HeadSHA: "def", State: github.PROpen}}
+	wantRecorded(t, poll(), "pr-opened")
+	if sl := slice(t, eng); sl.PR == nil || sl.PR.Number != 8 || len(source.discovered) != 3 {
+		t.Fatal(sl, source.discovered)
 	}
 }
 
@@ -258,6 +283,27 @@ func TestPollIsolatesBranchDiscoveryErrors(t *testing.T) {
 				t.Fatal(res, source.discovered, source.legacy, slice(t, eng))
 			}
 		})
+	}
+}
+
+func TestPollNotesBranchRepoMismatchAndContinues(t *testing.T) {
+	eng := discoveryEngine(t,
+		flow.SliceSpec{Title: "First", Repo: "acme/app"},
+		flow.SliceSpec{Title: "Second", Repo: "acme/app"})
+	before := slice(t, eng)
+	source := &discoverySource{lookup: func(repo, branch string) (*github.PullRequest, error) {
+		if branch == before.Branch {
+			return nil, &github.BranchRepoMismatchError{Repo: repo, Branch: branch, Found: []string{"acme/renamed"}}
+		}
+		return &github.PullRequest{Snapshot: github.Snapshot{Repo: repo, Number: 8, HeadSHA: "abc", State: github.PROpen}}, nil
+	}}
+	_, poll := discoveryPoll(t, eng, source)
+	res := poll()
+	wantRecorded(t, res, "pr-opened")
+	if len(res.Errors) != 0 || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "I1.1: ") ||
+		!strings.Contains(res.Notes[0], "acme/renamed") || !reflect.DeepEqual(slice(t, eng), before) ||
+		res.Recorded[0].Request.SliceID != "I1.2" || len(source.discovered) != 2 {
+		t.Fatal(res, source.discovered, slice(t, eng))
 	}
 }
 

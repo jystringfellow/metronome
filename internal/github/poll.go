@@ -136,6 +136,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	} else if canDiscover && discovers(sl) {
 		var pr *PullRequest
 		pr, err = finder.BranchPR(ctx, sl.Repo, sl.Branch)
+		var mismatch *BranchRepoMismatchError
+		if errors.As(err, &mismatch) {
+			res.Notes = append(res.Notes, sl.ID+": "+mismatch.Error())
+			return
+		}
 		if pr != nil {
 			snap, discovered = &pr.Snapshot, true
 		}

@@ -1239,7 +1239,8 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
   the slice remains in rework. (Updated 2026-11-28.)
   (Updated 2026-12-02.) A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
   PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
-  then highest number), otherwise the most recently merged one (latest merge, then highest number).
+  then highest number), otherwise the most recently merged one (latest merge, then highest number), if it
+  merged after the slice was submitted.
   Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
   not recorded. An empty result changes nothing and is retried each poll.
 
@@ -1936,3 +1937,10 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 Only validated branch discovery can record an already-merged PR on a submitted slice without a recorded PR.
 Legacy branch lookup is unchanged. Discovery retries every poll without a limit, pages the REST listing,
 and reads the selected PR with `gh pr view` to get the merger.
+
+Updated after review (2026-12-02): GitHub's merge time must be strictly after the slice's latest submit
+time, projected from the submit event's timestamp on replay. The poller compares the two clocks directly.
+Earlier merges, including a PR merged by hand before submission, and merges without timing evidence are
+reported as never recorded; a person decides. Matching the submitted head instead would require changes to
+the submit API, CLI and event. If GitHub returns PRs for the exact branch but the head repository name does
+not match, the poller reports the mismatch rather than retrying silently.

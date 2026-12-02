@@ -386,7 +386,9 @@ The poller also adopts PRs named by Ready source items without this flag.
 Without `--every`, the poller runs once. It follows the PR on the submitted branch and records the PR opening,
 checks on its head, review and merge. If the run recorded no PR, for example because it submitted without
 `--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in the slice's repository.
-It links an open PR or, if there is none, records the most recently merged one when GitHub names who merged it.
+It links an open PR or, if there is none, records the most recently merged one when it merged after the slice
+was submitted and GitHub names who merged it. The poller reports earlier merges and any PRs it finds on the
+branch only under a different repository name, such as after a rename or transfer, for a person to look at.
 Otherwise, the slice stays in Review and the poller keeps looking. A change request that sends the slice back
 to Execute makes it available for another claim as rework. The new brief identifies who requested changes in
 `history.changes_requested_by`.
