@@ -3,6 +3,57 @@
 This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
 open.
 
+## Agent decision (2026-12-01): who may change owners through intake
+
+The owner-change review (PR #121) found that an intake caller could bypass manual owner permissions,
+and that intake could mistake publisher assignments and configured fallbacks for source changes.
+
+- Intake applies source owner changes only for the resolved instance actor, configured intake loop
+  actors and operators. For anyone else, keep the owner, report a note and apply other intake updates
+  as before. With authentication off, actor identities are still self-asserted.
+- Mark fallback owners with `owner_defaulted`. New items still use the fallback, but it is not a
+  source assignment and never changes an existing owner. Old events replay as before.
+- Readers exclude the publisher's assignee on items bearing this instance's claim marker. Use matching
+  `--instance` and `--assignee` values; GitHub can default to the signed-in login.
+- Manual permission refusals return forbidden (HTTP 403), not conflict. Note a difference from the
+  last reported source owner when setting the owner by hand, not on each intake poll.
+- 2026-12-01, after merging runtime loop management: the instance `operators` list serves both
+  workstream/loop management and item owner changes. Entries must be valid identities with no
+  surrounding spaces. Registered intake commands' resolved actors count as intake actors; stored
+  sources can change owners only for their own items. The item-owner API type is `ItemOwnerRequest`,
+  distinct from workstream `OwnerRequest`.
+
+## Agent decision (2026-12-01): changing an item's owner
+
+- `metronome owner ITEM WHO` is limited to the current owner and explicitly configured instance
+  `operators`, matched exactly. The instance actor has no implicit permission. With auth off, actors
+  remain self-asserted. A refused actor gets forbidden (HTTP 403), even when requesting the existing owner.
+- Intake applies owner changes to listed items in the same workstream except Done and Dropped, which
+  also refuse manual changes. Add-only sync still does not update items.
+- Track the last source-reported owner separately, initialized from the owner on item creation
+  (including direct PR adoption and legacy events). An unchanged source owner does not undo a manual
+  change. If the source changes to the current owner, record a source-only sync with no ask moves or
+  change to the previous owner shown on the board.
+- `item_owner_changed` records the old and new owners, whether the change came from intake, and exactly
+  which open asks and plan approver move. Replay applies what the event records without rechecking
+  operator permissions. The board keeps the most recent prior owner; the feed keeps the history.
+- Move open item and slice asks addressed to the old owner and the plan approver if they are that
+  owner. Keep the ask clocks and leave other addressees, closed asks and named PR reviewers alone.
+  Active claims, leases, slots and assignments do not change; newly read briefs show the live owner.
+  Existing separate-person rules still govern planner approvals and release sign-off.
+- Owner changes do not emit publisher transitions.
+
+## Open (2026-12-01): owner follow-up
+
+- Should operators come from workstream roles once membership exists? Should the instance actor be
+  an operator by default?
+- Should publishers mirror owner changes back to the source?
+- Should intake also update value, tier or slices?
+- Should moving an ask notify the new addressee or restart its timeout?
+- Should Metronome learn the publisher's assignee instead of requiring a matching reader flag?
+- Should intake from untrusted actors be refused outright rather than noting the skipped owner change?
+- Should workstream owners be allowed to change item owners in their workstream?
+
 ## Agent decision (2026-12-01): implementing runtime loop management
 
 - Replay `workstream_owner_added`, `workstream_owner_removed`, `workstream_owners_seeded`,
@@ -899,7 +950,8 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Two instances can take an unmarked item before either source command publishes a claim. Should Metronome
   detect this or write the marker itself?
 - Should a higher-ranked new item displace a lower-ranked Ready one?
-- Should intake update owner, value, tier or slices of Ready items?
+- Should intake update value, tier or slices of Ready items? The owner part of this question was
+  answered by MET-55 (2026-12-01).
 - Should shelved items expire?
 - Should an intake command have a timeout?
 - On merge with main, link `docs/intake.md` from `docs/runners.md` and list it alongside `docs/backlog.md`

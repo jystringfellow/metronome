@@ -46,6 +46,9 @@ Use `metronome assign I1 --runner platform` to route an item's planning and slic
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
 
+Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
+Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
+
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
 replays it. `metronome github poll` reads each submitted slice's PR through `gh` and records what GitHub shows:
@@ -133,10 +136,10 @@ metronome intake --workstream example --every 10m -- metronome github issues --r
 metronome publish --workstream example --name board --every 1m -- metronome github publish --project acme/3 --instance laptop-a
 ```
 
-For a shared Azure Boards source, use the same instance name on both commands:
+For a shared Azure Boards source, use the same instance name and assignee on both commands:
 
 ```sh
-metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a
+metronome intake --workstream example --every 10m -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat --instance laptop-a --assignee pat@example.com
 metronome publish --workstream example --name board --every 1m -- metronome ado publish --org https://dev.azure.com/example --project acme --instance laptop-a --assignee pat@example.com
 ```
 

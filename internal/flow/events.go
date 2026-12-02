@@ -34,6 +34,7 @@ const (
 	EvWorkstreamLimitsSet     = "workstream_limits_set"
 	EvItemAdded               = "item_added"
 	EvItemUpdated             = "item_updated"
+	EvItemOwnerChanged        = "item_owner_changed"
 	EvItemAssigned            = "item_assigned"
 	EvItemUnassigned          = "item_unassigned"
 	EvItemShelved             = "item_shelved"
@@ -78,22 +79,23 @@ const (
 )
 
 type itemAdded struct {
-	Source        string      `json:"source,omitempty"`
-	Criteria      []string    `json:"criteria,omitempty"`
-	After         []string    `json:"after,omitempty"`
-	PRs           []string    `json:"prs,omitempty"`
-	Workstream    string      `json:"workstream,omitempty"`
-	ItemID        string      `json:"item_id"`
-	Ref           string      `json:"ref"`
-	Title         string      `json:"title"`
-	Intent        string      `json:"intent"`
-	Labels        []string    `json:"labels,omitempty"`
-	Owner         string      `json:"owner"`
-	Value         float64     `json:"value"`
-	PredictedTier int         `json:"predicted_tier"`
-	Rank          int         `json:"rank"`
-	Slices        []SliceSpec `json:"slices,omitempty"`
-	TierDefaulted bool        `json:"tier_defaulted,omitempty"`
+	Source         string      `json:"source,omitempty"`
+	Criteria       []string    `json:"criteria,omitempty"`
+	After          []string    `json:"after,omitempty"`
+	PRs            []string    `json:"prs,omitempty"`
+	Workstream     string      `json:"workstream,omitempty"`
+	ItemID         string      `json:"item_id"`
+	Ref            string      `json:"ref"`
+	Title          string      `json:"title"`
+	Intent         string      `json:"intent"`
+	Labels         []string    `json:"labels,omitempty"`
+	Owner          string      `json:"owner"`
+	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
+	Value          float64     `json:"value"`
+	PredictedTier  int         `json:"predicted_tier"`
+	Rank           int         `json:"rank"`
+	Slices         []SliceSpec `json:"slices,omitempty"`
+	TierDefaulted  bool        `json:"tier_defaulted,omitempty"`
 }
 
 type itemRef struct {
@@ -103,6 +105,15 @@ type itemRef struct {
 type itemAssigned struct {
 	ItemID string `json:"item_id"`
 	Runner string `json:"runner"`
+}
+
+type itemOwnerChanged struct {
+	Flags    []string `json:"flags,omitempty"`
+	ItemID   string   `json:"item_id"`
+	Owner    string   `json:"owner"`
+	Previous string   `json:"previous"`
+	Source   bool     `json:"source,omitempty"`
+	Approver bool     `json:"approver,omitempty"`
 }
 
 type itemUpdated struct {
@@ -288,7 +299,7 @@ func (s *State) apply(e Event) error {
 		}
 		it := s.Items[p.ItemID]
 		if it == nil {
-			it = &Item{ID: p.ItemID, Workstream: p.Workstream, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner, Rank: p.Rank, TierDefaulted: p.TierDefaulted, AddedAt: e.At, Labels: []string{}, Slices: []string{}}
+			it = &Item{ID: p.ItemID, Workstream: p.Workstream, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner, SourceOwner: p.Owner, Rank: p.Rank, TierDefaulted: p.TierDefaulted, AddedAt: e.At, Labels: []string{}, Slices: []string{}}
 			s.Items[it.ID] = it
 			s.byRef[it.Ref] = it.ID
 		} else if it.Status != ItemReady {
@@ -376,19 +387,30 @@ func (s *State) apply(e Event) error {
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
+		var sourceOwner string
+		if !p.OwnerDefaulted {
+			sourceOwner = p.Owner
+		}
 		s.Items[p.ItemID] = &Item{
 			Source:     p.Source,
 			Criteria:   slices.Clone(p.Criteria),
 			After:      slices.Clone(p.After),
 			Workstream: p.Workstream,
 			ID:         p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
-			Labels: append([]string{}, p.Labels...),
-			PRs:    slices.Clone(p.PRs),
-			Value:  p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
+			SourceOwner: sourceOwner,
+			Labels:      append([]string{}, p.Labels...),
+			PRs:         slices.Clone(p.PRs),
+			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
 		}
 		s.byRef[p.Ref] = p.ItemID
+	case EvItemOwnerChanged:
+		var p itemOwnerChanged
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		return s.applyOwnerChange(p)
 	case EvItemAssigned:
 		var p itemAssigned
 		if err := json.Unmarshal(e.Data, &p); err != nil {

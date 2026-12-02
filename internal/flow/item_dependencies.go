@@ -406,6 +406,10 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 		projected.Items[id] = &copy
 	}
 	for _, event := range d.events {
+		// Owner changes do not affect dependencies, and this projection shares flags with live state.
+		if event.Type == EvItemOwnerChanged {
+			continue
+		}
 		if err := projected.apply(event); err != nil {
 			return err
 		}
