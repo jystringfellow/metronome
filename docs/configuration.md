@@ -1,6 +1,6 @@
 # Running an instance from one file
 
-Declare the workstreams, dispatchers and intake, manager, publish and GitHub polling schedules in a JSON file. Start the
+Declare the workstreams, dispatchers and intake, manager, notify, publish and GitHub polling schedules in a JSON file. Start the
 service with `metronome serve --db metronome.db --config instance.json`.
 
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
@@ -46,11 +46,16 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
-  The resolved instance actor applies workstream settings.
+  The resolved instance actor applies the file's workstream settings at startup. That does not make it
+  an owner or operator for later changes.
 - `operators`: optional list of distinct, nonempty, case-sensitive actor identities with no surrounding
-  spaces. The file grants operator access, not the database. Operators can manage workstream owners and
-  stored loops in any workstream, including recovery when no owner remains, and change any open item's
-  owner with `metronome owner ITEM WHO`. The instance `actor` is not an operator unless listed. Intake
+  spaces. The file grants operator access, not the database. Operators can manage workstream owners,
+  settings and stored loops in any workstream, including recovery when no owner remains, and change any
+  open item's owner with `metronome owner ITEM WHO`. The instance `actor` is not an operator unless listed.
+  Changing a workstream's settings at runtime (`metronome workstream set` or
+  `POST /v1/workstreams/{name}/...`) requires one of its owners or an operator, never a run token. With
+  sign-in off and no operators, a workstream without owners, such as `default` unless `owners` seeds it,
+  refuses these changes from everyone; add an `operators` entry to allow them. Intake
   applies source owner changes only for the resolved instance actor, configured intake loop actors,
   registered intake command actors and operators. With authentication off, actors are self-asserted;
   use [OIDC](authentication.md) to verify their identities.
@@ -103,13 +108,18 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
   (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
-  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release. The setting is evaluated at
-  final PR approval; omitting `release` leaves the existing setting unmanaged.
+  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
+  finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
+  reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
 - `manager`: optional single backlog manager, with `every`, `command`, `actor` and `github_owner` as for
   intake. `max_failures` is positive and defaults to 3. See the [manager contract](manager.md).
+- `notify`: optional single [wait notification command](notify.md) per workstream. Set `every` to a positive
+  Go duration and `command` to an argument array. Optional `actor` inherits the instance actor and `batch`
+  defaults to 100 (range 1–1000). Only operators who control the instance file can configure or disable
+  delivery; there is no HTTP management or suppression route. `github_owner` is not accepted.
 - `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
@@ -149,7 +159,8 @@ next round waits the configured interval minus the elapsed round time (at least 
 retry after one second, doubling on consecutive failures and capped at the configured interval, except for
 [manager loops](manager.md), which retry at the next scheduled round. Success resets the backoff. Logs include
 the loop name, round number, elapsed time, status and retry delay if applicable; command output is prefixed
-with its loop name. Metronome does not log the command arguments or environment.
+with its loop name, except that notify command output is never logged. Metronome does not log the command
+arguments or environment.
 
 **Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show
 whether supervised loops are not run yet, healthy, failing or stopped. They show the last round,

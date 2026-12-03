@@ -15,6 +15,15 @@ type Limits struct {
 	Release          int `json:"release"`
 }
 
+// readyRefillBelow returns the configured threshold up to a Ready limit of 10,
+// then six tenths of the limit rounded down, with a minimum of one.
+func (l Limits) readyRefillBelow(readyLimit int) int {
+	if readyLimit <= 10 {
+		return l.ReadyRefillBelow
+	}
+	return max(1, (readyLimit/10)*6+(readyLimit%10)*6/10)
+}
+
 type Config struct {
 	Operators    []string      `json:"-"`
 	IntakeActors []string      `json:"-"`

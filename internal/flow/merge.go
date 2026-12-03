@@ -70,7 +70,7 @@ type mergeSettingsSet struct {
 }
 
 func (e *Engine) SetMergeSettings(ctx context.Context, actor, requestID, workstream string, partial PartialMergeSettings) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
 		ws := d.s.Workstreams[workstream]
 		if ws == nil {
 			return errUnknown("workstream", workstream)
@@ -247,7 +247,7 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 			return "no longer ready: not every slice of the item is approved"
 		}
 	}
-	if it.Status == ItemAwaitingRelease || (it.needsRelease() && (it.Status != ItemReleasing || !it.HoldsRelease)) {
+	if it.Status == ItemAwaitingRelease || (it.Status == ItemReleasing && !it.HoldsRelease) {
 		return "no longer ready: waiting for a release slot"
 	}
 	return ""

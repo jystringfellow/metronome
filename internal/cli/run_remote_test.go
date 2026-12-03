@@ -111,7 +111,7 @@ func TestRemoteFinishes(t *testing.T) {
 		t.Run("branch="+branch, func(t *testing.T) {
 			e := newBriefEnv(t)
 			t.Setenv("METRONOME_TASK", "stale")
-			e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 			cmd := startRun(e, remoteArgs(e)...)
 			waitPolls(e, 2)
 			waitFor(t, func() bool { return strings.Contains(e.ok("pat", "events"), "\theartbeat\t") })

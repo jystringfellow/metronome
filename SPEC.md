@@ -60,11 +60,16 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
-- Current implementation: final PR approval reserves Release capacity for tiers 2 and 3 (or all tiers
-  for opted-in workstreams). Once all PRs merge, a local runner can claim the item with a renewable lease
+- Current implementation: final PR approval decides the release path. The default `2_and_3` policy
+  reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
+  tier finishes at its last merge. Switching to `none` leaves items in or waiting for Release on their
+  existing path. An open release run can still report and raise its sign-off ask.
+  Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. A person can still record completion with `release-done`.
+  For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
+  the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
 
 ### 2.7 Monitor
 
@@ -81,7 +86,7 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 - A claim reserves a Review slot up front and takes an Execute slot. The Execute slot is released when the slice's tests are green and its PR moves into review. The Review slot is held until the PR is approved. So a slice never finishes with no reviewer capacity waiting, and Execute's effective limit is the smaller of its own limit and the free Review slots. Test has no cap of its own.
 - Review is the throttle. A claim succeeds only if a Review slot is free. When Review is full, Execute stops pulling new slices. The Review limit measures pipeline depth, because a reservation is held through Execute and Test.
 - Cloud dispatch means the orchestrator claims a free slot on a runner's behalf. It never pushes work onto a full stage.
-- Backlog refills when below 6, from the ranked list. Plan pulls when an item leaves planning and Execute has room. Release pulls after review approval and a free slot. Monitor retires watches after the hypothesis window.
+- Backlog refills when Ready is below the workstream's refill threshold: 6 of 10, scaled with the workstream's Ready limit, from the ranked list. Plan pulls when an item leaves planning and Execute has room. Release pulls after review approval and a free slot. Monitor retires watches after the hypothesis window.
 - Waiting on a human still counts as WIP. A flagged item keeps its slot, and a growing inbox is the signal to stop pulling.
 - One expedite slot for incidents from Monitor. It may exceed a limit by one and must be logged.
 - Limits are tuned in a monthly retro using review cycle time and blocked-item age. Raise a limit only after a stage stays idle.
@@ -315,4 +320,4 @@ How to work:
 - Vet first. Before building, list contradictions, missing pieces, and anything that cannot be built as described, and propose fixes.
 - Verify the unverified. Where you can check a claim on this machine, such as a tool's MCP or hook support, check it and record the result.
 - Keep the principles intact: agents propose and the tracker decides, rules decide approvals, authored beats generated, and incomplete is never clean.
-- Record decisions and open questions in the repo as you go, and ask the human when this spec does not answer something.
+- Record decisions as you go: in this spec when they change behaviour, otherwise in the PR description. Ask the human when this spec does not answer something.

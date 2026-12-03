@@ -149,8 +149,12 @@ or local and hosted instances sharing one source; it does not eliminate the race
 
 Rank is the item's 1-based position in the full source list, including skipped items. Previously parked
 items retain their front-of-queue priority. Shelving frees Ready room before refill. Adds and restores
-occur only when Ready is below the refill threshold, up to the workstream's Ready limit. New items never
-displace existing Ready items. Only the instance actor, a configured intake loop actor, a registered
+occur only when Ready is below the workstream's refill threshold. For a Ready limit of 10 or less,
+the threshold is `limits.ready_refill_below` (default 6). Above 10, the configured value is ignored:
+the threshold is 60% of the Ready limit, rounded down to a minimum of 1 (12 for a limit of 20).
+Refill stops at the Ready limit. A workstream at or above its Ready limit does not refill, even if
+the threshold is higher than the limit. New items never displace existing Ready items.
+Only the instance actor, a configured intake loop actor, a registered
 intake command actor or an operator can apply a source owner change. For other callers, intake keeps
 the current owner and reports a note; other updates still apply. The fallback and the publisher's
 own assignment are not source changes.

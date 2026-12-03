@@ -560,7 +560,7 @@ func TestRunAssignedUsesCapturedAssigner(t *testing.T) {
 			} else {
 				e = newBriefEnv(t)
 			}
-			e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 			e.ok("pat@example.com", "assign", "I1", "--runner", "platform")
 			stdout, stderr, code := e.runOutput("sam", "run", "--stage", stage, "--runner", "platform", "--assigned", "--", "sh", "-ec",
 				`printf '%s\n' "$METRONOME_RUN_AS"; cat "$METRONOME_BRIEF"; `+output)
@@ -582,7 +582,7 @@ func TestRunAssignedUsesCapturedAssigner(t *testing.T) {
 func checkRunEnvironment(t *testing.T, identity string) {
 	e := newBriefEnv(t)
 	t.Setenv("METRONOME_RUN_AS", "stale")
-	e.ok("pat", "workstream", "set", "default", "--run-as", identity)
+	e.ok("operator", "workstream", "set", "default", "--run-as", identity)
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", "private-fixture")
 	t.Setenv("METRONOME_RUN_ID", "stale")
 	t.Setenv("METRONOME_RUN_TOKEN", "stale")

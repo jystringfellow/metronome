@@ -293,6 +293,13 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				{"/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
 				{"/dispatchers/beta", `{"runner":"team"}`},
 				{"/dispatchers/beta/remove", `{}`},
+				{"/limits", `{"execute":9}`},
+				{"/adopt-label", `{"label":"adopt"}`},
+				{"/run-as", `{"run_as":"svc-example"}`},
+				{"/merge", `{"on_behind":"ignore"}`},
+				{"/repos", `{"repos":["acme/app"]}`},
+				{"/release", `{"claim_tiers":"all"}`},
+				{"/review", `{"quiet_seconds":120}`},
 			} {
 				t.Run(op.path, func(t *testing.T) {
 					id := fmt.Sprintf("manage-%d", i)

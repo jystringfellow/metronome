@@ -64,7 +64,7 @@ Workstreams:
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
-  workstream set NAME --release-claim-tiers 2_and_3|all  choose which tiers require release
+  workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
@@ -147,7 +147,8 @@ GitHub:
   github ready-for-review --slice S
   github approved --slice S --head SHA --by WHO
   github changes-requested --slice S --by WHO
-  github merged --slice S [--by WHO] [--merge-commit SHA] [--merged-at TIME]  WHO merged it; before an approval, WHO approves it
+  github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green] [--merge-commit SHA] [--merged-at TIME]
+                         WHO merged it; before approval or during rework of the recorded PR, WHO approves it
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
@@ -1400,6 +1401,8 @@ func (a *app) github(ctx context.Context, args []string) error {
 	fs.StringVar(&req.HeadSHA, "head", "", "")
 	fs.StringVar(&req.By, "by", "", "")
 	if event == "merged" {
+		fs.StringVar(&req.PushedBy, "pushed-by", "", "")
+		fs.BoolVar(&req.ChecksGreen, "checks-green", false, "")
 		fs.StringVar(&req.MergeCommit, "merge-commit", "", "")
 		fs.Func("merged-at", "", func(value string) error {
 			var err error
@@ -1436,7 +1439,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *every < 0 {
 		return usagef("--every must be positive")
 	}
-	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now, Merges: mergeSource(a.prs)}
+	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now, Merges: mergeSource(a.prs), Skipped: &github.SkippedCommands{}}
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}

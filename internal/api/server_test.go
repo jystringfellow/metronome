@@ -27,9 +27,15 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
+func operatedConfig() flow.Config {
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	return cfg
+}
+
 func testServer(t *testing.T, storage flow.Store) *httptest.Server {
 	t.Helper()
-	eng, err := flow.NewEngine(context.Background(), flow.DefaultConfig(), storage, nil)
+	eng, err := flow.NewEngine(context.Background(), operatedConfig(), storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +135,7 @@ func TestIntakeOwnerRefusalAPI(t *testing.T) {
 
 func TestReleaseAPI(t *testing.T) {
 	storage := store.NewMemory()
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,11 +169,20 @@ func TestReleaseAPI(t *testing.T) {
 	}
 	const item = "/v1/items/I1"
 	post("/v1/backlog/sync", `{"items":[{"ref":"ACME-1","title":"Export","owner":"pat","predicted_tier":2}]}`)
-	post("/v1/workstreams/default/release", `{"claim_tiers":"all"}`)
+	request(http.MethodPost, "/v1/workstreams/default/release", "operator", "", `{"claim_tiers":"all"}`, http.StatusOK)
 	post("/v1/plan/start", `{"item_id":"I1"}`)
 	post(item+"/plan/propose", `{"slices":[{"title":"Export","repo":"acme/app"}]}`)
 	request(http.MethodPost, item+"/plan/approve", "pat", "", `{}`, http.StatusOK)
-	post("/v1/claims", `{"runner_id":"builder"}`)
+	var executeClaim flow.Result
+	claimResponse := post("/v1/claims", `{"runner_id":"builder"}`)
+	if err := json.Unmarshal(claimResponse.Body.Bytes(), &executeClaim); err != nil || executeClaim.RunToken == "" {
+		t.Fatal(claimResponse.Body.String(), err)
+	}
+	refused := request(http.MethodPost, "/v1/workstreams/default/release", "", executeClaim.RunToken, `{"claim_tiers":"none"}`, http.StatusForbidden)
+	var denial flow.Error
+	if err := json.Unmarshal(refused.Body.Bytes(), &denial); err != nil || denial.Code != flow.CodeForbidden {
+		t.Fatal(refused.Body.String(), err)
+	}
 	post("/v1/runs/R1/submit", `{"branch":"feature"}`)
 	post("/v1/github/pr-opened", `{"slice_id":"I1.1","repo":"acme/app","number":42,"head_sha":"abc"}`)
 	request(http.MethodPost, "/v1/github/merged", "github", "", `{"slice_id":"I1.1","by":"pat","merged_at":"invalid"}`, 400)
@@ -231,6 +246,151 @@ func TestReleaseAPI(t *testing.T) {
 	if len(board.ReleaseRuns) != 0 || board.Items[0].ReleaseSignoff == "" || board.Items[0].LastRelease == nil || board.Items[0].LastRelease.Summary != "Deployment verified" {
 		t.Fatal(board)
 	}
+}
+
+func TestBoardReleaseWait(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	cfg := flow.DefaultConfig()
+	cfg.Limits.Release = 1
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(ctx, cfg, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	must := func(result flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	boardItem := func(id string, wantStatus flow.ItemStatus, want *flow.ReleaseWait) flow.Item {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/board", nil))
+		var board struct{ Items []json.RawMessage }
+		if err := json.Unmarshal(rec.Body.Bytes(), &board); rec.Code != http.StatusOK || err != nil {
+			t.Fatal(rec.Code, rec.Body.String(), err)
+		}
+		for _, raw := range board.Items {
+			var item flow.Item
+			if err := json.Unmarshal(raw, &item); err != nil {
+				t.Fatal(err)
+			}
+			if item.ID != id {
+				continue
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if item.Status != wantStatus || !reflect.DeepEqual(item.ReleaseWait, want) || (fields["release_wait"] != nil) != (want != nil) {
+				t.Fatalf("item %s: want status %s and wait %+v, got %s", id, wantStatus, want, raw)
+			}
+			eng.View(func(state *flow.State) {
+				if state.Items[id].ReleaseWait != nil {
+					t.Fatal("board display persisted on the item")
+				}
+			})
+			return item
+		}
+		t.Fatalf("item %s missing from board", id)
+		return flow.Item{}
+	}
+	tier := 2
+	must(eng.SyncBacklog(ctx, "owner", "", "", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "owner", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Import", Owner: "owner", PredictedTier: &tier},
+		{Ref: "ACME-3", Title: "Index", Owner: "owner", PredictedTier: &tier},
+		{Ref: "ACME-4", Title: "Search", Owner: "owner", PredictedTier: &tier},
+	}))
+	approve := func(id string, number int) string {
+		t.Helper()
+		must(eng.StartPlan(ctx, "owner", "", "", id))
+		must(eng.ProposePlan(ctx, "planner", "", id, []flow.SliceSpec{{Title: "Implement", Repo: "acme/app"}}, ""))
+		must(eng.ApprovePlan(ctx, "owner", "", id, nil))
+		boardItem(id, flow.ItemExecuting, nil)
+		claim, ok := flow.ClaimFrom(must(eng.Claim(ctx, "builder", "", "builder", "", id+".1")))
+		if !ok {
+			t.Fatal("missing slice claim")
+		}
+		must(eng.Submit(ctx, "builder", "", claim.RunID, "feature"))
+		must(eng.PROpened(ctx, "github", "", claim.SliceID, "acme/app", number, "abc"))
+		must(eng.ChecksCompleted(ctx, "github", "", claim.SliceID, "abc", true))
+		must(eng.ReadyForReview(ctx, "github", "", claim.SliceID))
+		must(eng.PRApproved(ctx, "github", "", claim.SliceID, "abc", "owner"))
+		return claim.SliceID
+	}
+	claimRelease := func(id string) string {
+		t.Helper()
+		claim, ok := flow.ReleaseClaimFrom(must(eng.ClaimRelease(ctx, "releaser", "", flow.ReleaseClaimRequest{Runner: "deploy", Item: id})))
+		if !ok {
+			t.Fatal("missing release claim")
+		}
+		return claim.RunID
+	}
+	boardItem("I4", flow.ItemReady, nil)
+	first := approve("I1", 1)
+	boardItem("I1", flow.ItemReleasing, nil)
+	must(eng.PRMerged(ctx, "github", "", first, ""))
+	unclaimed := &flow.ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
+	boardItem("I1", flow.ItemReleasing, unclaimed)
+	subject := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
+	raise := func() string {
+		var ask struct {
+			FlagID string `json:"flag_id"`
+		}
+		result := must(eng.RaiseFlag(ctx, "builder", "", subject, flow.AskAnswer, "What should the notes say?", "owner"))
+		if err := json.Unmarshal(result.Events[0].Data, &ask); err != nil || ask.FlagID == "" {
+			t.Fatal(result, err)
+		}
+		return ask.FlagID
+	}
+	unrelated := raise()
+	boardItem("I1", flow.ItemReleasing, unclaimed)
+	must(eng.ResolveFlag(ctx, "owner", "", unrelated, "Use the summary"))
+	runID := claimRelease("I1")
+	running := &flow.ReleaseWait{Kind: "run", RunID: runID, Runner: "deploy", Text: "Release run " + runID + " by deploy"}
+	boardItem("I1", flow.ItemReleasing, running)
+	raise()
+	boardItem("I1", flow.ItemReleasing, running)
+	must(eng.ReportRelease(ctx, "releaser", "", runID, flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/42"}))
+	var signoff string
+	eng.View(func(state *flow.State) { signoff = state.Items["I1"].ReleaseSignoff })
+	if signoff == "" {
+		t.Fatal("missing release sign-off ask")
+	}
+	boardItem("I1", flow.ItemReleasing, &flow.ReleaseWait{Kind: "verify", FlagID: signoff, Owner: "owner", Text: "Verify ask " + signoff + " waiting on owner"})
+	must(eng.ResolveFlag(ctx, "owner", "", signoff, flow.SignoffAnswer))
+	boardItem("I1", flow.ItemDone, nil)
+
+	second := approve("I2", 2)
+	must(eng.PRMerged(ctx, "github", "", second, ""))
+	must(eng.ReportRelease(ctx, "releaser", "", claimRelease("I2"), flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}))
+	failed := boardItem("I2", flow.ItemReleasing, unclaimed)
+	if failed.ReleaseFailure == "" || failed.LastRelease == nil || failed.LastRelease.Reason != "Health check failed" {
+		t.Fatal(failed)
+	}
+	must(eng.ResolveFlag(ctx, "owner", "", failed.ReleaseFailure, "Retry"))
+	third := approve("I3", 3)
+	boardItem("I3", flow.ItemAwaitingRelease, nil)
+	retry := claimRelease("I2")
+	must(eng.SetReleaseSettings(ctx, "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
+	boardItem("I3", flow.ItemAwaitingRelease, nil)
+	boardItem("I2", flow.ItemReleasing, &flow.ReleaseWait{Kind: "run", RunID: retry, Runner: "deploy", Text: "Release run " + retry + " by deploy"})
+	must(eng.ReportRelease(ctx, "releaser", "", retry, flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/43"}))
+	var retrySignoff string
+	eng.View(func(state *flow.State) { retrySignoff = state.Items["I2"].ReleaseSignoff })
+	boardItem("I2", flow.ItemReleasing, &flow.ReleaseWait{Kind: "verify", FlagID: retrySignoff, Owner: "owner", Text: "Verify ask " + retrySignoff + " waiting on owner"})
+	boardItem("I3", flow.ItemAwaitingRelease, nil)
+	must(eng.ResolveFlag(ctx, "owner", "", retrySignoff, flow.SignoffAnswer))
+	boardItem("I2", flow.ItemDone, nil)
+	boardItem("I3", flow.ItemReleasing, nil)
+	must(eng.PRMerged(ctx, "github", "", third, ""))
+	boardItem("I3", flow.ItemReleasing, unclaimed)
 }
 
 func TestPlanGateAPI(t *testing.T) {
@@ -313,7 +473,9 @@ func TestPlanningAPI(t *testing.T) {
 		}
 	}
 	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Plan export", Owner: "pat"}, {Ref: "ACME-2", Title: "Execute export", Owner: "pat"}}}, nil)
+	client.Actor = "operator"
 	post("/v1/workstreams/default/repos", api.ReposRequest{Repos: []string{"Acme/App"}}, nil)
+	client.Actor = "pat"
 	post("/v1/plan/start", api.PlanStartRequest{ItemID: "I2"}, nil)
 	client.Actor = "planner"
 	post("/v1/items/I2/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
@@ -395,7 +557,7 @@ func TestMergeReadyAPI(t *testing.T) {
 func TestReviewFooterUTF8(t *testing.T) {
 	storage := store.NewMemory()
 	server := testServer(t, storage)
-	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "operator"}
 	path := "/v1/workstreams/default/review"
 	var seeded flow.Result
 	if err := client.Post(t.Context(), path, "", map[string]string{"reply_footer": "Signed \uFFFD"}, &seeded); err != nil || len(seeded.Events) != 1 {
@@ -405,7 +567,7 @@ func TestReviewFooterUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(api.HeaderActor, "pat")
+	req.Header.Set(api.HeaderActor, "operator")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := server.Client().Do(req)
 	if err != nil {
@@ -431,9 +593,11 @@ func TestAdoptionAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result flow.Result
+	client.Actor = "operator"
 	if err := client.Post(t.Context(), "/v1/workstreams/default/adopt-label", "", api.AdoptLabelRequest{Label: "adopt"}, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvWorkstreamAdoptLabelSet {
 		t.Fatal(result, err)
 	}
+	client.Actor = "pat"
 	if err := client.Post(t.Context(), "/v1/github/adopt", "", api.AdoptRequest{Repo: "acme/app", Number: 12, HeadRepo: "acme/app", Branch: "feature-x", HeadSHA: "abc", Author: "pat", Title: "Export"}, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPRAdopted {
 		t.Fatal(result, err)
 	}

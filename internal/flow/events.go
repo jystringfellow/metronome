@@ -62,6 +62,8 @@ const (
 	EvApprovalWithdrawn       = "approval_withdrawn"
 	EvPRChangesRequested      = "pr_changes_requested"
 	EvReworkFixed             = "rework_fixed"
+	EvReworkMerged            = "rework_merged"
+	EvWaitsNotified           = "waits_notified"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
@@ -214,10 +216,11 @@ type sliceRef struct {
 }
 
 type prOpened struct {
-	SliceID string `json:"slice_id"`
-	Repo    string `json:"repo"`
-	Number  int    `json:"number"`
-	HeadSHA string `json:"head_sha"`
+	SliceID      string    `json:"slice_id"`
+	Repo         string    `json:"repo"`
+	Number       int       `json:"number"`
+	HeadSHA      string    `json:"head_sha"`
+	CommandsFrom time.Time `json:"commands_from,omitzero"`
 }
 
 type checksCompleted struct {
@@ -244,6 +247,8 @@ type reworkFixed struct {
 	HeadSHA string `json:"head_sha"`
 	By      string `json:"by,omitempty"`
 }
+
+type reworkMerged = reworkFixed
 
 type prMerged struct {
 	SliceID     string `json:"slice_id"`
@@ -328,6 +333,9 @@ func (s *State) apply(e Event) error {
 		}
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
+		}
+		if err := p.Settings.Validate(); err != nil {
+			return err
 		}
 		s.Workstreams[p.Workstream].Release = &p.Settings
 	case EvWorkstreamMergeSet:
@@ -639,6 +647,9 @@ func (s *State) apply(e Event) error {
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt,
 		}
+		if ws, _ := s.waitSubject(p.Subject); ws != "" {
+			s.waitWorkstream["ask:"+p.FlagID] = ws
+		}
 	case EvFlagResolved:
 		var p flagResolved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -809,6 +820,7 @@ func (s *State) apply(e Event) error {
 		case CloseLeaseExpired:
 			sl.Status, sl.StalledAt = SliceStalled, r.LeaseUntil
 			sl.Resume = ResumeLeaseExpired
+		case CloseSuperseded:
 		default:
 			return fmt.Errorf("unknown close reason %q", p.Reason)
 		}
@@ -838,7 +850,7 @@ func (s *State) apply(e Event) error {
 				head = sl.PR.HeadSeenAt
 			}
 		}
-		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head}
+		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom}
 		for index := range sl.PendingReplies {
 			if sl.PendingReplies[index].Head == "" && sl.PendingReplies[index].Repo == p.Repo && sl.PendingReplies[index].Number == p.Number {
 				sl.PendingReplies[index].Head = p.HeadSHA
@@ -865,7 +877,7 @@ func (s *State) apply(e Event) error {
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
 		}
-	case EvReworkFixed:
+	case EvReworkFixed, EvReworkMerged:
 		var p reworkFixed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
@@ -874,6 +886,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
+		s.startReviewWait(sl, e)
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
@@ -884,6 +897,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
+		s.startReviewWait(sl, e)
 		sl.Status, sl.HoldsExecute = SliceInReview, false
 		sl.Version++
 	case EvPRApproved:
@@ -1070,6 +1084,8 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsRelease = ItemDone, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 		it.ReleaseVerified = false
+	case EvWaitsNotified:
+		return s.applyWaitsNotified(e)
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

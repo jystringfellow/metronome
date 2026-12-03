@@ -67,6 +67,7 @@ type Item struct {
 	ReleaseStalls   int              `json:"release_stalls,omitempty"`
 	LastRelease     *ReleaseOutcome  `json:"last_release,omitempty"`
 	ReleaseSignoff  string           `json:"release_signoff,omitempty"`
+	ReleaseWait     *ReleaseWait     `json:"release_wait,omitempty"`
 	ReleaseFailure  string           `json:"release_failure,omitempty"`
 	LastReleaseRun  string           `json:"-"`
 	ReleaseReporter string           `json:"-"`
@@ -135,6 +136,7 @@ type PR struct {
 	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
 	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
+	CommandsFrom   time.Time `json:"commands_from,omitzero"`
 	Repo           string    `json:"repo"`
 	Number         int       `json:"number"`
 	HeadSHA        string    `json:"head_sha"`
@@ -320,22 +322,30 @@ type State struct {
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
 
-	seen      map[string]struct{}
-	lastSeq   int64
-	lastEvent Event
-	counter   int
+	inReviewSeq    map[string]int64
+	inReviewAt     map[string]time.Time
+	waitWorkstream map[string]string
+	notified       map[string]time.Time
+	seen           map[string]struct{}
+	lastSeq        int64
+	lastEvent      Event
+	counter        int
 }
 
 func NewState() *State {
 	return &State{
-		byRef:       map[string]string{},
-		Publishers:  map[string]PublisherCursor{},
-		Workstreams: map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, Limits: DefaultConfig().Limits.Stages()}},
-		Items:       map[string]*Item{},
-		Slices:      map[string]*Slice{},
-		Runs:        map[string]*Run{},
-		Flags:       map[string]*Flag{},
-		seen:        map[string]struct{}{},
+		byRef:          map[string]string{},
+		Publishers:     map[string]PublisherCursor{},
+		Workstreams:    map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, Limits: DefaultConfig().Limits.Stages()}},
+		Items:          map[string]*Item{},
+		Slices:         map[string]*Slice{},
+		Runs:           map[string]*Run{},
+		Flags:          map[string]*Flag{},
+		inReviewSeq:    map[string]int64{},
+		inReviewAt:     map[string]time.Time{},
+		waitWorkstream: map[string]string{},
+		notified:       map[string]time.Time{},
+		seen:           map[string]struct{}{},
 	}
 }
 

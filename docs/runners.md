@@ -8,6 +8,12 @@ doing the work (default `$USER`). The global flags `--server URL` and `--as WHO`
 Global flags go before the command. Use `--request-id ID` to make a command safe to repeat. Use a new ID
 for a new operation.
 
+Changing workstream settings with `metronome workstream set` (limits, plan gate, merge, review and release
+policies, footers, run identity, planning repositories and adopt label) requires one of the workstream's
+owners or an instance operator, and never accepts a run token. A workstream's creator is its first owner.
+With sign-in off and no operators, a workstream without owners, such as `default`, refuses these changes;
+add an `operators` entry to the [instance configuration](configuration.md) to allow them.
+
 ## The loop
 
 1. Claim a slice.
@@ -219,7 +225,8 @@ Base-related rework must submit the recorded PR branch.
 When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
 item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
 poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
-All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+All slices of the item must be approved or merged. An item on the release path must hold a Release slot;
+items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
@@ -252,11 +259,19 @@ if none are named), or a comma-separated list of logins. Bots never count unless
 `--trusted-bots`, even in private repositories: a bot may quote text it did not write. An allowlisted bot
 counts regardless of the other trust setting. The poller's own replies never count.
 
-Only new comments since the last recorded push or rework can trigger a command or quiet-period rework.
-Unresolved threads from earlier work can still appear in the next brief. Conversation comments and review
-bodies count once after the PR is recorded; they are marked handled once the poller has replied. If GitHub
-returns partial review data, or a required activity or permission read fails, the poller reports the
-error and records neither approval nor review rework for that slice. It retries on the next poll.
+Quiet-period rework only counts comments after the last recorded head or rework, whichever is later.
+When the poller records a PR for a submitted slice, the fix command cutoff is the later of submit and
+last rework, but never later than the usual head-or-rework cutoff. Commands must be newer than the cutoff.
+This earlier window applies only to commands, not plain comments or the quiet period. Request changes
+behaviour is unchanged. Old PR records keep their original cutoff when replayed. Trusted, unhandled commands
+at or before the cutoff but after the last rework are noted once per poller process if not acted on through
+Request changes. A note does not create an event, and a restart can report the command again.
+
+Unresolved threads from earlier work can still appear in the next brief. Plain conversation comments and
+review bodies still need to be newer than the first PR recording to count towards quiet-period rework;
+comments are marked handled once the poller has replied. If GitHub returns partial review data, or a
+required activity or permission read fails, the poller reports the error and records neither approval
+nor review rework for that slice. It retries on the next poll.
 
 `history.review_trigger` is `changes_requested`, `command`, `comments`, or empty. `history.rework_by` names
 the reviewer when known. `history.review_comments` is a list of entries with `kind`, `id`, `author`, `path`,
@@ -396,9 +411,11 @@ The runner must not enter GitHub events by hand.
 
 A slice waiting for rework (queued or stalled) whose recorded PR gets a new green head, for example when a
 person pushes a fix, returns to review without a runner and is no longer claimable. The poller records the
-head commit's author as the pusher when available. Running rework is unaffected: the runner must still push
-and submit. If a run closes by drop or lease expiry after pushing a green head, the poller may return the
-slice to review.
+head commit's author as the pusher when available. An open PR still needs the runner to push and submit
+while a rework run is active. If a run closes by drop or lease expiry after pushing a green head, the
+poller may return the slice to review. If a named person merges the recorded PR while the slice is queued,
+stalled or running for rework, the poller records approval by the merger at the merged head, then the merge.
+An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
@@ -954,9 +971,13 @@ For tiers 2 and 3 a successful report creates a verify ask in the owner's `inbox
 launched the runner for a token-verified or historical run report. For a new report made without a
 run token, the owner must be distinct from both reporter and claimant. The answer is case-insensitive
 and ignores surrounding whitespace. Other answers are refused and leave the ask
-open; rejecting a reported release is not supported. Tier 0 and 1 items normally finish at merge.
-If `workstream set NAME --release-claim-tiers all` was in effect at final
-PR approval, those items instead finish on a successful release report without sign-off.
+open; rejecting a reported release is not supported. With the default `2_and_3` policy, tiers 0 and 1
+finish at merge. Set `metronome workstream set NAME --release-claim-tiers all` to send those tiers
+through Release too; they finish on a successful release report without sign-off. Set
+`metronome workstream set NAME --release-claim-tiers none` to skip Release at every tier and finish
+items at their last merge. Final PR approval fixes the path: switching to `none` leaves items already
+in or waiting for Release on that path. Open release runs can still report and raise the owner's sign-off
+ask at tiers 2 and 3. Switching away from `none` does not reroute items approved under it.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping
@@ -965,6 +986,12 @@ prioritize retries after an answered failure ask or a first drop or lease expiry
 or lease expiries without a report, the item goes behind other eligible release work until its next
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
 merge to finish by hand and close any open release run and item asks.
+
+When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
+line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an
+open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
+fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
+unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 
 ## Rules for agents
 

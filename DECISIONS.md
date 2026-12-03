@@ -1,7 +1,107 @@
 # Decisions and open questions
 
-This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
-open.
+This file records what was decided about Metronome, what the review of SPEC.md found, and what was still open,
+up to 2026-12-02. It is frozen and takes no new entries. Decisions that change behaviour now go into SPEC.md
+and the docs, and each PR records its other decisions and open questions in its description.
+
+## Decided by the maintainer (2026-12-02): F130 a merge during rework is recorded
+
+- When the recorded PR of a slice waiting for rework (queued or stalled) or being reworked by a run
+  merges and GitHub names the merger, Metronome returns the slice to review at the merged head,
+  records approval by the merger, then records the merge, regardless of checks. An active rework run
+  closes as superseded. Flagged slices and merges with no named merger stay report-only.
+- This narrows the 2026-11-26 and 2026-11-27 rules against recording merges during rework, the
+  2026-11-28 "running rework is unaffected" rule and, for merges only, the 2026-11-28 rule that a red
+  or unchecked head leaves the slice in rework.
+
+## Agent decision (2026-12-02): recording a merge during rework
+
+- Record the entire merge in one `PRMergedWith` command; `PRMerged` delegates without PR identity.
+  For queued or stalled slices with a new green head, emit `pr_opened`, green `checks_completed`,
+  `rework_fixed` by the pusher, `pr_approved` by the merger, then `pr_merged`. Otherwise emit
+  `run_closed` with reason `superseded` if running, `pr_opened` if the head moved, and `rework_merged`
+  to return the slice to review without asserting green checks, then `pr_approved` and `pr_merged`.
+  The approval moves slots as usual; `item_done` may follow the merge. The superseded close clears
+  the slice run without changing its status before `rework_merged`; later commands for the run conflict.
+  `rework_merged` enters review like `rework_fixed`, so it starts a review wait key, and the approval
+  and merge in the same command end that wait at once.
+- A supplied repo or number must match the recorded PR in every status; a supplied head must match
+  in `pr_open`, `in_review`, and `approved`. A merge during rework requires repo, number, head and
+  merger; refusals are conflicts. Matching or omitted identity keeps repeat merges idempotent.
+- The merge request carries `pushed_by` and `checks_green`, exposed as `--pushed-by` and
+  `--checks-green`. The poller sends a single `merged` action. For non-adopted rework slices eligible
+  for this rule, it looks up the recorded PR by number when branch lookup does not find it, using
+  that snapshot only if merged. A lookup error is reported without recording anything for the slice.
+- On 2026-12-02, clarified the lookup diagnostic: ordinary failures name the slice and the recorded
+  repository and PR number. A missing GitHub App installation keeps its once-per-repository note.
+- On 2026-12-02, with I74.1 merged from the base, keep `commands_from` for submissions only;
+  `pr_opened` during a rework merge leaves it unset.
+
+## Agent decision (2026-12-02): submit-time review command floor (I74.1)
+
+Record `commands_from` when deciding `pr_opened` for a submitted slice, using its submit time. Other PR
+openings clear the field. Replay copies the recorded value without deriving it for older events. For fix
+commands only, use the earlier of the usual head-or-rework cutoff and the later of submit and last rework.
+The cutoff is exclusive. Plain comments, quiet periods, and Request changes (including its brief) are
+unchanged. A bare command with no other brief entries gets one empty-text entry.
+
+Report trusted, unhandled commands skipped at the cutoff once per slice and comment in a poller process,
+excluding commands at or before the last rework and reviews acted on through Request changes. The note
+omits the body, records no event, and can appear again after a restart.
+
+## Agent decision (2026-12-02): workstream settings use management permissions
+
+- Changing workstream limits, adopt label, run-as identity, merge, planning repositories, release and review
+  settings now uses workstream management permissions, like the plan gate, sources and dispatchers: a
+  workstream owner or instance operator, never a run token. Refusals return forbidden (HTTP 403) and write
+  nothing. Old logs replay unchanged.
+- Why: any authenticated actor could previously change these through `POST /v1/workstreams/{name}/...`.
+  That let an unprivileged actor change the identity remote work runs as, the merge rules, the release
+  policy and the review settings, including which bots are trusted to trigger rework.
+- Their events join workstream management for request-ID replay: an ID first used for a settings change
+  cannot be replayed through a non-management command or another workstream. An ID first used for an
+  ordinary command and repeated on a settings change returns the earlier result and changes nothing.
+  Like other management commands, a settings change no longer runs a tick before it applies.
+- `serve --config` still applies the file's workstream settings at startup without making the instance actor
+  an owner or operator. The service marks its own in-process configuration requests; HTTP callers cannot.
+- With sign-in off and no operators, a workstream without owners, including `default` unless the file seeds
+  owners, refuses settings changes. Add an `operators` entry to allow them.
+
+## Agent decision (2026-12-02): notify people about waits (I71.1)
+
+F129 numbering follows the product decisions in this slice's criteria:
+
+1. F129(1): Run one operator-configured, supervised notify command per workstream.
+2. F129(2): Tell the addressee of each open owned ask and the distinct named approvers of slices in
+   review, falling back to the item's approver and then owner when no approvers are named.
+3. F129(3): Tell once per wait and person, record it in the event log, and do not send reminders.
+4. F129(4): Require a strict ID-only report and record it all or nothing.
+5. F129(5): Keep message bodies, delivery targets, credentials and child output out of events, health
+   and logs. Notification event payloads contain only wait keys and persons.
+6. F129(6): Strip Metronome and GitHub credential settings; the command is trusted, not sandboxed.
+7. F129(7): Only operators can configure or disable delivery in the instance file. No HTTP configure
+   or suppression route is available.
+
+- A review key includes the event sequence at entry into `in_review`, set by `pr_ready_for_review`
+  or `rework_fixed`, not a head-only `pr_opened` update. A pair ID is `n-` plus the hex SHA-256 of
+  the wait key, a NUL byte, and the person.
+- Record exactly the issued pairs, using historical workstream membership even after a wait ends or
+  a slice disappears. The tracker retains the last-recorded time, which can go stale when a wait
+  with the same key and person becomes active again: it is not re-told. A move to a different
+  addressee does produce a new pair; this does not decide when the ask times out.
+- Carry failed batches in memory, retaining order for pairs still waiting. Losing carry on restart
+  is safe: the log holds successful records, and IDs for pending pairs stay the same. Fit all issued
+  pairs under the record body cap using a 768 KiB JSON budget; skip identities or single pairs that
+  cannot be recorded.
+- Kill the command process group on report overflow. Strip the `METRONOME_CREDENTIALS` key itself
+  rather than inheriting the usual `none` marker. A trusted command can still load credentials from
+  disk with its service account's permissions.
+- `waits_notified` is forward-only. Restore a pre-upgrade backup to roll back after recording it.
+
+## Open (2026-12-02): notify follow-up
+
+- Reminders, real delivery channels, a told-at display, stored notifiers, stderr exposure, and a
+  persisted carry for restart-stable retry ordering.
 
 ## Agent decision (2026-12-01): built-in paired connectors
 
@@ -94,7 +194,8 @@ and that intake could mistake publisher assignments and configured fallbacks for
   an operator by default?
 - Should publishers mirror owner changes back to the source?
 - Should intake also update value, tier or slices?
-- Should moving an ask notify the new addressee or restart its timeout?
+- Should moving an ask restart its timeout? Moving an ask does notify the new addressee (I71.1);
+  the timeout question remains open.
 - Should Metronome learn the publisher's assignee instead of requiring a matching reader flag?
 - Should intake from untrusted actors be refused outright rather than noting the skipped owner change?
 - Should workstream owners be allowed to change item owners in their workstream?
@@ -837,8 +938,8 @@ the close diagnostic. No event or replay changes.
 - A slice waiting for rework (queued or stalled, not claimed by a run) returns to review when its recorded
   PR gets a new green head. Record the pusher; no runner is needed. This avoids the stuck item seen in #48.
 - A subsequent merge is recorded as for any slice in review, counting as approval by whoever merged it.
-- Running rework is unaffected: the runner's push and submit remain the path.
-- A new red head or one without completed checks leaves the slice in rework.
+- Running rework is unaffected: the runner's push and submit remain the path. (Narrowed for merges by F130, 2026-12-02.)
+- A new red head or one without completed checks leaves the slice in rework. (Narrowed for merges by F130, 2026-12-02.)
 - Cover these rules in reconcile cases and end-to-end poll tests. This narrows the 2026-11-26 rule against
   recording merges during rework and the 2026-11-27 rule that open PRs wait for resubmit, for queued and
   stalled slices only.
@@ -901,6 +1002,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Ready zero adds nothing; the global refill threshold is compared against each workstream's Ready usage.
   This preserves the current refill policy. Refs remain globally unique and known refs are skipped, since moving
   items by reference is not implemented.
+  Resolved 2026-12-02: the threshold is now per workstream; see the maintainer decision of 2026-12-02.
 - Lowering limits retains held slots; no new slot is allocated while usage meets or exceeds the limit. Release
   increases fill waiting items immediately, and a freed Release slot goes to the same workstream only, so
   release capacity is neither stranded nor transferred to another board.
@@ -914,6 +1016,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Who may change limits once membership and ownership are built? For now anyone can, with the actor recorded.
 - Should sync report refs skipped because they already belong to a different workstream?
 - Should the Ready refill threshold become per workstream?
+  Resolved 2026-12-02: yes, derived from the Ready limit; see the maintainer decision of 2026-12-02.
 - This branch lacks the main branch's claim brief, `metronome run`, runners guide and web board. On merge,
   carry `claim.workstream` from `flow.Claim` into the brief; carry `--workstream` into `next` and `run` and the
   runners guide (`docs/runners.md`); group the web board by workstream.
@@ -1136,10 +1239,12 @@ core still never writes to a source or holds its credentials. The GitHub publish
   filter), so a runner can see why. Existing capacity errors keep precedence.
 - An approved item or slice cannot be dropped by the current engine: `plan drop` is only for items still
   planning. Dropping a plan therefore cannot strand a recorded dependent slice. A closed PR, or one
-  merged on GitHub but not recordable in Metronome (for example, during rework or with no named merger
-  when one is required), can still leave dependencies waiting. On each poll, report the waiting slices
+  merged on GitHub but not recordable in Metronome (for example, on a flagged slice or with no named merger
+  when one is required), can still leave dependencies waiting. A qualifying rework merge satisfies slice
+  prerequisites; item prerequisites still require the item to be done. On each poll, report the waiting slices
   alongside the dependency's PR and say a person must decide. Record no new event and do not release
   dependencies on an unrecorded merge. This surfaces the blockage without treating incomplete work as clean.
+  (Updated 2026-12-02.)
 
 ## Open (2026-11-27): slice dependencies follow-up
 
@@ -1278,16 +1383,16 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
 - **Reported, not recorded:** a PR closed without merging, and a closed or merged PR on the branch that
   Metronome never recorded for the slice, such as one left from an earlier use of the branch name. The poller
   also follows a slice being reworked (queued, running, flagged or stalled) that has a recorded PR. Queued
-  or stalled slices return to review on a new green head and may then merge. Running and flagged slices
-  still wait for the fixer. Otherwise, when that PR is merged or closed, the poll names the slice, the PR,
-  what happened and who merged if known, and says a person must decide. The engine refuses a merge while
-  the slice remains in rework. (Updated 2026-11-28.)
-  (Updated 2026-12-02.) A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
+  or stalled slices return to review on a new green head. A merge of the recorded PR by a named merger
+  is recorded for queued, stalled or running rework, regardless of checks. A close, a merge of a flagged
+  slice's PR, or a merge without a named merger still gets a note naming the slice, the PR, what happened
+  and who merged if known, saying a person must decide.
+  A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
   PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
   then highest number), otherwise the most recently merged one (latest merge, then highest number), if it
   merged after the slice was submitted.
   Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
-  not recorded. An empty result changes nothing and is retried each poll.
+  not recorded. An empty result changes nothing and is retried each poll. (Updated 2026-12-02.)
 
 ## Verified on the development machine
 
@@ -2059,6 +2164,53 @@ not match, the poller reports the mismatch rather than retrying silently.
 - The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
   a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
   code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Decided by the maintainer (2026-12-02): per-workstream Ready refill threshold (I75.1)
+
+- For a workstream Ready limit of 10 or less, use `limits.ready_refill_below` (default 6). Above 10,
+  ignore that setting and use 60% of the workstream's Ready limit, rounded down to a minimum of 1.
+- Sync and intake refill only below that threshold and only up to the Ready limit. A workstream
+  at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
+  same threshold in wait notes. No new setting, event or API field is needed.
+- Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
+
+## Agent decision (2026-12-02): none release policy and release_wait (I66.1)
+
+- Keep `2_and_3` as the default and `all` as the opt-in for every tier. With `none`, every tier finishes
+  on its last merge without Release capacity, a release run or sign-off. Final approval fixes the path:
+  items already in or waiting for Release keep that path, and items approved under `none` still finish
+  at merge if the policy switches to `2_and_3`.
+- Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
+  Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
+  even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
+- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
+  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
+  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
+- Release settings follow the 2026-12-02 decision "workstream settings use management permissions"
+  (PR #147): a workstream owner or instance operator can change them, but a run token cannot.
+  `serve --config` applies the file's release policy at startup through the in-process instance-config marker.
+  Validate `workstream_release_set` on replay as well as on write.
+- Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
+  sign-off as before.
+
+## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
+
+PR #143 raised three questions. PR #147 answered the first:
+
+- Answered: Workstream owners and instance operators can set the release policy. `serve --config`
+  uses the in-process instance-config marker, not a seed path or an owner requirement for its actor.
+- Should `release_wait` name configured release dispatchers (stored or from `serve --config`) and
+  blocking failure or item asks before falling back to the unclaimed text?
+- Should items in `awaiting_release` without a Release slot get a line explaining that they are waiting
+  for a slot?
+
+The remaining questions would change I66.1's board acceptance criterion (12). Amend that criterion
+before changing the board behavior, or specify the new contracts in a follow-up slice.
+
+**2026-12-02, I66.1 rework:** CI tests the PR merged with `main`. Since PR #147 restricts release
+settings to owners and operators, these tests now set the policy as an operator. PR #147 supersedes
+criterion 11's requirement to keep `SetReleaseSettings` on `e.execute` and out of `managementWorkstream`;
+the valid run-token refusal still applies.
 
 ## Agent decision (2026-12-02): nightly seeded monkey test (I25.1)
 

@@ -4,12 +4,208 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func commandGapFixture() (time.Time, flow.Slice, *Snapshot) {
+	submitted := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	recorded := submitted.Add(36 * time.Second)
+	return submitted, flow.Slice{ID: "I1.1", PR: &flow.PR{HeadSHA: "abc", FirstSeenAt: recorded, HeadSeenAt: recorded, CommandsFrom: submitted}},
+		&Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc"}
+}
+
+func gapFixtureComment(id, body string, at time.Time) Comment {
+	return Comment{ID: id, Body: body, Author: Author{Login: "pat", Person: true}, CreatedAt: at, URL: "https://example.com/" + id}
+}
+
+func TestReviewCommandBetweenSubmitAndRecording(t *testing.T) {
+	submitted, sl, snap := commandGapFixture()
+	command := gapFixtureComment("C1", "/metronome fix\nPlease rename", submitted.Add(10*time.Second))
+	activity := &Activity{Visibility: "PRIVATE", Conversation: []Comment{command}}
+	settings := flow.DefaultReviewSettings()
+	action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, sl.PR.HeadSeenAt, nil)
+	wantComments := []flow.ReviewComment{{Kind: "conversation", ID: "C1", Author: "pat", URL: command.URL, CreatedAt: command.CreatedAt, Text: "Please rename"}}
+	if err != nil || len(notes)+len(skipped) != 0 || action == nil || action.Event != "review-rework" || action.Request.Trigger != "command" ||
+		action.Request.By != "pat" || !reflect.DeepEqual(action.Request.Comments, wantComments) {
+		t.Fatal(action, notes, skipped, err)
+	}
+	sl.PR.CommandsFrom = time.Time{}
+	action, notes, skipped, err = ReviewTrigger(sl, settings, activity, snap, sl.PR.HeadSeenAt, nil)
+	wantSkipped := []SkippedCommand{{SliceID: "I1.1", Kind: "conversation", ID: "C1", URL: command.URL, Author: "pat", CreatedAt: command.CreatedAt, Cutoff: "head recording", CutoffAt: sl.PR.HeadSeenAt}}
+	if err != nil || action != nil || len(notes) != 0 || !reflect.DeepEqual(skipped, wantSkipped) {
+		t.Fatal(action, notes, skipped, err)
+	}
+}
+
+func TestPlainCommentInCommandGapHasNoEffect(t *testing.T) {
+	submitted, sl, snap := commandGapFixture()
+	plain := gapFixtureComment("C1", "Plain feedback", sl.PR.FirstSeenAt.Add(time.Minute))
+	gap := gapFixtureComment("C2", "Gap feedback", submitted.Add(time.Second))
+	command := gapFixtureComment("C3", "/metronome fix\nPlease rename", plain.CreatedAt.Add(time.Second))
+	settings := flow.DefaultReviewSettings()
+	deadline := plain.CreatedAt.Add(time.Duration(settings.QuietSeconds) * time.Second)
+	for _, test := range []struct {
+		name, trigger string
+		now           time.Time
+		comments      []Comment
+		wantNotes     []string
+	}{
+		{name: "quiet note", now: deadline.Add(-time.Second), comments: []Comment{plain}, wantNotes: []string{"1 new comments; rework at 09:11 unless more arrive"}},
+		{name: "quiet action", now: deadline, trigger: "comments", comments: []Comment{plain}},
+		{name: "command action", now: command.CreatedAt, trigger: "command", comments: []Comment{plain, command}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			activity := &Activity{Visibility: "PRIVATE", Conversation: test.comments}
+			baseline, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, test.now, nil)
+			if err != nil || len(skipped) != 0 || !reflect.DeepEqual(notes, test.wantNotes) ||
+				(test.trigger == "" && baseline != nil) || (test.trigger != "" && (baseline == nil || baseline.Request.Trigger != test.trigger)) {
+				t.Fatal(baseline, notes, skipped, err)
+			}
+			activity.Conversation = append([]Comment{gap}, test.comments...)
+			action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, test.now, nil)
+			if err != nil || len(skipped) != 0 || !reflect.DeepEqual(notes, test.wantNotes) || !reflect.DeepEqual(action, baseline) {
+				t.Fatal(action, notes, skipped, err)
+			}
+		})
+	}
+}
+
+func TestReviewCommandFloorBoundaries(t *testing.T) {
+	submitted, sl, snap := commandGapFixture()
+	previousRework := submitted.Add(-time.Minute)
+	for _, test := range []struct {
+		name                         string
+		at                           time.Time
+		handled, resubmit, act, skip bool
+	}{
+		{name: "at floor", at: submitted, skip: true},
+		{name: "just after floor", at: submitted.Add(time.Nanosecond), act: true},
+		{name: "at rework", at: previousRework},
+		{name: "before rework", at: previousRework.Add(-time.Nanosecond)},
+		{name: "handled before floor", at: submitted, handled: true},
+		{name: "handled after floor", at: submitted.Add(time.Nanosecond), handled: true},
+		{name: "same-head resubmit", at: submitted, resubmit: true, act: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			slice := sl
+			pr := *sl.PR
+			slice.PR, slice.ReworkAt = &pr, previousRework
+			if test.resubmit {
+				pr.HeadSeenAt = previousRework.Add(-time.Minute)
+				pr.FirstSeenAt = pr.HeadSeenAt
+				slice.SubmittedAt = submitted
+			}
+			command := gapFixtureComment("C1", "/metronome fix", test.at)
+			if test.handled {
+				slice.ReviewHandled = []string{command.ID}
+			}
+			activity := &Activity{Visibility: "PRIVATE", Conversation: []Comment{command}}
+			action, notes, skipped, err := ReviewTrigger(slice, flow.DefaultReviewSettings(), activity, snap, sl.PR.HeadSeenAt, nil)
+			if err != nil || len(notes) != 0 || (action != nil) != test.act {
+				t.Fatal(action, notes, skipped, err)
+			}
+			var wantSkipped []SkippedCommand
+			if test.skip {
+				wantSkipped = []SkippedCommand{{SliceID: "I1.1", Kind: "conversation", ID: "C1", URL: command.URL, Author: "pat", CreatedAt: test.at, Cutoff: "submit", CutoffAt: submitted}}
+			}
+			if !reflect.DeepEqual(skipped, wantSkipped) {
+				t.Fatalf("skipped = %+v, want %+v", skipped, wantSkipped)
+			}
+			if test.act {
+				want := []flow.ReviewComment{{Kind: "conversation", ID: "C1", Author: "pat", URL: command.URL, CreatedAt: test.at}}
+				if action.Request.Trigger != "command" || !reflect.DeepEqual(action.Request.Comments, want) {
+					t.Fatal(action)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestChangesUnaffectedByCommandFloor(t *testing.T) {
+	submitted, sl, snap := commandGapFixture()
+	gapTime := submitted.Add(time.Second)
+	snap.Reviews = []Review{{ID: "R1", Author: "pat", State: ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: gapTime}}
+	const reviewCommand = "/metronome fix\nPlease add tests"
+	var eligible []Comment
+	var eligibleEntries []flow.ReviewComment
+	for index := range 101 {
+		comment := gapFixtureComment(fmt.Sprintf("C%d", index), "Please rename", sl.PR.FirstSeenAt.Add(time.Minute))
+		eligible = append(eligible, comment)
+		if index < 99 {
+			eligibleEntries = append(eligibleEntries, flow.ReviewComment{Kind: "conversation", ID: comment.ID, Author: "pat", URL: comment.URL, CreatedAt: comment.CreatedAt, Text: "Please rename"})
+		}
+	}
+	for _, test := range []struct {
+		name, body   string
+		conversation []Comment
+		entries      []flow.ReviewComment
+		notes        []string
+	}{
+		{name: "plain review", body: "Please add tests"},
+		{name: "review command", body: reviewCommand},
+		{name: "separate gap command", body: reviewCommand, conversation: []Comment{gapFixtureComment("C1", reviewCommand, gapTime)}},
+		{name: "verdict replaces entry 100", body: reviewCommand, conversation: eligible, entries: eligibleEntries, notes: []string{"1 additional review comments omitted"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			verdict := gapFixtureComment("R1", test.body, gapTime)
+			activity := &Activity{Visibility: "PRIVATE", Conversation: test.conversation, ReviewBodies: []ReviewBody{{Comment: verdict, State: ReviewChangesRequested, CommitSHA: "abc"}}}
+			wantComments := append(test.entries, flow.ReviewComment{Kind: "review", ID: "R1", Author: "pat", URL: "https://example.com/R1", CreatedAt: gapTime, Text: test.body})
+			want := &Action{Event: "changes-requested", RequestID: "github:I1.1:acme/app#7:review:R1", Request: api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc", By: "pat", Comments: wantComments}}
+			for _, floor := range []time.Time{{}, submitted} {
+				sl.PR.CommandsFrom = floor
+				action, notes, _, err := ReviewTrigger(sl, flow.DefaultReviewSettings(), activity, snap, sl.PR.HeadSeenAt, nil)
+				if err != nil || !reflect.DeepEqual(action, want) || !reflect.DeepEqual(notes, test.notes) {
+					t.Fatalf("floor %s: got %#v, notes %v, err %v; want %#v, notes %v", floor, action, notes, err, want, test.notes)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewCommandBriefCapsMergedEntriesInEncounterOrder(t *testing.T) {
+	submitted, sl, snap := commandGapFixture()
+	command := gapFixtureComment("G1", "/metronome fix\nPlease add tests", submitted.Add(time.Second))
+	activity := &Activity{Visibility: "PRIVATE"}
+	for index := range 101 {
+		activity.Conversation = append(activity.Conversation, gapFixtureComment(fmt.Sprintf("C%d", index), "Plain feedback", sl.PR.FirstSeenAt.Add(time.Second)))
+		if index == 0 {
+			activity.Conversation = append(activity.Conversation, command)
+		}
+	}
+	action, notes, skipped, err := ReviewTrigger(sl, flow.DefaultReviewSettings(), activity, snap, sl.PR.HeadSeenAt.Add(time.Second), nil)
+	if err != nil || action == nil || action.Request.Trigger != "command" || len(skipped) != 0 ||
+		!reflect.DeepEqual(notes, []string{"2 additional review comments omitted"}) {
+		t.Fatal(action, notes, skipped, err)
+	}
+	comments := action.Request.Comments
+	if len(comments) != 100 || comments[0].ID != "C0" || comments[1].ID != "G1" || comments[99].ID != "C98" {
+		t.Fatal(comments)
+	}
+}
+
+func TestReviewVerdictOnlyReportedSkippedWhenNotActedOn(t *testing.T) {
+	submitted, sl, snap := commandGapFixture()
+	verdict := gapFixtureComment("R1", "/metronome fix\nPlease add tests", submitted)
+	snap.Reviews = []Review{{ID: "R1", Author: "pat", State: ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: submitted}}
+	activity := &Activity{Visibility: "PRIVATE", ReviewBodies: []ReviewBody{{Comment: verdict, State: ReviewChangesRequested, CommitSHA: "abc"}}}
+	settings := flow.DefaultReviewSettings()
+	action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, sl.PR.HeadSeenAt, nil)
+	if err != nil || action == nil || action.Event != "changes-requested" || len(notes)+len(skipped) != 0 {
+		t.Fatal(action, notes, skipped, err)
+	}
+	settings.ChangesRequested = false
+	action, notes, skipped, err = ReviewTrigger(sl, settings, activity, snap, sl.PR.HeadSeenAt, nil)
+	want := []SkippedCommand{{SliceID: "I1.1", Kind: "review", ID: "R1", URL: verdict.URL, Author: "pat", CreatedAt: submitted, Cutoff: "submit", CutoffAt: submitted}}
+	if err != nil || action != nil || !reflect.DeepEqual(notes, []string{"Request changes rework disabled; waiting for a person"}) || !reflect.DeepEqual(skipped, want) {
+		t.Fatal(action, notes, skipped, err)
+	}
+}
 
 func TestReviewTrust(t *testing.T) {
 	for _, test := range []struct {
@@ -57,7 +253,7 @@ func TestReviewTriggers(t *testing.T) {
 	activity := &Activity{Visibility: "PRIVATE", Viewer: "example[bot]", Threads: []Thread{{ID: "T1", Path: "app.go", Line: 5, Comments: []Comment{comment}}}}
 	trigger := func(at time.Time, want string) {
 		t.Helper()
-		action, _, err := ReviewTrigger(sl, settings, activity, snap, at, func(string) (bool, error) { return false, nil })
+		action, _, _, err := ReviewTrigger(sl, settings, activity, snap, at, func(string) (bool, error) { return false, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +311,7 @@ func TestCommentTriggerBoundaries(t *testing.T) {
 	write := false
 	check := func(now time.Time, want string, count int) *Action {
 		t.Helper()
-		action, _, err := ReviewTrigger(sl, settings, activity, snap, now, func(string) (bool, error) { return write, nil })
+		action, _, _, err := ReviewTrigger(sl, settings, activity, snap, now, func(string) (bool, error) { return write, nil })
 		if err != nil || (want == "" && action != nil) || (want != "" && (action == nil || action.Request.Trigger != want || len(action.Request.Comments) != count)) {
 			t.Fatalf("action=%+v err=%v want %s/%d", action, err, want, count)
 		}
@@ -165,7 +361,7 @@ func TestRequestChangesPrecedenceAndTrust(t *testing.T) {
 	settings := flow.DefaultReviewSettings()
 	check := func(write bool, want string) {
 		t.Helper()
-		action, _, err := ReviewTrigger(sl, settings, activity, snap, start.Add(20*time.Minute), func(string) (bool, error) { return write, nil })
+		action, _, _, err := ReviewTrigger(sl, settings, activity, snap, start.Add(20*time.Minute), func(string) (bool, error) { return write, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +388,7 @@ func TestRequestChangesPrecedenceAndTrust(t *testing.T) {
 	check(false, "")
 	settings.ChangesRequested = false
 	check(true, "review-rework")
-	if _, _, err := ReviewTrigger(sl, settings, activity, snap, start.Add(time.Hour), func(string) (bool, error) { return false, errors.New("permission unavailable") }); err == nil {
+	if _, _, _, err := ReviewTrigger(sl, settings, activity, snap, start.Add(time.Hour), func(string) (bool, error) { return false, errors.New("permission unavailable") }); err == nil {
 		t.Fatal("permission failure ignored")
 	}
 }
