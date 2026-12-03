@@ -111,22 +111,45 @@ type TeamRepos struct {
 	Repos     []string `json:"repos"`
 	Next      *string  `json:"next,omitempty"`
 	Exhausted bool     `json:"exhausted"`
+	Carry     []string `json:"carry,omitempty"`
 }
 
-func (e *Engine) TeamNotifyRepos(since time.Time, after string, limit int) (TeamRepos, error) {
-	if since.IsZero() || (after != "" && !validTeamRepo(after)) || limit < 1 || limit > 200 {
-		return TeamRepos{}, fail(CodeInvalid, "repos requires a since timestamp, a valid optional repo cursor and a limit of 1 to 200")
+func teamScope(workstreams []string) (map[string]bool, error) {
+	if len(workstreams) == 0 {
+		return nil, nil
+	}
+	scope := make(map[string]bool, len(workstreams))
+	for _, name := range workstreams {
+		if !ValidWorkstreamName(name) || scope[name] {
+			return nil, fail(CodeInvalid, "invalid or duplicate team workstream")
+		}
+		scope[name] = true
+	}
+	return scope, nil
+}
+
+func (pr RegisteredPR) pendingTeamNotice(scope map[string]bool) bool {
+	return pr.EndedAt.IsZero() && pr.NoticedAt.IsZero() && (scope == nil || scope[pr.Workstream])
+}
+
+func (e *Engine) TeamNotifyRepos(since time.Time, after string, carry, workstreams []string, limit int) (TeamRepos, error) {
+	if since.IsZero() || (after != "" && !validTeamRepo(after)) || len(carry) > 100 || limit < 1 || limit > 200 {
+		return TeamRepos{}, fail(CodeInvalid, "repos requires a since timestamp, a valid optional repo cursor, at most 100 carry keys and a limit of 1 to 200")
+	}
+	scope, err := teamScope(workstreams)
+	if err != nil {
+		return TeamRepos{}, err
 	}
 	var result TeamRepos
-	e.View(func(s *State) { result = s.teamNotifyRepos(since, after, limit) })
+	e.View(func(s *State) { result = s.teamNotifyRepos(since, after, carry, scope, limit) })
 	return result, nil
 }
 
-func (s *State) teamNotifyRepos(since time.Time, after string, limit int) TeamRepos {
+func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, scope map[string]bool, limit int) TeamRepos {
 	seen := map[string]bool{}
 	result := TeamRepos{Repos: []string{}, Exhausted: true}
 	for _, pr := range s.prRegistry {
-		if pr.Repo > after && !seen[pr.Repo] && pr.EndedAt.IsZero() && pr.NoticedAt.IsZero() && !pr.FirstSeenAt.Before(since) {
+		if pr.Repo > after && !seen[pr.Repo] && pr.pendingTeamNotice(scope) && !pr.FirstSeenAt.Before(since) {
 			seen[pr.Repo] = true
 			result.Repos = append(result.Repos, pr.Repo)
 		}
@@ -137,15 +160,26 @@ func (s *State) teamNotifyRepos(since time.Time, after string, limit int) TeamRe
 		result.Next = &result.Repos[limit-1]
 		result.Exhausted = false
 	}
+	seenCarry := make(map[string]bool, len(carry))
+	for _, key := range carry {
+		if pr, ok := s.prRegistry[key]; ok && !seenCarry[key] && pr.pendingTeamNotice(scope) {
+			seenCarry[key] = true
+			result.Carry = append(result.Carry, key)
+		}
+	}
 	return result
 }
 
-func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry []string, limit int) (TeamCandidates, error) {
+func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry, workstreams []string, limit int) (TeamCandidates, error) {
 	if len(routes) < 1 || len(routes) > 1000 || len(carry) > 100 || limit < 1 || limit > 100 {
 		return TeamCandidates{}, fail(CodeInvalid, "candidates requires 1 to 1000 routes, at most 100 carry keys and a limit of 1 to 100")
 	}
 	if after != nil && (!validTeamRepo(after.Repo) || after.Number < 1) {
 		return TeamCandidates{}, fail(CodeInvalid, "invalid PR cursor")
+	}
+	scope, err := teamScope(workstreams)
+	if err != nil {
+		return TeamCandidates{}, err
 	}
 	routed := make(map[string]time.Time, len(routes))
 	for _, route := range routes {
@@ -155,15 +189,15 @@ func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry
 		routed[route.Repo] = route.Since
 	}
 	var result TeamCandidates
-	e.View(func(s *State) { result = s.teamNotifyCandidates(routed, after, carry, limit) })
+	e.View(func(s *State) { result = s.teamNotifyCandidates(routed, after, carry, scope, limit) })
 	return result, nil
 }
 
-func (s *State) teamNotifyCandidates(routes map[string]time.Time, after *PRCursor, carry []string, limit int) TeamCandidates {
+func (s *State) teamNotifyCandidates(routes map[string]time.Time, after *PRCursor, carry []string, scope map[string]bool, limit int) TeamCandidates {
 	result := TeamCandidates{Candidates: []TeamCandidate{}}
 	eligible := func(pr RegisteredPR) bool {
 		since, routed := routes[pr.Repo]
-		return routed && pr.EndedAt.IsZero() && pr.NoticedAt.IsZero() && !pr.FirstSeenAt.Before(since)
+		return routed && pr.pendingTeamNotice(scope) && !pr.FirstSeenAt.Before(since)
 	}
 	seen := make(map[string]bool, len(carry))
 	const envelope = len(`{"candidates":[],"exhausted":false}`) + 1

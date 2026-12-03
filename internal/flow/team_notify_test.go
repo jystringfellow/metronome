@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func TestTeamReposOrderAndCursor(t *testing.T) {
 		{"acme/app", 1, []string{"acme/second"}, ""},
 		{"acme/second", 200, []string{}, ""},
 	} {
-		page := state.teamNotifyRepos(now, test.after, test.limit)
+		page := state.teamNotifyRepos(now, test.after, nil, nil, test.limit)
 		if page.Repos == nil || !slices.Equal(page.Repos, test.want) || page.Exhausted != (test.next == "") ||
 			(page.Next == nil) != (test.next == "") || (page.Next != nil && *page.Next != test.next) {
 			t.Fatalf("after %q limit %d: %+v", test.after, test.limit, page)
@@ -103,7 +104,7 @@ func TestTeamReposOrderAndCursor(t *testing.T) {
 		limit int
 	}{{time.Time{}, "", 200}, {now, "Acme/App", 200}, {now, "", 0}, {now, "", 201}} {
 		engine := &Engine{state: state}
-		if _, err := engine.TeamNotifyRepos(test.since, test.after, test.limit); CodeOf(err) != CodeInvalid {
+		if _, err := engine.TeamNotifyRepos(test.since, test.after, nil, nil, test.limit); CodeOf(err) != CodeInvalid {
 			t.Fatalf("accepted invalid repos request: %+v (%v)", test, err)
 		}
 	}
@@ -128,7 +129,7 @@ func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 	applyNotifyEvent(t, state, EvPRNoticesRecorded, now, prNoticesRecorded{Notices: []TeamNotice{{PR: noticed, Team: "example"}}})
 	unmapped := add("acme/unmapped", 1, now, "No route")
 	routes := map[string]time.Time{"acme/app": now}
-	page := state.teamNotifyCandidates(routes, nil, []string{carried, old, ended, noticed, unmapped, carried, "acme/app#99"}, 10)
+	page := state.teamNotifyCandidates(routes, nil, []string{carried, old, ended, noticed, unmapped, carried, "acme/app#99"}, nil, 10)
 	assert := func(page TeamCandidates, want []string, next int, exhausted bool) {
 		t.Helper()
 		var keys []string
@@ -145,6 +146,66 @@ func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 		}
 	}
 	assert(page, []string{carried, first}, 2, false)
-	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, 10), []string{carried, second}, 11, true)
-	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, 1), []string{carried}, 0, false)
+	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, nil, 10), []string{carried, second}, 11, true)
+	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, nil, 1), []string{carried}, 0, false)
+}
+
+func TestTeamNotifyWorkstreamScope(t *testing.T) {
+	state := NewState()
+	engine := &Engine{state: state}
+	now := time.Now().UTC()
+	add := func(repo string, number int, workstream string) string {
+		key := prKey(repo, number)
+		state.prRegistry[key] = RegisteredPR{Repo: repo, Number: number, FirstSeenAt: now, Workstream: workstream}
+		return key
+	}
+	for index := range 200 {
+		add(fmt.Sprintf("acme/r%03d", index), 1, "excluded")
+	}
+	outside := add("acme/z", 1, "excluded")
+	inside := add("acme/z", 2, "default")
+	older := add("acme/old", 1, "default")
+	oldPR := state.prRegistry[older]
+	oldPR.FirstSeenAt = now.Add(-time.Second)
+	state.prRegistry[older] = oldPR
+	ended := add("acme/ended", 1, "default")
+	state.endRegisteredPR(ended, "closed", now)
+	noticed := add("acme/noticed", 1, "default")
+	applyNotifyEvent(t, state, EvPRNoticesRecorded, now, prNoticesRecorded{Notices: []TeamNotice{{PR: noticed, Team: "example"}}})
+	carry := []string{inside, ended, outside, older, inside, noticed, "acme/unknown#1"}
+	for _, test := range []struct {
+		name                 string
+		scope                []string
+		after                string
+		limit                int
+		wantRepos, wantCarry []string
+	}{
+		{"no matches", []string{"other"}, "", 200, nil, nil},
+		{"after 200 excluded repos", []string{"default"}, "", 200, []string{"acme/z"}, []string{inside, older}},
+		{"before limit of one", []string{"default"}, "", 1, []string{"acme/z"}, []string{inside, older}},
+		{"carry ignores cursor and cutoff without scope", nil, "acme/z", 1, nil, []string{inside, outside, older}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			page, err := engine.TeamNotifyRepos(now, test.after, carry, test.scope, test.limit)
+			if err != nil || page.Repos == nil || !slices.Equal(page.Repos, test.wantRepos) || !page.Exhausted || page.Next != nil || !slices.Equal(page.Carry, test.wantCarry) {
+				t.Fatalf("repos: %+v (%v)", page, err)
+			}
+		})
+	}
+	routes := []TeamRoute{{Repo: "acme/z", Since: now}, {Repo: "acme/r000", Since: now}}
+	page, err := engine.TeamNotifyCandidates(routes, nil, []string{outside, "acme/r000#1"}, []string{"default"}, 1)
+	if err != nil || !page.Exhausted || len(page.Candidates) != 1 || page.Candidates[0].PR != inside {
+		t.Fatalf("candidates: %+v (%v)", page, err)
+	}
+	for _, invalid := range [][]string{{"Invalid Name"}, {"default", "default"}} {
+		if _, err := engine.TeamNotifyRepos(now, "", nil, invalid, 1); CodeOf(err) != CodeInvalid {
+			t.Fatalf("repos accepted %v: %v", invalid, err)
+		}
+		if _, err := engine.TeamNotifyCandidates(routes, nil, nil, invalid, 1); CodeOf(err) != CodeInvalid {
+			t.Fatalf("candidates accepted %v: %v", invalid, err)
+		}
+	}
+	if _, err := engine.TeamNotifyRepos(now, "", make([]string, 101), nil, 1); CodeOf(err) != CodeInvalid {
+		t.Fatalf("repos accepted oversized carry: %v", err)
+	}
 }

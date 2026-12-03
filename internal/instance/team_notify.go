@@ -64,6 +64,7 @@ type TeamNotify struct {
 	Batch        *int      `json:"batch"`
 	RouteCommand []string  `json:"route_command,omitempty"`
 	RouteSince   time.Time `json:"route_since,omitzero"`
+	Workstreams  []string  `json:"workstreams,omitempty"`
 }
 
 func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
@@ -72,6 +73,7 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 		*wire
 		RouteCommand json.RawMessage `json:"route_command"`
 		RouteSince   json.RawMessage `json:"route_since"`
+		Workstreams  json.RawMessage `json:"workstreams"`
 	}{wire: (*wire)(notify)}
 	if err := decodeTeamObject(data, &value); err != nil {
 		return err
@@ -89,6 +91,20 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 		notify.RouteSince = parseTeamSince(since)
 		if notify.RouteSince.IsZero() {
 			return fmt.Errorf("team_notify: route_since must be an RFC 3339 timestamp")
+		}
+	}
+	notify.Workstreams = nil
+	if value.Workstreams != nil {
+		invalid := fmt.Errorf("team_notify: workstreams must be a nonempty list of unique workstream names")
+		if json.Unmarshal(value.Workstreams, &notify.Workstreams) != nil || len(notify.Workstreams) == 0 {
+			return invalid
+		}
+		seen := make(map[string]bool, len(notify.Workstreams))
+		for _, name := range notify.Workstreams {
+			if !flow.ValidWorkstreamName(name) || seen[name] {
+				return invalid
+			}
+			seen[name] = true
 		}
 	}
 	return nil
