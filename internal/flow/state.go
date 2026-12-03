@@ -217,6 +217,7 @@ type Slice struct {
 	LastMergeAskID     string           `json:"last_merge_ask_id,omitempty"`
 	LastReviewAskID    string           `json:"last_review_ask_id,omitempty"`
 	ReviewAsks         []Flag           `json:"review_asks,omitempty"`
+	HoldAsks           []Flag           `json:"hold_asks,omitempty"`
 	ReviewAskHead      string           `json:"review_ask_head,omitempty"`
 
 	ReviewCommands  []RecordedCommand `json:"review_commands,omitempty"`
@@ -379,6 +380,11 @@ type State struct {
 	inReviewAt     map[string]time.Time
 	waitWorkstream map[string]string
 	notified       map[string]time.Time
+	rules          map[string]*Rule
+	liveRules      map[ruleIndex][]string
+	rulePending    map[string]RuleMatch
+	ruleReleased   map[string]string
+	nextRule       int
 	prRegistry     map[string]RegisteredPR
 	seen           map[string]struct{}
 	lastSeq        int64
@@ -404,6 +410,10 @@ func NewState() *State {
 		inReviewAt:     map[string]time.Time{},
 		waitWorkstream: map[string]string{},
 		notified:       map[string]time.Time{},
+		rules:          map[string]*Rule{},
+		liveRules:      map[ruleIndex][]string{},
+		rulePending:    map[string]RuleMatch{},
+		ruleReleased:   map[string]string{},
 		prRegistry:     map[string]RegisteredPR{},
 		seen:           map[string]struct{}{},
 	}
@@ -747,7 +757,8 @@ func (s *State) readyItemsByPriority() []*Item {
 func (s *State) claimableByPriority(runner string, assigned bool) []*Slice {
 	var out []*Slice
 	for _, sl := range s.Slices {
-		if sl.claimable() && assignmentBlock(s.Items[sl.ItemID], runner, assigned) == "" && len(s.waitsOnItems(sl)) == 0 {
+		if sl.claimable() && assignmentBlock(s.Items[sl.ItemID], runner, assigned) == "" &&
+			len(s.waitsOnItems(sl)) == 0 && len(s.holdAsks(sl)) == 0 {
 			out = append(out, sl)
 		}
 	}

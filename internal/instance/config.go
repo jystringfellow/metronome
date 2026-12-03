@@ -221,6 +221,7 @@ type Notify struct {
 	Schedule
 	Command []string `json:"command"`
 	Batch   *int     `json:"batch"`
+	Rules   bool     `json:"rules,omitempty"`
 }
 
 func (n *Notify) UnmarshalJSON(data []byte) error {

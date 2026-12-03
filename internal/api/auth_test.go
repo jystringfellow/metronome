@@ -624,7 +624,9 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		}
 	}
 	must(eng.StartPlan(t.Context(), "example", "", "", "I3"))
-	must(eng.ProposePlan(t.Context(), "example", "", "I3", []flow.SliceSpec{{Title: "Build", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+	must(eng.ProposePlan(t.Context(), "example", "", "I3", []flow.SliceSpec{
+		{Title: "Build", Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "Docs", Repo: "acme/app"},
+	}, ""))
 	must(eng.ApprovePlan(t.Context(), "pat", "", "I3", nil))
 	var execution flow.Result
 	request(s, "POST", "/v1/claims", userToken, `{"runner_id":"example","slice_id":"I3.1","assigned":true}`, "", "", 409)
@@ -637,6 +639,30 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	if !ok || executionClaim.RunAs != "pat@example.com" || executionClaim.AssignedTo != "example" {
 		t.Fatalf("missing assigned execution claim: %+v", executionClaim)
 	}
+	raised, err := eng.RaiseFlag(t.Context(), "pat", "", flow.Subject{Kind: flow.SubjectSlice, ID: "I3.2"}, flow.AskDecide, "Ready to start?", "pat")
+	must(raised, err)
+	var hold struct {
+		ID string `json:"flag_id"`
+	}
+	if err := json.Unmarshal(raised.Events[0].Data, &hold); err != nil || hold.ID == "" {
+		t.Fatal(raised.Events, err)
+	}
+	resolvePath := "/v1/flags/" + hold.ID + "/resolve"
+	request(s, "POST", resolvePath, execution.RunToken, `{"answer":"go ahead"}`, "", "", 403)
+	eng.View(func(state *flow.State) {
+		if flag := state.Flags[hold.ID]; flag == nil || flag.Closed {
+			t.Fatalf("run bearer resolved hold: %+v", flag)
+		}
+	})
+	sam := oidctest.Sign(t, "RS256", "first", map[string]any{
+		"iss": issuer.URL, "aud": "metronome", "exp": now.Add(time.Hour).Unix(), "sub": "sam-id", "preferred_username": "sam",
+	})
+	request(s, "POST", resolvePath, sam, `{"answer":"go ahead"}`, "", "", 200)
+	eng.View(func(state *flow.State) {
+		if flag := state.Flags[hold.ID]; !flag.Closed || flag.AnsweredBy != "sam" || flag.Owner != "pat" {
+			t.Fatalf("unexpected hold resolution: %+v", flag)
+		}
+	})
 	runPath := "/v1/runs/" + executionClaim.RunID
 	ghToken := "ghp_" + strings.Repeat("x", 36)
 	seq := eng.LastSeq()

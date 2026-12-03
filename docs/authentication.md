@@ -25,6 +25,8 @@ An optional actor domain strips a matching `@domain` suffix (case-insensitive), 
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.
+[Personal notification rules](notify.md#personal-rules) also require verified sign-in, including to
+list or copy rules. The mapped actor owns the rule; actor headers and run tokens are not sign-ins.
 
 Metronome checks the signature (RS256 or ES256), issuer, audience and expiry, allowing 60 seconds of
 clock skew. It refreshes signing keys after an hour and rate-limits refreshes on an unknown key to one

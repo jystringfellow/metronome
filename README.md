@@ -136,6 +136,10 @@ Items may also list `after` refs, and slices `after_items` refs, of other items 
 that must be done first (including release when required). See [backlog](docs/backlog.md) and
 [intake](docs/intake.md) for the contract and source mappings.
 
+To hold a queued or stalled slice, use `metronome ask --slice I1.2 --type decide --question 'Ready to start?'`.
+Runners skip the slice while a decide, answer, approve or verify ask is open. Use `metronome answer FLAG 'go ahead'`
+to release the hold. An answer ask also lifts its hold when it times out; a decide ask does not time out.
+
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
 owner to approve, even in workstreams that opt in to automatic approval for run-backed plans. For items marked
 `started`, the planner gets those slices in its brief instead. If the backlog supplies no predicted tier,
@@ -303,6 +307,11 @@ addressee reviews the draft and confirms it using their own sign-in; Metronome t
 that person. Use `metronome proposal answer` or `approve-plan` to propose, `list` or `show` to review, and
 `confirm`, `decline` or `withdraw` to act on a proposal. `confirm` shows the pinned plan or ask and prompts
 before posting; use `--yes` to skip the prompt. See [proposed actions](docs/proposals.md) for examples.
+
+With verified sign-in, use `metronome rule add --workstream W --trigger item_done`, `rule list
+--workstream W`, or `rule remove --workstream W ID` to manage your own notification rules. Browse
+live rules with `rule list --workstream W --all` and copy one with `rule add --workstream W --copy ID`.
+Delivery is [enabled by an instance operator](docs/notify.md#personal-rules).
 
 ## Developing
 

@@ -138,6 +138,8 @@ People:
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
+  rule add --workstream W (--trigger T [--approver-only] | --copy ID)
+  rule list --workstream W [--all] | rule remove --workstream W ID
   release-done ITEM               finish a release by hand
 
 GitHub:
@@ -193,32 +195,33 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 `
 
 type app struct {
-	self         []string
-	prOpener     github.PROpener
-	openBrowser  func(string) error
-	random       func() float64
-	childURL     string
-	group        bool
-	abortClose   <-chan struct{}
-	auth         *appAuth
-	credentials  *credentials
-	out, errOut  io.Writer
-	client       *api.Client
-	requestID    string
-	prs          github.Source
-	reviews      github.ReviewSource
-	pullRequests github.PRSource
-	issues       github.IssueSource
-	boards       ado.Source
-	adoPublisher ado.Publisher
-	notionBase   string
-	projects     github.ProjectBoard
-	gh           github.GH
-	stdin        io.Reader
-	terminal     func() bool
-	now          func() time.Time
-	wait         func(context.Context, time.Duration) error
-	envSecrets   []string
+	self               []string
+	prOpener           github.PROpener
+	openBrowser        func(string) error
+	random             func() float64
+	childURL           string
+	group              bool
+	abortClose         <-chan struct{}
+	auth               *appAuth
+	credentials        *credentials
+	out, errOut        io.Writer
+	client             *api.Client
+	requestID          string
+	prs                github.Source
+	reviews            github.ReviewSource
+	pullRequests       github.PRSource
+	issues             github.IssueSource
+	boards             ado.Source
+	adoPublisher       ado.Publisher
+	notionBase         string
+	projects           github.ProjectBoard
+	gh                 github.GH
+	stdin              io.Reader
+	terminal           func() bool
+	now                func() time.Time
+	wait               func(context.Context, time.Duration) error
+	envSecrets         []string
+	notifyRulesTimeout time.Duration
 }
 
 type Deps struct {
@@ -448,6 +451,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.answer(ctx, args)
 	case "proposal":
 		return a.proposal(ctx, args)
+	case "rule":
+		return a.rule(ctx, args)
 	case "release-done":
 		return a.itemOnly(ctx, args, "release-done", "/release-done")
 	case "github":
@@ -833,14 +838,21 @@ func sliceStatus(sl flow.Slice) string {
 		return string(sl.Status) + " (ready to merge)"
 	}
 	waits := append([]string{}, sl.WaitsOn...)
+	var parts []string
 	for _, ref := range sl.WaitsOnItems {
 		waits = append(waits, "item "+ref)
 	}
 	if len(waits) > 0 {
-		return string(sl.Status) + " (waits on " + strings.Join(waits, ", ") + ")"
+		parts = append(parts, "waits on "+strings.Join(waits, ", "))
 	}
 	if sl.Rework {
-		return string(sl.Status) + " (rework)"
+		parts = append(parts, "rework")
+	}
+	if hold := flow.HoldMessage(sl.HoldAsks); hold != "" {
+		parts = append(parts, hold)
+	}
+	if len(parts) > 0 {
+		return string(sl.Status) + " (" + strings.Join(parts, "; ") + ")"
 	}
 	return string(sl.Status)
 }

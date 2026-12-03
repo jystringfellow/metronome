@@ -192,6 +192,10 @@ type dispatcherSet struct {
 	DispatcherSpec
 }
 
+func ruleCommandEvent(ev Event) bool {
+	return ev.Type == EvRuleAdded || ev.Type == EvRuleRemoved
+}
+
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved, EvWorkstreamPlanGateSet,

@@ -163,7 +163,11 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
-  - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it. A stall that lasts past the stall timeout (Open) parks it.
+  - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it unless it is held. A stall that lasts past the stall timeout (Open) parks it.
+  - Held: a queued or stalled slice with an open decide, answer, approve or verify ask (`metronome ask --slice`).
+    Claims skip it until the ask is answered (`metronome answer`). A timed-out answer ask lifts its hold;
+    a decide ask does not time out. Merge and review asks never hold a slice. A hold keeps any slots the
+    slice already has and does not stop a stall from parking it.
   - Parked: an ask or a stall timed out. Frees every slot it holds and returns to the front of its stage's queue with handoff notes.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
@@ -233,6 +237,19 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
   `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
+- Personal notify rules (2026-12-03): verified actors may add, copy, list and remove their own rules
+  in a workstream; live rules are shareable and only the rule owner may remove a rule.
+  Moderation remains Open. Rule data is limited to a closed trigger and an optional approver filter.
+  Matching happens at stored event
+  sequence and snapshots subject metadata for replay. At most 500 rules per workstream and 100
+  pending matches per rule are kept; removal retains released matches for issued acknowledgements,
+  bounded by the newest 20 removed rules per owner and 200 per workstream. Rule commands bind
+  request IDs to verified identity, actor, workstream and operation. This slice implements F159(7)
+  as an independent delivery loop rather than a second phase of the wait loop. Operators opt into a separate
+  `notify-rules` loop; a rule child waits for an active wait round, but never holds up a later wait
+  round. Rule events are forward-only. See [personal rules](docs/notify.md#personal-rules) for the
+  trigger mapping, retry and rollback contracts. The proposed tier is 3; the repository approver determines
+  the effective tier.
 
 With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
 specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,
@@ -332,6 +349,8 @@ Both models run at the same time through one claim protocol.
 
 - Cloud runners are dispatched work when the orchestrator claims a free slot on their behalf. Local runners pull work from the engineer's own agent tool.
 - Claim protocol calls: claim (checks the stage WIP limit, grants a lease with a runner id, takes a slot), get_context (returns the context bundle), heartbeat (renews the lease and records progress), flag (sets needs-human with an ask type and question, the slot is kept), submit (links the branch or PR and evidence, moves the item toward Test), release (ends the run on abandon; the slice's slots are freed only when it parks).
+- Execution claims skip held slices. An explicit slice claim conflicts and names the open holds and their
+  owners. `no_work` lists held slices as `I1.2 held: F4 waiting on pat`.
 - Keeping the tracker current: state comes from runner reports (proposals only), from git and GitHub events (a branch name or a Work-Item commit trailer ties a PR to an item, and PR opened, CI results, and review events move the item), and from leases and timers (a missed heartbeat expires the lease and the slice becomes stalled, as defined in section 4).
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
@@ -474,6 +493,7 @@ Open (decide):
 - Bundle size budget.
 - Merge order across repos for items with several PRs.
 - Whether plain comments arriving during running rework should trigger again on their own.
+- Whether and how operators should moderate another person's notification rules. Removal is owner-only for now.
 
 Unverified (check):
 
