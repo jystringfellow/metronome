@@ -185,6 +185,18 @@ The board turns off transitions and animations when the browser prefers reduced 
   is settled: a complete read, no pending replies, and no unanswered trusted review thread. A rework event ID
   binds a request to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
+  With `merge.on_behind: update`, `merge.update_behind` defaults to `approved`: the tracker allows a
+  branch update only after approval. `always` also allows updates before approval. In `approved` mode a
+  mergeable BEHIND PR can be ready for human review but is not ready to merge. Red checks after approval
+  take precedence over branch updates. The poller records each update by PR head, observed base head and
+  attempt ordinal; if the base read fails it checks for an existing attempt at that head alone. GitHub's
+  request guards the PR head, not the observed base. A 422 queues rework; accepted or unknown results
+  wait for the head to move, then normally rework after 15 minutes without assuming acceptance. A permission 403
+  names the documented Contents write requirement and checks for workflow changes. It queues rework at
+  most once per observed base head per slice, even across new PR heads and restarts. Repeat permission
+  refusals and permission refusals with no observed base are recorded without changing the slice's status.
+  A timeout at a previously capped base also records a refusal without changing status, because a permission
+  outcome may have been lost before the tracker recorded it.
   The poller reads GitHub's required-check flags for the current head. When at least one check is required,
   only required checks set the head's check state; failing optional checks are named in a poll note but
   don't trigger rework or reruns or block review or merge. When none are required, or when the read is

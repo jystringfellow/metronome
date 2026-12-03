@@ -31,8 +31,8 @@ type env struct {
 
 func TestWorkstreamInheritCLI(t *testing.T) {
 	env := newEnv(t)
-	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS               MERGE                            PLAN GATE\n" +
-		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto  rework,update,rerun_then_rework  always\n"
+	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS               MERGE                                     PLAN GATE\n" +
+		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto  rework,update,rerun_then_rework,approved  always\n"
 	if text := env.ok("operator", "workstream", "list"); text != wantText {
 		t.Fatalf("workstream list = %q", text)
 	}
@@ -1173,15 +1173,23 @@ func TestWorkstreamMergeFlags(t *testing.T) {
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework")
 	out := e.ok("pat", "workstream", "list", "--json")
-	for _, want := range []string{`"on_conflict": "ignore"`, `"on_behind": "ignore"`, `"on_red_after_approval": "rework"`} {
+	for _, want := range []string{`"on_conflict": "ignore"`, `"on_behind": "ignore"`, `"on_red_after_approval": "rework"`, `"update_behind": "approved"`} {
 		if !strings.Contains(out, want) {
 			t.Fatal(out)
 		}
 	}
-	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework") {
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework,approved") {
 		t.Fatal(out)
 	}
-	for _, args := range [][]string{{"--on-behind", "always"}, {"--on-conflict", "ignore", "--changes-requested", "on"}, {"--on-behind", "ignore", "--execute", "1"}} {
+	e.ok("operator", "workstream", "set", "default", "--update-behind", "always")
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework,always") {
+		t.Fatal(out)
+	}
+	e.ok("operator", "workstream", "set", "default", "--inherit", "merge.update_behind")
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework,approved") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--on-behind", "always"}, {"--update-behind", "bogus"}, {"--on-conflict", "ignore", "--changes-requested", "on"}, {"--on-behind", "ignore", "--execute", "1"}} {
 		if output, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
 			t.Fatal(output)
 		}

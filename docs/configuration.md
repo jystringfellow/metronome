@@ -19,7 +19,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
-      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework"},
+      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -155,7 +155,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
-  (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
+  (default) or `rework`. `update_behind` is `approved` (default, wait for approval before updating) or `always`
+  (can update before approval). With `on_behind: update` and `update_behind: approved`, a mergeable BEHIND PR
+  can be ready for human review but not for merge. Omitted fields leave existing settings unmanaged. A permission
+  403 queues rework at most once per observed base head, and a timeout respects that cap.
+  See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not

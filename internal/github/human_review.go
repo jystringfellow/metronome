@@ -82,8 +82,8 @@ func (p Poller) readActivity(ctx context.Context, snap *Snapshot, read *Activity
 	}
 }
 
-func (p Poller) raiseHumanReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
-	if len(settings.RequiredAIReviewers) == 0 || snap.ReviewsIncomplete || read.Truncated || read.stage != readFull || HumanReviewReadiness(settings, snap, read).Readiness != ReadinessReady {
+func (p Poller) raiseHumanReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, merge flow.MergeSettings, read *ActivityRead, res *PollResult) {
+	if len(settings.RequiredAIReviewers) == 0 || snap.ReviewsIncomplete || read.Truncated || read.stage != readFull || HumanReviewReadiness(settings, merge, snap, read).Readiness != ReadinessReady {
 		return
 	}
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, URL: snap.WebURL,
@@ -92,7 +92,7 @@ func (p Poller) raiseHumanReview(ctx context.Context, sl flow.Slice, snap *Snaps
 	p.recordActions(ctx, []Action{{Event: "human-review", RequestID: id, Request: req}}, res)
 }
 
-func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
+func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, snap *Snapshot, settings flow.ReviewSettings, merge flow.MergeSettings, read *ActivityRead, res *PollResult) {
 	if snap == nil {
 		req.ObservedState, req.Reason = "missing", "PR not found"
 	} else {
@@ -106,10 +106,10 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 		case snap.HeadSHA != req.TargetHead:
 			req.Reason = "PR head moved to " + short(snap.HeadSHA)
 		default:
-			result := HumanReviewReadiness(settings, snap, read)
+			result := HumanReviewReadiness(settings, merge, snap, read)
 			if result.Readiness == ReadinessUnknown && read.stage < readFull && !snap.ReviewsIncomplete {
 				p.readActivity(ctx, snap, read, readFull)
-				result = HumanReviewReadiness(settings, snap, read)
+				result = HumanReviewReadiness(settings, merge, snap, read)
 			}
 			if result.Readiness != ReadinessNotReady {
 				return
@@ -141,7 +141,8 @@ func reviewNotReady(reason string) HumanReviewResult {
 	return HumanReviewResult{Readiness: ReadinessNotReady, Reason: reason}
 }
 
-func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *ActivityRead) HumanReviewResult {
+func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead) HumanReviewResult {
+	reviewableBehind := snap != nil && snap.behind() && merge.OnBehind == "update" && merge.UpdateBehind == "approved"
 	switch {
 	case snap == nil || snap.State != PROpen:
 		return reviewNotReady("PR is not open")
@@ -151,7 +152,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *Ac
 		return reviewNotReady("PR is a draft")
 	case snap.Mergeable == "CONFLICTING" || snap.MergeState == "DIRTY":
 		return reviewNotReady("PR conflicts with its base")
-	case snap.MergeState == "BEHIND":
+	case snap.MergeState == "BEHIND" && !reviewableBehind:
 		return reviewNotReady("PR is behind its base")
 	case snap.MergeState == "BLOCKED" && snap.ReviewDecision != "REVIEW_REQUIRED":
 		return reviewNotReady("PR is blocked for a reason other than required review")
@@ -194,7 +195,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *Ac
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
 	if snap.Mergeable != "MERGEABLE" || (snap.MergeState != "CLEAN" && snap.MergeState != "HAS_HOOKS" && snap.MergeState != "BLOCKED" &&
-		!(snap.MergeState == "UNSTABLE" && snap.requiredOnlyUnstable())) {
+		!reviewableBehind && !(snap.MergeState == "UNSTABLE" && snap.requiredOnlyUnstable())) {
 		return reviewNotReady("PR is not ready for review alone")
 	}
 	return HumanReviewResult{Readiness: ReadinessReady}

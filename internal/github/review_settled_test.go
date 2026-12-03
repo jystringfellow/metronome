@@ -156,7 +156,7 @@ func TestReviewSettledDoesNotTrustRequiredAIReviewer(t *testing.T) {
 	if err != nil || settled.Readiness != ReadinessReady {
 		t.Fatal(settled, err)
 	}
-	if human := HumanReviewReadiness(settings, snap, read); human.Readiness != ReadinessNotReady || human.Reason != "a required reviewer's thread is unresolved" {
+	if human := HumanReviewReadiness(settings, flow.DefaultMergeSettings(), snap, read); human.Readiness != ReadinessNotReady || human.Reason != "a required reviewer's thread is unresolved" {
 		t.Fatal(human)
 	}
 }

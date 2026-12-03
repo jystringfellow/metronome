@@ -210,6 +210,10 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
+	BaseSHA       string               `json:"base_sha,omitempty"`
+	Attempt       int                  `json:"attempt,omitempty"`
+	Permission    bool                 `json:"permission,omitempty"`
+	TimedOut      bool                 `json:"timed_out,omitempty"`
 	Reviewers     []string             `json:"reviewers,omitempty"`
 	AfterAskID    string               `json:"after_ask_id,omitempty"`
 	AskIDs        []string             `json:"ask_ids,omitempty"`
@@ -498,11 +502,13 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "merge-ready":
 			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.URL, req.Success, req.Reason)
 		case "branch-update":
-			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA)
+			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.BaseSHA, req.Attempt)
 		case "checks-rerun":
 			return eng.ChecksRerunRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.FailedAt)
 		case "pr-rework":
-			return eng.PRRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Reason, req.Detail)
+			return eng.PRRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Reason, req.Detail, flow.ReworkOutcome{
+				BaseSHA: req.BaseSHA, Attempt: req.Attempt, Permission: req.Permission, TimedOut: req.TimedOut,
+			})
 		case "pr-opened":
 			return eng.PROpened(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
 		case "checks":

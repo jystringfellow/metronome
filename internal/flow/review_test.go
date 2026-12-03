@@ -791,7 +791,7 @@ func TestReviewCommandSurvivesNonCommandRework(t *testing.T) {
 				h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, command))
 			}
 			if scenario == "base conflict" {
-				h.ok(h.eng.PRRework(ctx(), "github", "", sl.ID, head, flow.ResumeConflictsWithBase, ""))
+				h.ok(h.eng.PRRework(ctx(), "github", "", sl.ID, head, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 				head = "head-fixed"
 			} else {
 				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sl.ID, head, false))

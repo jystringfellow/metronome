@@ -56,6 +56,7 @@ type PollResult struct {
 	RequiredChecksUnavailable []string
 	pollID                    string
 	mergeSettings             map[string]flow.MergeSettings
+	baseHeads                 map[string]string
 	Recorded                  []Action
 	Notes                     []string
 	Errors                    []string
@@ -68,6 +69,7 @@ type PollResult struct {
 func (res *PollResult) reviewSettings(board api.Board) {
 	res.settings = map[string]flow.ReviewSettings{}
 	res.mergeSettings = map[string]flow.MergeSettings{}
+	res.baseHeads = map[string]string{}
 	res.permissions = map[string]bool{}
 	for _, ws := range board.Workstreams {
 		res.settings[ws.Name] = ws.Review
@@ -231,10 +233,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				sl.ID, short(snap.HeadSHA), mergeDetail(strings.Join(snap.NonRequiredFailing, ", "))))
 		}
 	}
-	settings, exists := res.mergeSettings[sl.Workstream]
-	if !exists || settings == (flow.MergeSettings{}) {
-		settings = flow.DefaultMergeSettings()
-	}
+	settings := res.mergeSettings[sl.Workstream].Normalized()
 	review, exists := res.settings[sl.Workstream]
 	if !exists {
 		review = flow.DefaultReviewSettings()
@@ -245,7 +244,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		defer coverage.report(sl.ID, snap, res)
 	}
 	if len(target.AskIDs) > 0 {
-		defer p.withdrawHumanReview(ctx, target, snap, review, &read, res)
+		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
@@ -326,7 +325,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				verdicts := p.reviewActions(ctx, sl, snap, &read, res)
 				p.recordActions(ctx, verdicts, res)
 				if len(verdicts) == 0 && len(target.AskIDs) == 0 && len(sl.ReviewAsks) == 0 {
-					p.raiseHumanReview(ctx, sl, snap, review, &read, res)
+					p.raiseHumanReview(ctx, sl, snap, review, settings, &read, res)
 				}
 			}
 		} else if inReview || recovering {
@@ -685,10 +684,7 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if action != nil {
 		return []Action{*action}
 	}
-	merge := res.mergeSettings[sl.Workstream]
-	if merge == (flow.MergeSettings{}) {
-		merge = flow.DefaultMergeSettings()
-	}
+	merge := res.mergeSettings[sl.Workstream].Normalized()
 	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
 	res.Notes = append(res.Notes, verdictNotes...)
 	for _, action := range actions {
