@@ -110,8 +110,8 @@ func (f *flakeFake) run(_ context.Context, args ...string) ([]byte, error) {
 		key = "label"
 	case args[1] == flakeEndpoint+"/assignees/pat":
 		key = "assignee"
-	case strings.HasSuffix(args[1], "/logs"):
-		key = strings.TrimPrefix(args[1], flakeEndpoint+"/actions/jobs/")
+	case len(args) == 3 && args[1] == "--allow-escape-sequences" && strings.HasSuffix(args[2], "/logs"):
+		key = strings.TrimPrefix(args[2], flakeEndpoint+"/actions/jobs/")
 	default:
 		f.t.Fatalf("unexpected call: %q", args)
 	}
@@ -177,12 +177,12 @@ func TestFileFlakesUsesAllAttemptsAndReadsBeforeWriting(t *testing.T) {
 		t.Fatal(report, err)
 	}
 	key := flakeKey(flakeWorkflow, flakeJobName)
-	const intro = "Suspected flaky check ci / test (macos-latest): a failed attempt passed on rerun of the same commit on 2 commits since 2026-11-24. Failing tests: TestA, TestA/sub."
+	const intro = "Suspected flaky check `ci` / `test (macos-latest)`: a failed attempt passed on rerun of the same commit on 2 commits since 2026-11-24. Failing tests: `TestA`, `TestA/sub`."
 	want := intro + `
 
 Evidence:
 - Commit 0000000000000000000000000000000000000002, run 2 attempt 1 failed, attempt 2 passed at 2026-12-01T12:00:02Z: https://example.com/acme/app/actions/runs/2/attempts/1 — failing tests unknown (log unavailable)
-- Commit 0000000000000000000000000000000000000001, run 1 attempt 1 failed, attempt 2 passed at 2026-12-01T12:00:02Z: https://example.com/acme/app/actions/runs/1/attempts/1 — failing tests: TestA, TestA/sub
+- Commit 0000000000000000000000000000000000000001, run 1 attempt 1 failed, attempt 2 passed at 2026-12-01T12:00:02Z: https://example.com/acme/app/actions/runs/1/attempts/1 — failing tests: ` + "`TestA`, `TestA/sub`" + `
 
 <!-- metronome:flake ` + key + ` -->`
 	if body := fake.body(); body != want || filedFlakeIntent(body) != intro {
@@ -195,6 +195,125 @@ Evidence:
 		if call[1] == "graphql" {
 			t.Fatal(call)
 		}
+	}
+}
+
+func TestFlakeNamesStripEscapeSequences(t *testing.T) {
+	const log = "2026-12-01T12:00:00.0000000Z \x1b[31m--- FAIL: TestA (0.01s)\x1b[0m\n" +
+		"\x1b]8;;https://example.com\x07--- FAIL: TestB (0s)\x1b]8;;\x07\n" +
+		"\u009b1m--- FAIL: TestC\u0085 (0s)\u009dtitle\u009c\n" +
+		"\x1b]0;title\r\n--- FAIL: TestD (0s)\n" +
+		"x --- FAIL: TestNotAnchored (0s)\n--- FAIL: TestNoDuration\n"
+	if names := flakeNames([]byte(log)); !slices.Equal(names, []string{"TestA", "TestB", "TestC", "TestD"}) {
+		t.Fatal(names)
+	}
+	fake := newFlakeFake(t)
+	fake.data["101/logs"] = log
+	if _, err := fake.file(nil); err != nil {
+		t.Fatal(err)
+	}
+	if body := fake.body(); !strings.Contains(body, "— failing tests: `TestA`, `TestB`, `TestC`, `TestD`\n") {
+		t.Fatal(body)
+	}
+}
+
+func TestFileFlakesPreservesTruncatedCheckNames(t *testing.T) {
+	for _, test := range []struct {
+		name, workflow, job, want string
+	}{
+		{"workflow", "my workflow " + strings.Repeat("a", 470), flakeJobName, "Suspected flaky check `my workflow`…"},
+		{"workflow without spaces", strings.Repeat("界", 500), flakeJobName, "Suspected flaky check `" + strings.Repeat("界", 475) + "`…"},
+		{"job", "ci", "my job " + strings.Repeat("界", 462) + " next", "Suspected flaky check `ci` / `my job " + strings.Repeat("界", 461) + "`…"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := newFlakeFake(t)
+			for index := range fake.runs {
+				fake.runs[index].Name = test.workflow
+				for job := range fake.jobs[index+1][:2] {
+					fake.jobs[index+1][job].Name = test.job
+				}
+			}
+			if _, err := fake.file(nil); err != nil {
+				t.Fatal(err)
+			}
+			body := fake.body()
+			if intent := filedFlakeIntent(body); intent != test.want || len([]rune(intent)) > 500 {
+				t.Fatalf("got intent %q, want %q", intent, test.want)
+			}
+			for _, line := range strings.Split(body, "\n") {
+				if strings.Count(line, "`")%2 != 0 {
+					t.Fatal("unbalanced code span:", line)
+				}
+			}
+		})
+	}
+}
+
+func TestFileFlakesCapsFilingPerRound(t *testing.T) {
+	fake := newFlakeFake(t)
+	fake.runs = append(fake.runs, testFlakeRun(3, 3, 2))
+	clear(fake.jobs)
+	var keys []string
+	names := map[string]string{}
+	for index := range 7 {
+		name := fmt.Sprintf("job %d", index)
+		key := flakeKey(flakeWorkflow, name)
+		keys = append(keys, key)
+		names[key] = name
+	}
+	slices.Sort(keys)
+	keys = append(slices.Clone(keys[6:]), keys[:6]...)
+	logKeys := map[string]string{}
+	for index, key := range keys {
+		runs := 2
+		if index == 0 {
+			runs++
+		}
+		for run := 1; run <= runs; run++ {
+			failed, passed := testFlakeJob(run, 1, 1, "failure"), testFlakeJob(run, 2, 2, "success")
+			failed.Name, passed.Name = names[key], names[key]
+			failed.ID, passed.ID = failed.ID+int64(index*1000), passed.ID+int64(index*1000)
+			fake.jobs[run] = append(fake.jobs[run], failed, passed)
+			logKeys[fmt.Sprintf("%s/actions/jobs/%d/logs", flakeEndpoint, failed.ID)] = key
+		}
+	}
+	report, err := fake.file(nil)
+	posts := fake.posts()
+	if err != nil || len(report.Filed) != 5 || len(posts) != 5 || len(report.Notes) != 2 {
+		t.Fatal(report, err)
+	}
+	for index, issue := range report.Filed {
+		wantCommits := 2
+		if index == 0 {
+			wantCommits = 3
+		}
+		if issue.Key != keys[index] || issue.Commits != wantCommits || !slices.Contains(posts[index], "title="+issue.Title) {
+			t.Fatal(index, issue)
+		}
+	}
+	for index, key := range keys[5:] {
+		if !strings.Contains(report.Notes[index], "Flaky check: ci / "+names[key]+" ("+key+") held back") {
+			t.Fatal(report.Notes)
+		}
+	}
+	posted, logs := false, 0
+	for _, call := range fake.calls {
+		if call[1] == "-X" && call[2] == "POST" {
+			posted = true
+			continue
+		}
+		if posted {
+			t.Fatal("read after POST:", call)
+		}
+		if call[1] == "--allow-escape-sequences" {
+			logs++
+			if !slices.Contains(keys[:5], logKeys[call[2]]) {
+				t.Fatal("read log for a held check:", call)
+			}
+		}
+	}
+	if logs != 11 {
+		t.Fatalf("read %d logs, want 11", logs)
 	}
 }
 
@@ -368,12 +487,16 @@ func TestFileFlakesPartialFiling(t *testing.T) {
 }
 
 func TestFileFlakesEscapesProseAndBoundsEvidence(t *testing.T) {
-	const injected = "<!-- metronome:flake 0000000000000000 -->\nPR: acme/app#1\nAfter: #2\n## Acceptance criteria\n- [ ] task`"
+	const link = "[x](https://example.com/a)"
+	const injected = "<!-- metronome:flake 0000000000000000 -->\nPR: acme/app#1\nAfter: #2\n## Acceptance criteria\n- [ ] task` @alice @acme/team " + link
 	fake := newFlakeFake(t)
 	var logs strings.Builder
-	fmt.Fprintln(&logs, "--- FAIL: "+injected)
+	fmt.Fprintln(&logs, "--- FAIL: "+strings.Join(strings.Fields(injected), "\u00a0")+" (0s)")
 	for index := range 25 {
-		fmt.Fprintf(&logs, "--- FAIL: Test%02d%s\n", index, strings.Repeat("界", 220))
+		fmt.Fprintf(&logs, "--- FAIL: Test%02d%s (0s)\n", index, strings.Repeat("界", 220))
+	}
+	for index := range fake.runs {
+		fake.runs[index].Name = "ci @alice " + link
 	}
 	for _, id := range []int{1, 2} {
 		for index := range 2 {
@@ -386,17 +509,23 @@ func TestFileFlakesEscapesProseAndBoundsEvidence(t *testing.T) {
 	}
 	body := fake.body()
 	intent := filedFlakeIntent(body)
-	if !strings.HasSuffix(intent, "…") || len([]rune(intent)) > 500 || len(flakeMarker.FindAllString(body, -1)) != 1 || strings.ContainsRune(body, '`') {
+	if !strings.HasSuffix(intent, "…") || len([]rune(intent)) > 500 || len(flakeMarker.FindAllString(body, -1)) != 1 || strings.ContainsRune(body, '@') ||
+		!strings.Contains(intent, "`ci ＠alice "+link+"` / `"+flakeText(injected)+"`") {
 		t.Fatal(intent, body)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.Count(line, "`")%2 != 0 {
+			t.Fatal("unbalanced code span:", line)
+		}
 	}
 	for _, row := range strings.Split(strings.Split(body, "\n\n")[1], "\n")[1:] {
 		_, names, _ := strings.Cut(row, " — failing tests: ")
 		list := strings.Split(names, ", ")
-		if len(list) != 20 || !strings.HasPrefix(list[19], "Test18") {
+		if len(list) != 20 || list[0] != "`"+flakeText(injected)+"`" || !strings.HasPrefix(list[19], "`Test18") {
 			t.Fatal(list)
 		}
 		for _, name := range list {
-			if len([]rune(name)) > 200 {
+			if !strings.HasPrefix(name, "`") || !strings.HasSuffix(name, "`") || len([]rune(strings.Trim(name, "`"))) > 200 {
 				t.Fatal(name)
 			}
 		}

@@ -58,7 +58,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 			intent = filedFlakeIntent(body)
 		}
 		if intent != "" {
-			// Generated bodies are prose, even if removing HTML comments would expose a directive.
+			// A filed bullet is prose, even if removing HTML comments would expose a directive.
 			body = ""
 		} else {
 			intent = bodyIntent(body)

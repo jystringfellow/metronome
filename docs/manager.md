@@ -149,9 +149,18 @@ A flip is a completed `failure` or `timed_out` followed by a strictly later-comp
 later attempt of the same run and job name. Copies with equal completion times do not count. Other
 conclusions neither set nor clear a pending failure. A name duplicated in one attempt is skipped for
 that run. The default threshold is two distinct head commits for the same workflow path and job name.
+Each round files at most five issues, most distinct head commits first, breaking ties by key. The command
+names held checks in its notes and reconsiders them next round while their flips remain in the `--days` window.
 The title is `Flaky check: WORKFLOW / JOB`, and the hidden key is the first 16 hex digits of the SHA-256
 of the workflow path and job name, separated by a newline. The issue shows up to ten commits and any
-failing test names found in each failed attempt's log. Missing logs do not prevent filing.
+failing test names found in each failed attempt's log. Workflow, job and test names in the body appear
+as code, with `@` replaced by `＠` to prevent mentions. Missing logs do not prevent filing.
+
+Log downloads use `gh api --allow-escape-sequences` (gh 2.97.0 or later; included in the shipped image).
+The command strips terminal escape sequences, then matches only lines beginning with `--- FAIL:` after
+any Actions timestamp and indentation. A row reports an unavailable log when retrieval fails, for example
+if the log expired or was deleted, the token lacks Actions read, GitHub's log host is unreachable through
+network egress, or `gh` is too old.
 
 Create the `metronome` label and make sure GitHub allows assigning issues in the repository to `LOGIN`.
 The command checks both prerequisites, looks up the optional Project, and finishes its reads before
@@ -190,5 +199,4 @@ metronome manage --workstream example -- sh -ec '
 
 The shipped image does not include `jq`. In App discovery mode, set `manager.github_owner` to select
 the installation; the manager receives one owner's token and it needs access to the repository and
-Project. Log downloads need network egress to GitHub's log host; otherwise evidence says the log is
-unavailable. With `sh -e`, a failing `follow-ups` command skips `flakes` that round.
+Project. With `sh -e`, a failing `follow-ups` command skips `flakes` that round.

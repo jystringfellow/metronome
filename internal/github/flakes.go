@@ -69,18 +69,25 @@ type flakeHistory struct {
 }
 
 type flakeCandidate struct {
-	key, title, body string
-	commits          int
+	key, title string
+	evidence   []flakeTransition
+	previous   int
 }
+
+const (
+	flakeFileLimit   = 5
+	flakeIntroPrefix = "Suspected flaky check"
+)
 
 var (
 	flakeMarker          = regexp.MustCompile(`<!--\s*metronome:flake\s+([0-9a-f]{16})\s*-->`)
 	flakeMarkerParagraph = regexp.MustCompile("^" + flakeMarker.String() + "$")
-	flakeIntro           = regexp.MustCompile(`^Suspected flaky check .+$`)
+	flakeIntro           = regexp.MustCompile("^" + flakeIntroPrefix + " .+$")
 	flakeRow             = regexp.MustCompile(`^- Commit [0-9a-f]{40}(?:[0-9a-f]{24})?, run [0-9]+ attempt [0-9]+ failed, attempt [0-9]+ passed at [0-9TZ:+-]+: \S.* — (?:failing tests: .+|no --- FAIL: lines in the log|failing tests unknown \(log unavailable\))$`)
 	flakeMore            = regexp.MustCompile(`^- and [1-9][0-9]* more commits$`)
 	flakePrevious        = regexp.MustCompile(`^Previously filed as [^\s]+#[1-9][0-9]*\.$`)
-	flakeTest            = regexp.MustCompile(`--- FAIL: (\S+)`)
+	flakeTest            = regexp.MustCompile(`(?m)^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?\s*--- FAIL: (\S+) \(`)
+	flakeEscapes         = regexp.MustCompile(`(?:\x1b[\]PX^_]|[\x{90}\x{98}\x{9d}-\x{9f}])[^\x07\x1b\x{9c}\r\n]*(?:\x07|\x1b\\|\x{9c})?|(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x1b\x{80}-\x{9f}]`)
 )
 
 func filedFlakeIntent(body string) string {
@@ -116,6 +123,8 @@ func flakeText(text string) string {
 			return '›'
 		case '`':
 			return '\''
+		case '@':
+			return '＠'
 		}
 		if unicode.IsControl(char) {
 			return ' '
@@ -123,6 +132,10 @@ func flakeText(text string) string {
 		return char
 	}, text)
 	return strings.Join(strings.Fields(text), " ")
+}
+
+func flakeCode(text string) string {
+	return "`" + flakeText(text) + "`"
 }
 
 func flakeKey(workflow, job string) string {
@@ -288,11 +301,15 @@ func (g GH) flakeTransitions(ctx context.Context, opts FlakeOptions, report *Fla
 	return transitions, nil
 }
 
+func flakePlain(log []byte) string {
+	return flakeEscapes.ReplaceAllString(strings.ToValidUTF8(string(log), "�"), "")
+}
+
 func flakeNames(log []byte) []string {
 	var names []string
 	seen := map[string]bool{}
-	for _, match := range flakeTest.FindAllSubmatch(log, -1) {
-		runes := []rune(flakeText(string(match[1])))
+	for _, match := range flakeTest.FindAllStringSubmatch(flakePlain(log), -1) {
+		runes := []rune(flakeText(match[1]))
 		name := string(runes[:min(len(runes), 200)])
 		if name == "" || seen[name] {
 			continue
@@ -311,17 +328,19 @@ func (g GH) flakeBody(ctx context.Context, opts FlakeOptions, key string, eviden
 	var tests []string
 	for _, transition := range evidence[:min(10, len(evidence))] {
 		failed, passed, run := transition.failure, transition.pass, transition.run
-		log, err := g.call(ctx, opts.Repo, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", opts.Repo, failed.ID))
+		log, err := g.call(ctx, opts.Repo, "api", "--allow-escape-sequences", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", opts.Repo, failed.ID))
 		state := "failing tests unknown (log unavailable)"
 		if err == nil {
 			state = "no --- FAIL: lines in the log"
 			if names := flakeNames(log); len(names) > 0 {
-				state = "failing tests: " + strings.Join(names, ", ")
-				for _, name := range names {
+				for index, name := range names {
+					name = flakeCode(name)
+					names[index] = name
 					if len(tests) < 20 && !slices.Contains(tests, name) {
 						tests = append(tests, name)
 					}
 				}
+				state = "failing tests: " + strings.Join(names, ", ")
 			}
 		}
 		rows = append(rows, fmt.Sprintf("- Commit %s, run %d attempt %d failed, attempt %d passed at %s: %s/attempts/%d — %s",
@@ -335,8 +354,22 @@ func (g GH) flakeBody(ctx context.Context, opts FlakeOptions, key string, eviden
 		failing = strings.Join(tests, ", ")
 	}
 	latest := evidence[0]
-	intro := CapIntent(fmt.Sprintf("Suspected flaky check %s / %s: a failed attempt passed on rerun of the same commit on %d commits since %s. Failing tests: %s.",
-		flakeText(latest.run.Name), flakeText(latest.pass.Name), len(evidence), opts.Since.Format(time.DateOnly), failing))
+	summary := fmt.Sprintf(flakeIntroPrefix+" %s / %s: a failed attempt passed on rerun of the same commit on %d commits since %s. Failing tests: %s.",
+		flakeCode(latest.run.Name), flakeCode(latest.pass.Name), len(evidence), opts.Since.Format(time.DateOnly), failing)
+	intro := CapIntent(summary)
+	if intro == flakeIntroPrefix+"…" {
+		intro = string([]rune(summary)[:499]) + "…"
+	}
+	if strings.Count(intro, "`")%2 != 0 {
+		opening := strings.LastIndexByte(intro, '`')
+		runes := []rune(strings.TrimSuffix(intro, "…"))
+		capped := strings.TrimSpace(string(runes[:min(len(runes), 498)]))
+		if len(capped) > opening+1 {
+			intro = capped + "`…"
+		} else {
+			intro = strings.TrimSpace(intro[:opening]) + "…"
+		}
+	}
 	parts := []string{intro, strings.Join(rows, "\n")}
 	if previous > 0 {
 		parts = append(parts, fmt.Sprintf("Previously filed as %s#%d.", opts.Repo, previous))
@@ -428,13 +461,29 @@ func (g GH) FileFlakes(ctx context.Context, opts FlakeOptions) (FlakeReport, err
 			continue
 		}
 		slices.Reverse(evidence)
-		candidates = append(candidates, flakeCandidate{key, title, g.flakeBody(ctx, opts, key, evidence, previous.closed.Number), len(evidence)})
+		candidates = append(candidates, flakeCandidate{key, title, evidence, previous.closed.Number})
 	}
-	for _, candidate := range candidates {
+	slices.SortFunc(candidates, func(left, right flakeCandidate) int {
+		if order := cmp.Compare(len(right.evidence), len(left.evidence)); order != 0 {
+			return order
+		}
+		return cmp.Compare(left.key, right.key)
+	})
+	count := min(flakeFileLimit, len(candidates))
+	selected := candidates[:count]
+	for _, candidate := range candidates[count:] {
+		report.Notes = append(report.Notes, fmt.Sprintf("flaky check %s (%s) held back: at most %d issues are filed per round; it is reconsidered next round",
+			candidate.title, candidate.key, flakeFileLimit))
+	}
+	bodies := make([]string, 0, len(selected))
+	for _, candidate := range selected {
+		bodies = append(bodies, g.flakeBody(ctx, opts, candidate.key, candidate.evidence, candidate.previous))
+	}
+	for index, candidate := range selected {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		issue, node, err := g.createFlake(ctx, opts, candidate)
+		issue, node, err := g.createFlake(ctx, opts, candidate, bodies[index])
 		if issue.Number > 0 {
 			report.Filed = append(report.Filed, issue)
 		}
@@ -451,14 +500,14 @@ func (g GH) FileFlakes(ctx context.Context, opts FlakeOptions) (FlakeReport, err
 	return report, nil
 }
 
-func (g GH) createFlake(ctx context.Context, opts FlakeOptions, candidate flakeCandidate) (FiledFlake, string, error) {
+func (g GH) createFlake(ctx context.Context, opts FlakeOptions, candidate flakeCandidate, body string) (FiledFlake, string, error) {
 	repair := fmt.Sprintf("give it the metronome label and assignee %s", opts.Assignee)
 	if opts.Project != nil {
 		repair += fmt.Sprintf(" and add it to project %s/%d", opts.Project.Owner, opts.Project.Number)
 	}
 	repair += " by hand"
 	data, err := g.call(ctx, opts.Repo, "api", "-X", "POST", "repos/"+opts.Repo+"/issues", "-f", "title="+candidate.title,
-		"-f", "body="+candidate.body, "-f", "labels[]=metronome", "-f", "assignees[]="+opts.Assignee)
+		"-f", "body="+body, "-f", "labels[]=metronome", "-f", "assignees[]="+opts.Assignee)
 	var response struct {
 		Number    int
 		NodeID    string `json:"node_id"`
@@ -475,7 +524,7 @@ func (g GH) createFlake(ctx context.Context, opts FlakeOptions, candidate flakeC
 		}
 		return FiledFlake{}, "", fmt.Errorf("create request for flaky check %s returned no usable issue number: %w; an issue may exist: search %s issues for `metronome:flake %s` and %s", candidate.key, err, opts.Repo, candidate.key, repair)
 	}
-	issue := FiledFlake{candidate.key, candidate.title, response.URL, response.Number, candidate.commits}
+	issue := FiledFlake{candidate.key, candidate.title, response.URL, response.Number, len(candidate.evidence)}
 	problem := ""
 	switch {
 	case err != nil:

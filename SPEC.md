@@ -87,6 +87,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /watch sets dashboards and alerts per release. /triage runs on a breach, ticket, or schedule. /learn turns findings into backlog items.
 - Context: metrics and logs, support tickets, hypotheses written at plan time.
 - Exit gate: findings logged to the backlog, and each hypothesis written at plan time marked proved or not.
+- The scheduled [GitHub flake manager](docs/manager.md#filing-suspected-flaky-actions-checks) files at most five
+  suspected Actions checks per round, prioritizing the most distinct head commits with a failure that passed on
+  a later attempt of the same run, then breaking ties by check key. Checks held back remain eligible in later
+  rounds while their evidence is in the configured window. Filing does not trigger retries or change Ready limits.
 
 ## 3. Orchestrator and WIP limits
 

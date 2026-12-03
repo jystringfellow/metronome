@@ -61,7 +61,7 @@ case "$*" in
     echo ']}';;
   'api --paginate repos/acme/app/actions/runs/'*'/jobs?filter=all&per_page=100')
     echo '{"total_count":2,"jobs":[{"id":1,"name":"test (macos-latest)","status":"completed","conclusion":"failure","run_attempt":1,"completed_at":"2026-12-01T12:00:01Z"},{"id":2,"name":"test (macos-latest)","status":"completed","conclusion":"success","run_attempt":2,"completed_at":"2026-12-01T12:00:02Z"}]}';;
-  'api repos/acme/app/actions/jobs/1/logs') exit 1;;
+  'api --allow-escape-sequences repos/acme/app/actions/jobs/1/logs') exit 1;;
   'api --paginate repos/acme/app/issues?'*'state=all')
     if [ "$FLAKE_FAILURE" = list ]; then echo '[]['; else cat "$FLAKE_TEST_DIR/history"; fi;;
   'api --paginate repos/acme/app/issues?'*'state=open') cat "$FLAKE_TEST_DIR/intake";;
