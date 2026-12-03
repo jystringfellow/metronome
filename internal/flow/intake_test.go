@@ -1,6 +1,8 @@
 package flow_test
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -8,6 +10,95 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestBacklogDetailsValidation(t *testing.T) {
+	for _, test := range []struct {
+		name, details string
+		valid         bool
+	}{
+		{"empty", "", true},
+		{"exact limit", strings.Repeat("界", 4000), true},
+		{"newline and tab", "a\n\tb", true},
+		{"over limit", strings.Repeat("界", 4001), false},
+		{"escape", "a\x1bb", false},
+		{"carriage return", "a\rb", false},
+		{"null", "a\x00", false},
+		{"C1 control", "\u0085", false},
+		{"invalid UTF-8", "\xff", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			items := sourceItems(1)
+			items[0].Details = test.details
+			_, err := h.eng.IntakeBacklog(ctx(), "pat", "", "default", items)
+			var invalid *flow.Error
+			if test.valid {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.As(err, &invalid) || invalid.Code != flow.CodeInvalid {
+				t.Fatalf("want CodeInvalid, got %v", err)
+			}
+		})
+	}
+}
+
+func TestIntakeCarriesDetails(t *testing.T) {
+	h := newHarness(t, nil)
+	items := sourceItems(1)
+	check := func(kind, details string) {
+		t.Helper()
+		seq := h.eng.LastSeq()
+		wantEventTypes(t, h.intake(items...), kind)
+		var payload flow.BacklogItem
+		if events := h.eng.EventsAfter(seq, 0); len(events) != 1 || json.Unmarshal(events[0].Data, &payload) != nil || payload.Details != details {
+			t.Fatalf("want %s carrying %q, got %+v", kind, details, events)
+		}
+		if got := h.item("I1").Details; got != details {
+			t.Fatalf("item details: %q, want %q", got, details)
+		}
+	}
+	items[0].Details = "Problem:\n- first"
+	check(flow.EvItemAdded, items[0].Details)
+	seq := h.eng.LastSeq()
+	wantEventTypes(t, h.intake(items...))
+	if h.eng.LastSeq() != seq {
+		t.Fatal("identical intake appended an event")
+	}
+	items[0].Details = "Problem:\n- second"
+	check(flow.EvItemUpdated, items[0].Details)
+	items[0].Details = ""
+	check(flow.EvItemUpdated, "")
+	wantEventTypes(t, h.intake(), flow.EvItemShelved)
+	items[0].Details = "Returned with a proposal"
+	check(flow.EvItemRestored, items[0].Details)
+	h.eng = h.reload()
+	if got := h.item("I1").Details; got != items[0].Details {
+		t.Fatalf("replayed details: %q", got)
+	}
+	h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I1"))
+	items[0].Details = "Not mirrored while planning"
+	h.intake(items...)
+	if got := h.item("I1").Details; got != "Returned with a proposal" {
+		t.Fatalf("planning details changed: %q", got)
+	}
+}
+
+func TestLogsWithoutDetailsReplayUnchanged(t *testing.T) {
+	h := newHarness(t, nil)
+	if _, err := h.store.Append(ctx(), []flow.Event{
+		{ID: "legacy-add", Type: flow.EvItemAdded, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I1","ref":"ACME-1","title":"example","owner":"pat","predicted_tier":1,"rank":1}`)},
+		{ID: "legacy-update", Type: flow.EvItemUpdated, At: h.clock.Now(), Actor: "pat", Data: json.RawMessage(`{"item_id":"I1","title":"updated","rank":1}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.eng = h.reload()
+	item := h.item("I1")
+	data, err := json.Marshal(item)
+	if err != nil || item.Details != "" || item.Title != "updated" || strings.Contains(string(data), `"details"`) {
+		t.Fatalf("legacy item: %s (%v)", data, err)
+	}
+}
 
 func sourceItems(numbers ...int) []flow.BacklogItem {
 	items := make([]flow.BacklogItem, 0, len(numbers))

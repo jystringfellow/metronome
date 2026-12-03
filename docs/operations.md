@@ -47,6 +47,8 @@ recording them, follow the pre-upgrade backup and restore process above.
 
 Upgrade the server before upgrading `metronome github poll` clients. Newer pollers send
 `merge_commit` and `merged_at` to `/v1/github/merged`, and older servers reject them as unknown fields.
+Newer pollers also send `ready` to `/v1/github/checks` and `held` to `/v1/github/review-commands-tracked`,
+which older servers also reject as unknown fields.
 
 ## PostgreSQL
 

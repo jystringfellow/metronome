@@ -22,6 +22,7 @@ type BacklogItem struct {
 	Ref            string      `json:"ref"`
 	Title          string      `json:"title"`
 	Intent         string      `json:"intent"`
+	Details        string      `json:"details,omitempty"`
 	Labels         []string    `json:"labels,omitempty"`
 	Owner          string      `json:"owner"`
 	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
@@ -178,6 +179,9 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 		if bi.Ref == "" || bi.Title == "" || bi.Owner == "" {
 			return nil, fail(CodeInvalid, "backlog item %d needs ref, title and owner", i+1)
 		}
+		if !validDetails(bi.Details) {
+			return nil, fail(CodeInvalid, "backlog item %q details must be at most 4000 runes without control characters other than newline and tab", bi.Ref)
+		}
 		if err := checkSourceField(bi.Ref, "started", bi.Started); err != nil {
 			return nil, err
 		}
@@ -251,6 +255,7 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		Source:       source,
 		SourceTarget: d.s.sourceTarget(workstream, source),
 		ItemID:       d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
+		Details:        bi.Details,
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
@@ -348,8 +353,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					if it.Takeover == nil {
 						takeover = bi.Takeover
 					}
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || it.Details != bi.Details || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -585,6 +590,12 @@ func validateSpecs(slices []SliceSpec) error {
 
 func validNoteText(text string) bool {
 	return len(text) <= 8192 && utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t'
+	}) < 0
+}
+
+func validDetails(text string) bool {
+	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= 4000 && strings.IndexFunc(text, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\t'
 	}) < 0
 }
@@ -1178,6 +1189,10 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 }
 
 func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID, headSHA string, success bool) (Result, error) {
+	return e.ChecksCompletedWith(ctx, actor, requestID, sliceID, headSHA, success, false)
+}
+
+func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, sliceID, headSHA string, success, ready bool) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1189,7 +1204,7 @@ func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID,
 		if !success {
 			d.closeReviewAsks(sl.ID, "PR checks failed")
 		}
-		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success})
+		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success, Ready: success && ready})
 		return nil
 	})
 }
@@ -1285,6 +1300,10 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) er
 }
 
 func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID string) (Result, error) {
+	return e.ReadyForReviewAt(ctx, actor, requestID, sliceID, "", 0, "")
+}
+
+func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1292,6 +1311,9 @@ func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID s
 		}
 		if sl.Status != SlicePROpen {
 			return fail(CodeConflict, "slice %s is %s; it moves into review from pr_open", sl.ID, sl.Status)
+		}
+		if (repo != "" && repo != sl.PR.Repo) || (number != 0 && number != sl.PR.Number) || (head != "" && head != sl.PR.HeadSHA) {
+			return fail(CodeConflict, "ready for review is for a different PR or head than %s#%d at %s", sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA)
 		}
 		if !sl.PR.ChecksGreen {
 			return fail(CodeConflict, "slice %s has no green checks on %s", sl.ID, sl.PR.HeadSHA)

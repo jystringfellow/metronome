@@ -80,7 +80,7 @@ func TestItemsBodyIntent(t *testing.T) {
 		{"rune-capped at size one", github.CapIntent("one\n\n" + long), 1, 2},
 		{"heading and bullet ignored", "first paragraph\n\nsecond paragraph", 100, 2},
 		{"block-bounded", "one…", 100, 2},
-		{"block-bounded at size one", "one…", 1, 200},
+		{"request-bounded at size one", "one…", 1, 2},
 		{"exactly 200 blocks", "one", 100, 2},
 		{"intent property set", "property text", 100, 0},
 	} {

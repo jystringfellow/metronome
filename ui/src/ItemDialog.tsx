@@ -72,6 +72,7 @@ function Details({ item, lookup, events, selection, actions }: {
     {!!item.labels?.length && <Stack direction="row" gap={1} flexWrap="wrap">{item.labels.map(label => <BoardLink key={label}
       selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
     {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
+    {item.details && <Section title="Details"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{item.details}</Typography></Section>}
     {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>

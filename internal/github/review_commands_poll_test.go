@@ -23,11 +23,17 @@ type commandPoll struct {
 	poller  github.Poller
 	snap    *github.Snapshot
 	before  func(*http.Request)
+	fail    func(*http.Request) bool
 }
 
 func (test *commandPoll) RoundTrip(request *http.Request) (*http.Response, error) {
 	if test.before != nil {
 		test.before(request)
+	}
+	if test.fail != nil && test.fail(request) {
+		return (handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		})}).RoundTrip(request)
 	}
 	return (handlerTransport{api.Handler(test.engine)}).RoundTrip(request)
 }
@@ -38,7 +44,8 @@ func newCommandPoll(t *testing.T, ready bool) *commandPoll {
 	now := func() time.Time { return test.clock }
 	test.engine = discoveryEngineWithClock(t, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
 	test.snap = &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksPending}
-	test.reviews = &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: now}
+	test.reviews = settledReviews(test.snap)
+	test.reviews.now = now
 	test.poller = github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: test}}, Source: fakeGitHub{"acme/app metronome/I1.1": test.snap}, Reviews: test.reviews, Now: now}
 	if ready {
 		test.snap.HeadChecks = github.ChecksSuccess
@@ -133,7 +140,7 @@ func TestPollSuccessiveReviewCommands(t *testing.T) {
 	test.clock = test.clock.Add(time.Minute)
 	test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
 	reads := test.reviews.activityCalls
-	result := test.poll("review-command", "pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
+	result := test.poll("review-command", "pr-opened", "checks", "review-replies", "ready-for-review", "review-rework")
 	if action := result.Recorded[5]; action.Request.Trigger != "command" || action.Request.By != "sam" || test.reviews.resolutions != 1 || test.reviews.activityCalls-reads != 2 {
 		t.Fatal(result, test.reviews)
 	}
@@ -163,7 +170,7 @@ func TestPollReviewCommandCaptureGuarantee(t *testing.T) {
 	test.poll()
 	test.submit(run)
 	test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
-	test.poll("pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
+	test.poll("pr-opened", "checks", "review-replies", "ready-for-review", "review-rework")
 	test.brief(test.claim(), "B")
 
 	t.Run("failed reads still reconcile", func(t *testing.T) {
@@ -255,16 +262,7 @@ func TestPollReviewCommandScope(t *testing.T) {
 }
 
 func TestPollReviewCommandOwnership(t *testing.T) {
-	test := newCommandPoll(t, true)
-	test.conflict()
-	thread := github.Thread{ID: "T1", Path: "app.go", Comments: []github.Comment{test.comment("A", "pat", "Address A")}}
-	test.reviews.activity.Threads = []github.Thread{thread}
-	test.poll("review-command")
-	first := test.claim()
-	test.brief(first, "A")
-	test.reviews.activity.Threads[0].Comments = append(thread.Comments, test.comment("B", "pat", "Address B"), test.comment("C", "sam", "Address C"))
-	test.poll("review-command", "review-command")
-	test.submit(first, flow.ReviewReply{Comment: "T1", Addressed: true})
+	test, _ := submittedSharedThread(t)
 	test.snap.State = github.PRClosed
 	test.poll()
 	if pending := slice(t, test.engine).PendingReplies; len(pending) != 1 || pending[0].Head != "" || test.reviews.threadPosts != 0 {
@@ -277,24 +275,76 @@ func TestPollReviewCommandOwnership(t *testing.T) {
 	}
 	test.snap.Number, test.snap.State, test.snap.HeadSHA, test.snap.Mergeable = 7, github.PROpen, "head-b", "MERGEABLE"
 	test.reviews.activity.Viewer = ""
-	test.poll("pr-opened", "checks", "ready-for-review", "review-rework")
+	test.poll("pr-opened", "checks")
+	test.reviews.activity.Viewer = "example[bot]"
+	test.poll("review-replies", "ready-for-review", "review-rework")
+	assertCommandOwners(t, test, "", "B", "C")
 	second := test.claim()
+	assertSharedThreadBrief(test, second)
+	test.reviews.activity.Threads[0].Resolved = false
+	test.reviews.activity.Threads[0].Comments = append(test.reviews.activity.Threads[0].Comments, test.comment("D", "pat", "Address D"))
+	test.poll("review-command")
+	test.submit(second, flow.ReviewReply{Comment: "T1", Addressed: true})
+	test.snap.HeadSHA = "head-c"
+	test.poll("pr-opened", "checks", "review-replies", "ready-for-review", "review-rework")
+	assertCommandOwners(t, test, "", "D")
+}
+
+func submittedSharedThread(t *testing.T) (*commandPoll, flow.Claim) {
+	t.Helper()
+	test := newCommandPoll(t, true)
+	test.conflict()
+	thread := github.Thread{ID: "T1", Path: "app.go", Comments: []github.Comment{test.comment("A", "pat", "Address A")}}
+	test.reviews.activity.Threads = []github.Thread{thread}
+	test.poll("review-command")
+	first := test.claim()
+	test.brief(first, "A")
+	test.reviews.activity.Threads[0].Comments = append(thread.Comments, test.comment("B", "pat", "Address B"), test.comment("C", "sam", "Address C"))
+	test.poll("review-command", "review-command")
+	test.submit(first, flow.ReviewReply{Comment: "T1", Addressed: true})
+	return test, first
+}
+
+func assertSharedThreadBrief(test *commandPoll, second flow.Claim) {
+	test.t.Helper()
 	brief := test.brief(second, "B", "C")
 	if len(brief.ReviewComments) != 1 || brief.ReviewComments[0].ID != "T1" || strings.Contains(brief.ReviewComments[0].Text, "Address A") || brief.ReworkBy != "sam" {
-		t.Fatal(brief)
+		test.t.Fatal(brief)
 	}
+}
+
+func assertCommandOwners(t *testing.T, test *commandPoll, owner string, ids ...string) {
+	t.Helper()
+	sl := slice(t, test.engine)
+	if len(sl.ReviewCommands) != len(ids) || len(sl.PendingReplies) != 0 {
+		t.Fatal(sl)
+	}
+	for index, cmd := range sl.ReviewCommands {
+		if cmd.CommandID != ids[index] || cmd.CarriedBy != owner {
+			t.Fatal(sl.ReviewCommands)
+		}
+	}
+}
+
+func TestPollReviewCommandSharedOwnership(t *testing.T) {
+	test, first := submittedSharedThread(t)
+	test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
+	test.reviews.activity.Viewer = ""
+	test.poll("pr-opened", "checks")
+	result, err := test.engine.ReadyForReview(t.Context(), "operator", "", "I1.1")
+	must(t, result, err)
+	test.poll("review-rework")
+	second := test.claim()
+	assertSharedThreadBrief(test, second)
 	test.reviews.activity.Viewer = "example[bot]"
 	test.snap.Number = 8
 	test.poll()
-	if pending := slice(t, test.engine).PendingReplies; len(pending) != 1 || pending[0].Head != "head-b" || test.reviews.threadPosts != 0 {
+	if pending := slice(t, test.engine).PendingReplies; len(pending) != 1 || pending[0].RunID != first.RunID || pending[0].Head != "head-b" || test.reviews.threadPosts != 0 {
 		t.Fatal(pending, test.reviews)
 	}
 	test.snap.Number = 7
 	test.poll("review-replies")
-	sl := slice(t, test.engine)
-	if len(sl.ReviewCommands) != 2 || sl.ReviewCommands[0].CarriedBy != second.RunID || sl.ReviewCommands[1].CarriedBy != second.RunID || len(sl.PendingReplies) != 0 {
-		t.Fatal(sl)
-	}
+	assertCommandOwners(t, test, second.RunID, "B", "C")
 }
 
 func TestPollBareReviewCommandEntries(t *testing.T) {
@@ -390,7 +440,7 @@ func TestPollReviewCommandCapReachesLaterBrief(t *testing.T) {
 	}
 	test.submit(first)
 	test.snap.HeadSHA = "head-b"
-	test.poll("pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
+	test.poll("pr-opened", "checks", "review-replies", "ready-for-review", "review-rework")
 	brief = test.brief(test.claim(), ids[:21]...)
 	if brief.ReviewTrigger != "command" || brief.ReviewCommandsOmitted != 0 || brief.ReviewCommentsOmitted != 0 || len(brief.ReviewComments) != 21 {
 		t.Fatal(brief)

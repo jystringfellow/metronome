@@ -262,7 +262,8 @@ connector actor counts as a configured intake actor for applying source owner ch
   "connectors": [
     {"name":"example-issues","kind":"github","instance":"hosted","repos":["acme/app"],"projects":["acme/3"],"assignee":"team"},
     {"name":"example-boards","kind":"ado","instance":"hosted","org":"https://dev.azure.com/acme","projects":["Team"],"assignee":"team@example.com","process":"scrum"},
-    {"name":"example-feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"token_envs":["EXAMPLE_BACKLOG_BEARER"]}
+    {"name":"example-feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"token_envs":["EXAMPLE_BACKLOG_BEARER"]},
+    {"name":"example-notion","kind":"notion","databases":["00000000-0000-0000-0000-000000000001"],"token_env":"ACME_NOTION_BEARER","publish":true,"status_map":{"claimed":"Doing"}}
   ]
 }
 ```
@@ -281,6 +282,22 @@ connector actor counts as a configured intake actor for applying source owner ch
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
   bearer credentials. Do not use Metronome or GitHub credential variables. The profile authorizes
   those credentials for the profile's allowed endpoints; use separate profiles for unrelated feeds.
+- `notion`: bind at least one ID in `databases` and an uppercase `token_env`. Dashed and 32-hex
+  IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
+  profile's token name, or the name passed to `serve --db-env`. After validation, `serve` captures
+  and unsets the variable, passes it only to the stored Notion children for that token, and redacts
+  its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
+  disables the loop before any child starts or any Notion request is made.
+  The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
+  status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
+  the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
+  and existing status names; mapping `planning` requires mapping `ready`.
+
+For Notion, owners select an allowed `database`, supply comma-separated `ready_statuses`, and set
+at least one of `owner` (a fallback owner) and `owner_property`. Optional parameters are `done_statuses`,
+`status_property`, `title_property`, `intent_property`, `criteria_property`, `rank_property`,
+`labels_property`, and `after_property`. `links_property` is allowed only with publishing enabled.
+See [Notion intake and publishing](intake.md#built-in-notion) for what each property does.
 
 Owners select a profile with `source add ... --command NAME`; they cannot override the executable,
 actor, credentials, or operator-bound target fields. A file change takes effect on restart. If the

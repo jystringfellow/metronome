@@ -27,6 +27,9 @@ missing or null `items`, unknown fields, duplicate refs, and invalid items are r
 and exit non-zero if the source could not be read completely. Never print a partial list as a successful
 result: incomplete is never clean.
 
+Before a producer emits `details`, upgrade both the server and every `metronome intake` binary that
+reads its output. Older versions of both reject unknown fields.
+
 Set `owner_defaulted` when filling `owner` from a fallback rather than a source assignment. A reader
 paired with a publisher must not report the publisher's own assignment as the source owner.
 
@@ -142,7 +145,7 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, criteria, labels, PR references and `prs_complete`, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
+| Ready | Update rank, title, intent, details, criteria, labels, PR references and `prs_complete`, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
 | Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
 | Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
@@ -194,7 +197,13 @@ See [backlog dependencies](backlog.md#dependencies-between-items) for validation
 ```sh
 metronome github issues --repo acme/app --owner pat
 metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --rank-field Rank
+metronome intake --workstream metronome -- metronome github issues --repo acme/app --owner pat --plan
 ```
+
+Use `--plan` instead of piping the output through `jq 'del(.items[].slices)'` to let Metronome plan
+items that are eligible for planning. The flag carries acceptance criteria on the item instead of in a slice.
+For an existing Ready item with an authored slice, intake updates item details and criteria but keeps the
+authored slice unchanged.
 
 Create the workstream before running intake. The command reads all open issues with `--label` (default
 `metronome`) through `gh`, using whoever `gh` is signed in as. With `--project OWNER/NUMBER`, it reads
@@ -209,17 +218,20 @@ a person's login. Projects must be organisation-owned.
 | `ref` | `OWNER/NAME#N`, or the token in a standalone `Metronome: REF` line outside fenced code. Use the original ref to migrate existing backlog items. |
 | `title` | Issue title. |
 | `intent` | First prose paragraph, condensed to one line and capped at 500 characters; empty for no body. |
+| `details` | Issue body without HTML comments, directives outside fences, or the Acceptance criteria section. Preserves headings, list markers, indentation, paragraph breaks (collapsing blank-line runs outside fences), and fenced blocks outside that section. Capped at 4000 runes, ending in `…` when truncated. Empty for unedited filed follow-up and flake issues. |
 | `owner` | First assignee's login after excluding this instance's publisher assignment, otherwise `--owner` with `owner_defaulted: true`. |
 | `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
 | `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. Unresolved local issue numbers use `OWNER/NAME#N`; self-references are skipped. |
-| `slices` | One slice with the same title and repository, no dependencies or named approvers. |
-| `criteria` | List items in an Acceptance criteria heading's section, otherwise markdown task-list items. Wrapped text is joined, including checked tasks. |
+| `slices` | By default, one slice with the same title and repository, no dependencies or named approvers. Omitted with `--plan`. |
+| `criteria` | List items in an Acceptance criteria heading's section, otherwise markdown task-list items. Wrapped text is joined, including checked tasks. On the slice by default; on the item with `--plan`, omitted when empty. |
 
 Pull requests, non-issue or unreadable project items, and project items from other repositories are skipped.
 Missing owners, invalid or conflicting tier labels, duplicate refs, missing or nonnumeric project fields,
 and failed reads exit nonzero without printing backlog JSON. With no matching issues, `items` is empty.
+With `--plan`, an issue with more than 50 acceptance criteria also exits nonzero, naming the issue and
+printing no JSON. The default path keeps all criteria in the authored slice.
 The built-in intake command is read-only, reads claims written by `github publish`, and does not contact the Metronome service.
 Use the same `--instance` and `--assignee` as `github publish`. On issues marked by that instance, the
 reader ignores that assignee (case-insensitively) and keeps other assignees. Without `--assignee`, the
@@ -235,6 +247,9 @@ be resolved by issue number. Other unresolved tokens and self-references are rep
 carried. If an issue names an explicit or linked PR for adoption, its predecessors are reported and
 not carried. Native GitHub issue dependencies are not read; the body convention does not require additional
 API calls or permissions.
+
+When `github poll` adopts a PR linked to a Ready item without a pre-planned slice, the adopted slice takes
+the item's title and criteria, with no named approvers. This fallback applies to items from any source.
 
 ## Built in: Azure DevOps
 
@@ -350,6 +365,9 @@ resource names and response shapes have been tested against fixtures, not a live
 
 ## Built in: Notion
 
+To schedule intake with an operator-bound credential and database allowlist, use the
+[`notion` source profile](configuration.md#built-in-source-profiles).
+
 Use one standalone feed per Notion data source. This connector writes no claim marker and does not
 coordinate shared intake across instances. Share the source with the integration and put its token in
 an environment variable such as `NOTION_TOKEN`. Both Notion commands pin API version `2025-09-03`
@@ -364,9 +382,9 @@ Optional `--intent-property` and `--criteria-property` read rich
 text; each nonblank criteria line is one criterion (maximum 50). An empty title becomes `Untitled`.
 Without `--intent-property`, intent comes from the plain text of nonempty top-level paragraphs, joined
 with blank lines. Other block types and nested blocks are ignored. Reading stops after collecting more
-than 500 runes or reading 200 blocks. Intent is capped at 500 runes and ends in `…` when the block
-bound cuts the scan short. This adds up to two block requests per row with full 100-block pages;
-setting `--intent-property` skips block reads entirely.
+than 500 runes, reading 200 blocks, or making two block pagination requests per row. Intent is
+capped at 500 runes and ends in `…` when a bound cuts the scan short. Setting `--intent-property`
+skips block reads entirely.
 `--rank-property` reads a number (unranked last, then creation time and page ID break ties), and
 `--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
 normalised, deduplicated, and limited to 20.
@@ -608,6 +626,9 @@ unassignment have been tested against recorded-shape fixtures, not a live Azure 
 
 ## Built in: Notion publisher
 
+For stored sources, opt in with `publish: true` on the
+[`notion` source profile](configuration.md#built-in-source-profiles).
+
 Run `metronome publish --workstream example --name notion -- metronome notion publish ...`, using
 the same data source as intake. Keep `--name` stable: the parent commits the cursor and publisher
 state under that name, including state from a failed round. Running the child on its own does not
@@ -617,7 +638,9 @@ transition input to validate the schema and mapping before scheduling any writes
 
 The default mapping sets `In progress` for `claimed`, `adopted`, `submitted`, `pr_open`, `rework`,
 `in_review`, and `approved`, and `Done` for `done`. Repeat `--map TRANSITION=STATUS` to override;
-`--map TRANSITION=` disables a mapping. Targets must already be options. Mapping `planning` also
+`--map TRANSITION=` disables a mapping. Use `--no-default-map` to start with an empty mapping,
+regardless of flag order; with no `--map` flags, only PR links can be written. Targets must already
+be options. Mapping `planning` also
 requires mapping `ready` so a return to Ready restores a status that intake recognises as ready.
 For example, use `--map 'planning=In progress' --map ready=Ready` and configure `Ready` in the intake
 command's `--ready-statuses`. The publisher only writes status/select by property and option ID and

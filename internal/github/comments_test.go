@@ -44,7 +44,7 @@ func TestCommandsToRecord(t *testing.T) {
 			gapFixtureComment("quoted", "Feedback\n/metronome fix", floor.Add(time.Second))},
 	}
 	settings := flow.DefaultReviewSettings()
-	commands, err := commandsToRecord(sl, settings, activity, func(string) (bool, error) { return true, nil })
+	commands, err := commandsToRecord(sl, settings, activity, false, func(string) (bool, error) { return true, nil })
 	if err != nil || len(commands) != 2 || commands[0].CommandID != "A" || commands[1].CommandID != "B" {
 		t.Fatal(commands, err)
 	}
@@ -55,14 +55,14 @@ func TestCommandsToRecord(t *testing.T) {
 	}
 	sl.CommandTracking.Since = sl.PR.FirstSeenAt.Add(-time.Second)
 	activity.Conversation = []Comment{gapFixtureComment("first-seen", "/metronome fix", sl.PR.FirstSeenAt)}
-	commands, err = commandsToRecord(sl, settings, activity, func(string) (bool, error) { return true, nil })
+	commands, err = commandsToRecord(sl, settings, activity, false, func(string) (bool, error) { return true, nil })
 	if err != nil || len(commands) != 2 {
 		t.Fatal(commands, err)
 	}
 	activity.Conversation = append(activity.Conversation, post("permission-error", time.Second))
 	activity.Conversation[1].Author.Login = "sam"
 	denied := errors.New("permission unavailable")
-	commands, err = commandsToRecord(sl, settings, activity, func(login string) (bool, error) {
+	commands, err = commandsToRecord(sl, settings, activity, false, func(login string) (bool, error) {
 		if login == "sam" {
 			return false, denied
 		}
@@ -475,13 +475,17 @@ func TestRequestChangesPrecedenceAndTrust(t *testing.T) {
 }
 
 func TestParseActivity(t *testing.T) {
-	activity, err := ParseActivity([]byte(`{"data":{"viewer":{"login":"example[bot]"},"repository":{"visibility":"INTERNAL","pullRequest":{"reviewThreads":{"totalCount":2,"nodes":[{"id":"T1","path":"app.go","originalLine":12,"isOutdated":true,"comments":{"totalCount":3,"nodes":[{"id":"C1","author":{"login":"pat","__typename":"User"}},{"id":"C2","author":{"login":"example[bot]","__typename":"Bot"}},{"id":"C3","author":{"login":"sam","__typename":"Mannequin"}}]}}]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}`))
+	activity, err := ParseActivity([]byte(`{"data":{"viewer":{"login":"example[bot]"},"repository":{"visibility":"INTERNAL","pullRequest":{"author":{"login":"pat","__typename":"User"},"reviewThreads":{"totalCount":2,"nodes":[{"id":"T1","path":"app.go","originalLine":12,"isOutdated":true,"comments":{"totalCount":3,"nodes":[{"id":"C1","author":{"login":"pat","__typename":"User"}},{"id":"C2","author":{"login":"example[bot]","__typename":"Bot"}},{"id":"C3","author":{"login":"sam","__typename":"Mannequin"}}]}}]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	thread := activity.Threads[0]
-	if !activity.Truncated || activity.Visibility != "INTERNAL" || activity.Viewer != "example[bot]" || thread.Line != 12 || !thread.Outdated || !thread.Comments[0].Author.Person || !thread.Comments[1].Author.Bot || thread.Comments[2].Author.Person {
+	if !activity.Truncated || activity.Visibility != "INTERNAL" || activity.Viewer != "example[bot]" || activity.Author != (Author{Login: "pat", Person: true}) || thread.Line != 12 || !thread.Outdated || !thread.Comments[0].Author.Person || !thread.Comments[1].Author.Bot || thread.Comments[2].Author.Person {
 		t.Fatalf("activity=%+v", activity)
+	}
+	activity, err = ParseActivity([]byte(`{"data":{"repository":{"pullRequest":{"author":null}}}}`))
+	if err != nil || activity.Author != (Author{}) {
+		t.Fatal(activity, err)
 	}
 }
 

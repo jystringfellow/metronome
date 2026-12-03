@@ -147,7 +147,7 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -490,10 +490,6 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if a.auth != nil && a.auth.source != nil {
 		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
-	if err != nil {
-		return err
-	}
 	var cfg instance.Config
 	var branding *brand.Assets
 	if *configPath != "" {
@@ -533,6 +529,16 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: workstream_defaults: %v", *configPath, err)
 	}
+	for _, profile := range cfg.Connectors {
+		if profile.Kind == "notion" && profile.TokenEnv == *dbEnv {
+			return usagef("Notion token_env cannot also be used by --db-env")
+		}
+	}
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	if err != nil {
+		return err
+	}
+	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -633,7 +639,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	loopCtx := withServiceLifetime(ctx)
-	stored := &storedLoops{app: a, registry: registry, super: supervise.New(loopCtx, options), health: health, current: map[string]int64{}}
+	stored := &storedLoops{app: a, registry: registry, super: supervise.New(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
@@ -1217,6 +1223,12 @@ func (b brief) writeText(w io.Writer) error {
 		intent = "none given"
 	}
 	fmt.Fprintf(&text, "intent:    %s\n", strings.ReplaceAll(intent, "\n", "\n           "))
+	if b.Item.Details != "" {
+		fmt.Fprintln(&text, "details:")
+		for _, line := range strings.Split(cleanSourceText(b.Item.Details), "\n") {
+			fmt.Fprintln(&text, "> "+line)
+		}
+	}
 	if len(b.Item.Labels) > 0 {
 		fmt.Fprintf(&text, "labels:    %s\n", strings.Join(b.Item.Labels, ", "))
 	}

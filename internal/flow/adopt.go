@@ -148,6 +148,8 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 				p.SliceTitle = spec.Title
 				p.Criteria = append([]string{}, spec.Criteria...)
 				p.Approvers = append([]string{}, spec.Approvers...)
+			} else {
+				p.Criteria = append([]string{}, it.Criteria...)
 			}
 		}
 		ws := d.s.Workstreams[p.Workstream]

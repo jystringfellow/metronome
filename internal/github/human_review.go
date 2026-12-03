@@ -88,6 +88,7 @@ type ActivityRead struct {
 	done             bool
 	captureAttempted bool
 	captured         bool
+	heldCaptured     bool
 	reported         bool
 }
 

@@ -11,11 +11,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
 )
 
 func notionTransition(id, kind string) flow.Transition {
@@ -237,6 +239,80 @@ func TestNotionPublishHelpWarnsAboutScheduledSkips(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), "--skip-page ID: one-off") || !strings.Contains(out.String(), "do not leave in scheduled commands") {
 				t.Fatal("help does not warn about scheduled skips")
+			}
+		})
+	}
+}
+
+func TestNotionPublishReplacingMap(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		flags      []string
+		transition string
+		status     bool
+		linkOnly   bool
+	}{
+		{"empty replacement links only", nil, "claimed", false, true},
+		{"map before no defaults", []string{"--map=claimed=Doing", "--no-default-map"}, "claimed", true, false},
+		{"map after no defaults", []string{"--no-default-map", "--map=claimed=Doing"}, "claimed", true, false},
+		{"unmapped under replacement", []string{"--map=claimed=Doing", "--no-default-map"}, "submitted", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var patches atomic.Int32
+			url := notionServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /data_sources/" + notionSource:
+					fmt.Fprint(w, `{"object":"data_source","properties":{"Links":{"id":"links_id","type":"rich_text"},"Status":{"id":"status_id","type":"status","status":{"options":[{"id":"ready","name":"Ready"},{"id":"doing-option","name":"Doing"}]}}}}`)
+				case "GET /pages/" + notionPage:
+					fmt.Fprint(w, notionRow(notionPage, "ready"))
+				case "GET /pages/" + notionPage + "/properties/links_id":
+					fmt.Fprint(w, notionList(""))
+				case "PATCH /pages/" + notionPage:
+					patches.Add(1)
+					body, _ := io.ReadAll(r.Body)
+					want := `{"properties":{"status_id":{"status":{"id":"doing-option"}}}}`
+					if tc.linkOnly {
+						want = `{"properties":{"links_id":{"rich_text":[{"type":"text","text":{"content":"acme/app#12","link":{"url":"https://github.com/acme/app/pull/12"}}}]}}}`
+					}
+					if string(body) != want {
+						t.Errorf("PATCH = %s, want %s", body, want)
+					}
+					fmt.Fprint(w, notionRow(notionPage, "ready"))
+				default:
+					t.Errorf("unexpected Notion request: %s %s", r.Method, r.URL)
+					w.WriteHeader(404)
+				}
+			})
+			record := notionTransition(notionPage, tc.transition)
+			flags := tc.flags
+			if tc.linkOnly {
+				record.PR = &flow.TransitionPR{Repo: "acme/app", Number: 12}
+				cfg, err := instance.Parse(strings.NewReader(`{"version":1,"connectors":[{"name":"example-notion","kind":"notion","databases":["` + notionSource + `"],"token_env":"NOTION_TOKEN","publish":true,"status_map":{}}]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy, err := cfg.LoopPolicy(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				source, err := policy.ResolveSource("example", "notion", "example-notion", map[string]string{
+					"database": notionSource, "ready_statuses": "Ready", "owner": "owner", "links_property": "Links",
+				})
+				if err != nil || len(source.Publish) != 6 {
+					t.Fatalf("empty status_map profile resolution: %+v, %v", source, err)
+				}
+				flags = source.Publish[4:]
+			}
+			run, state := notionParent(t, url, api.PublishBatch{Workstream: "example", Publisher: "notion", Cursor: 7, Transitions: []flow.Transition{record}})
+			if output, code := run(flags...); code != 0 || state().Cursor != record.Seq {
+				t.Fatalf("publish = %d: %s", code, output)
+			}
+			count := int32(0)
+			if tc.status || tc.linkOnly {
+				count = 1
+			}
+			if patches.Load() != count {
+				t.Fatalf("PATCH count = %d, want %d", patches.Load(), count)
 			}
 		})
 	}

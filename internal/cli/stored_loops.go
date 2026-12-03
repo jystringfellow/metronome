@@ -54,6 +54,7 @@ type storedLoops struct {
 	super    *supervise.Supervisor
 	health   *supervise.Health
 	current  map[string]int64
+	tokens   map[string]string
 }
 
 func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
@@ -124,6 +125,17 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			if tokenName := spec.Params["token_env"]; err == nil && resolved.Provider == "http" && tokenName != "" {
 				bearer = os.Getenv(tokenName)
 			}
+			if err == nil && resolved.Provider == "notion" {
+				bearer = s.tokens[resolved.TokenEnv]
+				if !globalEnvSecret(bearer) {
+					if strings.TrimSpace(bearer) == "" {
+						err = fmt.Errorf("Notion token environment variable is empty or unset")
+					} else {
+						err = fmt.Errorf("Notion token environment variable must contain at least %d bytes", minSecretLength)
+					}
+					bearer = ""
+				}
+			}
 		} else {
 			cmd, err = s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
 		}
@@ -139,6 +151,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 				env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
 			}
 		} else {
+			if resolved.Provider == "notion" {
+				env = append(env, resolved.TokenEnv+"="+bearer)
+			}
 			redactArgs = slices.Clone(s.app.self)
 			for _, arg := range cmd.Command[len(s.app.self):] {
 				if flag, ok := strings.CutPrefix(arg, "--"); ok {
@@ -161,7 +176,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			round = func(ctx context.Context, local *app) error {
-				return local.publishRoute(ctx, path, cmd.GitHubOwner, 100, cmd.Command, publishOptions{repo: resolved.PublishRepo, provider: resolved.Provider})
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, 100, cmd.Command, publishOptions{
+					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer,
+				})
 			}
 		}
 		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {
