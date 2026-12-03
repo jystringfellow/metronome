@@ -73,6 +73,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   leases leave the item holding its slot. A person can still record completion with `release-done`.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
+  The board's Release card shows that line. For those items, the drawer's next step is manual completion
+  if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 
 ### 2.7 Monitor
 
