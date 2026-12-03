@@ -270,8 +270,9 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 	}
 	if poll := cfg.GitHubPoll; poll != nil {
+		skipped := &github.SkippedCommands{}
 		add(supervise.Loop{Name: "github poll", Kind: "github_poll"}, poll.Schedule, func(ctx context.Context, local *app) error {
-			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now, Merges: mergeSource(local.prs)})
+			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now, Merges: mergeSource(local.prs), Skipped: skipped})
 		})
 	}
 	return loops

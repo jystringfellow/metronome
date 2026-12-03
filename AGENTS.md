@@ -1,14 +1,17 @@
 # Working on Metronome
 
 Metronome is a control plane for AI-driven delivery work: claims, leases, WIP limits, human asks and gate
-evidence. SPEC.md is the design and DECISIONS.md records what has been decided and what is still open.
+evidence. SPEC.md is the design. DECISIONS.md is a frozen history of earlier decisions: read it for context, but
+do not add to it.
 
 ## How to work
 
 - If Metronome handed you work through a claim or `metronome run`, follow [docs/runners.md](docs/runners.md).
-- Do not guess at anything SPEC.md marks Open or Unverified, or that DECISIONS.md lists as proposed. Ask the
-  maintainer.
-- Record each decision and each open question in DECISIONS.md, with its date, as you go.
+- Do not guess at anything SPEC.md marks Open or Unverified. Ask the maintainer.
+- When a decision changes how Metronome behaves, update SPEC.md and the docs where that behaviour is described,
+  in the same PR.
+- Record the PR's other decisions in its description under a Decisions heading, and its open questions under an
+  Open questions heading. Ask the maintainer about any question that blocks the work.
 - Keep the principles in SPEC.md section 1 intact: agents propose and the tracker decides, rules decide approvals,
   authored beats generated, and incomplete is never clean.
 

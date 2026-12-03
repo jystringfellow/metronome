@@ -17,7 +17,8 @@ flag and an inbox, and deterministic rules owned by each repository decide appro
 Metronome is a design and an early proof of concept.
 
 - [SPEC.md](SPEC.md): the full design.
-- [DECISIONS.md](DECISIONS.md): what has been decided, what the design review found, and what is still open.
+- [DECISIONS.md](DECISIONS.md): a frozen history of earlier decisions and design-review findings. New decisions
+  go into SPEC.md, the docs and PR descriptions.
 - [docs/runners.md](docs/runners.md): how agents take work and hand it back.
 - [docs/backlog.md](docs/backlog.md): the backlog JSON contract.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
@@ -221,7 +222,7 @@ To wrap a coding agent and keep its lease alive until it finishes:
 ```
 
 The command receives the claim and service details in `METRONOME_*` environment variables (see
-[DECISIONS.md](DECISIONS.md)). The brief file contains the same JSON as `next --json`. By default the wrapper
+[docs/runners.md](docs/runners.md)). The brief file contains the same JSON as `next --json`. By default the wrapper
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
 its run is left alone. Metronome prints its own messages to stderr.

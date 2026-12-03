@@ -220,10 +220,11 @@ type sliceRef struct {
 }
 
 type prOpened struct {
-	SliceID string `json:"slice_id"`
-	Repo    string `json:"repo"`
-	Number  int    `json:"number"`
-	HeadSHA string `json:"head_sha"`
+	SliceID      string    `json:"slice_id"`
+	Repo         string    `json:"repo"`
+	Number       int       `json:"number"`
+	HeadSHA      string    `json:"head_sha"`
+	CommandsFrom time.Time `json:"commands_from,omitzero"`
 }
 
 type checksCompleted struct {
@@ -882,7 +883,7 @@ func (s *State) apply(e Event) error {
 				head = sl.PR.HeadSeenAt
 			}
 		}
-		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head}
+		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom}
 		for index := range sl.PendingReplies {
 			if sl.PendingReplies[index].Head == "" && sl.PendingReplies[index].Repo == p.Repo && sl.PendingReplies[index].Number == p.Number {
 				sl.PendingReplies[index].Head = p.HeadSHA
