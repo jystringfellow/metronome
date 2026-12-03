@@ -73,6 +73,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		reviewChanged := false
 		mergeChanged := false
 		releaseChanged := false
+		planGateChanged := false
 		if ws.Release != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/release", "", ws.Release, &result); err != nil {
@@ -93,6 +94,13 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 				return err
 			}
 			reviewChanged = len(result.Events) > 0
+		}
+		if ws.PlanGate != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/plan-gate", "", ws.PlanGate, &result); err != nil {
+				return err
+			}
+			planGateChanged = len(result.Events) > 0
 		}
 		if ws.RunAs != nil {
 			var result flow.Result
@@ -115,7 +123,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged:
+		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged && !planGateChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
@@ -132,6 +140,9 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		if mergeChanged {
 			fmt.Fprintf(a.out, "config: workstream %s merge settings set\n", ws.Name)
+		}
+		if planGateChanged {
+			fmt.Fprintf(a.out, "config: workstream %s plan gate set\n", ws.Name)
 		}
 	}
 	return nil

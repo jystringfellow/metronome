@@ -451,6 +451,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	return usagef("unknown command; run metronome help")
 }
 
+var instanceApplied = func(engineStart, applied int64) {}
+
 func (a *app) serve(ctx context.Context, args []string) error {
 	fs := newFlags("serve")
 	addr := fs.String("addr", "127.0.0.1:7340", "")
@@ -505,6 +507,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: %v", *configPath, err)
 	}
+	defaults, err := cfg.WorkstreamDefaults.Flow()
+	if err != nil {
+		return usagef("config %s: workstream_defaults: %v", *configPath, err)
+	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -537,6 +543,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		<-shutdownDone
 	}()
 	engineConfig := flow.DefaultConfig()
+	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
@@ -580,6 +587,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		<-served
 		return err
 	}
+	engineStart := eng.LastSeq()
 	health.Register(loops)
 	svc.Bootstrap(eng, st)
 	if *configPath != "" {
@@ -588,6 +596,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			<-served
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
+		instanceApplied(engineStart, eng.LastSeq())
 		seeds := map[string][]string{}
 		for _, ws := range cfg.Workstreams {
 			if ws.Owners != nil {
@@ -1583,6 +1592,18 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		for _, ws := range views {
 			if len(ws.Repos) > 0 {
 				fmt.Fprintf(a.out, "%s planning repos: %s\n", ws.Name, strings.Join(ws.Repos, ", "))
+			}
+		}
+		for _, ws := range views {
+			var fields []string
+			for field, source := range ws.Sources {
+				if source == flow.SettingSourceDefaults {
+					fields = append(fields, field)
+				}
+			}
+			if len(fields) > 0 {
+				slices.Sort(fields)
+				fmt.Fprintf(a.out, "%s from defaults: %s\n", ws.Name, strings.Join(fields, ", "))
 			}
 		}
 		return nil

@@ -69,9 +69,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   tier finishes at its last merge. Switching to `none` leaves items in or waiting for Release on their
   existing path. An open release run can still report and raise its sign-off ask.
   A tick fills free Release slots from each workstream's waiting queue in rank order, breaking ties by
-  item ID. This applies to items already waiting even if the current policy is `none`. Lowering a limit
-  never revokes a slot. An explicit increase, including one from clearing an override, fills in the
-  settings command's commit. Startup's pre-command ticks defer Release filling until configuration is applied.
+  item ID. This applies to scheduled, explicit, and pre-command ticks, and to items already waiting even
+  if the current policy is `none`. Lowering a limit never revokes a slot. At runtime, an explicit increase,
+  including one from clearing an override, fills in the settings command's commit.
   Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
@@ -106,8 +106,13 @@ Each stage limit, review or merge setting, Release policy and plan gate resolves
 workstream's own value wins, then any instance-wide default for that field, then the built-in value.
 This includes runtime-created workstreams and the implicit `default`. Setting a field pins it even if it
 already has that effective value; `workstream set NAME --inherit FIELD,...` clears the named overrides.
+Instance defaults come from the instance file's `workstream_defaults`, apply on restart, and have no
+runtime API or event. File declarations reapply their overrides at restart. Startup application holds
+Release admission until the first tick after startup completes, whether scheduled, explicit, or implicit
+before a command.
 The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, `defaults`, or `built_in`
-for each field using configuration names. `workstream list --json` is the complete CLI view.
+for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
+summarizes inherited instance fields on a `NAME from defaults:` line.
 
 The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to

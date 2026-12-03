@@ -18,15 +18,66 @@ import (
 )
 
 type Config struct {
-	Operators   []string            `json:"operators"`
-	Commands    []RegisteredCommand `json:"commands"`
-	Connectors  []Connector         `json:"connectors"`
-	Auth        *Auth               `json:"auth,omitempty"`
-	Branding    *brand.Config       `json:"branding,omitempty"`
-	Version     int                 `json:"version"`
-	Actor       string              `json:"actor"`
-	Workstreams []Workstream        `json:"workstreams"`
-	GitHubPoll  *Poll               `json:"github_poll"`
+	Operators          []string            `json:"operators"`
+	Commands           []RegisteredCommand `json:"commands"`
+	Connectors         []Connector         `json:"connectors"`
+	Auth               *Auth               `json:"auth,omitempty"`
+	Branding           *brand.Config       `json:"branding,omitempty"`
+	Version            int                 `json:"version"`
+	Actor              string              `json:"actor"`
+	Workstreams        []Workstream        `json:"workstreams"`
+	GitHubPoll         *Poll               `json:"github_poll"`
+	WorkstreamDefaults *WorkstreamDefaults `json:"workstream_defaults,omitempty"`
+}
+
+type WorkstreamDefaults struct {
+	Review   *ReviewConfig              `json:"review"`
+	Merge    *flow.PartialMergeSettings `json:"merge"`
+	Release  *flow.ReleaseSettings      `json:"release"`
+	PlanGate *flow.PlanGate             `json:"plan_gate"`
+	Limits   flow.PartialLimits         `json:"limits"`
+}
+
+func (defaults *WorkstreamDefaults) UnmarshalJSON(data []byte) error {
+	type wire WorkstreamDefaults
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode((*wire)(defaults)); err != nil {
+		return fmt.Errorf("workstream_defaults: %w", err)
+	}
+	return nil
+}
+
+func (defaults *WorkstreamDefaults) Flow() (flow.WorkstreamDefaults, error) {
+	if defaults == nil {
+		return flow.WorkstreamDefaults{}, nil
+	}
+	settings := flow.WorkstreamDefaults{Release: defaults.Release, PlanGate: defaults.PlanGate, Limits: defaults.Limits}
+	if defaults.Review != nil {
+		settings.Review = defaults.Review.PartialReviewSettings
+	}
+	if defaults.Merge != nil {
+		settings.Merge = *defaults.Merge
+	}
+	return settings.Canonical()
+}
+
+func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
+	if defaults == nil {
+		return nil, nil
+	}
+	settings, err := defaults.Flow()
+	if err != nil {
+		return nil, err
+	}
+	result := &WorkstreamDefaults{Release: settings.Release, PlanGate: settings.PlanGate, Limits: settings.Limits}
+	if defaults.Review != nil {
+		result.Review = &ReviewConfig{settings.Review}
+	}
+	if defaults.Merge != nil {
+		result.Merge = &settings.Merge
+	}
+	return result, nil
 }
 
 type Workstream struct {
@@ -35,6 +86,7 @@ type Workstream struct {
 	Repos      *[]string                  `json:"repos"`
 	Merge      *flow.PartialMergeSettings `json:"merge"`
 	Review     *ReviewConfig              `json:"review"`
+	PlanGate   *flow.PlanGate             `json:"plan_gate"`
 	RunAs      *string                    `json:"run_as"`
 	Name       string                     `json:"name"`
 	Limits     flow.PartialLimits         `json:"limits"`
@@ -51,7 +103,8 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	// Decode the manager after the name is known, regardless of field order.
 	wire := struct {
 		*workstream
-		Manager json.RawMessage `json:"manager"`
+		Manager  json.RawMessage `json:"manager"`
+		PlanGate json.RawMessage `json:"plan_gate"`
 	}{workstream: (*workstream)(ws)}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -80,6 +133,13 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	if wire.Manager != nil {
 		if err := json.Unmarshal(wire.Manager, &ws.Manager); err != nil {
 			return fmt.Errorf("workstream %s manager: %w", ws.Name, err)
+		}
+	}
+	if wire.PlanGate != nil {
+		decoder := json.NewDecoder(bytes.NewReader(wire.PlanGate))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&ws.PlanGate); err != nil {
+			return fmt.Errorf("workstream %s plan_gate: %w", ws.Name, err)
 		}
 	}
 	return nil
@@ -261,7 +321,43 @@ func parse(reader io.Reader, override []func(*Config)) (Config, error) {
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
+	defaults, err := cfg.WorkstreamDefaults.canonical()
+	if err != nil {
+		return Config{}, fmt.Errorf("workstream_defaults: %w", err)
+	}
+	cfg.WorkstreamDefaults = defaults
 	return cfg, nil
+}
+
+func validateLimits(limits flow.PartialLimits) error {
+	for name, value := range map[string]*int{"ready": limits.Ready, "plan": limits.Plan, "execute": limits.Execute, "review": limits.Review, "release": limits.Release} {
+		if value != nil && *value < 0 {
+			return fmt.Errorf("limits.%s must be nonnegative", name)
+		}
+	}
+	return nil
+}
+
+func (defaults *WorkstreamDefaults) validate() error {
+	if defaults == nil {
+		return nil
+	}
+	if defaults.Merge != nil {
+		if _, err := defaults.Merge.Merge(flow.DefaultMergeSettings()); err != nil {
+			return err
+		}
+	}
+	if defaults.Release != nil {
+		if err := defaults.Release.Validate(); err != nil {
+			return err
+		}
+	}
+	if defaults.PlanGate != nil {
+		if err := defaults.PlanGate.Validate(); err != nil {
+			return err
+		}
+	}
+	return validateLimits(defaults.Limits)
 }
 
 func (cfg Config) validate() error {
@@ -291,6 +387,9 @@ func (cfg Config) validate() error {
 			return err
 		}
 	}
+	if err := cfg.WorkstreamDefaults.validate(); err != nil {
+		return fmt.Errorf("workstream_defaults: %w", err)
+	}
 	names := map[string]bool{}
 	var labels []string
 	for _, ws := range cfg.Workstreams {
@@ -311,10 +410,13 @@ func (cfg Config) validate() error {
 				return fmt.Errorf("workstream %s: %w", ws.Name, err)
 			}
 		}
-		for name, value := range map[string]*int{"ready": ws.Limits.Ready, "plan": ws.Limits.Plan, "execute": ws.Limits.Execute, "review": ws.Limits.Review, "release": ws.Limits.Release} {
-			if value != nil && *value < 0 {
-				return fmt.Errorf("workstream %s: limits.%s must be nonnegative", ws.Name, name)
+		if ws.PlanGate != nil {
+			if err := ws.PlanGate.Validate(); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
 			}
+		}
+		if err := validateLimits(ws.Limits); err != nil {
+			return fmt.Errorf("workstream %s: %w", ws.Name, err)
 		}
 		if ws.RunAs != nil && strings.ContainsFunc(*ws.RunAs, unicode.IsControl) {
 			return fmt.Errorf("workstream %s: invalid run_as", ws.Name)

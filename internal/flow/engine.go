@@ -247,6 +247,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	}
 	if managementWS != "" {
 		d := e.newDecider(now, actor, requestID)
+		d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 		if err := fn(d); err != nil {
 			return Result{}, err
 		}
@@ -261,6 +262,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	}
 	d := e.newDecider(now, actor, requestID)
 	d.runGrant = grant
+	d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 	if err := fn(d); err != nil {
 		return Result{}, err
 	}

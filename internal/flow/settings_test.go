@@ -320,3 +320,23 @@ func TestInheritReleaseLimitFillsInSameCommit(t *testing.T) {
 	}
 	wantEventTypes(t, setLimit(3), flow.EvWorkstreamLimitsSet, flow.EvReleaseSlotTaken)
 }
+
+func TestInstanceConfigHoldsReleaseAdmission(t *testing.T) {
+	for _, inherit := range []bool{false, true} {
+		h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults.Limits.Release = intp(1) })
+		wantEventTypes(t, h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Release: intp(0)})), flow.EvWorkstreamLimitsSet)
+		h.backlog(1)
+		h.approvedItem("I1", 1)
+		h.claimAndApprove()
+		startup := flow.WithInstanceConfig(ctx())
+		if inherit {
+			wantEventTypes(t, h.ok(h.eng.InheritWorkstreamSettings(startup, "operator", "", "default", []string{"limits.release"})), flow.EvWorkstreamSettingsInherited)
+		} else {
+			wantEventTypes(t, h.ok(h.eng.SetWorkstreamLimits(startup, "operator", "", "default", flow.PartialLimits{Release: intp(1)})), flow.EvWorkstreamLimitsSet)
+		}
+		if h.item("I1").Status != flow.ItemAwaitingRelease {
+			t.Fatal(h.item("I1"))
+		}
+		wantEventTypes(t, h.ok(h.eng.Tick(ctx())), flow.EvReleaseSlotTaken)
+	}
+}
