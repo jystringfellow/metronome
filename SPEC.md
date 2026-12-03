@@ -134,6 +134,11 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
   and tab). Ready intake mirrors details like intent; the briefs and board show them as source data.
+- GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
+  and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
+  Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
+  slices. When adopting a linked PR for a Ready item from any source, use the first pre-planned slice if
+  present; otherwise use the item's title and criteria with no named approvers.
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
   500 rows. Without `--intent-property`, intake reads top-level paragraphs, stopping after more than 500 runes,

@@ -177,6 +177,38 @@ func TestAdoptSourceEmptyArrays(t *testing.T) {
 	}
 }
 
+func TestAdoptSourceCriteria(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		itemCriteria []string
+		planned      []flow.SliceSpec
+		title        string
+		criteria     []string
+		approvers    []string
+	}{
+		{name: "item criteria", itemCriteria: []string{"item"}, title: "Export", criteria: []string{"item"}, approvers: []string{}},
+		{name: "planned slice criteria", itemCriteria: []string{"item"}, planned: []flow.SliceSpec{{Title: "Authored slice", Repo: "example/lib", Criteria: []string{"slice"}, Approvers: []string{"rev"}}}, title: "Authored slice", criteria: []string{"slice"}, approvers: []string{"rev"}},
+		{name: "no criteria", title: "Export", criteria: []string{}, approvers: []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.intake(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12"}, Criteria: test.itemCriteria, Slices: test.planned})
+			req := adoption()
+			req.ItemID = "I1"
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+			checkSlice := func() {
+				t.Helper()
+				if sl := h.slice("I1.1"); sl.Title != test.title || sl.Repo != req.Repo || !reflect.DeepEqual(sl.Criteria, test.criteria) || !reflect.DeepEqual(sl.Approvers, test.approvers) {
+					t.Fatal(sl)
+				}
+			}
+			checkSlice()
+			h.eng = h.reload()
+			checkSlice()
+		})
+	}
+}
+
 func TestBacklogPRValidation(t *testing.T) {
 	var many []string
 	for number := 1; number <= 11; number++ {

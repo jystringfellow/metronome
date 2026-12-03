@@ -16,8 +16,15 @@ var InstanceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
 const claimPrefix = "metronome:claimed:"
 
+type IssueOptions struct {
+	Instance string
+	Assignee string
+	Linked   map[int][]string
+	Plan     bool
+}
+
 func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, error) {
-	items, _, err := IssueBacklogWithNotes(repo, fallbackOwner, issues, ranks, instance, "", linked)
+	items, _, err := IssueBacklogWithNotes(repo, fallbackOwner, issues, ranks, IssueOptions{Instance: instance, Linked: linked})
 	return items, err
 }
 
@@ -27,7 +34,7 @@ func (issue Issue) HasClaim(instance string) bool {
 	})
 }
 
-func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance, assignee string, linked map[int][]string) ([]flow.BacklogItem, []string, error) {
+func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, options IssueOptions) ([]flow.BacklogItem, []string, error) {
 	issues = slices.Clone(issues)
 	slices.SortStableFunc(issues, func(left, right Issue) int {
 		leftRank, leftRanked := ranks[left.Number]
@@ -72,13 +79,13 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 			problems = append(problems, fmt.Errorf("%s is the ref of %s and %s", ref, previous, id))
 		}
 		seen[ref] = id
-		own := issue.HasClaim(instance)
-		if own && len(issue.Assignees) > 0 && assignee == "" {
+		own := issue.HasClaim(options.Instance)
+		if own && len(issue.Assignees) > 0 && options.Assignee == "" {
 			problems = append(problems, fmt.Errorf("%s has this instance's claim and an assignee; pass --assignee", id))
 		}
 		var owner string
 		for _, login := range issue.Assignees {
-			if login != "" && !(own && strings.EqualFold(login, assignee)) {
+			if login != "" && !(own && strings.EqualFold(login, options.Assignee)) {
 				owner = login
 				break
 			}
@@ -101,7 +108,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		for _, label := range issue.Labels {
 			if strings.HasPrefix(strings.ToLower(label), claimPrefix) {
 				claimant := label[len(claimPrefix):]
-				if claimant != "" && !strings.EqualFold(claimant, instance) {
+				if claimant != "" && !strings.EqualFold(claimant, options.Instance) {
 					claims = append(claims, claimant)
 				}
 			}
@@ -111,12 +118,24 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		prs = append(prs, linked[issue.Number]...)
+		prs = append(prs, options.Linked[issue.Number]...)
 		prs, err = flow.NormalisePRs(prs)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(body), Approvers: []string{}}}})
+		item := flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs}
+		criteria := bodyCriteria(body)
+		if options.Plan {
+			if len(criteria) > 50 {
+				problems = append(problems, fmt.Errorf("%s has %d acceptance criteria; --plan allows at most 50", id, len(criteria)))
+			}
+			if len(criteria) > 0 {
+				item.Criteria = criteria
+			}
+		} else {
+			item.Slices = []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: criteria, Approvers: []string{}}}
+		}
+		items = append(items, item)
 	}
 	var notes []string
 	refs := map[string]string{}
