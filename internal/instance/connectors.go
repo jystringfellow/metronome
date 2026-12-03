@@ -227,7 +227,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 	case "github":
 		allowed = []string{"repo", "label", "project", "rank_field", "status_field", "owner"}
 	case "ado":
-		allowed = []string{"project", "query", "wiql", "ready_states", "owner"}
+		allowed = []string{"project", "query", "wiql", "ready_states", "owner", "take_assigned"}
 	case "http":
 		allowed = []string{"url", "token_env"}
 	}
@@ -279,14 +279,23 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 				return ResolvedSource{}, fmt.Errorf("ready_states cannot contain empty entries")
 			}
 		}
+		if list := params["take_assigned"]; list != "" {
+			for _, person := range strings.Split(list, ",") {
+				if strings.TrimSpace(person) == "" {
+					return ResolvedSource{}, fmt.Errorf("take_assigned cannot contain empty entries")
+				}
+			}
+		}
 		args := []string{"--org=" + c.Org, "--project=" + project, "--instance=" + c.Instance}
 		intake = append([]string{"ado", "items"}, args...)
 		intake = append(intake, "--assignee="+c.Assignee)
 		intake = optionalFlag(intake, "query", query)
 		intake = optionalFlag(intake, "wiql", c.WIQL[wiql])
 		intake = optionalFlag(intake, "ready-states", params["ready_states"])
+		intake = optionalFlag(intake, "take-assigned", params["take_assigned"])
 		resolved.Publish = append([]string{"ado", "publish"}, args...)
 		resolved.Publish = append(resolved.Publish, "--assignee="+c.Assignee, "--process="+c.Process)
+		resolved.Publish = optionalFlag(resolved.Publish, "take-assigned", params["take_assigned"])
 		resolved.Target = fmt.Sprintf("ado %s %s instance=%s", c.Org, project, c.Instance)
 		resolved.PublishTarget = resolved.Target
 	case "http":

@@ -78,7 +78,8 @@ allows `rank_field` (defaults to `Rank`) and `status_field` (defaults to `Status
 it is intake only. Set the connector's `assignee` when using a GitHub App so intake can read its
 own claimed issues without looking up a signed-in user, even without a project. Azure requires
 `project` and exactly one `query` GUID or profile `wiql` name; it
-also accepts `ready_states`. Both accept a fallback `owner`.
+also accepts `ready_states` and `take_assigned` (the comma-separated `--take-assigned` list, passed to both
+intake and publish). Both accept a fallback `owner`.
 
 A pair is one stored source and two supervised loops. They share the claim instance and only that
 source and intake target's items appear in its intake snapshot and publisher batch. Intake
@@ -262,19 +263,19 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `ref` | `AB#ID` from `id`. |
 | `title` | `System.Title`. |
 | `intent` | First prose paragraph of `System.Description`, converted from HTML to plain text and capped at 500 runes. |
-| `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. When unassigned, use `--owner` with `owner_defaulted: true`. |
+| `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. Taken items keep their assignee as owner, even if it equals `--assignee`. When unassigned, use `--owner` with `owner_defaulted: true`. |
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
-| `slices` | One slice if Description or Acceptance Criteria has a standalone `Repo: OWNER/NAME` or `PR:` line; otherwise no pre-planned slices. |
-| `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria. |
+| `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. |
+| `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks on taken items. |
 | `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
 | `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
-| `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless this instance's tag is present. |
+| `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless the item is taken or this instance's tag is present. PR holds can still apply. |
 
 PR lines are excluded from intent and criteria. If an Azure DevOps artifact link names a pull request but
-does not identify its repository, intake reports it and asks for a `PR: OWNER/NAME#N` line; resolving that
-connection is unverified. Without an explicit PR reference, the item carries `claimed_by: "linked pull request"`
-if otherwise unclaimed, keeping it out of planning until a person supplies a `PR:` line. The existing Ready
+does not identify its repository, intake reports it; resolving that connection is unverified. Without a
+usable PR reference, the item carries `claimed_by: "linked pull request"` if otherwise unclaimed, keeping
+it out of planning until a person supplies a `PR:` line or, for taken items, a PR Hyperlink. The existing Ready
 and foreign-claim rules still apply. For both sources, invalid PR lines fail intake, and `github poll`
 adopts the selected open PR rather than planning fresh work. Source
 items keep their owner; the PR author is recorded on the adopted slice.
@@ -292,6 +293,34 @@ the reader ignores a matching assignee (case-insensitively). An assigned item wi
 makes the read fail if `--assignee` is missing. `--assignee` requires `--instance`.
 Without it, every claim tag with a nonempty instance is foreign. Empty claim-tag suffixes are ignored;
 claim tags never become backlog labels.
+
+Use `--take-assigned pat@example.com,lee@example.com` to offer unfinished work assigned to named people,
+including work already in progress. Use sign-in emails: entries match `Assigned To` exactly, ignoring case,
+against `uniqueName` (or `displayName` when `uniqueName` is absent). A taken item keeps its assignee as owner
+without defaulting, even with this instance's claim tag and no `--assignee`. Foreign tags still hold the item.
+The reader records `takeover` with the assignee and State; it also records `started` with the cleaned State
+only when the item is outside the ready states, unclaimed, and has no PR. If nobody matches, stderr reports
+`take_assigned matches no Assigned To in the query result`.
+
+Only for taken items, GitHub pull request Hyperlinks (including `/files`, `/commits` and `/checks` URLs)
+join the `PR:` refs. Links whose comment starts with `Metronome slice ` are ignored. If the combined list
+exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes the overflow, and holds the item
+without failing the round. A Development-panel ArtifactLink alone cannot supply a PR ref: intake holds
+the item until a person adds a `PR:` line or a Hyperlink to the GitHub pull request.
+
+For combined intake of ready work and work assigned to named people, use a flat query such as:
+
+```sql
+SELECT [System.Id], [System.Title], [System.State], [System.AssignedTo]
+FROM WorkItems
+WHERE [System.TeamProject] = 'acme'
+  AND [System.AreaPath] UNDER 'acme\Delivery'
+  AND [System.WorkItemType] IN ('User Story', 'Bug')
+```
+
+Do not filter by State or Assigned To: that keeps predecessors (including finished ones) in the result
+as long as they match the project, area and type filters. Items assigned to unlisted people remain claimed
+by their assignee under the normal rules. WIQL's `@Me` cannot express the list of named people.
 
 Predecessor relations (`System.LinkTypes.Dependency-Reverse`) to work items in the query result,
 including finished predecessors, are carried as `after` refs. Metronome waits on known predecessors
@@ -485,6 +514,17 @@ item whose assignment has not been changed since the publisher last set it. `ado
 `done` and `dropped` remove only this instance's tag and clear only an assignee the publisher added and
 which remains unchanged. Each distinct PR is linked once using a Hyperlink to its GitHub URL; this is not
 an ArtifactLink and does not require a GitHub connection ID or count as an intake PR claim.
+
+Give `ado publish` the same `--take-assigned` list as intake; `--instance` and `--assignee` are still required.
+If the transition's `takeover` names a listed person and the publisher does not already hold the assignment,
+`claimed` and `adopted` add the claim tag without writing State or Assigned To. PR linking still works as
+usual. The baseline is `takeover.state`, not the live State at first publish. Later mapped transitions,
+including `done` and custom maps, leave a human-edited State alone and report the change. When live State
+still matches the baseline, the mapped State is written. `done` never unassigns a taken item.
+
+With a publisher state file, takeovers stay protected across rounds, even after removing `--take-assigned`,
+until `done` or `dropped`. Without a state file, the flag and the takeover snapshot must be present in each
+round to protect the item.
 
 The publisher batch-reads work items with relations, then applies at most one JSON Patch per transition:
 
