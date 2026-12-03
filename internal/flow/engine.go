@@ -187,15 +187,24 @@ func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, err
 				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
 			}
 		}
+		requestID = ""
 	}
-	return e.tickLocked(ctx, e.clock())
+	return e.tickLocked(ctx, e.clock(), requestID)
 }
 
-func (e *Engine) tickLocked(ctx context.Context, now time.Time) (Result, error) {
-	d := e.newDecider(now, "metronome", "")
+func (e *Engine) tickLocked(ctx context.Context, now time.Time, requestID string) (Result, error) {
+	d := e.newDecider(now, "metronome", requestID)
+	if requestID != "" {
+		d.emit(EvTickRequestBound, struct{}{})
+		d.requestID = ""
+	}
 	d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 	d.tick()
-	return e.commit(ctx, d)
+	result, err := e.commit(ctx, d)
+	if err == nil && requestID != "" {
+		result.Events = result.Events[1:]
+	}
+	return result, err
 }
 
 func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
@@ -227,6 +236,12 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 					return Result{}, lifetimeErr
 				}
 				return Result{}, errRuleReplay
+			}
+			if e.events[j].Type == EvTickRequestBound {
+				if lifetimeErr != nil {
+					return Result{}, lifetimeErr
+				}
+				return Result{}, fail(CodeForbidden, "request ID belongs to tick")
 			}
 		}
 		if auth := AuthFrom(ctx); auth != nil && auth.Request != "" && !e.sessionReplay(i, requestID, actor, *auth) {
@@ -273,7 +288,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	if AuthFrom(ctx) != nil {
 		tickCtx = context.WithValue(ctx, authContextKey{}, (*EventAuth)(nil))
 	}
-	if _, err := e.tickLocked(tickCtx, now); err != nil {
+	if _, err := e.tickLocked(tickCtx, now, ""); err != nil {
 		return Result{}, err
 	}
 	d := e.newDecider(now, actor, requestID)

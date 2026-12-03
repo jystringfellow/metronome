@@ -193,7 +193,7 @@ type dispatcherSet struct {
 }
 
 func ruleCommandEvent(ev Event) bool {
-	return ev.Type == EvRuleAdded || ev.Type == EvRuleRemoved
+	return ev.Type == EvRuleAdded || ev.Type == EvRuleRemoved || ev.Type == EvRuleShared || ev.Type == EvRuleUnshared
 }
 
 func managementWorkstream(ev Event) string {

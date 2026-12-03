@@ -34,12 +34,67 @@ func TestRuleRequestIDRefusedByBoardSession(t *testing.T) {
 	const actor, issuer, subject, requestID = "acme", "https://issuer.example.com", "acme-subject", "rule-request"
 	bearer := flow.WithAuth(ctx(), issuer, subject)
 	h.ok(h.eng.AddRule(bearer, actor, requestID, "default", flow.RuleSpec{Trigger: flow.EvItemDone}))
+	h.ok(h.eng.ShareRule(bearer, actor, "share", "default", "N1"))
+	h.ok(h.eng.CopyRule(ruleAuth("sam"), "sam", "copy", "default", "N1"))
+	h.ok(h.eng.UnshareRule(bearer, actor, "unshare", "default", "N1"))
 	before := h.eng.LastSeq()
 	session := flow.WithSessionAuth(ctx(), issuer, subject, "assign-laptop")
-	_, err := h.eng.Assign(session, actor, requestID, "I1", "laptop")
-	wantCode(t, err, flow.CodeForbidden)
+	for _, id := range []string{requestID, "share", "copy", "unshare"} {
+		_, err := h.eng.Assign(session, actor, id, "I1", "laptop")
+		wantCode(t, err, flow.CodeForbidden)
+	}
 	if h.eng.LastSeq() != before {
 		t.Fatal("rule request replay wrote events")
+	}
+}
+
+func TestRuleCopyMatchesAfterOwnAdd(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	eng := h.eng
+	pat, sam := ruleAuth("pat"), ruleAuth("sam")
+	raise := func() int64 {
+		return h.ok(eng.RaiseFlag(ctx(), "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Example question", "pat")).Events[0].Seq
+	}
+	source := h.ok(eng.AddRule(pat, "pat", "", "default", flow.RuleSpec{Trigger: flow.EvFlagRaised})).Events[0]
+	if strings.Contains(string(source.Data), `"copied_from"`) {
+		t.Fatal(string(source.Data))
+	}
+	h.ok(eng.ShareRule(pat, "pat", "", "default", "N1"))
+	before := raise()
+	copied := h.ok(eng.CopyRule(sam, "sam", "copy", "default", "N1")).Events[0]
+	var payload struct {
+		Owner      string              `json:"owner"`
+		CopiedFrom flow.RuleProvenance `json:"copied_from"`
+	}
+	wantProvenance := flow.RuleProvenance{RuleID: "N1", Owner: "pat", Seq: source.Seq}
+	if err := json.Unmarshal(copied.Data, &payload); err != nil || payload.Owner != "sam" || payload.CopiedFrom != wantProvenance {
+		t.Fatal(string(copied.Data), err)
+	}
+	checkMatches := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, pair := range ruleBatch(t, eng) {
+			got = append(got, pair.Match+":"+pair.Person)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("matches: got %v, want %v", got, want)
+		}
+	}
+	checkMatches(fmt.Sprintf("rule:N1@%d:pat", before))
+	h.ok(eng.UnshareRule(pat, "pat", "", "default", "N1"))
+	afterUnshare := raise()
+	if before >= copied.Seq || copied.Seq >= afterUnshare {
+		t.Fatal("incorrect match sequence boundary")
+	}
+	checkMatches(fmt.Sprintf("rule:N1@%d:pat", before), fmt.Sprintf("rule:N1@%d:pat", afterUnshare), fmt.Sprintf("rule:N2@%d:sam", afterUnshare))
+	h.ok(eng.RemoveRule(pat, "pat", "", "default", "N1"))
+	afterRemove := raise()
+	checkMatches(fmt.Sprintf("rule:N2@%d:sam", afterUnshare), fmt.Sprintf("rule:N2@%d:sam", afterRemove))
+	seq := eng.LastSeq()
+	retry := h.ok(eng.CopyRule(sam, "sam", "copy", "default", "N1"))
+	if !retry.Duplicate || !reflect.DeepEqual(retry.Events, []flow.Event{copied}) || eng.LastSeq() != seq {
+		t.Fatal(retry)
 	}
 }
 
@@ -148,6 +203,51 @@ func ruleSQLite(t *testing.T, now func() time.Time, seed ...flow.Event) func() *
 	}
 }
 
+func TestRuleShareReplaySQLite(t *testing.T) {
+	now := newClock().Now
+	pat, sam := ruleAuth("pat"), ruleAuth("sam")
+	open := ruleSQLite(t, now,
+		flow.Event{ID: "legacy-add/0", Type: flow.EvRuleAdded, At: now(), Actor: "pat", Auth: flow.AuthFrom(pat),
+			Data: json.RawMessage(`{"workstream":"default","rule_id":"N1","owner":"pat","trigger":"flag_raised","approver_only":true}`)},
+		flow.Event{ID: "legacy-copy/0", Type: flow.EvRuleAdded, At: now(), Actor: "sam", Auth: flow.AuthFrom(sam),
+			Data: json.RawMessage(`{"workstream":"default","rule_id":"N2","owner":"sam","trigger":"flag_raised","approver_only":true,"copied_from":"N1"}`)},
+	)
+	eng := open()
+	must := (&harness{t: t}).ok
+	sourceSeq := eng.EventsAfter(0, 1)[0].Seq
+	must(eng.ShareRule(pat, "pat", "share", "default", "N1"))
+	must(eng.CopyRule(ruleAuth("lee"), "lee", "copy", "default", "N1"))
+	must(eng.ShareRule(sam, "sam", "", "default", "N2"))
+	must(eng.UnshareRule(pat, "pat", "unshare", "default", "N1"))
+	if result := must(eng.TickRequest(pat, "tick")); len(result.Events) != 0 {
+		t.Fatal(result)
+	}
+	replayed := open()
+	assertSameRuleState(t, eng, replayed)
+	_, err := replayed.ShareRule(pat, "pat", "tick", "default", "N1")
+	wantCode(t, err, flow.CodeForbidden)
+	want := flow.RuleProvenance{RuleID: "N1", Owner: "pat", Seq: sourceSeq}
+	for _, actor := range []string{"pat", "sam", "lee"} {
+		rules, err := replayed.Rules("default", actor, false)
+		if err != nil || len(rules) != 1 || rules[0].Shared != (actor == "sam") || !rules[0].ApproverOnly {
+			t.Fatal(actor, rules, err)
+		}
+		if actor == "pat" {
+			if rules[0].CopiedFrom != nil || rules[0].CopyCount != 2 {
+				t.Fatal(rules)
+			}
+		} else if rules[0].CopiedFrom == nil || *rules[0].CopiedFrom != want || rules[0].CopyCount != 0 {
+			t.Fatal(rules)
+		}
+	}
+	retry := must(replayed.CopyRule(sam, "sam", "legacy-copy", "default", "N1"))
+	if !retry.Duplicate || len(retry.Events) != 1 || retry.Events[0].ID != "legacy-copy/0" {
+		t.Fatal(retry)
+	}
+	_, err = replayed.AddRule(sam, "sam", "legacy-copy", "default", flow.RuleSpec{Trigger: flow.EvItemDone})
+	wantCode(t, err, flow.CodeForbidden)
+}
+
 func TestRuleSQLiteRemovalRetentionAndRecord(t *testing.T) {
 	open := ruleSQLite(t, newClock().Now)
 	eng := open()
@@ -216,7 +316,7 @@ func TestRuleSQLiteRemovalRetentionAndRecord(t *testing.T) {
 	if history := eng.EventsAfter(0, 0); slices.ContainsFunc(history, func(event flow.Event) bool { return event.Type == flow.EvWaitsNotified }) {
 		t.Fatal("rules recorded a wait")
 	}
-	live, err := eng.Rules("default", "pat", true)
+	live, err := eng.Rules("default", "pat", false)
 	if err != nil || len(live) != 0 || len(ruleBatch(t, eng)) != 0 {
 		t.Fatal(live, err)
 	}

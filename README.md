@@ -309,8 +309,9 @@ that person. Use `metronome proposal answer` or `approve-plan` to propose, `list
 before posting; use `--yes` to skip the prompt. See [proposed actions](docs/proposals.md) for examples.
 
 With verified sign-in, use `metronome rule add --workstream W --trigger item_done`, `rule list
---workstream W`, or `rule remove --workstream W ID` to manage your own notification rules. Browse
-live rules with `rule list --workstream W --all` and copy one with `rule add --workstream W --copy ID`.
+--workstream W`, or `rule remove --workstream W ID` to manage your own notification rules. Share or
+unshare your rule with `rule share ID --workstream W` or `rule unshare ID --workstream W`. Browse
+shared rules with `rule list --shared --workstream W` and copy one with `rule copy ID --workstream W`.
 Delivery is [enabled by an instance operator](docs/notify.md#personal-rules).
 
 ## Developing

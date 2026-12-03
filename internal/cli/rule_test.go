@@ -16,10 +16,11 @@ import (
 type cliRuleAuthenticator struct{}
 
 func (cliRuleAuthenticator) Authenticate(_ context.Context, token string) (oidc.Identity, error) {
-	if token != "example-token" {
+	actor := map[string]string{"example-token": "pat", "copy-token": "sam"}[token]
+	if actor == "" {
 		return oidc.Identity{}, fmt.Errorf("unexpected token")
 	}
-	return oidc.Identity{Actor: "pat", Issuer: "https://example.com", Subject: "example-subject"}, nil
+	return oidc.Identity{Actor: actor, Issuer: "https://example.com", Subject: token}, nil
 }
 
 func TestRuleCLI(t *testing.T) {
@@ -38,8 +39,13 @@ func TestRuleCLI(t *testing.T) {
 		want string
 	}{
 		{[]string{"add", "--trigger", "item_done", "--approver-only"}, "N1 added\n"},
-		{[]string{"list"}, "N1\titem_done\ttrue\t0\t0\n"},
-		{[]string{"list", "--all"}, "N1\titem_done\ttrue\tpat\n"},
+		{[]string{"list"}, "N1\titem_done\ttrue\t0\t0\tfalse\t0\n"},
+		{[]string{"share", "N1"}, "N1 shared\n"},
+		{[]string{"list", "--shared"}, "N1\titem_done\ttrue\tpat\t0\n"},
+		{[]string{"copy", "N1"}, "N2 copied from N1\n"},
+		{[]string{"list", "--shared"}, "N1\titem_done\ttrue\tpat\t1\n"},
+		{[]string{"unshare", "N1"}, "N1 unshared\n"},
+		{[]string{"list", "--shared"}, ""},
 		{[]string{"remove", "N1"}, "N1 removed\n"},
 		{[]string{"list"}, ""},
 	} {
@@ -48,6 +54,9 @@ func TestRuleCLI(t *testing.T) {
 		var output bytes.Buffer
 		status := RunWithDeps(t.Context(), args, &output, &output, Deps{HTTP: server.Client(), ConfigDir: t.TempDir(), Getenv: func(key string) string {
 			if key == "METRONOME_TOKEN" {
+				if example.args[0] == "copy" {
+					return "copy-token"
+				}
 				return "example-token"
 			}
 			return ""
