@@ -374,6 +374,7 @@ type State struct {
 	inReviewAt     map[string]time.Time
 	waitWorkstream map[string]string
 	notified       map[string]time.Time
+	prRegistry     map[string]RegisteredPR
 	seen           map[string]struct{}
 	lastSeq        int64
 	lastEvent      Event
@@ -398,6 +399,7 @@ func NewState() *State {
 		inReviewAt:     map[string]time.Time{},
 		waitWorkstream: map[string]string{},
 		notified:       map[string]time.Time{},
+		prRegistry:     map[string]RegisteredPR{},
 		seen:           map[string]struct{}{},
 	}
 }

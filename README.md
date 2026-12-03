@@ -24,6 +24,7 @@ Metronome is a design and an early proof of concept.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
+- [docs/team-notify.md](docs/team-notify.md): telling the repository's owning team about recorded PRs.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
 - [docs/proposals.md](docs/proposals.md): propose an answer or plan approval and let the addressee confirm it.

@@ -208,6 +208,13 @@ Humans are a flag and an inbox, not a stage.
   green checks and complete current-head readiness evidence and exists only while that PR is in review.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
+- An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
+  at or after that team's `since`. The registry follows PR identities, so replaced-but-open PRs still
+  qualify. Drafts are held; ended is final and ended PRs are never issued. Each PR is checked at its
+  own final read before the command starts and can still close after that read. The loop rotates a
+  repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
+  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
 
 With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
 specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,

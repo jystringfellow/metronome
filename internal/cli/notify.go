@@ -44,11 +44,11 @@ func notifyRound(ws string, config instance.Notify) func(context.Context, *app) 
 			supervise.ReporterFrom(ctx).Summarize("no waits to notify")
 			return nil
 		}
-		issued := make(map[string]flow.NotifiedPair, len(batch.Waits))
+		issued := make(map[string]bool, len(batch.Waits))
 		pairs := make([]flow.NotifiedPair, 0, len(batch.Waits))
 		for _, wait := range batch.Waits {
 			pair := flow.NotifiedPair{Wait: wait.Wait, Person: wait.Person}
-			issued[wait.ID] = pair
+			issued[wait.ID] = true
 			carry = append(carry, wait.ID)
 			pairs = append(pairs, pair)
 		}
@@ -66,35 +66,44 @@ func notifyRound(ws string, config instance.Notify) func(context.Context, *app) 
 	}
 }
 
-func runNotify(ctx context.Context, args []string, batch api.NotifyBatchResponse, issued map[string]flow.NotifiedPair) error {
+func runNotify(ctx context.Context, args []string, batch api.NotifyBatchResponse, issued map[string]bool) error {
+	return runDeliveryCommand(ctx, args, "METRONOME_WAITS", "waits.json", batch,
+		[]string{"METRONOME_WORKSTREAM=" + batch.Workstream}, issued, deliveryErrors{errNotifyInput, errNotifyCommand, errNotifyReport})
+}
+
+type deliveryErrors struct {
+	input, command, report error
+}
+
+func runDeliveryCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors) error {
 	dir, err := os.MkdirTemp("", "metronome-notify-*")
 	if err != nil {
-		return errNotifyInput
+		return errs.input
 	}
 	defer os.RemoveAll(dir)
-	file := filepath.Join(dir, "waits.json")
-	data, err := json.Marshal(batch)
+	file := filepath.Join(dir, fileName)
+	data, err := json.Marshal(payload)
 	if err != nil || os.WriteFile(file, data, 0600) != nil {
-		return errNotifyInput
+		return errs.input
 	}
 	cmd := loopCommand(ctx, args, true)
 	env := githubapp.WithoutCredentials(withoutMetronomeCredentials(os.Environ()))
 	env = slices.DeleteFunc(env, func(entry string) bool {
 		return strings.HasPrefix(entry, "METRONOME_CREDENTIALS=")
 	})
-	cmd.Env = append(env, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_WAITS="+file)
+	cmd.Env = append(append(env, extraEnv...), envName+"="+file)
 	cmd.WaitDelay = 5 * time.Second
 	report := &notifyReport{kill: cmd.Cancel}
 	cmd.Stdout = report
 	err = cmd.Run()
 	if report.overflow {
-		return errNotifyReport
+		return errs.report
 	}
 	if err != nil {
-		return errNotifyCommand
+		return errs.command
 	}
-	if !validNotifyReport(report.buf.Bytes(), issued) {
-		return errNotifyReport
+	if !validDeliveredReport(report.buf.Bytes(), issued) {
+		return errs.report
 	}
 	return nil
 }
@@ -114,7 +123,7 @@ func (r *notifyReport) Write(data []byte) (int, error) {
 	return r.buf.Write(data)
 }
 
-func validNotifyReport(body []byte, issued map[string]flow.NotifiedPair) bool {
+func validDeliveredReport(body []byte, issued map[string]bool) bool {
 	if !utf8.Valid(body) {
 		return false
 	}

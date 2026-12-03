@@ -27,6 +27,8 @@ type Config struct {
 	Actor              string              `json:"actor"`
 	Workstreams        []Workstream        `json:"workstreams"`
 	GitHubPoll         *Poll               `json:"github_poll"`
+	Teams              []Team              `json:"teams,omitempty"`
+	TeamNotify         *TeamNotify         `json:"team_notify,omitempty"`
 	WorkstreamDefaults *WorkstreamDefaults `json:"workstream_defaults,omitempty"`
 }
 
@@ -294,18 +296,25 @@ func Parse(reader io.Reader) (Config, error) {
 }
 
 func parse(reader io.Reader, override []func(*Config)) (Config, error) {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return Config{}, err
+	}
 	var cfg Config
 	wire := struct {
 		*Config
 		Operators json.RawMessage `json:"operators"`
 	}{Config: &cfg}
-	decoder := json.NewDecoder(reader)
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		return Config{}, err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Config{}, fmt.Errorf("expected exactly one JSON value")
+	}
+	if err := rejectDuplicateKeys(data, "teams", "team_notify"); err != nil {
+		return Config{}, err
 	}
 	if wire.Operators != nil {
 		if !utf8.Valid(wire.Operators) {
@@ -389,6 +398,9 @@ func (cfg Config) validate() error {
 	}
 	if err := cfg.WorkstreamDefaults.validate(); err != nil {
 		return fmt.Errorf("workstream_defaults: %w", err)
+	}
+	if err := cfg.validateTeams(); err != nil {
+		return err
 	}
 	names := map[string]bool{}
 	var labels []string
@@ -560,6 +572,9 @@ func (cfg *Config) ResolveActors(fallback string) error {
 	}
 	if cfg.GitHubPoll != nil {
 		resolve(&cfg.GitHubPoll.Schedule)
+	}
+	if cfg.TeamNotify != nil {
+		resolve(&cfg.TeamNotify.Schedule)
 	}
 	return nil
 }

@@ -1,6 +1,8 @@
 package instance
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,90 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestTeamNotifyConfig(t *testing.T) {
+	const team = `{"name":"example","repos":["Acme/App"],"channel":"#example","mention":"@example","since":"2026-12-03T07:00:00Z"}`
+	const schedule = `{"every":"1m","command":["./notify-team"]}`
+	parseConfig := func(fields string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,` + fields + `}`))
+	}
+	both := func(teams, notify string) string { return `"teams":[` + teams + `],"team_notify":` + notify }
+	for _, test := range []struct {
+		fields string
+		batch  int
+		actor  string
+	}{
+		{schedule, 50, "instance"},
+		{`{"every":"1m","command":["./notify-team"],"batch":1,"actor":"bot"}`, 1, "bot"},
+		{`{"every":"1m","command":["./notify-team"],"batch":100}`, 100, "instance"},
+	} {
+		cfg, err := parseConfig(both(team, test.fields))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ResolveActors("instance"); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.TeamNotify.BatchSize() != test.batch || cfg.TeamNotify.Actor != test.actor || cfg.GitHubPoll != nil ||
+			!slices.Equal(cfg.Teams[0].Repos, []string{"acme/app"}) || cfg.Teams[0].Since.Format(time.RFC3339) != "2026-12-03T07:00:00Z" {
+			t.Fatalf("unexpected config: %+v %+v", cfg.TeamNotify, cfg.Teams)
+		}
+	}
+	var repos []string
+	for idx := range 1001 {
+		repos = append(repos, fmt.Sprintf("acme/repo%d", idx))
+	}
+	encoded, err := json.Marshal(repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := map[string]string{
+		"teams only": `"teams":[` + team + `]`, "notify only": `"team_notify":` + schedule,
+		"duplicate teams key": both(team, schedule) + `,"Teams":[]`, "duplicate notify key": both(team, schedule) + `,"Team_Notify":null`,
+		"duplicate teams": both(team+`,`+strings.Replace(team, `Acme/App`, `acme/other`, 1), schedule),
+		"shared repo":     both(team+`,`+strings.NewReplacer(`"example"`, `"team"`, `Acme/App`, `acme/app`).Replace(team), schedule),
+	}
+	for label, replacement := range map[string]string{
+		"invalid name":          strings.Replace(team, `"name":"example"`, `"name":"Example"`, 1),
+		"invalid repo":          strings.Replace(team, `Acme/App`, `acme/..`, 1),
+		"duplicate repo":        strings.Replace(team, `["Acme/App"]`, `["Acme/App","acme/app"]`, 1),
+		"too many repos":        strings.Replace(team, `["Acme/App"]`, string(encoded), 1),
+		"missing since":         strings.Replace(team, `,"since":"2026-12-03T07:00:00Z"`, "", 1),
+		"invalid since":         strings.Replace(team, `T07:00`, `T7:00`, 1),
+		"empty since":           strings.Replace(team, `2026-12-03T07:00:00Z`, ``, 1),
+		"missing mention":       strings.Replace(team, `,"mention":"@example"`, "", 1),
+		"unknown team field":    strings.TrimSuffix(team, "}") + `,"unknown":true}`,
+		"duplicate channel":     strings.TrimSuffix(team, "}") + `,"Channel":"#team"}`,
+		"team is not an object": `[]`,
+	} {
+		invalid[label] = both(replacement, schedule)
+	}
+	for _, value := range []string{"", strings.Repeat("x", 257), "#team\n", "\u0085team", " team", "team "} {
+		quoted, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, destination := range []string{`"#example"`, `"@example"`} {
+			invalid[destination+string(quoted)] = both(strings.Replace(team, destination, string(quoted), 1), schedule)
+		}
+	}
+	for label, replacement := range map[string]string{
+		"batch zero": `,"batch":0`, "batch high": `,"batch":101`, "unknown notify field": `,"unknown":true`,
+		"github owner": `,"github_owner":"acme"`, "duplicate every": `,"Every":"2m"`,
+	} {
+		invalid[label] = both(team, strings.TrimSuffix(schedule, "}")+replacement+`}`)
+	}
+	invalid["notify is not an object"] = both(team, `[]`)
+	invalid["invalid duration"] = both(team, strings.Replace(schedule, "1m", "later", 1))
+	invalid["empty command"] = both(team, strings.Replace(schedule, `["./notify-team"]`, `[]`, 1))
+	for label, fields := range invalid {
+		t.Run(label, func(t *testing.T) {
+			if _, err := parseConfig(fields); err == nil {
+				t.Fatal("accepted invalid team configuration")
+			}
+		})
+	}
+}
 
 func TestParseWorkstreamDefaults(t *testing.T) {
 	for _, trust := range []string{`["Team", "acme", "team"]`, `"Team,acme,team"`} {

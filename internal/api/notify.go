@@ -24,6 +24,22 @@ type NotifyRecordRequest struct {
 	Waits []flow.NotifiedPair `json:"waits"`
 }
 
+type TeamNotifyCandidatesRequest struct {
+	Routes []flow.TeamRoute `json:"routes"`
+	After  *flow.PRCursor   `json:"after,omitempty"`
+	Carry  []string         `json:"carry"`
+	Limit  int              `json:"limit"`
+}
+
+type TeamNotifyEndedRequest struct {
+	PR    string `json:"pr"`
+	State string `json:"state"`
+}
+
+type TeamNotifyRecordRequest struct {
+	Notices []flow.TeamNotice `json:"notices"`
+}
+
 func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(localRequest{}) != true {
@@ -64,5 +80,22 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
 		}
 		return eng.RecordWaitsNotified(r.Context(), actor, r.PathValue("name"), req.Waits)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
+		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Limit)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/ended", localNotify(TeamNotifyEndedRequest{}, func(r *http.Request, req TeamNotifyEndedRequest) (any, error) {
+		actor := r.Header.Get(HeaderActor)
+		if actor == "" {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		return eng.RecordPREnded(r.Context(), actor, req.PR, req.State)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/record", localNotify(TeamNotifyRecordRequest{}, func(r *http.Request, req TeamNotifyRecordRequest) (any, error) {
+		actor := r.Header.Get(HeaderActor)
+		if actor == "" {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		return eng.RecordTeamNotices(r.Context(), actor, req.Notices)
 	}))
 }

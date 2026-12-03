@@ -280,6 +280,9 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 			})
 		}
 	}
+	if notify := cfg.TeamNotify; notify != nil {
+		add(supervise.Loop{Name: "team notify", Kind: "team_notify"}, notify.Schedule, teamNotifyRound(cfg))
+	}
 	if poll := cfg.GitHubPoll; poll != nil {
 		skipped := &github.SkippedCommands{}
 		add(supervise.Loop{Name: "github poll", Kind: "github_poll"}, poll.Schedule, func(ctx context.Context, local *app) error {
