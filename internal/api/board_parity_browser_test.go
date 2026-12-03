@@ -25,6 +25,11 @@ import (
 const noBoardWrites = `!document.querySelector('form, select, textarea, button:not([type=button]), input[name]')`
 const boardDialogOpen = `document.querySelector('[role="dialog"]') !== null`
 
+func boardDialogSection(title string) string {
+	return `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section =>
+		section.querySelector('h3')?.textContent === ` + strconv.Quote(title) + `)`
+}
+
 type browserRequest struct {
 	Path   string
 	Status int
@@ -122,6 +127,12 @@ func TestBoardPageViews(t *testing.T) {
 		/lee · F\d+ needs an answer/.test(document.querySelector('#attention').textContent)`)
 	boardSetView(page, "/items/I2?workstream=team")
 	page.waitFor(`document.querySelector('#detail-title').textContent === 'No item I2 on this board'`)
+	page.open("/items/I2?workstream=example")
+	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('planner proposed 1 slices for ACME-2')`)
+	page.open("/items/I2?workstream=team")
+	page.waitFor(`document.querySelector('#detail-title')?.textContent === 'No item I2 on this board'`)
+	page.open("/items/I999?workstream=example")
+	page.waitFor(`document.querySelector('#detail-title')?.textContent === 'No item I999 on this board'`)
 }
 
 func TestBoardPage(t *testing.T) {
@@ -138,6 +149,10 @@ func TestBoardPage(t *testing.T) {
 	page.open("/")
 	origin := string(page.eval(`performance.timeOrigin`))
 	page.check(`document.querySelector('[data-auth="anonymous"]') && document.querySelectorAll('#workstreams .finder-link').length === 5 &&
+		!document.querySelector('main').innerText.includes('item_added') &&
+		document.querySelector('[data-key="ws:team"]').getAttribute('aria-describedby') === 'finder-health-team' &&
+		document.querySelector('#finder-health-team .dot[data-tone="danger"][aria-hidden="true"]') &&
+		document.querySelector('#finder-health-default .dot[data-tone="ok"]') && !document.querySelector('#finder-health-example') &&
 		document.querySelector('#finder-health-team').textContent === 'Intake failing' &&
 		document.querySelector('#finder-health-default').textContent === 'Loops healthy' &&
 		document.querySelector('.overview-card') && !document.querySelector('[data-stage]') &&
@@ -155,6 +170,7 @@ func TestBoardPage(t *testing.T) {
 	page.typeText("team")
 	page.waitFor(`document.querySelector('[data-key="ws:team"]') &&
 		document.querySelectorAll('#workstreams [data-key^="ws:"].finder-link').length === 1 &&
+		document.querySelectorAll('.overview-card').length === 1 && document.querySelector('.overview-card').dataset.workstream === 'team' &&
 		document.querySelectorAll('.search-results .finder-link').length > 1`)
 	page.key("Enter")
 	page.waitFor(`location.search === '?workstream=team' && document.querySelector('#search').value === ''`)
@@ -166,6 +182,9 @@ func TestBoardPage(t *testing.T) {
 	page.key("Enter")
 	page.waitFor(`location.search === '?workstream=team'`)
 	page.check(`document.querySelector('.loop-health').textContent.includes('exit 1 <b>bold</b>') &&
+		document.querySelector('.loop-health').textContent.includes('Failing · intake failing for') &&
+		document.querySelector('main').innerText.includes('Loop health since') &&
+		document.querySelector('[data-empty="ready"]').textContent.startsWith('Ready is empty because intake has been failing') &&
 		document.querySelector('.loop-health').textContent.includes('Stopped · dispatch laptop stopped') &&
 		document.querySelector('.loop-health').textContent.includes('Not run yet · publish board has not run yet') &&
 		!document.querySelector('.loop-health b') && document.querySelector('#card-slice-I36\\.1').textContent.includes('Stale lease')`)
@@ -178,6 +197,14 @@ func TestBoardPage(t *testing.T) {
 	boardSetView(page, "/?workstream=example")
 	page.waitFor(`document.querySelector('[data-stage="ready"]').getAttribute('aria-label') === 'Ready: 30 of 35 used'`)
 	page.check(`Array.from(document.querySelectorAll('[data-stage] h2')).map(node => node.textContent).join(',') === 'Ready,Plan,Execute,Review,Release' &&
+		document.querySelector('[data-stage="ready"]').innerText.includes('30/35') &&
+		document.querySelector('[data-stage="execute"]').innerText.includes('1/5') &&
+		document.querySelector('[data-empty="plan"]').textContent.includes('plan start') &&
+		document.querySelector('[data-empty="release"]').textContent.includes('PRs merge') &&
+		!document.querySelector('#lanes').innerText.includes('Team-only') &&
+		['ACME-1', 'Report', 'Owner: pat', 'assigned to platform<example> by pat@example.com', 'claimed by laptop', 'left', '0/1 slices merged']
+			.every(text => document.getElementById('card-slice-I1.1').closest('article').innerText.includes(text)) &&
+		['Ready to merge', 'for @merger'].every(text => document.getElementById('card-slice-I2.1').closest('article').innerText.includes(text)) &&
 		document.querySelectorAll('[data-stage="ready"] [data-card]').length === 20 &&
 		document.querySelector('[data-key="ready:example"]').innerText.includes('10 more in Ready') &&
 		document.querySelector('[data-key="shelved:example"]').innerText.includes('3 shelved') &&
@@ -192,26 +219,53 @@ func TestBoardPage(t *testing.T) {
 	page.key("Enter")
 	page.waitFor(`location.pathname === '/items/I2' && document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.activeElement.dataset.key === 'detail:close' && document.title.includes('ACME-2') &&
+		['I2.1', 'approved', 'acme/app', 'Checks passed', 'Merge acme/app#7']
+			.every(text => document.querySelector('[role="dialog"]').innerText.includes(text)) &&
 		document.querySelector('[role="dialog"]').innerText.includes('merger is responsible') && !document.querySelector('[role="dialog"] code') &&
 		(() => { const rows = [...document.querySelectorAll('[data-history] li')].map(node => node.innerText);
 			const opened = rows.findIndex(text => text.includes('pat recorded PR acme/app#7 for I2.1'));
 			return opened >= 0 && opened < rows.findIndex(text => text.includes('pat added ACME-2'));
 		})()`)
+	const dialogTabStops = `[...document.querySelector('[role="dialog"]').querySelectorAll('a[href], button:not([disabled]), [tabindex]')]
+		.filter(node => node.tabIndex >= 0 && node.getClientRects().length && getComputedStyle(node).visibility === 'visible' &&
+			!node.matches('[data-testid^="sentinel"]'))`
+	page.check(`(` + dialogTabStops + `)[0]?.dataset.key === 'detail:close'`)
+	page.key("Shift+Tab")
+	page.waitFor(`document.activeElement === (` + dialogTabStops + `).at(-1) &&
+		document.activeElement.dataset.key !== 'detail:close' && document.activeElement.closest('[role="dialog"]')`)
+	page.key("Tab")
+	page.waitFor(`document.activeElement.dataset.key === 'detail:close'`)
 	page.key("Escape")
 	page.waitFor(`!document.querySelector('[role="dialog"]') && document.activeElement.id === 'card-slice-I2.1'`)
-	for _, step := range []struct{ path, command, reason string }{
-		{"/items/I1?workstream=example", `metronome answer ` + answer + ` "ANSWER"`, "Waiting for lee"},
-		{"/items/I37?workstream=team", "metronome plan approve I37", "Plan awaiting"},
-		{"/items/I40?workstream=default", "", "Waiting for GitHub PR adoption: acme/app#33."},
-		{"/items/I41?workstream=saturated", "", "Waiting for capacity: Execute (0/0)."},
-		{"/items/I44?workstream=capacity", "", "Waiting for capacity: Review (1/1)."},
-		{"/items/I42?workstream=saturated", "", "Waiting for Plan capacity (0/0)."},
-		{"/items/I43?workstream=capacity", "metronome next --runner NAME --slice I43.2", "Claim the next available slice."},
-		{"/items/I4?workstream=example", "metronome plan start --workstream example I4", "Start planning this item."},
+	for _, step := range []struct{ path, command, reason, stage, fraction string }{
+		{"/items/I1?workstream=example", `metronome answer ` + answer + ` "ANSWER"`, "Waiting for lee", "", ""},
+		{"/items/I37?workstream=team", "metronome plan approve I37", "Plan awaiting", "", ""},
+		{"/items/I40?workstream=default", "", "Waiting for GitHub PR adoption: acme/app#33.", "", ""},
+		{"/items/I41?workstream=saturated", "", "Waiting for capacity: Execute (0/0).", "execute", "0/0"},
+		{"/items/I44?workstream=capacity", "", "Waiting for capacity: Review (1/1).", "review", "1/1"},
+		{"/items/I42?workstream=saturated", "", "Waiting for Plan capacity (0/0).", "plan", "0/0"},
+		{"/items/I43?workstream=capacity", "metronome next --runner NAME --slice I43.2", "Claim the next available slice.", "", ""},
+		{"/items/I4?workstream=example", "metronome plan start --workstream example I4", "Start planning this item.", "", ""},
 	} {
 		boardSetView(page, step.path)
-		page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes(` + strconv.Quote(step.reason) + `) &&
-			(document.querySelector('[role="dialog"] code')?.textContent ?? '') === ` + strconv.Quote(step.command))
+		page.waitFor(boardDialogSection("Next step") + `?.textContent.includes(` + strconv.Quote(step.reason) + `) &&
+			(` + boardDialogSection("Next step") + `?.querySelector('code')?.textContent ?? '') === ` + strconv.Quote(step.command))
+		if step.command == "" {
+			page.check(`!document.querySelector('[role="dialog"] code')`)
+		}
+		if step.stage != "" {
+			page.check(`document.querySelector('[data-stage="` + step.stage + `"]').innerText.includes(` + strconv.Quote(step.fraction) + `)`)
+		}
+		if step.path == "/items/I37?workstream=team" {
+			page.check(`(() => {
+				const attribution = 'proposed by runner laptop, launched by pat';
+				const proposal = [...document.querySelectorAll('[role="dialog"] section h3')].find(heading => heading.textContent === 'Proposed plan');
+				return document.title.includes('Proposed <example>') && !document.querySelector('example') &&
+					document.querySelector('[data-card="I37"]').closest('article').innerText.includes(attribution) &&
+					proposal?.closest('section').innerText.includes(attribution) &&
+					document.querySelector('[data-history]').innerText.includes(attribution);
+			})()`)
+		}
 	}
 	for _, width := range []int{390, 430, 768, 1440} {
 		page.viewport(width, 900)
@@ -227,16 +281,21 @@ func TestBoardPage(t *testing.T) {
 	page.key("Escape")
 	page.waitFor(`!document.querySelector('[role="dialog"]')`)
 	boardSetView(page, "/?workstream=example&label=business")
-	page.waitFor(`document.querySelector('[data-stage="ready"]').innerText.includes('Showing 1 of 33')`)
+	page.waitFor(`document.querySelector('[data-stage="ready"]').innerText.includes('Showing 1 of 33') &&
+		document.querySelector('[data-stage="ready"]').innerText.includes('30/35') && !document.querySelector('[data-card="I4"]')`)
 	boardSetView(page, "/?workstream=nope")
 	page.waitFor(`document.querySelector('#lanes').textContent.includes('No workstream named nope')`)
 	boardSetView(page, "/")
 	page.click(`#workstreams [aria-label="Favorite team"]`)
 	page.waitFor(`localStorage.getItem('metronome.favorites') === '["team"]'`)
+	page.check(`[...document.querySelectorAll('[aria-label="Favorite team"]')].every(button => button.getAttribute('aria-pressed') === 'true')`)
 	page.click(`[data-key="tab:favorites"]`)
 	page.waitFor(`location.search === '?filter=favorites' && document.querySelector('.overview-card')?.dataset.workstream === 'team'`)
+	page.click(`.overview-card [aria-label="Favorite team"]`)
+	page.waitFor(`document.querySelector('#lanes').innerText.includes('No favorites yet')`)
 	page.click(`[data-key="tab:mine"]`)
 	page.waitFor(`document.querySelector('[data-key="overview:set-me"]')`)
+	page.check(`document.querySelector('[data-key="overview:set-me"]').textContent.includes('Set who you are') && document.activeElement.id !== 'me'`)
 	page.click(`[data-key="overview:set-me"]`)
 	page.check(`document.activeElement.id === 'me'`)
 	for _, identity := range []struct{ name, items string }{
@@ -247,9 +306,13 @@ func TestBoardPage(t *testing.T) {
 		page.key("Enter")
 		page.waitFor(`localStorage.getItem('metronome.me') === ` + strconv.Quote(identity.name) + ` &&
 			Array.from(document.querySelectorAll('.my-work [data-card]'), node => node.dataset.card).join(',') === ` + strconv.Quote(identity.items))
+		if identity.name == "merger" {
+			page.check(`document.querySelector('.overview-card[data-workstream="example"]').innerText.includes('1 mine')`)
+		}
 	}
 	boardSetView(page, "/?workstream=example&filter=mine")
-	page.waitFor(`document.querySelector('[data-id="I1.1"]') && document.querySelector('[data-id="I2.1"]') && !document.querySelector('[data-id="I3"]')`)
+	page.waitFor(`document.querySelector('[data-id="I1.1"]') && document.querySelector('[data-id="I2.1"]') && !document.querySelector('[data-id="I3"]') &&
+		document.querySelector('[data-stage="execute"]').innerText.includes('1/5')`)
 	page.viewport(390, 844)
 	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle')`)
 	page.click(`#rail-toggle`)
@@ -278,28 +341,60 @@ func TestBoardPage(t *testing.T) {
 	ok(eng.Unassign(t.Context(), "sam@example.com", "", "I1"))
 	ok(eng.Assign(t.Context(), "pat@example.com", "", "I3", "platform<example>"))
 	ok(eng.SetOwner(t.Context(), "pat", "", "I3", "lee"))
+	countBoardReads := func() int {
+		count := 0
+		for _, read := range requests.apiReads() {
+			if read.Path == "/v1/board" {
+				count++
+			}
+		}
+		return count
+	}
+	boardReads := countBoardReads()
 	boardRefresh(page)
 	page.waitFor(`document.querySelector('[data-id="I3"]')?.textContent.includes('Owner: lee (was pat)') &&
 		document.querySelector('[data-id="I3"]').closest('article').classList.contains('changed') &&
 		document.querySelector('[data-id="I3"]').textContent.includes('assigned to platform<example> by pat@example.com') &&
 		document.querySelector('[data-key="label:report"]') &&
 		document.querySelector('[role="status"]').textContent.includes('changes since') &&
+		!document.getElementById('card-slice-I1.1').closest('article').innerText.includes('assigned to') &&
+		document.querySelector('#events').textContent.includes('pat@example.com assigned ACME-3') &&
 		document.querySelector('#events').textContent.includes('sam@example.com unassigned ACME-1') &&
 		document.querySelector('#events').textContent.includes('pat changed the owner of ACME-3')`)
 	page.check(`performance.timeOrigin === ` + origin + ` && performance.getEntriesByType('resource').every(entry => new URL(entry.name).origin === location.origin)`)
+	if got := countBoardReads(); got <= boardReads {
+		t.Errorf("refresh did not fetch /v1/board: %d -> %d reads", boardReads, got)
+	}
+	after := eng.EventsAfter(0, 0)
+	if len(after) != len(before)+4 || !reflect.DeepEqual(before, after[:len(before)]) ||
+		after[len(before)].Type != flow.EvItemUpdated || after[len(before)+1].Type != flow.EvItemUnassigned ||
+		after[len(before)+2].Type != flow.EvItemAssigned || after[len(before)+3].Type != flow.EvItemOwnerChanged {
+		t.Error("unexpected events during page refresh")
+	}
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusOK)
 }
 
 func checkBoardContrast(page *boardBrowser, scheme string) {
-	page.waitFor(`(() => {
+	page.waitFor(boardContrastScript(scheme, `.card-ref, [data-tone], #workstreams a[href], #finder-health-team`,
+		`nodes.some(node => node.classList.contains('dot'))`))
+}
+
+func checkBoardToneContrast(page *boardBrowser, scheme string) {
+	page.waitFor(boardContrastScript(scheme, `.card-ref, [data-tone], #workstreams a[href], main a[href]`,
+		`['info', 'ok', 'warn', 'danger'].every(tone => nodes.some(node =>
+			node.matches('[data-tone]:not(.dot):not([data-capacity])') && node.dataset.tone === tone))`))
+}
+
+func boardContrastScript(scheme, selector, require string) string {
+	return `(() => {
 		const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(part => Number(part) / 255)
 			.map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
 			.reduce((sum, part, index) => sum + part * [.2126, .7152, .0722][index], 0);
 		const style = getComputedStyle;
-		const nodes = [...document.querySelectorAll('.card-ref, [data-tone], #workstreams a[href], #finder-health-team')]
-			.filter(node => node.getClientRects().length);
+		const nodes = [...document.querySelectorAll(` + strconv.Quote(selector) + `)]
+			.filter(node => node.getClientRects().length && style(node).visibility === 'visible');
 		return (luminance(style(document.body).backgroundColor) < .2) === ` + strconv.FormatBool(scheme == "dark") + ` &&
-			nodes.some(node => node.classList.contains('dot')) && nodes.every(node => {
+			(` + require + `) && nodes.every(node => {
 				const dot = node.classList.contains('dot');
 				let bg = dot ? node.parentElement : node;
 				while (style(bg).backgroundColor === 'rgba(0, 0, 0, 0)') bg = bg.parentElement;
@@ -307,7 +402,7 @@ func checkBoardContrast(page *boardBrowser, scheme string) {
 				const b = luminance(style(bg).backgroundColor);
 				return (Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= (dot ? 3 : 4.5);
 			});
-	})()`)
+	})()`
 }
 
 func TestBoardPageOwnerHandoff(t *testing.T) {
@@ -378,6 +473,101 @@ func TestBoardPagePlanGate(t *testing.T) {
 	boardSetView(page, "/items/I2?workstream=example")
 	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('metronome approved the plan for ACME-2') &&
 		!document.querySelector('[data-history]').innerText.includes('approved automatically')`)
+	boardSetView(page, "/")
+	page.waitFor(`document.querySelector('.overview-card[data-workstream="example"]')?.innerText.includes('Plan gate: a person approves tier 2 and above')`)
+}
+
+func TestBoardPagePlanSendBack(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := operatedConfig()
+	start := time.Now().Add(-cfg.StallTimeout - time.Minute)
+	var elapsed atomic.Int64
+	events := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, cfg, events, func() time.Time {
+		return start.Add(time.Duration(elapsed.Load()))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	tier := 2
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Pending proposal", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Backlog proposal", Owner: "pat", PredictedTier: &tier,
+			Slices: []flow.SliceSpec{{Title: "Original slice", Repo: "acme/app"}}},
+		{Ref: "ACME-3", Title: "Claimed after approval", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-4", Title: "PR after approval", Owner: "pat", PredictedTier: &tier},
+	}))
+	specs := []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}
+	for _, item := range []string{"I1", "I2", "I3", "I4"} {
+		ok(eng.StartPlan(ctx, "pat", "", "default", item))
+		if item == "I1" || item == "I2" {
+			ok(eng.ProposePlan(ctx, "pat", "", item, specs, "lee"))
+		} else {
+			ok(eng.ProposePlan(ctx, "pat", "", item, specs, "sam"))
+			ok(eng.ApprovePlan(ctx, "sam", "", item, nil))
+		}
+	}
+	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "lee"))
+	var answer string
+	eng.View(func(state *flow.State) {
+		for _, flag := range state.Inbox("lee") {
+			if flag.Subject.ID == "I1" && flag.Ask == flow.AskAnswer {
+				answer = flag.ID
+			}
+		}
+	})
+	if answer == "" {
+		t.Fatal("missing answer ask for I1")
+	}
+
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Ready(eng, events)
+	page := openBoardBrowser(t, svc)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	proposal := boardDialogSection("Proposed plan")
+	approval := boardDialogSection("Plan approval")
+	page.open("/items/I1?workstream=default")
+	page.waitFor(proposal + `?.querySelectorAll('code').length === 2`)
+	page.check(noBoardWrites + ` && Array.from(` + proposal + `.querySelectorAll('code'), node => node.textContent).join('\n') ===
+		'metronome plan approve I1\nmetronome plan send-back I1 --reason TEXT' &&
+		` + boardDialogSection("Next step") + `?.querySelector('pre code')?.textContent === ` + strconv.Quote(`metronome answer `+answer+` "ANSWER"`))
+	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "Too broad"))
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat declined the plan for ACME-1 “Pending proposal”: “Too broad”')`)
+
+	boardSetView(page, "/items/I2?workstream=default")
+	page.waitFor(`document.querySelector('#detail-title')?.textContent === 'ACME-2 Backlog proposal' &&
+		` + proposal + `?.textContent.includes('awaiting lee')`)
+	page.check(noBoardWrites + ` && !` + proposal + `.querySelector('code')`)
+
+	checkWithdrawal := func(item string) {
+		t.Helper()
+		boardSetView(page, "/items/"+item+"?workstream=default")
+		page.waitFor(approval + `?.querySelector('code')?.textContent === ` + strconv.Quote("metronome plan send-back "+item+" --reason TEXT"))
+		page.check(noBoardWrites + ` && ` + approval + `.textContent.includes('Approved by sam.')`)
+	}
+	checkWithdrawal("I3")
+	ok(eng.Claim(ctx, "pat", "", "laptop", "default", "I3.1"))
+	ok(eng.ReleaseRun(ctx, "pat", "", "R1"))
+	elapsed.Store(int64(cfg.StallTimeout + time.Second))
+	ok(eng.Tick(ctx))
+	eng.View(func(state *flow.State) {
+		item, slice := state.Items["I3"], state.Slices["I3.1"]
+		if item.Status != flow.ItemExecuting || slice.Status != flow.SliceQueued || slice.LastRunID == "" || slice.PR != nil || slice.Adopted != nil {
+			t.Fatalf("expected an executing item with a formerly claimed, queued slice and no PR; item status = %s, slice = %+v", item.Status, slice)
+		}
+	})
+	boardRefresh(page)
+	page.waitFor(boardDialogSection("Slices") + `?.querySelector('li p')?.textContent === 'queued' &&
+		` + boardDialogSection("Slices") + `?.textContent.includes('Last run: R1')`)
+	page.check(approval + `?.textContent.includes('Approved by sam.') && !` + approval + `.querySelector('code')`)
+
+	checkWithdrawal("I4")
+	ok(eng.PROpened(ctx, "pat", "", "I4.1", "acme/app", 7, "abcdef0"))
+	boardRefresh(page)
+	page.waitFor(approval + `?.textContent.includes('Approved by sam.') && !` + approval + `.querySelector('code')`)
 }
 
 func TestBoardPageRunnerHandoff(t *testing.T) {
@@ -429,7 +619,7 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 	setIdentity("merger")
 	page.check(`document.querySelectorAll('.my-work article').length === 1 &&
 		document.querySelector('.overview-card[data-workstream="default"]').innerText.includes('2 asks · 1 mine') &&
-		document.querySelector('.my-work article').innerText.match(/Ready to merge/g).length === 2`)
+		[...document.querySelectorAll('.my-work article [data-tone="ok"]')].filter(chip => chip.textContent === 'Ready to merge').length === 2`)
 	boardSetView(page, "/?workstream=default&filter=mine")
 	page.waitFor(`document.getElementById('card-slice-I1.1')`)
 	page.check(`['I1.1', 'I1.2'].every(id => document.getElementById('card-slice-' + id).innerText.includes('Ready to merge')) &&
@@ -451,7 +641,8 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 		page.waitFor(`document.querySelector('[data-history]')?.innerText.includes(` + strconv.Quote(change.slice+" merge ask closed: "+change.reason) + `)`)
 		page.check(`!document.querySelector('#attention').innerText.includes(` + strconv.Quote("ready to merge acme/app#"+strconv.Itoa(change.number)) + `)`)
 		if change.number == 7 {
-			page.check(`document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/8'`)
+			page.check(`document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/8' &&
+				document.getElementById('card-slice-I1.1') && !document.getElementById('card-slice-I1.1').closest('article').textContent.includes('Ready to merge')`)
 		}
 	}
 	page.check(`!document.querySelector('[role="dialog"]').innerText.includes('Ready to merge') &&

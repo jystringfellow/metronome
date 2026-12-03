@@ -60,6 +60,7 @@ type Assignment struct {
 
 type Item struct {
 	AutoApproval    *AutoApproval    `json:"auto_approval,omitempty"`
+	PlanApprovedBy  string           `json:"plan_approved_by,omitempty"`
 	PlanSentBack    bool             `json:"plan_sent_back,omitempty"`
 	SendBackReason  string           `json:"send_back_reason,omitempty"`
 	ReleaseRunID    string           `json:"release_run,omitempty"`
@@ -116,8 +117,9 @@ type Item struct {
 	Slices          []string         `json:"slices"`
 	AddedAt         time.Time        `json:"added_at"`
 
+	ProposalRevision int64 `json:"proposal_revision,omitempty"`
+
 	ProposalSource string `json:"-"`
-	ProposalSeq    int64  `json:"-"`
 	ProposalFlag   string `json:"-"`
 	HandProposer   string `json:"-"`
 }

@@ -11,6 +11,7 @@ import (
 const (
 	EvWorkstreamPlanGateSet = "workstream_plan_gate_set"
 	EvPlanAutoApproved      = "plan_auto_approved"
+	EvPlanDeclined          = "plan_declined"
 	EvPlanSentBack          = "plan_sent_back"
 	ResumeSentBack          = "sent_back"
 	planGateActor           = "metronome"
@@ -101,7 +102,14 @@ type AutoApproval struct {
 	At       time.Time `json:"at"`
 }
 
+type planDeclined struct {
+	ItemID   string `json:"item_id"`
+	Reason   string `json:"reason"`
+	Revision int64  `json:"revision,omitempty"`
+}
+
 type planSentBack struct {
+	Revision int64    `json:"revision,omitempty"`
 	ItemID   string   `json:"item_id"`
 	Reason   string   `json:"reason"`
 	SliceIDs []string `json:"slice_ids"`
@@ -206,8 +214,21 @@ func (s *State) checkPlanSendBack(it *Item) error {
 	return nil
 }
 
+func (s *State) checkNoSlicePR(it *Item) error {
+	for _, id := range it.Slices {
+		if slice := s.Slices[id]; slice.PR != nil || slice.Adopted != nil {
+			return fail(CodeConflict, "slice %s has a PR; the plan can no longer be sent back", id)
+		}
+	}
+	return nil
+}
+
 func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, reason string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.SendBackPlanAtRevision(ctx, actor, requestID, itemID, reason, nil)
+}
+
+func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, itemID, reason string, revision *int64) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		if d.runGrant.RunID != "" {
 			return fail(CodeForbidden, "a run token cannot send back a plan")
 		}
@@ -215,13 +236,8 @@ func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, rea
 		if it == nil {
 			return errUnknown("item", itemID)
 		}
-		if it.AutoApproval == nil {
-			return fail(CodeConflict, "the plan for %s was not approved automatically", it.ID)
-		}
-		if actor != it.Owner {
-			return fail(CodeForbidden, "only the item owner can send back an automatically approved plan")
-		}
-		if err := d.s.checkPlanSendBack(it); err != nil {
+		rev, err := proposalPrecondition(it, revision)
+		if err != nil {
 			return err
 		}
 		if strings.TrimSpace(reason) == "" {
@@ -230,12 +246,56 @@ func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, rea
 		if err := ValidateReplyNotes([]ReviewReply{{Note: reason}}); err != nil {
 			return err
 		}
+		if len(it.PlannedSlices) > 0 || it.ProposalSource == proposalBacklog {
+			return fail(CodeConflict, "the plan for %s has slices authored in the backlog; they are not set aside until a rule for updating authored plans exists", it.ID)
+		}
+		if it.Status == ItemPlanning && len(it.Proposal) > 0 {
+			if actor != it.Owner && (it.Approver == "" || actor != it.Approver) {
+				return fail(CodeForbidden, "only the item owner or the plan's named approver can decline it")
+			}
+			if it.PlanRunID != "" {
+				d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
+			}
+			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "closed: the plan was declined")
+			d.emit(EvPlanDeclined, planDeclined{ItemID: it.ID, Reason: reason, Revision: rev})
+			return nil
+		}
+		switch {
+		case it.AutoApproval != nil:
+			if actor != it.Owner {
+				return fail(CodeForbidden, "only the item owner can send back an automatically approved plan")
+			}
+		case it.PlanApprovedBy != "":
+			if actor != it.Owner && actor != it.PlanApprovedBy {
+				return fail(CodeForbidden, "only the item owner or the person who approved the plan can withdraw it")
+			}
+		default:
+			return fail(CodeConflict, "the plan for %s has no recorded approval to withdraw", it.ID)
+		}
+		if err := d.s.checkPlanSendBack(it); err != nil {
+			return err
+		}
+		if it.AutoApproval == nil {
+			if err := d.s.checkNoSlicePR(it); err != nil {
+				return err
+			}
+		}
 		d.closePlanGateNotice(it, reason)
 		for _, id := range it.Slices {
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, "", "closed: the plan was sent back")
 		}
 		full := d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan
-		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full})
+		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full, Revision: rev})
 		return nil
+	})
+	if revision == nil {
+		return res, err
+	}
+	type planRevision struct {
+		ItemID   string `json:"item_id"`
+		Revision int64  `json:"revision"`
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanSentBack, EvPlanDeclined}, func(payload planRevision) bool {
+		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
 }

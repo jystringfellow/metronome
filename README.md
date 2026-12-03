@@ -41,8 +41,13 @@ and propose slices from a plan file. By default the item owner approves separate
 slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
-steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. Without a
-runner it only lists work and reads briefs; it has no approval or merge tools. See
+steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
+lists open asks for the current actor in any session.
+
+Start `metronome mcp --write` without a runner or run token to answer asks, approve plans, send back
+unclaimed auto-approved plans, sign off releases, and merge ready PRs. Each action needs confirmation in
+an MCP client that can show a form; changed details require a fresh confirmation. Merges use your cached
+`gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
@@ -62,7 +67,10 @@ new unresolved review comments after a quiet period can queue rework. The brief 
 after the runner submits, the poller replies with the recorded commit and resolves addressed threads.
 If review activity or required permissions cannot be read in full, the poller defers both approval and review rework.
 It also returns a slice waiting for rework to review
-when its recorded PR gets a new green head outside a run. The poller also records a merge of the recorded
+when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
+(`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
+On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
+does not fetch checks, and refuses `--by`. The poller also records a merge of the recorded
 PR by a named person while the slice is queued, stalled or running for rework. The same events can be
 entered by hand with `metronome github rework-fixed` or `metronome github merged` (for a rework merge,
 give `--repo`, `--number`, `--head` and `--by`).
@@ -206,6 +214,9 @@ Review and Release. Open a card for its slices, PRs, runs, assignment, asks, rec
 The finder and workstream view show supervised loop health, so an empty column can distinguish missing
 work from a failing loop.
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
+Capacity chips on each overview card, workstream header and column show used/limit. Over limit uses the danger
+tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
+Item cards show PR check results and merge readiness as chips.
 Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs
 you. Stars and identity stay in your browser and do not authenticate you.
 

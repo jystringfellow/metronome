@@ -62,7 +62,7 @@ the addressee if the domain rules allow it.
 ## Staleness and retries
 
 Proposals have no separate expiry. A pending proposal reads as stale if its pinned ask is closed or the plan
-revision is superseded. Housekeeping runs before proposal commands, so a timed-out answer ask can close
+is declined or superseded. Housekeeping runs before proposal commands, so a timed-out answer ask can close
 during a confirm request and cause 409. If an owner change moves the pinned ask, pending
 proposals against it close as stale without a reason. Changing ownership back cannot reopen them. Intake
 that updates only the recorded source owner, without moving the ask, does not close its proposals.
@@ -81,6 +81,7 @@ workstream management or handoff route returns 409 before the legacy replay chec
 `args` and an optional `note`. The plan tier is only inside `args`. The event records the proposer's actor
 and verified issuer and subject. A confirmation emits the usual `flag_resolved` (answer) or item flag
 resolutions followed by `plan_approved` (plan approval), with the confirming actor and their verified identity.
+The confirmed approval records the pinned `plan_seq` as `plan_approved.revision`.
 `action_confirmed` then records the target metadata and the emitted event IDs in `events`. `action_closed`
 records the target metadata, `status` (`declined`, `withdrawn` or `stale`) and an optional `reason` for
 decline and withdrawal.
@@ -94,7 +95,7 @@ carry `redacted: true` and the following fields, even when the result is the onl
 | `action_proposed` | `proposal_id`, `kind`, `item_id`, `flag_id`, `addressee`, and `plan_seq` when present |
 | `action_closed` | `proposal_id`, `kind`, `item_id`, `flag_id`, `addressee`, and `status` |
 | Confirmation's `flag_resolved` | `proposal_id`, `kind`, `addressee`, `item_id`, the resolved flag's `flag_id`, and `resolution` |
-| Confirmation's `plan_approved` | `proposal_id`, `kind`, `addressee`, `item_id`, the pinned ask's `flag_id`, and `slice_ids` |
+| Confirmation's `plan_approved` | `proposal_id`, `kind`, `addressee`, `item_id`, the pinned ask's `flag_id`, `slice_ids`, and `revision` |
 
 This omits `args`, `note` and `reason` from proposal events, `answer` from a confirmation's `flag_resolved`,
 and `confirmed_tier` from its `plan_approved`. Parties get the stored payloads unchanged, without the injected

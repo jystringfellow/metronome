@@ -25,17 +25,31 @@ import (
 )
 
 type mcpPeer struct {
-	t       *testing.T
-	session *mcp.ClientSession
-	stdout  runOutputBuffer
-	stderr  runOutputBuffer
-	mu      sync.Mutex
-	results []string
-	done    chan int
+	t         *testing.T
+	session   *mcp.ClientSession
+	stdout    runOutputBuffer
+	stderr    runOutputBuffer
+	mu        sync.Mutex
+	results   []string
+	done      chan int
+	closeOnce sync.Once
+	exitCode  int
 }
 
 // startMCP runs metronome mcp in-process over pipes and connects the SDK client to its stdin and stdout.
 func startMCP(t *testing.T, deps cli.Deps, args ...string) *mcpPeer {
+	t.Helper()
+	return startMCPWith(t, deps, mcpClientOptions{}, args...)
+}
+
+type mcpClientOptions struct {
+	version     string
+	elicit      func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error)
+	caps        *mcp.ClientCapabilities
+	disableMRTR bool
+}
+
+func startMCPWith(t *testing.T, deps cli.Deps, options mcpClientOptions, args ...string) *mcpPeer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -51,13 +65,18 @@ func startMCP(t *testing.T, deps cli.Deps, args ...string) *mcpPeer {
 		_ = stdoutW.Close()
 		p.done <- code
 	}()
-	client := mcp.NewClient(&mcp.Implementation{Name: "example-agent", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, nil)
+	clientOptions := &mcp.ClientOptions{ElicitationHandler: options.elicit, Capabilities: options.caps,
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: options.disableMRTR}}
+	client := mcp.NewClient(&mcp.Implementation{Name: "example-agent", Version: "1"}, clientOptions)
+	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, &mcp.ClientSessionOptions{ProtocolVersion: options.version})
 	if err != nil {
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		<-p.done
 		t.Fatalf("connect: %v; stderr: %s", err, p.stderr.String())
 	}
 	p.session = session
-	t.Cleanup(func() { _ = session.Close() })
+	t.Cleanup(func() { p.close() })
 	return p
 }
 
@@ -115,14 +134,15 @@ func (p *mcpPeer) fails(name string, args map[string]any, want ...string) string
 // close disconnects the client, which closes the command's stdin, and returns the exit code.
 func (p *mcpPeer) close() int {
 	p.t.Helper()
-	_ = p.session.Close()
-	select {
-	case code := <-p.done:
-		return code
-	case <-time.After(10 * time.Second):
-		p.t.Fatal("metronome mcp did not exit after the client disconnected")
-		return -1
-	}
+	p.closeOnce.Do(func() {
+		_ = p.session.Close()
+		select {
+		case p.exitCode = <-p.done:
+		case <-time.After(10 * time.Second):
+			p.t.Fatal("metronome mcp did not exit after the client disconnected")
+		}
+	})
+	return p.exitCode
 }
 
 func (p *mcpPeer) assertProtocolStdout() {
@@ -227,29 +247,37 @@ func TestMCPUsageErrorsKeepStdoutEmpty(t *testing.T) {
 }
 
 func TestMCPToolSurface(t *testing.T) {
-	p := startMCP(t, newBriefEnv(t).deps(), mcpArgs("agent")...)
-	res, err := p.session.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, tool := range res.Tools {
-		names = append(names, tool.Name)
-		for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
-			if strings.Contains(tool.Name, banned) {
-				t.Errorf("tool %s exposes %s", tool.Name, banned)
+	for _, mode := range []string{"default", "runner"} {
+		t.Run(mode, func(t *testing.T) {
+			args := mcpArgs("agent")
+			if mode == "runner" {
+				args = append(args, "--runner", "example")
 			}
-		}
+			p := startMCP(t, newBriefEnv(t).deps(), args...)
+			res, err := p.session.ListTools(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, tool := range res.Tools {
+				names = append(names, tool.Name)
+				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
+					if strings.Contains(tool.Name, banned) {
+						t.Errorf("tool %s exposes %s", tool.Name, banned)
+					}
+				}
+			}
+			slices.Sort(names)
+			want := []string{"ask_human", "drop_work", "get_brief", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+			if !slices.Equal(names, want) {
+				t.Fatalf("tools %v, want %v", names, want)
+			}
+			if code := p.close(); code != 0 {
+				t.Fatal(code, p.stderr.String())
+			}
+			p.assertProtocolStdout()
+		})
 	}
-	slices.Sort(names)
-	want := []string{"ask_human", "drop_work", "get_brief", "list_work", "next_work", "propose_plan", "renew", "report", "submit_work"}
-	if !slices.Equal(names, want) {
-		t.Fatalf("tools %v, want %v", names, want)
-	}
-	if code := p.close(); code != 0 {
-		t.Fatal(code, p.stderr.String())
-	}
-	p.assertProtocolStdout()
 }
 
 func TestMCPRunnerIdentity(t *testing.T) {

@@ -461,6 +461,25 @@ func TestPlanGateAPI(t *testing.T) {
 		len(board.Flags) != 1 || board.Flags[0].Subject.ID != "I2" || board.Flags[0].Ask != flow.AskApprove {
 		t.Fatal(item, board.Flags)
 	}
+	const sendBackI2 = "/v1/items/I2/plan/send-back"
+	request = api.SendBackRequest{Reason: "Split the import"}
+	client.Actor = "other"
+	if err := client.Post(t.Context(), sendBackI2, "", request, nil); !errors.As(err, &status) || status.Code != http.StatusForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "pat"
+	post(sendBackI2, request, &result)
+	if len(result.Events) != 2 || result.Events[0].Type != flow.EvFlagResolved || result.Events[1].Type != flow.EvPlanDeclined {
+		t.Fatal(result.Events)
+	}
+	client.Actor = "planner"
+	post("/v1/items/I2/plan/propose", api.ProposeRequest{Slices: proposal.Slices, Approver: "sam"}, nil)
+	client.Actor = "alex"
+	post("/v1/items/I2/plan/approve", api.ApproveRequest{}, nil)
+	post(sendBackI2, request, &result)
+	if len(result.Events) != 1 || result.Events[0].Type != flow.EvPlanSentBack {
+		t.Fatal(result.Events)
+	}
 }
 
 func TestPlanningAPI(t *testing.T) {

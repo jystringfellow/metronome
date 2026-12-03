@@ -464,6 +464,34 @@ func TestPlanGateFromTheCommandLine(t *testing.T) {
 	}
 }
 
+func TestDeclineAndWithdrawPlanFromTheCommandLine(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "backlog", "sync", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat"},
+	}}))
+	slices := e.file("slices.json", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
+	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "metronome plan approve I1") || !strings.Contains(out, "metronome plan send-back I1 --reason TEXT") {
+		t.Fatal(out)
+	}
+	e.ok("pat", "plan", "send-back", "I1", "--reason", "Split the export")
+	board := e.board()
+	if item := board.Items[0]; item.Status != flow.ItemPlanning || item.SendBackReason != "Split the export" || len(item.Proposal) != 0 || len(board.Flags) != 0 {
+		t.Fatal(item, board.Flags)
+	}
+	if out := e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1"); !strings.Contains(out, "sent_back") || !strings.Contains(out, "Split the export") {
+		t.Fatal(out)
+	}
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices, "--approver", "sam")
+	e.ok("alex", "plan", "approve", "I1")
+	e.ok("alex", "plan", "send-back", "I1", "--reason", "Keep one format")
+	board = e.board()
+	if item := board.Items[0]; item.Status != flow.ItemPlanning || item.SendBackReason != "Keep one format" || len(board.Slices) != 0 {
+		t.Fatal(item, board.Slices)
+	}
+}
+
 func TestPrePlannedBacklogFromTheCommandLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "metronome.db")
 	db, err := store.OpenSQLite(context.Background(), path)
@@ -500,7 +528,8 @@ func TestPrePlannedBacklogFromTheCommandLine(t *testing.T) {
 	}
 	e.ok("pat", "backlog", "sync", backlog)
 	e.ok("agent", "plan", "start")
-	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "Approve the plan for") || !strings.Contains(out, "confirm tier 1") {
+	if out := e.ok("pat", "inbox", "pat"); !strings.Contains(out, "Approve the plan for") || !strings.Contains(out, "confirm tier 1") ||
+		strings.Contains(out, "metronome plan approve I1") || strings.Contains(out, "metronome plan send-back I1") {
 		t.Fatal(out)
 	}
 	e.ok("pat", "plan", "approve", "I1")
@@ -1373,6 +1402,24 @@ func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
 	}
 	if out, code := e.run("pat", "release-done", "I1"); code != 1 || !strings.Contains(out, "conflict") || !strings.Contains(out, "tier 1") || !strings.Contains(out, "last slice merges") {
 		t.Fatalf("release-done exited %d:\n%s", code, out)
+	}
+}
+
+func TestInboxEscapedActor(t *testing.T) {
+	for _, owner := range []string{"pat/example", "pat%2Fexample", "pat?example#team", ".", ".."} {
+		t.Run(owner, func(t *testing.T) {
+			e := newServiceEnv(t, store.NewMemory())
+			e.ok("operator", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
+				{Ref: "ACME-1", Title: "Export", Owner: owner},
+			}}))
+			e.ok("planner", "ask", "--item", "I1", "--type", "answer", "--question", "Which format?")
+			e.ok("planner", "ask", "--item", "I1", "--type", "answer", "--question", "Decoy question", "--owner", "pat")
+
+			out := e.ok("pat", "inbox", owner)
+			if !strings.Contains(out, "Which format?") || strings.Contains(out, "Decoy question") {
+				t.Fatalf("inbox for %q returned the wrong asks:\n%s", owner, out)
+			}
+		})
 	}
 }
 

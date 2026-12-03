@@ -73,6 +73,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   leases leave the item holding its slot. A person can still record completion with `release-done`.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
+  The board's Release card shows that line. For those items, the drawer's next step is manual completion
+  if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 
 ### 2.7 Monitor
 
@@ -95,12 +97,22 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 - Limits are tuned in a monthly retro using review cycle time and blocked-item age. Raise a limit only after a stage stays idle.
 - Scope: stage limits are set per workstream. A workstream is a board with a backlog: one team's board, or an initiative that spans teams. Two caps protect one person across every workstream they touch, and are ceilings, not capacity. The per-approver cap (Default 2) is the number of PRs ready for review that wait on one named approver. Because a Review slot is reserved at claim, it is what measures reviewer attention. A PR whose approvers are all at their cap stays a draft until one frees. The local runner cap is how many claims one person's runners may hold. Cloud Execute capacity is a workstream budget.
 
+The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
+a positive limit is Full (warning); other stages show the counts without a state word (info).
+Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
+when a merge ask is open.
+
 ## 4. Work model and backward transitions
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
+- Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
+  owner. Taken items can adopt GitHub PRs from Hyperlinks. On claim or adoption the publisher tags the source
+  item without changing its State or assignment; later mapped writes respect human edits using the snapshot's
+  State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its tests are green and its PR moves into review, and it reserves a Review slot at claim.
 - PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
@@ -111,8 +123,10 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
 
-- Plan rejected: returns to Plan and refine, or to the backlog if dropped. It keeps its Plan slot while reworked and frees it on drop. Decided by the plan approver.
+- Plan rejected: the owner or named approver can decline a pending plan with a reason. The item stays in Plan and keeps its slot. The owner or the person who approved a plan can withdraw it if that approval is recorded, no slice has been claimed, and no slice has a PR. Only the owner can withdraw an automatic approval, before any slice is claimed. Withdrawal returns the item to Plan or to the front of Ready if Plan is full. Slices authored in the backlog are not set aside until a rule for updating authored plans exists. The next planner receives the reason, and later run proposals require human approval. Dropping the plan frees its slot.
+  The board's item dialog lists the decline or withdrawal command for eligible plans without replacing the next step for an open ask.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
+  A slice waiting for rework after failed checks returns to review when the same head turns green on a rerun.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
 - UAT fails: returns to Execute for a defect, or to Plan if the intent was wrong. Frees its Release slot. Decided by the UAT owner.
@@ -132,10 +146,13 @@ Humans are a flag and an inbox, not a stage.
 With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
 specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,
 using their own verified bearer; the tracker then runs the normal command as that actor and records both
-identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, and respect
-the same actor rules as direct plan approval. Slice approval, merge, and release sign-off asks cannot be handled
-this way. Closing or superseding the pinned ask makes confirmation stale; moving it to a new owner permanently
-closes its pending proposals. See [proposed actions](docs/proposals.md) for permissions and audit visibility.
+identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, respect
+the same actor rules as direct plan approval, and record the pinned revision when confirmed. Slice approval,
+merge, and release sign-off asks cannot be handled this way. Closing or superseding the pinned ask makes
+confirmation stale, including when the plan is declined; moving the ask to a new owner permanently closes its
+pending proposals. See [proposed actions](docs/proposals.md) for permissions and audit visibility.
+
+The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
 
@@ -258,7 +275,22 @@ Behavior:
 - One protocol, two doors: an MCP server where a tool supports it, and a CLI everywhere else. Both call the same tracker API.
 - Identity: the engineer signs in once and the connector holds a person token for next_work and my_inbox, which run before any claim. On claim it swaps to a token scoped to the claimed item only. Each session gets a runner id and a lease. Lease and heartbeat length are Open.
 - Offline: events queue locally with ids and replay on reconnect. The tracker ignores duplicates and trusts git and CI events over late reports.
-- Least privilege: the connector cannot approve, merge, or change limits. Those stay with the tracker and humans.
+- Least privilege: runner sessions cannot approve, merge, or change limits. The tracker still decides
+  writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
+  inbox actions, not grant them new privileges.
+
+`my_inbox` is available on every local stdio MCP session. Opt in with `metronome mcp --write` to also
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr`. A session with a
+runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
+the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
+does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
+and flag ID. Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+
+Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
+person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
+Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
+the tracker directly; its usual GitHub observation records the result.
 
 Confirmation inside the local MCP client remains local to that client. An agent acting from another channel
 can instead use [proposed actions](docs/proposals.md): the agent signs in with its own identity and proposes,

@@ -162,6 +162,7 @@ type planProposed struct {
 }
 
 type planApproved struct {
+	Revision      int64    `json:"revision,omitempty"`
 	ItemID        string   `json:"item_id"`
 	ConfirmedTier int      `json:"confirmed_tier"`
 	SliceIDs      []string `json:"slice_ids"`
@@ -185,6 +186,7 @@ const (
 )
 
 type flagResolved struct {
+	Owner      string         `json:"owner,omitempty"`
 	FlagID     string         `json:"flag_id"`
 	Answer     string         `json:"answer"`
 	Resolution flagResolution `json:"resolution,omitempty"`
@@ -326,6 +328,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is not ready", it.ID)
 		}
 		it.Status, it.ConfirmedTier, it.PredictedTier, it.Front = ItemExecuting, p.ConfirmedTier, p.ConfirmedTier, false
+		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
 	case EvPublisherAdvanced:
@@ -562,7 +565,8 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
-		it.ProposalSeq, it.ProposalFlag = e.Seq, ""
+		it.ProposalRevision = e.Seq
+		it.ProposalFlag = ""
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
 		it.ProposalRunner = ""
@@ -597,6 +601,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
+		it.PlanApprovedBy = e.Actor
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
 		for i, spec := range it.Proposal {
@@ -635,6 +640,24 @@ func (s *State) apply(e Event) error {
 			return fmt.Errorf("automatic plan approval for %s requires an executing item", it.ID)
 		}
 		it.AutoApproval = &AutoApproval{RunID: p.RunID, Gate: p.Gate, Tier: p.Tier, NoticeID: p.NoticeID, At: e.At}
+		it.PlanApprovedBy = ""
+	case EvPlanDeclined:
+		var p planDeclined
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if it.Status != ItemPlanning || len(it.Proposal) == 0 {
+			return fmt.Errorf("decline for %s requires a pending plan", it.ID)
+		}
+		it.Proposal = nil
+		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
+		it.ProposedBy, it.ProposalRun = "", ""
+		it.PlanSentBack, it.SendBackReason = true, p.Reason
+		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 	case EvPlanSentBack:
 		var p planSentBack
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -644,11 +667,16 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		if it.AutoApproval == nil || !slices.Equal(it.Slices, p.SliceIDs) {
-			return fmt.Errorf("send-back for %s does not match an automatically approved plan", it.ID)
+		if (it.AutoApproval == nil && it.PlanApprovedBy == "") || !slices.Equal(it.Slices, p.SliceIDs) {
+			return fmt.Errorf("send-back for %s does not match a withdrawable plan", it.ID)
 		}
 		if err := s.checkPlanSendBack(it); err != nil {
 			return err
+		}
+		if it.AutoApproval == nil {
+			if err := s.checkNoSlicePR(it); err != nil {
+				return err
+			}
 		}
 		var withdrawn []*Flag
 		for _, flag := range s.Flags {
@@ -668,7 +696,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
-		it.AutoApproval = nil
+		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -680,6 +708,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.PlanApprovedBy = ""
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.PlanStalledAt = time.Time{}
 	case EvItemParked:
@@ -745,7 +774,9 @@ func (s *State) apply(e Event) error {
 				it.ReleaseFailure = ""
 			}
 			if it != nil && it.Status == ItemPlanning && f.Ask != AskApprove && it.PlanRunID == "" && len(it.Proposal) == 0 && len(s.openFlagsFor(f.Subject)) == 0 {
-				if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
+				if it.PlanResume == ResumeSentBack {
+					it.PlanStalledAt = e.At
+				} else if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
 					it.PlanResume, it.PlanStalledAt = ResumeAnswered, e.At
 				}
 			}

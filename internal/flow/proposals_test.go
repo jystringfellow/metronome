@@ -158,20 +158,32 @@ func TestProposalPlanPinsRevisionAcrossReplay(t *testing.T) {
 	}
 	direct, _ := setup()
 	proposalFlag(direct, proposalItem, flow.AskApprove, "other")
-	want := direct.ok(direct.eng.ApprovePlan(proposalAuth("pat"), "pat", "", "I1", intp(0)))
-	confirmed := h.ok(h.eng.ConfirmAction(proposalAuth("pat"), "pat", "", second.ProposalID))
+	revision := direct.item("I1").ProposalRevision
+	want := direct.ok(direct.eng.ApprovePlanAtRevision(proposalAuth("pat"), "pat", "", "I1", intp(0), &revision))
+	confirmed := h.ok(h.eng.ConfirmAction(proposalAuth("pat"), "pat", "confirm", second.ProposalID))
 	wantEventTypes(t, confirmed, flow.EvFlagResolved, flow.EvFlagResolved, flow.EvPlanApproved, flow.EvActionConfirmed)
 	checkProposalConfirmation(t, confirmed, want)
+	if got := proposalData(t, confirmed.Events[2])["revision"]; got != float64(plan.Events[0].Seq) {
+		t.Fatalf("approved revision = %v, want %d", got, plan.Events[0].Seq)
+	}
+	before := h.eng.LastSeq()
+	_, err := h.eng.ApprovePlanAtRevision(proposalAuth("pat"), "pat", "confirm", "I1", intp(0), &revision)
+	wantCode(t, err, flow.CodeConflict)
+	wantEventTypes(t, flow.Result{Events: h.eng.EventsAfter(before, 0)})
 	h.eng = h.reload()
 	proposalStatus(h, first.ProposalID, "stale")
 	proposalStatus(h, second.ProposalID, "confirmed")
 	h.eng.View(func(s *flow.State) {
+		if item := s.Items["I1"]; item.PlanApprovedBy != "pat" {
+			t.Fatalf("plan approved by %q, want pat", item.PlanApprovedBy)
+		}
 		for _, event := range confirmed.Events {
 			if p := s.ProposalForEvent(event.ID); p == nil || p.ID != second.ProposalID {
 				t.Fatalf("missing result index after replay: %s", event.ID)
 			}
 		}
 	})
+	wantEventTypes(t, h.ok(h.eng.SendBackPlanAtRevision(proposalAuth("pat"), "pat", "", "I1", "Needs detail", &revision)), flow.EvPlanSentBack)
 }
 
 func TestProposalRefusals(t *testing.T) {
@@ -227,22 +239,34 @@ func TestProposalRefusals(t *testing.T) {
 }
 
 func TestProposalStaleness(t *testing.T) {
-	for _, cause := range []string{"direct answer", "timeout", "new revision"} {
+	for _, cause := range []string{"direct answer", "direct answer with owner precondition", "timeout", "new revision", "plan declined"} {
 		t.Run(cause, func(t *testing.T) {
 			h := newHarness(t, nil)
 			h.backlog(1)
 			var created flow.Result
-			if cause == "new revision" {
+			switch cause {
+			case "new revision", "plan declined":
 				h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
 				h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", gateTestSlices, "pat"))
 				created = h.ok(h.eng.ProposeAction(proposalAuth("bot"), "bot", "", planRequest(`{}`)))
-				h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", gateTestSlices, "pat"))
-			} else {
+				if cause == "new revision" {
+					h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", gateTestSlices, "pat"))
+				} else {
+					wantEventTypes(t, h.ok(h.eng.SendBackPlan(proposalAuth("pat"), "pat", "", "I1", "Needs detail")), flow.EvFlagResolved, flow.EvPlanDeclined)
+				}
+			default:
 				flag := proposalFlag(h, proposalItem, flow.AskAnswer, "pat")
 				created = proposeAnswer(h, "", flag)
-				if cause == "direct answer" {
+				switch cause {
+				case "direct answer":
 					h.ok(h.eng.ResolveFlag(ctx(), "bot", "", flag, "Use JSON"))
-				} else {
+				case "direct answer with owner precondition":
+					resolved := h.ok(h.eng.ResolveFlagAsOwner(proposalAuth("pat"), "pat", "", flag, "Use JSON", "pat"))
+					wantEventTypes(t, resolved, flow.EvFlagResolved)
+					if data := proposalData(t, resolved.Events[0]); data["owner"] != "pat" || data["resolution"] != "answered" {
+						t.Fatalf("wrong owner-checked resolution: %v", data)
+					}
+				case "timeout":
 					h.clock.advance(h.cfg.AskTimeout + time.Second)
 				}
 			}

@@ -306,7 +306,7 @@ func TestProposalEventRedactionOnIsolatedPages(t *testing.T) {
 	f.request("POST", "/v1/proposals/"+declined.ProposalID+"/decline", "pat", "", `{"reason":"private reason"}`, 200, &closeResult)
 	f.request("POST", "/v1/proposals/"+answer.ProposalID+"/confirm", "pat", "", "", 200, &answerResult)
 	f.ok(f.eng.StartPlan(ctx, "planner", "", "", "I1"))
-	f.ok(f.eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "pat"))
+	revision := f.ok(f.eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "pat")).Events[0].Seq
 	f.ok(f.eng.RaiseFlag(ctx, "bot", "", item, flow.AskApprove, "Another approval?", "other"))
 	plan := f.create("", `{"kind":"plan_approve","item_id":"I1","args":{"tier":3}}`)
 	f.request("POST", "/v1/proposals/"+plan.ProposalID+"/confirm", "pat", "", "", 200, &planResult)
@@ -344,6 +344,9 @@ func TestProposalEventRedactionOnIsolatedPages(t *testing.T) {
 				}
 				if data["proposal_id"] != test.id || data["kind"] != test.kind || data["item_id"] != "I1" || data["flag_id"] != test.flag || data["addressee"] != "pat" || data["redacted"] != true || data[test.sensitive] != nil || data["note"] != nil {
 					t.Fatalf("incorrect redaction as %q: %v", actor, data)
+				}
+				if ev.Type == flow.EvPlanApproved && data["revision"] != float64(revision) {
+					t.Fatalf("redacted approval revision = %v, want %d", data["revision"], revision)
 				}
 			}
 			if stored := f.eng.EventsAfter(ev.Seq-1, 1)[0]; !bytes.Equal(stored.Data, ev.Data) {

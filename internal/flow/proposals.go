@@ -120,7 +120,7 @@ func (s *State) ProposalStatus(p *Proposal) string {
 	}
 	if p.Kind == ProposalPlanApprove {
 		it := s.Items[p.ItemID]
-		if it == nil || it.Status != ItemPlanning || len(it.Proposal) == 0 || it.ProposalSeq != p.PlanSeq || it.ProposalFlag != p.FlagID {
+		if it == nil || it.Status != ItemPlanning || len(it.Proposal) == 0 || it.ProposalRevision != p.PlanSeq || it.ProposalFlag != p.FlagID {
 			return proposalStale
 		}
 	}
@@ -346,7 +346,7 @@ func (d *decider) preparePlanApproval(req ProposalRequest, data *actionProposed)
 	if input.Tier != nil {
 		tier = *input.Tier
 	}
-	data.ItemID, data.FlagID, data.Addressee, data.PlanSeq = it.ID, flag.ID, flag.Owner, it.ProposalSeq
+	data.ItemID, data.FlagID, data.Addressee, data.PlanSeq = it.ID, flag.ID, flag.Owner, it.ProposalRevision
 	data.Args, _ = json.Marshal(approvalArgs{Tier: tier})
 	return nil
 }
@@ -369,7 +369,7 @@ func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID
 			if err := json.Unmarshal(p.Args, &args); err != nil {
 				return err
 			}
-			if err := d.resolveFlag(d.s.Flags[p.FlagID], args.Answer); err != nil {
+			if err := d.resolveFlag(d.s.Flags[p.FlagID], args.Answer, ""); err != nil {
 				return err
 			}
 		case ProposalPlanApprove:
@@ -381,7 +381,7 @@ func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID
 			if err := d.s.planApprovalRefusal(it, actor); err != nil {
 				return err
 			}
-			d.approvePlan(it, args.Tier)
+			d.approvePlan(it, args.Tier, p.PlanSeq)
 		default:
 			return fail(CodeInvalid, "unknown proposal kind %q", p.Kind)
 		}

@@ -95,6 +95,7 @@ Backlog and plan:
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N]
   plan send-back ITEM --reason TEXT
+                         decline a pending plan (owner or named approver), or withdraw an approved plan before any slice is claimed
   plan drop ITEM
 
 Runners (the connector operations):
@@ -115,8 +116,8 @@ Runners (the connector operations):
       --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
   dispatch --profile FILE        run one dispatcher per stage in a runner profile (see docs/runners.md)
-  mcp [--runner ID] [--every 5m]  serve list_work, get_brief, next_work, renew, report, ask_human, submit_work, drop_work
-                         and propose_plan over stdio MCP; --runner (or METRONOME_RUNNER) enables claims; see docs/runners.md
+  mcp [--runner ID | --write] [--every 5m]  serve list_work, get_brief, my_inbox and the run lifecycle tools over stdio MCP;
+                         --runner (or METRONOME_RUNNER) enables claims; --write (no runner or run token) adds confirmed inbox actions; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
@@ -157,11 +158,13 @@ GitHub:
   github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green] [--merge-commit SHA] [--merged-at TIME]
                          WHO merged it; before approval or during rework of the recorded PR, WHO approves it
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
+         when the failed head of a checks_failed slice turns green on a rerun, it returns to review with no pusher
+         on that head, this command records a person's assertion that checks are green, fetches no checks, and refuses --by
 
 Azure DevOps:
-  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]]
+  ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
-  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE]
+  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE] [--take-assigned WHO,...]
                          read transitions and update work item state, assignee, claim tag and PR links
 
 HTTP:
@@ -890,7 +893,7 @@ func (a *app) inbox(ctx context.Context, args []string) error {
 		return err
 	}
 	var flags []flow.Flag
-	if err := a.client.Get(ctx, "/v1/inbox/"+fs.Arg(0), &flags); err != nil {
+	if err := a.client.Get(ctx, inboxPath(fs.Arg(0)), &flags); err != nil {
 		return err
 	}
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)

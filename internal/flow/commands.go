@@ -597,6 +597,9 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, ru
 	if runID != "" {
 		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
 	}
+	if source != proposalBacklog && len(it.PlannedSlices) == 0 {
+		question += fmt.Sprintf(" Approve with: metronome plan approve %s. Decline with: metronome plan send-back %s --reason TEXT.", it.ID, it.ID)
+	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)
 }
 
@@ -659,13 +662,24 @@ func validateAfter(specs []SliceSpec) error {
 }
 
 func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID string, confirmedTier *int) (Result, error) {
+	return e.ApprovePlanAtRevision(ctx, actor, requestID, itemID, confirmedTier, nil)
+}
+
+func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64) (Result, error) {
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
 	}
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		it, err := d.planningItem(itemID)
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+		it := d.s.Items[itemID]
+		if it == nil {
+			return errUnknown("item", itemID)
+		}
+		rev, err := proposalPrecondition(it, revision)
 		if err != nil {
 			return err
+		}
+		if it.Status != ItemPlanning {
+			return fail(CodeConflict, "item %s is %s, not planning", it.ID, it.Status)
 		}
 		if len(it.Proposal) == 0 {
 			return fail(CodeConflict, "item %s has no proposed plan", it.ID)
@@ -680,8 +694,14 @@ func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID strin
 			}
 			tier = *confirmedTier
 		}
-		d.approvePlan(it, tier)
+		d.approvePlan(it, tier, rev)
 		return nil
+	})
+	if revision == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanApproved}, func(payload planApproved) bool {
+		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
 }
 
@@ -706,13 +726,13 @@ func (s *State) planApprovalRefusal(it *Item, actor string) error {
 	return nil
 }
 
-func (d *decider) approvePlan(it *Item, tier int) {
+func (d *decider) approvePlan(it *Item, tier int, revision int64) {
 	ids := make([]string, len(it.Proposal))
 	for i := range it.Proposal {
 		ids[i] = fmt.Sprintf("%s.%d", it.ID, i+1)
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan approved")
-	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids})
+	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: revision})
 }
 
 func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) (Result, error) {
@@ -771,6 +791,10 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 }
 
 func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answer string) (Result, error) {
+	return e.ResolveFlagAsOwner(ctx, actor, requestID, flagID, answer, "")
+}
+
+func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagID, answer, owner string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
@@ -780,18 +804,27 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 			}
 		}
 	}
-	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		f := d.s.Flags[flagID]
 		if f == nil {
 			return errUnknown("flag", flagID)
 		}
-		return d.resolveFlag(f, answer)
+		return d.resolveFlag(f, answer, owner)
+	})
+	if owner == "" {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvFlagResolved}, func(payload flagResolved) bool {
+		return payload.FlagID == flagID && payload.Owner == owner && payload.Resolution == flagAnswered
 	})
 }
 
-func (d *decider) resolveFlag(f *Flag, answer string) error {
+func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 	if f.Closed {
 		return fail(CodeConflict, "flag %s is already closed (%s)", f.ID, f.Outcome)
+	}
+	if owner != "" && f.Owner != owner {
+		return fail(CodeConflict, "flag %s is owned by %s, not %s", f.ID, f.Owner, owner)
 	}
 	if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
 		return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
@@ -810,12 +843,12 @@ func (d *decider) resolveFlag(f *Flag, answer string) error {
 			if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
 				return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 			}
-			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
+			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
 			d.finishRelease(it, it.LastReleaseRun, f.ID)
 			return nil
 		}
 	}
-	d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
+	d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
 	return nil
 }
 
@@ -1145,7 +1178,15 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 			return fail(CodeConflict, "only the recorded PR can return slice %s to review", sl.ID)
 		}
 		if headSHA == sl.PR.HeadSHA {
-			return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
+			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
+				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
+			}
+			if by != "" {
+				return fail(CodeConflict, "nothing was pushed to %s; a green rerun on the failed head returns slice %s to review without a pusher, so leave out --by", headSHA, sl.ID)
+			}
+			d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
+			d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+			return nil
 		}
 		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
