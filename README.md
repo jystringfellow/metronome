@@ -47,6 +47,8 @@ runner it only lists work and reads briefs; it has no approval or merge tools. S
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
+Use `metronome handoff --from laptop --to cloud` to move your work in one step, and `metronome handoff take-back H1`
+to restore its previous assignments. See [runner handoff](docs/runners.md#hand-off-to-another-runner).
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.

@@ -1021,9 +1021,13 @@ func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string)
 		if err != nil {
 			return err
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReleased})
+		d.releaseRun(r, "", "", "")
 		return nil
 	})
+}
+
+func (d *decider) releaseRun(run *Run, via, itemID, handoffID string) {
+	d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseReleased, Via: via, ItemID: itemID, HandoffID: handoffID})
 }
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {

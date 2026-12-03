@@ -11,10 +11,11 @@ import (
 )
 
 type PlanHistory struct {
-	SendBackReason string       `json:"send_back_reason,omitempty"`
-	Reason         string       `json:"reason"`
-	PreviousRun    string       `json:"previous_run"`
-	Asks           []HistoryAsk `json:"asks"`
+	Handoff        *HistoryHandoff `json:"handoff"`
+	SendBackReason string          `json:"send_back_reason,omitempty"`
+	Reason         string          `json:"reason"`
+	PreviousRun    string          `json:"previous_run"`
+	Asks           []HistoryAsk    `json:"asks"`
 }
 
 func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
@@ -25,7 +26,7 @@ func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
 }
 
 func (s *State) planHistory(it *Item) PlanHistory {
-	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason}
+	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason, Handoff: s.historyHandoff(it)}
 	flags := sortedFlags(s)
 	sort.Slice(flags, func(i, j int) bool {
 		left, right := flags[i], flags[j]

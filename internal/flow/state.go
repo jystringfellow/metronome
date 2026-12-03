@@ -76,6 +76,7 @@ type Item struct {
 	SourceTarget    string           `json:"-"`
 	SourceTargetID  string           `json:"source_target_id,omitempty"`
 	Assignment      *Assignment      `json:"assignment,omitempty"`
+	HandoffID       string           `json:"handoff_id,omitempty"`
 	Criteria        []string         `json:"criteria,omitempty"`
 	PlanRunID       string           `json:"plan_run_id,omitempty"`
 	LastPlanRunID   string           `json:"last_plan_run_id,omitempty"`
@@ -257,6 +258,7 @@ const (
 )
 
 type SliceHistory struct {
+	Handoff            *HistoryHandoff `json:"handoff"`
 	ReviewTrigger      string          `json:"review_trigger"`
 	ReworkBy           string          `json:"rework_by"`
 	ReviewComments     []ReviewComment `json:"review_comments"`
@@ -321,6 +323,7 @@ type State struct {
 	Slices      map[string]*Slice          `json:"slices"`
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
+	Handoffs    map[string]*Handoff        `json:"handoffs"`
 
 	inReviewSeq    map[string]int64
 	inReviewAt     map[string]time.Time
@@ -341,6 +344,7 @@ func NewState() *State {
 		Slices:         map[string]*Slice{},
 		Runs:           map[string]*Run{},
 		Flags:          map[string]*Flag{},
+		Handoffs:       map[string]*Handoff{},
 		inReviewSeq:    map[string]int64{},
 		inReviewAt:     map[string]time.Time{},
 		waitWorkstream: map[string]string{},
@@ -355,6 +359,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 		Reason: sl.Resume, Rework: sl.Rework, ReworkReason: sl.ReworkReason,
 		FailedHead: sl.FailedHead, ChangesRequestedBy: sl.ChangesRequestedBy,
 		PreviousRun: sl.LastRunID, Branch: sl.Branch, Asks: []HistoryAsk{},
+		Handoff: s.historyHandoff(s.Items[sl.ItemID]),
 	}
 	if sl.PR != nil {
 		history.PR = &HistoryPR{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}

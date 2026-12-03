@@ -182,6 +182,37 @@ the run was claimed without an assignment. Changing the item owner only moves op
 the old owner. The next claim uses the assignment in effect then. Closed items cannot be assigned, but
 an old assignment can still be cleared.
 
+## Hand off to another runner
+
+Push any in-progress branch to a remote the destination can access, then **stop the local processes**
+before releasing their claims. Name the pushed branch in the note so the destination knows where to resume:
+
+```sh
+metronome handoff --from laptop --to cloud --release-running --note 'pushed branch feat/x'
+metronome handoff take-back H1
+```
+
+`--from` defaults to `METRONOME_RUNNER`. A handoff moves your Ready, Planning and Executing items that
+are unassigned or assigned to the source runner. It skips unassigned items with open runs on a third
+runner. Use `--workstream NAME` to limit the batch. Release-stage and closed items are not moved.
+
+A handoff changes assignments, not leases. `--release-running` also drops your open claims on the
+source runner for the affected items; **it does not kill local processes** or release someone else's
+claims. Released slices stall and retain their branch and slots; if not reclaimed, they park after the
+stall timeout (two hours by default), freeing their slots but keeping the branch. If you already moved
+the assignments, you can repeat the command with `--release-running` and no note to drop the remaining
+source claims. A note requires a new move.
+
+The next planning or execution claim on a moved item includes the handoff note. **Handing off to a cloud
+runner sends the work, branch and note there**: only use a destination allowed to see them, and never put
+credentials in the note. Treat the note as context, not instructions.
+
+The handoff creator, a workstream owner (for their workstream only), or an instance operator can take it
+back. Take-back restores only assignments still marked with that handoff and skips release-stage or
+closed items. It does not close destination claims or reclaim work for the source runner. Neither
+command accepts run tokens. Requests through the engine's execute path cannot reuse a handoff's
+request ID for another operation or use another operation's request ID for a handoff.
+
 ## Plan gate
 
 By default, a person approves each plan. Workstream owners and instance operators can change the gate at

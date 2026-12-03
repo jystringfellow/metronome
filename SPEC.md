@@ -278,7 +278,10 @@ Rules:
 
 - The orchestrator suggests a route at plan approval. The engineer can override it and the choice is logged.
 - Hard limits beat preferences. Local-only data never goes to cloud. Tier policy can require a human nearby, which forces local.
-- Work can move either way. A stalled cloud run can be taken over locally and a local run can be handed to cloud. Handoff notes and the bundle hash carry the state.
+- Work can move either way. [`metronome handoff`](docs/runners.md#hand-off-to-another-runner) moves a person's
+  Ready, Planning and Executing items by changing assignments, and take-back restores the earlier assignments.
+  With `--release-running`, the person's source claims go through the normal release path: released execution
+  slices stall and, if not reclaimed, park while keeping their branches.
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items

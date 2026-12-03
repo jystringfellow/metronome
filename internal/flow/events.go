@@ -37,6 +37,8 @@ const (
 	EvItemOwnerChanged        = "item_owner_changed"
 	EvItemAssigned            = "item_assigned"
 	EvItemUnassigned          = "item_unassigned"
+	EvItemHandedOff           = "item_handed_off"
+	EvItemHandoffTakenBack    = "item_handoff_taken_back"
 	EvItemShelved             = "item_shelved"
 	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
@@ -206,9 +208,12 @@ type heartbeat struct {
 }
 
 type runClosed struct {
-	RunID  string `json:"run_id"`
-	Reason string `json:"reason"`
-	Branch string `json:"branch,omitempty"`
+	RunID     string `json:"run_id"`
+	Reason    string `json:"reason"`
+	Branch    string `json:"branch,omitempty"`
+	Via       string `json:"via,omitempty"`
+	ItemID    string `json:"item_id,omitempty"`
+	HandoffID string `json:"handoff_id,omitempty"`
 }
 
 type sliceRef struct {
@@ -440,13 +445,48 @@ func (s *State) apply(e Event) error {
 		if e.Auth != nil {
 			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
 		}
-		it.Assignment = a
+		it.Assignment, it.HandoffID = a, ""
 	case EvItemUnassigned:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
 		}
-		it.Assignment = nil
+		it.Assignment, it.HandoffID = nil, ""
+	case EvItemHandedOff:
+		var p itemHandedOff
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		h := s.Handoffs[p.HandoffID]
+		if h == nil {
+			h = &Handoff{ID: p.HandoffID, By: e.Actor, From: p.From, To: p.Runner, Note: p.Note,
+				At: e.At, Workstream: p.Workstream, Previous: map[string]*Assignment{}}
+			s.Handoffs[h.ID] = h
+		}
+		h.Items = append(h.Items, it.ID)
+		h.Previous[it.ID] = p.PreviousAssignment
+		a := &Assignment{Runner: p.Runner, By: e.Actor, At: e.At}
+		if e.Auth != nil {
+			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
+		}
+		it.Assignment, it.HandoffID = a, h.ID
+	case EvItemHandoffTakenBack:
+		var p itemHandoffTakenBack
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if it.HandoffID != p.HandoffID {
+			return fail(CodeConflict, "item %s no longer has handoff %s", it.ID, p.HandoffID)
+		}
+		it.Assignment, it.HandoffID = p.Restored, ""
 	case EvItemUpdated, EvItemRestored:
 		var p itemUpdated
 		if err := json.Unmarshal(e.Data, &p); err != nil {
