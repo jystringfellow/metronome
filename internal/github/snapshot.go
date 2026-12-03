@@ -69,12 +69,14 @@ type Snapshot struct {
 	Draft             bool
 	State             PRState
 	HeadChecks        Checks
+	ChecksGreenAt     time.Time
 	Reviews           []Review
 	ReviewsIncomplete bool
 	ReviewsGap        Gap
 	MergedBy          string
 	MergeCommit       string
 	MergedAt          time.Time
+	ClosedAt          time.Time
 	UpdatedAt         time.Time
 }
 
@@ -90,7 +92,7 @@ type GH struct {
 	Holds            func([]byte) bool
 }
 
-const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision"
+const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,closedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
@@ -137,6 +139,7 @@ func runGH(ctx context.Context, environ func(context.Context, string, []string) 
 type ghPR struct {
 	MergeCommit *struct{ OID string } `json:"mergeCommit"`
 	MergedAt    time.Time             `json:"mergedAt"`
+	ClosedAt    time.Time             `json:"closedAt"`
 
 	Mergeable      string                  `json:"mergeable"`
 	MergeState     string                  `json:"mergeStateStatus"`
@@ -170,6 +173,7 @@ type ghPR struct {
 		Conclusion   string    `json:"conclusion"`
 		State        string    `json:"state"`
 		StartedAt    time.Time `json:"startedAt"`
+		CompletedAt  time.Time `json:"completedAt"`
 	} `json:"statusCheckRollup"`
 }
 
@@ -200,7 +204,7 @@ func snapshotOf(repo string, p ghPR) *Snapshot {
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}
-	snap.MergedAt = p.MergedAt
+	snap.MergedAt, snap.ClosedAt = p.MergedAt, p.ClosedAt
 	if p.MergeCommit != nil {
 		snap.MergeCommit = p.MergeCommit.OID
 	}
@@ -225,10 +229,18 @@ func snapshotOf(repo string, p ghPR) *Snapshot {
 	}
 	obs := make([]checkObs, 0, len(p.StatusCheckRollup))
 	for _, c := range p.StatusCheckRollup {
+		completed := c.CompletedAt
+		if c.Typename == "StatusContext" {
+			completed = c.StartedAt
+		}
 		obs = append(obs, checkObs{typename: c.Typename, workflow: c.WorkflowName, name: c.Name, context: c.Context,
-			status: c.Status, conclusion: c.Conclusion, state: c.State, started: c.StartedAt})
+			status: c.Status, conclusion: c.Conclusion, state: c.State, started: c.StartedAt, completed: completed})
 	}
-	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable, _ = foldChecks(latestChecks(obs), nil)
+	latest := latestChecks(obs)
+	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable, _ = foldChecks(latest, nil)
+	if snap.HeadChecks == ChecksSuccess {
+		snap.ChecksGreenAt = checksCompletion(latest)
+	}
 	snap.RerunBaseline = snap.FailedAt
 	return snap
 }

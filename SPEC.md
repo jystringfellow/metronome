@@ -303,15 +303,30 @@ Humans are a flag and an inbox, not a stage.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
   at or after that team's `since`. The optional instance-level `workstreams` filter limits notices
   to the workstream recorded at the most recent PR registration or adoption; omission includes all
-  workstreams. An optional `route_command` looks up owning teams in repo pages:
+  workstreams, and setting the filter alone does not opt into staged mode. In staged mode the scope
+  also governs revisits of closed PRs: a PR outside scope is not revisited for reopen or terminal stages;
+  receipts already delivered are still recorded. An optional `route_command` looks up owning teams in repo pages:
   returned routes override the file and use the later of `route_since` and their own optional cutoff.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
-  The registry follows PR identities, so replaced-but-open PRs still
-  qualify. Drafts are held; ended is final and ended PRs are never issued. Each PR is checked at its
+  The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
+  non-draft PR once and ends are final. Configuring `stages`, `per_head`, `stages_since`, or per-team stages
+  opts into staged notices: `ready < checks_green < approved < merge_ready`, plus the independent terminal
+  stages `merged` and `closed`. Teams can override stages by name, including stage-only entries for command
+  routes. Only the highest configured non-terminal stage reached is considered. `per_head` permits
+  repeating `checks_green` on a new head without lowering the team's told floor across heads.
+  The cutoff uses check completion, approval event,
+  merge ask or GitHub end time as appropriate; missing times (including all `ready` times) use first recording.
+  A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
+  Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
+  A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
+  the PR closed. The staged loop revisits PRs while a receipt can be owed and retries undurable receipts
+  before issuing new ones.
+  Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
-  `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
+  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
+  See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
   and copy live shared rules in a workstream. Rules start private; only their owner may share,
   unshare or remove them. Sharing never crosses workstreams. Copies belong to the copying actor,

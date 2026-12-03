@@ -80,6 +80,8 @@ const (
 	EvRuleMatchesNotified     = "rule_matches_notified"
 	EvPREnded                 = "pr_ended"
 	EvPRNoticesRecorded       = "pr_notices_recorded"
+	EvPRStageNoticesRecorded  = "pr_stage_notices_recorded"
+	EvPRReopened              = "pr_reopened"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
@@ -1159,6 +1161,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
+		sl.PR.approvedAt = e.At
 		sl.endReworkCycle(false)
 		if sl.CommandTracking != nil {
 			sl.CommandTracking.Since = time.Time{}
@@ -1209,6 +1212,7 @@ func (s *State) apply(e Event) error {
 				sl.ReworkEvent = e.ID
 			}
 			sl.PR.ApprovedSHA, sl.PR.ApprovedBy = "", ""
+			sl.PR.approvedAt = time.Time{}
 			sl.startReworkCycle()
 			sl.Status, sl.Rework = SliceQueued, true
 			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
@@ -1351,7 +1355,7 @@ func (s *State) apply(e Event) error {
 				pr.MergedAt = e.At
 			}
 			sl.PR = &pr
-			s.endRegisteredPR(prKey(pr.Repo, pr.Number), "merged", e.At)
+			s.recordRegisteredPRMerge(prKey(pr.Repo, pr.Number), e.At, p.MergedAt)
 		}
 		for _, sibling := range s.itemSlices(sl.ItemID) {
 			if slices.Contains(sibling.WaitsOn, sl.ID) {
@@ -1389,6 +1393,10 @@ func (s *State) apply(e Event) error {
 		return s.applyPREnded(e)
 	case EvPRNoticesRecorded:
 		return s.applyPRNoticesRecorded(e)
+	case EvPRStageNoticesRecorded:
+		return s.applyPRStageNoticesRecorded(e)
+	case EvPRReopened:
+		return s.applyPRReopened(e)
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}
