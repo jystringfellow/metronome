@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -51,8 +52,9 @@ type answerAskInput struct {
 }
 
 type planInput struct {
-	ItemID   string `json:"item_id"`
-	Revision *int64 `json:"revision,omitempty"`
+	ItemID    string                  `json:"item_id"`
+	Revision  *int64                  `json:"revision,omitempty"`
+	Decisions []flow.DecisionOverride `json:"decisions,omitempty" jsonschema:"answer overrides by 1-based decision number; cannot change answers that affect slices"`
 }
 
 type sendBackInput struct {
@@ -67,9 +69,10 @@ type askPin struct {
 }
 
 type planPin struct {
-	ItemID   string
-	Revision int64
-	Tier     int
+	ItemID    string
+	Revision  int64
+	Tier      int
+	Overrides []flow.DecisionOverride
 }
 
 func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
@@ -176,13 +179,26 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input pla
 	if item.Status != flow.ItemPlanning || len(item.Proposal) == 0 || item.ProposalRevision <= 0 {
 		return confirmation[planPin]{}, fmt.Errorf("item %s has no pending plan to approve", item.ID)
 	}
+	if err := flow.ValidateDecisionOverrides(item.ProposalDecisions, input.Decisions); err != nil {
+		return confirmation[planPin]{}, err
+	}
+	overrides := append([]flow.DecisionOverride(nil), input.Decisions...)
+	sort.Slice(overrides, func(left, right int) bool { return overrides[left].Decision < overrides[right].Decision })
 	var message strings.Builder
 	fmt.Fprintf(&message, "Approve plan for %q (%s)?\nRevision: %d\nTier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
 	for index, slice := range item.Proposal {
 		writeSlice(&message, index, slice.Title, slice.Repo, slice.Criteria, slice.Notes, slice.Approvers,
 			fmt.Sprintf("After: %v\nAfter items: %q", slice.After, slice.AfterItems))
 	}
-	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier}, message: message.String()}, nil
+	for index, decision := range item.ProposalDecisions {
+		fmt.Fprintf(&message, "\nDecision %d: %s\nAssumed: %s", index+1, decision.Question, decision.Assumed)
+		for _, override := range overrides {
+			if override.Decision == index+1 {
+				fmt.Fprintf(&message, "\nAnswer: %s", override.Answer)
+			}
+		}
+	}
+	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier, Overrides: overrides}, message: message.String()}, nil
 }
 
 func prepareSendBack(ctx context.Context, client api.Client, actor string, input sendBackInput) (confirmation[planPin], error) {
@@ -235,7 +251,7 @@ func commitSignoff(ctx context.Context, client api.Client, actor string, pin ask
 }
 
 func commitApproval(ctx context.Context, client api.Client, _ string, pin planPin, _, nonce string) (any, error) {
-	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/approve", nonce, api.ApproveRequest{Tier: &pin.Tier, Revision: &pin.Revision}, "approved")
+	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/approve", nonce, api.ApproveRequest{Tier: &pin.Tier, Revision: &pin.Revision, Decisions: pin.Overrides}, "approved")
 }
 
 func commitSendBack(ctx context.Context, client api.Client, _ string, pin planPin, reason, nonce string) (any, error) {

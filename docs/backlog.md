@@ -57,7 +57,8 @@ Commas are not allowed. An invalid label refuses the entire sync or intake, even
 
 ## Slice fields
 
-These are the same fields as each slice in the array accepted by `plan propose ITEM --slices FILE`.
+These are the same fields as each slice in the array accepted by `plan propose ITEM --slices FILE`, whether
+passed directly or as `slices` in a [plan object with decisions](runners.md#decisions-or-ask).
 
 | Field | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |

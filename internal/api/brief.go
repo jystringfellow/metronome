@@ -20,12 +20,21 @@ const (
 )
 
 type Brief struct {
-	Plan    *PlanningBrief `json:"-"`
-	Release *ReleaseBrief  `json:"-"`
-	Claim   BriefClaim     `json:"claim"`
-	Slice   BriefSlice     `json:"slice"`
-	Item    BriefItem      `json:"item"`
-	History BriefHistory   `json:"history"`
+	Plan      *PlanningBrief  `json:"-"`
+	Release   *ReleaseBrief   `json:"-"`
+	Claim     BriefClaim      `json:"claim"`
+	Slice     BriefSlice      `json:"slice"`
+	Item      BriefItem       `json:"item"`
+	History   BriefHistory    `json:"history"`
+	Decisions []BriefDecision `json:"decisions"`
+}
+
+type BriefDecision struct {
+	Question   string    `json:"question"`
+	Answer     string    `json:"answer"`
+	Assumed    string    `json:"assumed"`
+	AnsweredBy string    `json:"answered_by"`
+	AnsweredAt time.Time `json:"answered_at"`
 }
 
 func (b Brief) MarshalJSON() ([]byte, error) {
@@ -36,6 +45,9 @@ func (b Brief) MarshalJSON() ([]byte, error) {
 		return json.Marshal(b.Release)
 	}
 	type executeBrief Brief
+	if b.Decisions == nil {
+		b.Decisions = []BriefDecision{}
+	}
 	return json.Marshal(executeBrief(b))
 }
 
@@ -181,12 +193,33 @@ func slicePrerequisites(sl flow.Slice, all []flow.Slice) []flow.Dependency {
 // ExecutionBrief projects an execution claim, its slice and item as /v1/board serves them, and the run's
 // claim-time history. slices needs to contain at least the slice's prerequisites.
 func ExecutionBrief(c flow.Claim, sl flow.Slice, slices []flow.Slice, it flow.Item, history flow.SliceHistory) Brief {
+	decisions := make([]BriefDecision, 0, len(history.Decisions))
+	for _, decision := range history.Decisions {
+		decisions = append(decisions, BriefDecision{Question: decision.Question, Answer: decision.Answer,
+			Assumed: decision.Assumed, AnsweredBy: decision.AnsweredBy, AnsweredAt: decision.AnsweredAt.UTC()})
+	}
 	return Brief{
 		Claim: NewBriefClaim(c),
 		Slice: BriefSlice{After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
 			Criteria: append([]string{}, sl.Criteria...), Approvers: append([]string{}, sl.Approvers...)},
-		Item:    makeBriefItem(it),
-		History: newBriefHistory(history),
+		Item:      makeBriefItem(it),
+		History:   newBriefHistory(history),
+		Decisions: decisions,
+	}
+}
+
+func WriteDecisionsText(text *strings.Builder, decisions []BriefDecision) {
+	if len(decisions) == 0 {
+		return
+	}
+	fmt.Fprintln(text, "decisions (answered; follow like answered asks):")
+	indent := func(value string) string { return strings.ReplaceAll(value, "\n", "\n     ") }
+	for index, decision := range decisions {
+		fmt.Fprintf(text, "  %d. %s\n     answer: %s (by %s", index+1, indent(decision.Question), indent(decision.Answer), indent(decision.AnsweredBy))
+		if decision.Answer != decision.Assumed {
+			fmt.Fprintf(text, "; assumed %s", indent(decision.Assumed))
+		}
+		fmt.Fprintln(text, ")")
 	}
 }
 

@@ -366,9 +366,17 @@ type submitInput struct {
 }
 
 type proposeInput struct {
-	RunID     string      `json:"run_id" jsonschema:"a planning run this session holds"`
-	Slices    []planSlice `json:"slices" jsonschema:"the proposed slices in order"`
-	RequestID string      `json:"request_id,omitempty" jsonschema:"makes the call safe to repeat"`
+	RunID     string         `json:"run_id" jsonschema:"a planning run this session holds"`
+	Slices    []planSlice    `json:"slices" jsonschema:"the proposed slices in order"`
+	Decisions []planDecision `json:"decisions,omitempty" jsonschema:"up to 10 open decisions with assumed answers"`
+	RequestID string         `json:"request_id,omitempty" jsonschema:"makes the call safe to repeat"`
+}
+
+type planDecision struct {
+	Question string   `json:"question" jsonschema:"the open question"`
+	Options  []string `json:"options,omitempty" jsonschema:"possible answers"`
+	Assumed  string   `json:"assumed" jsonschema:"the answer assumed in the proposal"`
+	Affects  []int    `json:"affects,omitempty" jsonschema:"1-based positions of slices that depend on this answer"`
 }
 
 type planSlice struct {
@@ -657,7 +665,11 @@ func (s *mcpSession) proposePlan(ctx context.Context, _ *mcp.CallToolRequest, in
 	for _, sl := range in.Slices {
 		specs = append(specs, flow.SliceSpec{Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems})
 	}
-	_, res, err := s.post(ctx, in.RunID, "propose", in.RequestID, api.RunProposeRequest{ItemID: h.itemID, Slices: specs})
+	var decisions []flow.PlanDecision
+	for _, decision := range in.Decisions {
+		decisions = append(decisions, flow.PlanDecision(decision))
+	}
+	_, res, err := s.post(ctx, in.RunID, "propose", in.RequestID, api.RunProposeRequest{ItemID: h.itemID, Slices: specs, Decisions: decisions})
 	s.finish(in.RunID, err)
 	if err != nil {
 		return s.fail(err)

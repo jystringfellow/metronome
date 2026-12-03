@@ -1,0 +1,191 @@
+package cli_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const decisionPlan = `{"slices":[{"title":"Export","repo":"acme/app"}],"decisions":[{"question":"Which label?","assumed":"Export"},{"question":"Which format?","assumed":"CSV","affects":[1]}]}`
+
+func TestPlanProposeParsing(t *testing.T) {
+	const array = `[{"title":"Export","repo":"acme/app"}]`
+	for _, path := range []string{"hand", "--run", "wrapped"} {
+		t.Run(path, func(t *testing.T) {
+			for _, test := range []struct {
+				name, input      string
+				valid, decisions bool
+			}{
+				{"legacy array", array, true, false},
+				{"trailing array input", array + ` {}`, path == "hand", false},
+				{"decisions object", decisionPlan, true, true},
+				{"unknown field", strings.TrimSuffix(decisionPlan, "}") + `,"extra":true}`, false, false},
+				{"trailing object input", decisionPlan + ` {}`, false, false},
+				{"empty slices", `{"slices":[]}`, false, false},
+				{"missing slices", `{"decisions":[]}`, false, false},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					env := newEnv(t)
+					seedPlanning(env)
+					var args []string
+					if path == "wrapped" {
+						args = append([]string{"run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "plan", test.input)...)
+					} else {
+						file := filepath.Join(env.dir, "proposal.json")
+						if err := os.WriteFile(file, []byte(test.input), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						args = []string{"plan", "propose", "I1", "--slices", file}
+						if path == "hand" {
+							env.ok("planner", "plan", "start", "I1")
+						} else {
+							env.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1")
+							args = append(args, "--run", "R1")
+						}
+					}
+					out, code := env.run("planner", args...)
+					item := env.board().Items[0]
+					if (code == 0) != test.valid || (len(item.Proposal) == 1) != test.valid || (len(item.ProposalDecisions) == 2) != test.decisions {
+						t.Fatal(code, out, item)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestApprovePlanDecisionsCLI(t *testing.T) {
+	env := mcpDecisionPlan(t)
+	if out, code := env.run("pat", "plan", "approve", "I1", "--decide", "1=Download"); code != 2 || !strings.Contains(out, "requires --revision") {
+		t.Fatal(code, out)
+	}
+	revision := strconv.FormatInt(env.board().Items[0].ProposalRevision, 10)
+	env.ok("pat", "plan", "approve", "I1", "--revision", revision, "--decide", "1=Download=now", "--decide", "2=CSV")
+	if got := env.board().Items[0].Decisions; len(got) != 2 || got[0].Answer != "Download=now" || got[1].Answer != "CSV" {
+		t.Fatal(got)
+	}
+}
+
+func mcpDecisionPlan(t *testing.T) *env {
+	t.Helper()
+	env := newEnv(t)
+	seedPlanning(env)
+	env.ok("planner", "plan", "start", "I1")
+	env.ok("planner", "plan", "propose", "I1", "--slices", env.file("plan.json", json.RawMessage(decisionPlan)))
+	return env
+}
+
+func TestInboxDecisions(t *testing.T) {
+	env := mcpDecisionPlan(t)
+	peer := startMCP(t, env.deps(), mcpArgs("pat")...)
+	var out struct {
+		Asks []struct {
+			Decisions []struct {
+				Decision          int
+				Question, Assumed string
+				Affects           []int
+			}
+		}
+	}
+	peer.ok("my_inbox", nil, &out)
+	if len(out.Asks) != 1 || len(out.Asks[0].Decisions) != 2 {
+		t.Fatal(out)
+	}
+	for index, decision := range env.board().Items[0].ProposalDecisions {
+		got := out.Asks[0].Decisions[index]
+		if got.Decision != index+1 || got.Question != decision.Question || got.Assumed != decision.Assumed || !reflect.DeepEqual(got.Affects, decision.Affects) {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestApprovePlanDecisionsMCP(t *testing.T) {
+	t.Run("confirm and pin", func(t *testing.T) {
+		env := mcpDecisionPlan(t)
+		revision := env.board().Items[0].ProposalRevision
+		var posted api.ApproveRequest
+		original := env.http.Transport
+		env.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.URL.Path == "/v1/items/I1/plan/approve" {
+				body, err := req.GetBody()
+				if err != nil {
+					return nil, err
+				}
+				defer body.Close()
+				if err := json.NewDecoder(body).Decode(&posted); err != nil {
+					return nil, err
+				}
+			}
+			return original.RoundTrip(req)
+		})
+		var forms []string
+		peer := startMCPWith(t, env.deps(), mcpClientOptions{
+			caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+			elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				forms = append(forms, req.Params.Message)
+				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+			},
+		}, mcpArgs("pat", "--write")...)
+		peer.fails("approve_plan", map[string]any{"item_id": "I1", "decisions": []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}}}, "affects slices")
+		if len(forms) != 0 || posted.Revision != nil || env.board().Items[0].ProposalRevision != revision {
+			t.Fatal(forms, posted)
+		}
+		overrides := []flow.DecisionOverride{{Decision: 1, Answer: "Download"}}
+		peer.ok("approve_plan", map[string]any{"item_id": "I1", "revision": revision, "decisions": overrides}, nil)
+		if len(forms) != 1 || !strings.Contains(forms[0], "Decision 1: Which label?\nAssumed: Export\nAnswer: Download") ||
+			!strings.Contains(forms[0], "Decision 2: Which format?\nAssumed: CSV") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, overrides) {
+			t.Fatal(forms, posted)
+		}
+	})
+	t.Run("propose", func(t *testing.T) {
+		env := newEnv(t)
+		seedPlanning(env)
+		peer := startMCP(t, env.deps(), mcpArgs("planner", "--runner", "laptop")...)
+		peer.ok("next_work", map[string]any{"stage": "plan", "item": "I1"}, nil)
+		var args map[string]any
+		if err := json.Unmarshal([]byte(decisionPlan), &args); err != nil {
+			t.Fatal(err)
+		}
+		args["run_id"] = "R1"
+		peer.ok("propose_plan", args, nil)
+		if got := env.board().Items[0].ProposalDecisions; len(got) != 2 || got[1].Assumed != "CSV" || !reflect.DeepEqual(got[1].Affects, []int{1}) {
+			t.Fatal(got)
+		}
+	})
+	t.Run("get_item if registered", func(t *testing.T) {
+		env := mcpDecisionPlan(t)
+		peer := startMCP(t, env.deps(), mcpArgs("pat")...)
+		tools, err := peer.session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools.Tools {
+			if tool.Name != "get_item" {
+				continue
+			}
+			check := func(key string) {
+				t.Helper()
+				var out json.RawMessage
+				peer.ok("get_item", map[string]any{"item_id": "I1"}, &out)
+				if !strings.Contains(string(out), `"`+key+`"`) {
+					t.Fatalf("missing %s: %s", key, out)
+				}
+			}
+			check("proposal_decisions")
+			env.ok("pat", "plan", "approve", "I1")
+			check("decisions")
+			return
+		}
+		t.Skip("get_item is not registered on this base")
+	})
+}

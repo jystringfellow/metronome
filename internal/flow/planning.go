@@ -277,6 +277,10 @@ func (e *Engine) SetWorkstreamRepos(ctx context.Context, actor, requestID, works
 }
 
 func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec) (Result, error) {
+	return e.ProposeRunPlan(ctx, actor, requestID, runID, itemID, specs, nil)
+}
+
+func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec, decisions []PlanDecision) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
@@ -304,6 +308,9 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 		if err := d.validateProposal(it, specs); err != nil {
 			return err
 		}
+		if err := validateDecisions(decisions, len(specs)); err != nil {
+			return err
+		}
 		allowed := d.s.Workstreams[it.Workstream].Repos
 		for _, spec := range specs {
 			if !planRepoPattern.MatchString(spec.Repo) || (len(allowed) > 0 && !slices.Contains(allowed, strings.ToLower(spec.Repo))) {
@@ -311,8 +318,8 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 			}
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseProposed})
-		d.proposePlan(it, specs, it.Owner, source, r.ID)
-		d.applyPlanGate(it, len(specs), r.ID, source)
+		d.proposePlan(it, specs, decisions, it.Owner, source, r.ID)
+		d.applyPlanGate(it, len(specs), decisions, r.ID, source)
 		return nil
 	})
 }

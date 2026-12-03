@@ -35,13 +35,20 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: turn intent into executable pieces.
 - Skills: /refine asks open questions and proposes a risk tier. /slice splits the item into one-session tasks. /spec writes acceptance criteria and a release hypothesis (what should change, measured how).
 - Context: intent.md, AGENTS.md and architecture notes, dependency map.
-- Exit gate: a human approves the plan and confirms the predicted tier. Slices are independent where possible.
+- Exit gate: a human approves the plan and confirms the predicted tier, or the workstream's plan gate approves
+  a qualifying run-token proposal automatically. Slices are independent where possible.
+- A proposal can carry up to 10 open decisions alongside its slices. Each has a question, an assumed answer,
+  optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
+  on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
+  Ask and stop when there is no sensible default; otherwise include the assumption in the proposal.
 
 ### 2.3 Execute
 
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.
 - Context: approved plan, AGENTS.md and repo skills, tool access and sandbox, work claimed through the claim protocol.
+- The execution brief has a top-level `decisions` list, empty when there are none, with approved answers
+  snapshotted at slice claim. Follow them like answered asks, subject to authored guidance and higher-priority rules.
 - Exit gate: runner self-checks pass. A draft PR links back to the work item and plan.
 
 ### 2.4 Test
@@ -206,6 +213,22 @@ The board turns off transitions and animations when the browser prefers reduced 
   - Parked: an ask or a stall timed out. Frees every slot it holds and returns to the front of its stage's queue with handoff notes.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
+
+Plan approval records each assumed answer with the approver's identity and the approval time. The approval
+ask, MCP `my_inbox` and the board show the assumptions. Action-proposal confirmation accepts the assumptions
+and records the confirmer; it does not take overrides. An automatic approval records them as the plan gate
+actor and lists the questions and answers in its verify notice.
+
+For an override, use `metronome plan approve ITEM --revision N --decide K=TEXT` (repeat `--decide` as needed),
+or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revision to the approval API.
+MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
+assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
+an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
+duplicate; changing the overrides, including adding or removing one, or dropping the revision from an
+override-carrying retry conflicts.
+
+In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
+Send the plan back with the reason instead; automatic amendment is not part of this slice.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline

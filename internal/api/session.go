@@ -124,7 +124,7 @@ func boardFingerprint(r *http.Request, req any) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		req = ApproveRequest{Tier: approve.Tier, Revision: revision}
+		req = ApproveRequest{Tier: approve.Tier, Revision: revision, Decisions: approve.Decisions}
 	}
 	body, err := json.Marshal([]any{r.Pattern, r.PathValue("id"), req})
 	if err != nil {

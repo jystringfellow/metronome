@@ -70,16 +70,26 @@ func inboxTools(board api.Board, flag flow.Flag, item *flow.Item) (string, []str
 }
 
 type inboxAsk struct {
-	ID               string       `json:"id"`
-	Type             flow.AskType `json:"type"`
-	Subject          flow.Subject `json:"subject"`
-	Question         string       `json:"question"`
-	RaisedAt         time.Time    `json:"raised_at"`
-	ItemID           string       `json:"item_id"`
-	SliceID          string       `json:"slice_id"`
-	Tool             string       `json:"tool,omitempty"`
-	OtherTools       []string     `json:"other_tools,omitempty"`
-	ProposalRevision int64        `json:"proposal_revision,omitempty"`
+	ID               string          `json:"id"`
+	Type             flow.AskType    `json:"type"`
+	Subject          flow.Subject    `json:"subject"`
+	Question         string          `json:"question"`
+	RaisedAt         time.Time       `json:"raised_at"`
+	ItemID           string          `json:"item_id"`
+	SliceID          string          `json:"slice_id"`
+	Tool             string          `json:"tool,omitempty"`
+	OtherTools       []string        `json:"other_tools,omitempty"`
+	ProposalRevision int64           `json:"proposal_revision,omitempty"`
+	Decisions        []inboxDecision `json:"decisions,omitempty"`
+}
+
+type inboxDecision struct {
+	Decision   int    `json:"decision"`
+	Question   string `json:"question"`
+	Assumed    string `json:"assumed"`
+	Answer     string `json:"answer,omitempty"`
+	AnsweredBy string `json:"answered_by,omitempty"`
+	Affects    []int  `json:"affects,omitempty"`
 }
 
 func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -111,7 +121,21 @@ func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 				ask.ItemID = slice.ItemID
 			}
 		}
-		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(board, flag, inboxItem(board, ask.ItemID))
+		item := inboxItem(board, ask.ItemID)
+		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(board, flag, item)
+		if item != nil && flag.Subject.Kind == flow.SubjectItem {
+			switch {
+			case flag.Ask == flow.AskApprove:
+				for index, decision := range item.ProposalDecisions {
+					ask.Decisions = append(ask.Decisions, inboxDecision{Decision: index + 1, Question: decision.Question, Assumed: decision.Assumed, Affects: decision.Affects})
+				}
+			case item.AutoApproval != nil && item.AutoApproval.NoticeID == flag.ID:
+				for index, decision := range item.Decisions {
+					ask.Decisions = append(ask.Decisions, inboxDecision{Decision: index + 1, Question: decision.Question, Assumed: decision.Assumed,
+						Answer: decision.Answer, AnsweredBy: decision.AnsweredBy, Affects: decision.Affects})
+				}
+			}
+		}
 		asks = append(asks, ask)
 	}
 	notice := "Inbox actions require your confirmation in this MCP client."
