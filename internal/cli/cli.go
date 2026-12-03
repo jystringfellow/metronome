@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -784,6 +785,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", it.ID, itemStatus(it, releaseRuns[it.ReleaseRunID]), it.PredictedTier, owner, dash(strings.Join(it.Labels, ", ")), assigned, it.Title)
 		}
 		fmt.Fprintln(tw, "\nSLICE\tSTATUS\tSLOTS\tRUN\tPR\tTITLE")
+		var reviewNotes []string
 		for _, sl := range b.Slices {
 			if sl.Workstream != ws.Name {
 				continue
@@ -795,10 +797,17 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if sl.PR != nil {
 				pr = fmt.Sprintf("%s#%d", sl.PR.Repo, sl.PR.Number)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl), slots(sl), dash(sl.RunID), pr, sl.Title)
+			note, incomplete := b.ReviewReads[sl.ID]
+			if incomplete {
+				reviewNotes = append(reviewNotes, reviewReadLine(sl.ID, note))
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl, incomplete), slots(sl), dash(sl.RunID), pr, sl.Title)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
+		}
+		for _, note := range reviewNotes {
+			fmt.Fprintln(a.out, a.redact(note))
 		}
 	}
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
@@ -847,9 +856,30 @@ func loopHealthLine(loop supervise.LoopStatus, now time.Time) string {
 	return loop.Name + ": " + status
 }
 
-func sliceStatus(sl flow.Slice) string {
+func reviewReadLine(id string, note api.BoardReviewRead) string {
+	var parts []string
+	for _, part := range note.Parts {
+		total := "?"
+		if part.Total >= 0 {
+			total = strconv.Itoa(part.Total)
+		}
+		threads := ""
+		if part.Threads > 0 {
+			threads = fmt.Sprintf("%d threads ", part.Threads)
+		}
+		parts = append(parts, fmt.Sprintf("%s %s%d/%s (%s)", part.Part, threads, part.Read, total, strings.Join(strings.Fields(part.Reason), " ")))
+	}
+	return fmt.Sprintf("review data incomplete: %s %s#%d: %s", id, note.Repo, note.Number, strings.Join(parts, "; "))
+}
+
+func sliceStatus(sl flow.Slice, incomplete bool) string {
+	const incompleteReview = "review data incomplete"
 	if sl.MergeAsk != nil {
-		return string(sl.Status) + " (ready to merge)"
+		status := "ready to merge"
+		if incomplete {
+			status += "; " + incompleteReview
+		}
+		return string(sl.Status) + " (" + status + ")"
 	}
 	waits := append([]string{}, sl.WaitsOn...)
 	var parts []string
@@ -861,6 +891,9 @@ func sliceStatus(sl flow.Slice) string {
 	}
 	if sl.Rework {
 		parts = append(parts, "rework")
+	}
+	if incomplete {
+		parts = append(parts, incompleteReview)
 	}
 	if hold := flow.HoldMessage(sl.HoldAsks); hold != "" {
 		parts = append(parts, hold)

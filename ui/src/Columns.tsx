@@ -1,6 +1,6 @@
 import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useContext } from 'react';
-import { stages, type Ask, type Board, type Item, type PR, type Run, type Slice, type Workstream } from './api';
+import { stages, type Ask, type Board, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, workstreamLoops } from './Health';
@@ -61,12 +61,24 @@ export function ReleaseReport({ item }: { item: Item }) {
   </Typography>;
 }
 
+export function reviewReadLine(note: ReviewRead) {
+  const parts = note.parts.map(part => {
+    const threads = part.threads ? `${part.threads} threads ` : '';
+    const total = part.total === -1 ? '?' : part.total ?? 0;
+    const reason = part.reason?.trim().replace(/\s+/g, ' ');
+    return `${part.part} ${threads}${part.read ?? 0}/${total} (${reason})`;
+  });
+  return `review data incomplete: ${note.repo}#${note.number} · ${parts.join(' · ')}`;
+}
+
 export function SliceState({ slice, lookup, claimed }: { slice: Slice; lookup: Lookup; claimed?: boolean }) {
+  const reviewRead = lookup.reviewReads.get(slice.id);
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   return <>
     {(!claimed || slots.length > 0) && <Typography variant="body2" color="text.secondary">
       {claimed ? `Holds ${slots.join(' + ')}` : `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`}
     </Typography>}
+    {reviewRead && <Typography variant="body2" color="text.secondary" data-review-read>{reviewReadLine(reviewRead)}</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
       waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
     </Typography>}

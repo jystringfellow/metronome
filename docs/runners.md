@@ -447,6 +447,10 @@ the missing reviews as an empty list or bypassing the review-entry hold. Incompl
 report the parts, counts and reasons once per slice per round. The poller holds approval, review rework and
 same-head approval recovery while review data is incomplete, but still records visible trusted commands.
 Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.
+The CLI and web board show one "review data incomplete" note on the affected slice with the PR, parts, counts
+and reasons. The note raises no ask and changes no status; the CLI can show it alongside "ready to merge".
+It clears as the missing parts are read or the PR generation changes, stops appearing once the slice is merged
+or its item is done, and is lost on server restart until the next poll reports it again.
 
 `history.review_trigger` is `changes_requested`, `command`, `comments`, or empty. `history.rework_by` names
 the reviewer when known. `history.review_comments` is a list of entries with `kind`, `id`, `author`, `path`,
