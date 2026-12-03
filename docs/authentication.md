@@ -66,20 +66,27 @@ device sign-in. Metronome validates bearers itself and does not trust proxy iden
 Set `auth.board_origin` to the board's exact public origin (for example `https://board.example.com`,
 without a trailing slash) and configure the OIDC `client_id` for device sign-in. With no board origin,
 the session endpoints are unavailable and the board's existing read authentication is unchanged.
-`GET /v1/auth/config` advertises the feature as `browser_sessions` when OIDC is configured.
+After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` once per page and
+offers **Sign in** only if `browser_sessions` is enabled. With auth off or a proxy bearer, the board stays
+read-only and uses local Me for Mine.
 
 The board sign-in API uses device codes. `POST /v1/session/start` returns the verification URL and user
 code. After signing in at the issuer, poll `POST /v1/session/poll` at the returned interval until it
 returns the signed-in identity (`202` means still pending). Each request carries the pending cookie
 issued by start. The service checks the configured OIDC token and only signs in configured operators
 or current workstream owners. Neither the proxy identity nor an item owner title alone grants a session.
-This server-side API can be exercised without the board UI.
+The board shows the user code, verification URL, and a complete verification link only when the issuer
+provides one. After sign-in, Me shows the session actor, and Mine matches that actor exactly against an
+item's owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
 
 The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
 it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
 expiry, or at the next request after the actor loses their last eligible role. Sessions use one
 replica's memory, so a restart requires another sign-in. No refresh token is kept. `POST
 /v1/session/sign-out` ends the local session without revoking the provider token.
+The board pauses updates when `session_expires` is reached, when a request returns `401`, or when the server
+revokes the session. Signing in again resumes polling without reloading. **Sign out** removes board actions
+and restores local Me wherever anonymous reads are allowed.
 
 Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events` and `/v1/workstreams`. They can approve or
 send back plans, assign or unassign items, and answer flags, subject to existing command permissions.
@@ -87,12 +94,16 @@ Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origi
 `auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an
 unmarked POST. Approval takes the `proposal_revision` shown in the board's `proposals` object. An old
 revision conflicts; the owner or approver can repeat the same approval and tier without writing events.
+The board confirms the displayed predicted tier; overriding the tier stays in the CLI. The item dialog
+shows server refusals and does not change the board optimistically.
 On event-writing actions, `Idempotency-Key` is bound to the signed-in identity, command and arguments.
 A matching retry returns the previous events; reusing the key for a different action or identity conflicts.
 
 Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` unchanged on `/v1/`. Metronome
 does not trust proxy identity or forwarded-origin headers, and refuses an actor header that conflicts
 with a board write's signed-in actor. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
+Roll out to staging first. To roll back, unset `auth.board_origin`, restart, and verify that the board
+again uses the configured anonymous or bearer read mode with no browser sign-in or actions.
 
 ## Workstream management
 

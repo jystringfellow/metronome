@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,10 +37,17 @@ type browserRequest struct {
 	Status int
 }
 
+type browserPost struct {
+	browserRequest
+	Key, Marker, Origin, Body, Pending string
+	Authorization, Actor               bool
+}
+
 type boardRequests struct {
 	mu       sync.Mutex
 	entries  []browserRequest
 	identity *api.Identity
+	posts    []browserPost
 }
 
 func (requests *boardRequests) apiReads() []browserRequest {
@@ -47,16 +56,26 @@ func (requests *boardRequests) apiReads() []browserRequest {
 	return append([]browserRequest(nil), requests.entries...)
 }
 
-func observeBoardRequests(t *testing.T, handler http.Handler) (http.Handler, *boardRequests) {
+func (requests *boardRequests) apiPosts() []browserPost {
+	requests.mu.Lock()
+	defer requests.mu.Unlock()
+	return append([]browserPost(nil), requests.posts...)
+}
+
+var boardActionPath = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve)$`)
+
+func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ...bool) (http.Handler, *boardRequests) {
 	t.Helper()
 	requests := &boardRequests{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, query := r.URL.Path, r.URL.Query()
 		allowed := path == "/" || strings.HasPrefix(path, "/items/") || strings.HasPrefix(path, "/assets/") ||
 			strings.HasPrefix(path, "/brand/") || path == "/favicon.svg" ||
-			(path == "/v1/whoami" || path == "/v1/board") && r.URL.RawQuery == "" ||
+			(path == "/v1/whoami" || path == "/v1/board" || path == "/v1/auth/config") && r.URL.RawQuery == "" ||
 			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
-		if !allowed || r.Method != http.MethodGet {
+		post := r.Method == http.MethodPost && len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" &&
+			(path == sessionStart || path == sessionPoll || path == sessionSignOut || boardActionPath.MatchString(path))
+		if !(allowed && r.Method == http.MethodGet) && !post {
 			t.Errorf("unexpected board request: %s %s", r.Method, r.URL)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -65,10 +84,32 @@ func observeBoardRequests(t *testing.T, handler http.Handler) (http.Handler, *bo
 			handler.ServeHTTP(w, r)
 			return
 		}
+		var body []byte
+		if post {
+			var err error
+			body, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read board POST: %v", err)
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(body)))
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, r)
 		requests.mu.Lock()
-		requests.entries = append(requests.entries, browserRequest{path, response.Code})
+		entry := browserRequest{path, response.Code}
+		if post {
+			var pending string
+			for _, cookie := range r.Cookies() {
+				if strings.HasSuffix(cookie.Name, "metronome-pending") {
+					pending = cookie.Value
+				}
+			}
+			requests.posts = append(requests.posts, browserPost{browserRequest: entry, Key: r.Header.Get(api.HeaderRequestID),
+				Marker: r.Header.Get("X-Metronome-Board"), Origin: r.Header.Get("Origin"), Authorization: len(r.Header.Values("Authorization")) > 0,
+				Actor: len(r.Header.Values(api.HeaderActor)) > 0, Body: string(body), Pending: pending})
+		} else {
+			requests.entries = append(requests.entries, entry)
+		}
 		if path == "/v1/whoami" && response.Code == http.StatusOK {
 			var identity api.Identity
 			if err := json.Unmarshal(response.Body.Bytes(), &identity); err != nil {
@@ -89,11 +130,16 @@ func observeBoardRequests(t *testing.T, handler http.Handler) (http.Handler, *bo
 func checkAuthReads(t *testing.T, requests *boardRequests, status int, boardStatus int) {
 	t.Helper()
 	reads := requests.apiReads()
-	if len(reads) < 2 || reads[0] != (browserRequest{"/v1/whoami", status}) || reads[1] != (browserRequest{"/v1/board", boardStatus}) {
+	want := []browserRequest{{"/v1/whoami", status}}
+	if status == http.StatusUnauthorized {
+		want = append(want, browserRequest{"/v1/auth/config", http.StatusOK})
+	}
+	want = append(want, browserRequest{"/v1/board", boardStatus})
+	if len(reads) < len(want) || !reflect.DeepEqual(reads[:len(want)], want) {
 		t.Fatalf("unexpected initial reads: %v", reads)
 	}
-	for _, read := range reads[2:] {
-		if read.Path == "/v1/whoami" || read.Status != http.StatusOK {
+	for _, read := range reads[len(want):] {
+		if read.Path == "/v1/whoami" || read.Path == "/v1/auth/config" || read.Status != http.StatusOK {
 			t.Errorf("unexpected later read: %v", read)
 		}
 	}
@@ -947,10 +993,11 @@ func TestBoardPageAnonymousReadOnly(t *testing.T) {
 	page.open("/items/I1")
 	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites + ` && document.querySelector('[data-auth="anonymous"]').textContent === 'Anonymous · read-only' &&
-		document.querySelector('[data-card="I1"]') && document.querySelector('[data-history] li')`)
+		document.querySelector('[data-card="I1"]') && document.querySelector('[data-history] li') &&
+		!Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Sign in')`)
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusOK)
 	reads := requests.apiReads()
-	if len(reads) < 3 || reads[2] != (browserRequest{"/v1/events", http.StatusOK}) {
+	if len(reads) < 4 || reads[3] != (browserRequest{"/v1/events", http.StatusOK}) {
 		t.Errorf("expected events after board, got %v", reads)
 	}
 }
@@ -963,11 +1010,12 @@ func TestBoardPageSignInRequired(t *testing.T) {
 	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized}, browserErrorEntry{"/v1/board", http.StatusUnauthorized})
 	page.navigate("/")
 	page.waitFor(`document.querySelector('[data-auth="sign-in-required"]')`)
-	page.check(noBoardWrites + ` && document.querySelector('#updated') && !document.querySelector('[data-card]')`)
+	page.check(noBoardWrites + ` && document.querySelector('#updated') && !document.querySelector('[data-card]') &&
+		!Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Sign in')`)
 	checkAuthReads(t, requests, http.StatusUnauthorized, http.StatusUnauthorized)
 	boardRefresh(page)
 	time.Sleep(12 * time.Second)
-	if reads := requests.apiReads(); len(reads) != 2 {
+	if reads := requests.apiReads(); len(reads) != 3 {
 		t.Errorf("sign-in-required board continued polling: %v", reads)
 	}
 	t.Run("authentication off", func(t *testing.T) {

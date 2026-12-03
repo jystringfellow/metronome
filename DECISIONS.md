@@ -2188,9 +2188,9 @@ not match, the poller reports the mismatch rather than retrying silently.
 - Build Needs attention and Mine from `/v1/board` and read recent history from `/v1/events`. Keep Me and
   favorites in `metronome.me` and `metronome.favorites` in local storage. The personal inbox remains proposed;
   the board does not call `/v1/inbox/{owner}`. CLI commands remain read-only previews.
-- Read `/v1/whoami` once per load, before `/v1/board`, only to label sign-in state. Never use the signed-in
-  actor as Me or Mine; the browser identity question stays Open for MET-58. A board or events 401 shows
-  sign-in required and stops polling until reload. There is no browser sign-in flow.
+- Read `/v1/whoami` before `/v1/board`. With board sign-in (I58.2), Mine uses the session actor: exact item
+  owner or assigned runner. Otherwise Mine uses local-storage Me. A 401 or the `session_expires` timer shows
+  sign-in required; polling resumes after browser sign-in. Tier override stays in the CLI.
 - Accept both `?item=` and `/ui-v2/items/<id>` for item details. With no selected workstream, All, Favorites
   and Mine show the overview; Needs attention and Recent activity cover every workstream in view, as on `/`.
 - Match `/` for connection status, lease countdowns on open runs and relative last-activity times.

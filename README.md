@@ -322,7 +322,9 @@ go test ./...
 ```
 
 The React + MUI board at `/` ships inside the Go binary. Item links use `/items/<id>`; old `/ui-v2`
-board and item links redirect to the new URLs. The board shows sign-in state without changing the local Me filter.
+board and item links redirect to the new URLs. With [board sign-in](docs/authentication.md#board-sign-in), people
+can approve and send back plans, assign and unassign items, and answer asks as themselves. Mine shows items the
+signed-in actor owns or is assigned to. Without a board session, the board stays read-only and Mine uses local Me.
 Go builds and tests do not need Node. To change the React board, use the Node version pinned in
 `ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/board/`
 files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding

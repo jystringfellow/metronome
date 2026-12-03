@@ -1,4 +1,4 @@
-import type { Board, Gate, Item, Run, Slice, Subject, Workstream } from './api';
+import type { Ask, Board, Gate, Item, Run, Slice, Subject, Workstream } from './api';
 import type { BoardEvent, EventState } from './events';
 import type { Selection } from './route';
 import type { Tone } from './theme';
@@ -40,6 +40,10 @@ export function subjectItem(subject: Subject | undefined, lookup: {
 }
 
 export const active = (item: Item) => !['done', 'dropped'].includes(item.status);
+export function canAnswerAsk(ask: Ask) {
+  return ask.ask !== 'merge' && ask.ask !== 'review' && (ask.ask !== 'approve' || ask.subject.kind !== 'item');
+}
+
 export function validRepo(repo?: string) {
   const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)$/.exec(repo ?? '');
   return !!match && match[0] === repo && !['.', '..'].includes(match[2]);
@@ -55,6 +59,10 @@ export function mineItems(lookup: Lookup, identity: string) {
       slices.some(slice => matches(lookup.openRuns.get(slice.id)?.runner_id) || slice.approvers?.some(matches)) ||
       lookup.itemFlags.get(item.id)?.some(flag => matches(flag.owner));
   }).map(item => item.id));
+}
+
+export function sessionMine(lookup: Lookup, actor: string) {
+  return new Set([...lookup.items.values()].filter(item => item.owner === actor || item.assignment?.runner === actor).map(item => item.id));
 }
 
 export function scopedBoard(board: Board, selection: Selection, lookup: Lookup, mine: Set<string>, favorites: Set<string>) {
