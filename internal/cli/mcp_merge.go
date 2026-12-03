@@ -1,0 +1,98 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/githubapp"
+)
+
+type mergeRunner interface {
+	MergePreview(context.Context, github.MergeTarget) (github.MergePreview, error)
+	MergePR(context.Context, github.MergeTarget, string) (github.MergeOutcome, error)
+}
+
+type mergeInput struct {
+	AskID   string `json:"ask_id"`
+	HeadSHA string `json:"head_sha,omitempty"`
+}
+
+type mergePin struct {
+	Flag    flow.Flag
+	Target  github.MergeTarget
+	Preview github.MergePreview
+}
+
+func (s *mcpSession) configureMerge() {
+	s.mergeHost = s.app.credentials.getenv("GH_HOST")
+	if s.mergeHost == "" {
+		s.mergeHost = "github.com"
+	}
+	s.mergeGitHub = github.GH{Environ: func(_ context.Context, _ string, base []string) ([]string, error) {
+		env := githubapp.WithoutCredentials(withoutMetronomeCredentials(slices.Clone(base)))
+		env = slices.DeleteFunc(env, func(entry string) bool {
+			return strings.HasPrefix(entry, "METRONOME_") || strings.HasPrefix(entry, "GH_HOST=")
+		})
+		return append(env, "GH_HOST="+s.mergeHost), nil
+	}}
+}
+
+func (s *mcpSession) mergeTarget(ctx context.Context, client api.Client, actor string, input mergeInput) (flow.Flag, github.MergeTarget, error) {
+	board, flag, err := boardAndFlag(ctx, client, actor, input.AskID)
+	if err != nil {
+		return flag, github.MergeTarget{}, err
+	}
+	if flag.Ask != flow.AskMerge || flag.Subject.Kind != flow.SubjectSlice {
+		return flag, github.MergeTarget{}, fmt.Errorf("ask %s is not a PR merge ask", flag.ID)
+	}
+	slice := inboxSlice(board, flag.Subject.ID)
+	if slice == nil || slice.PR == nil || slice.MergeAsk == nil || slice.MergeAsk.ID != flag.ID {
+		return flag, github.MergeTarget{}, fmt.Errorf("ask %s is not the current merge ask for a recorded PR", flag.ID)
+	}
+	pr := slice.PR
+	if input.HeadSHA != "" && input.HeadSHA != pr.HeadSHA {
+		return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "requested head does not match the recorded PR head"}
+	}
+	return flag, github.MergeTarget{Host: s.mergeHost, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers}, nil
+}
+
+func (s *mcpSession) prepareMerge(ctx context.Context, client api.Client, actor string, input mergeInput) (confirmation[mergePin], error) {
+	flag, target, err := s.mergeTarget(ctx, client, actor, input)
+	if err != nil {
+		return confirmation[mergePin]{}, err
+	}
+	preview, err := s.mergeGitHub.MergePreview(ctx, target)
+	if err != nil {
+		return confirmation[mergePin]{}, err
+	}
+	message := fmt.Sprintf("Merge %s#%d (ask %s)?\nTitle: %q\nBase: %q\nHead: %s\nMethod: %s",
+		preview.Repo, preview.Number, flag.ID, preview.Title, preview.Base, preview.Head, preview.Method)
+	return confirmation[mergePin]{pin: mergePin{Flag: flag, Target: target, Preview: preview}, message: message}, nil
+}
+
+func (s *mcpSession) commitMerge(ctx context.Context, client api.Client, actor string, pin mergePin, _, _ string) (any, error) {
+	flag, target, err := s.mergeTarget(ctx, client, actor, mergeInput{AskID: pin.Flag.ID, HeadSHA: pin.Target.Head})
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: err.Error()}
+	}
+	if flag != pin.Flag || target.Host != pin.Target.Host || target.Repo != pin.Target.Repo || target.Number != pin.Target.Number || !slices.Equal(target.Approvers, pin.Target.Approvers) {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: "the confirmed merge ask or PR changed"}
+	}
+	result, err := s.mergeGitHub.MergePR(ctx, pin.Target, pin.Preview.Method)
+	if err != nil {
+		return nil, err
+	}
+	if result.Unknown {
+		return nil, errors.New("merge outcome unknown; check the PR before trying again")
+	}
+	if !result.Merged {
+		return nil, fmt.Errorf("GitHub did not merge the PR: %s", result.Message)
+	}
+	return map[string]any{"changed": true, "status": "merged", "sha": result.SHA, "events": []mcpEvent{}}, nil
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -56,6 +57,34 @@ type Result struct {
 	Duplicate bool     `json:"duplicate,omitempty"`
 	Notes     []string `json:"notes,omitempty"`
 	RunToken  string   `json:"run_token,omitempty"`
+}
+
+var errWorkstreamReplay = fail(CodeForbidden, "request ID belongs to workstream management")
+
+func checkConditionReplay[Payload any](res Result, err error, actor, requestID string, eventTypes []string, match func(Payload) bool) (Result, error) {
+	if errors.Is(err, errWorkstreamReplay) {
+		return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+	}
+	if err != nil || !res.Duplicate {
+		return res, err
+	}
+	for _, event := range res.Events {
+		var payload Payload
+		if event.Actor == actor && slices.Contains(eventTypes, event.Type) && json.Unmarshal(event.Data, &payload) == nil && match(payload) {
+			return res, nil
+		}
+	}
+	return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+}
+
+func proposalPrecondition(it *Item, revision *int64) (int64, error) {
+	if revision == nil {
+		return 0, nil
+	}
+	if *revision <= 0 || it.ProposalRevision != *revision {
+		return 0, fail(CodeConflict, "the plan for %s changed: revision %d, you confirmed %d", it.ID, it.ProposalRevision, *revision)
+	}
+	return *revision, nil
 }
 
 type Engine struct {
@@ -196,7 +225,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			ev := e.events[j]
 			if ws := managementWorkstream(ev); ws != "" &&
 				(ws != managementWS || creating != (e.events[i].Type == EvWorkstreamCreated)) {
-				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
+				return Result{}, errWorkstreamReplay
 			}
 			prior = append(prior, ev)
 		}

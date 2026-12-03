@@ -124,6 +124,7 @@ when a merge ask is open.
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. The item stays in Plan and keeps its slot. The owner or the person who approved a plan can withdraw it if that approval is recorded, no slice has been claimed, and no slice has a PR. Only the owner can withdraw an automatic approval, before any slice is claimed. Withdrawal returns the item to Plan or to the front of Ready if Plan is full. Slices authored in the backlog are not set aside until a rule for updating authored plans exists. The next planner receives the reason, and later run proposals require human approval. Dropping the plan frees its slot.
+  The board's item dialog lists the decline or withdrawal command for eligible plans without replacing the next step for an open ask.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
@@ -142,6 +143,8 @@ Humans are a flag and an inbox, not a stage.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
   green checks and complete current-head readiness evidence and exists only while that PR is in review.
+
+The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
 
@@ -264,7 +267,23 @@ Behavior:
 - One protocol, two doors: an MCP server where a tool supports it, and a CLI everywhere else. Both call the same tracker API.
 - Identity: the engineer signs in once and the connector holds a person token for next_work and my_inbox, which run before any claim. On claim it swaps to a token scoped to the claimed item only. Each session gets a runner id and a lease. Lease and heartbeat length are Open.
 - Offline: events queue locally with ids and replay on reconnect. The tracker ignores duplicates and trusts git and CI events over late reports.
-- Least privilege: the connector cannot approve, merge, or change limits. Those stay with the tracker and humans.
+- Least privilege: runner sessions cannot approve, merge, or change limits. The tracker still decides
+  writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
+  inbox actions, not grant them new privileges.
+
+`my_inbox` is available on every local stdio MCP session. It lists human review asks without an action
+tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr`. A session with a
+runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
+the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
+does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
+and flag ID. Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+
+Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
+person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
+Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
+the tracker directly; its usual GitHub observation records the result.
 
 Adapter anatomy:
 

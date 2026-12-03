@@ -118,6 +118,8 @@ type Item struct {
 	Slices          []string         `json:"slices"`
 	AddedAt         time.Time        `json:"added_at"`
 
+	ProposalRevision int64 `json:"proposal_revision,omitempty"`
+
 	ProposalSource string `json:"-"`
 	HandProposer   string `json:"-"`
 }

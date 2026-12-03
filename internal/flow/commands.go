@@ -656,13 +656,24 @@ func validateAfter(specs []SliceSpec) error {
 }
 
 func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID string, confirmedTier *int) (Result, error) {
+	return e.ApprovePlanAtRevision(ctx, actor, requestID, itemID, confirmedTier, nil)
+}
+
+func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64) (Result, error) {
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
 	}
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		it, err := d.planningItem(itemID)
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+		it := d.s.Items[itemID]
+		if it == nil {
+			return errUnknown("item", itemID)
+		}
+		rev, err := proposalPrecondition(it, revision)
 		if err != nil {
 			return err
+		}
+		if it.Status != ItemPlanning {
+			return fail(CodeConflict, "item %s is %s, not planning", it.ID, it.Status)
 		}
 		if len(it.Proposal) == 0 {
 			return fail(CodeConflict, "item %s has no proposed plan", it.ID)
@@ -696,8 +707,14 @@ func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID strin
 			ids[i] = fmt.Sprintf("%s.%d", it.ID, i+1)
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan approved")
-		d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids})
+		d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: rev})
 		return nil
+	})
+	if revision == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanApproved}, func(payload planApproved) bool {
+		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
 }
 
@@ -757,6 +774,10 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 }
 
 func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answer string) (Result, error) {
+	return e.ResolveFlagAsOwner(ctx, actor, requestID, flagID, answer, "")
+}
+
+func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagID, answer, owner string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
@@ -766,13 +787,16 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 			}
 		}
 	}
-	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		f := d.s.Flags[flagID]
 		if f == nil {
 			return errUnknown("flag", flagID)
 		}
 		if f.Closed {
 			return fail(CodeConflict, "flag %s is already closed (%s)", f.ID, f.Outcome)
+		}
+		if owner != "" && f.Owner != owner {
+			return fail(CodeConflict, "flag %s is owned by %s, not %s", f.ID, f.Owner, owner)
 		}
 		if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
 			return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
@@ -794,13 +818,19 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 				if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
 					return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 				}
-				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
+				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
 				d.finishRelease(it, it.LastReleaseRun, f.ID)
 				return nil
 			}
 		}
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered})
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
 		return nil
+	})
+	if owner == "" {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvFlagResolved}, func(payload flagResolved) bool {
+		return payload.FlagID == flagID && payload.Owner == owner && payload.Resolution == flagAnswered
 	})
 }
 

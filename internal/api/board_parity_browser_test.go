@@ -25,6 +25,11 @@ import (
 const noBoardWrites = `!document.querySelector('form, select, textarea, button:not([type=button]), input[name]')`
 const boardDialogOpen = `document.querySelector('[role="dialog"]') !== null`
 
+func boardDialogSection(title string) string {
+	return `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section =>
+		section.querySelector('h3')?.textContent === ` + strconv.Quote(title) + `)`
+}
+
 type browserRequest struct {
 	Path   string
 	Status int
@@ -243,8 +248,11 @@ func TestBoardPage(t *testing.T) {
 		{"/items/I4?workstream=example", "metronome plan start --workstream example I4", "Start planning this item.", "", ""},
 	} {
 		boardSetView(page, step.path)
-		page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes(` + strconv.Quote(step.reason) + `) &&
-			(document.querySelector('[role="dialog"] code')?.textContent ?? '') === ` + strconv.Quote(step.command))
+		page.waitFor(boardDialogSection("Next step") + `?.textContent.includes(` + strconv.Quote(step.reason) + `) &&
+			(` + boardDialogSection("Next step") + `?.querySelector('code')?.textContent ?? '') === ` + strconv.Quote(step.command))
+		if step.command == "" {
+			page.check(`!document.querySelector('[role="dialog"] code')`)
+		}
 		if step.stage != "" {
 			page.check(`document.querySelector('[data-stage="` + step.stage + `"]').innerText.includes(` + strconv.Quote(step.fraction) + `)`)
 		}
@@ -467,6 +475,99 @@ func TestBoardPagePlanGate(t *testing.T) {
 		!document.querySelector('[data-history]').innerText.includes('approved automatically')`)
 	boardSetView(page, "/")
 	page.waitFor(`document.querySelector('.overview-card[data-workstream="example"]')?.innerText.includes('Plan gate: a person approves tier 2 and above')`)
+}
+
+func TestBoardPagePlanSendBack(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := operatedConfig()
+	start := time.Now().Add(-cfg.StallTimeout - time.Minute)
+	var elapsed atomic.Int64
+	events := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, cfg, events, func() time.Time {
+		return start.Add(time.Duration(elapsed.Load()))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	tier := 2
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Pending proposal", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Backlog proposal", Owner: "pat", PredictedTier: &tier,
+			Slices: []flow.SliceSpec{{Title: "Original slice", Repo: "acme/app"}}},
+		{Ref: "ACME-3", Title: "Claimed after approval", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-4", Title: "PR after approval", Owner: "pat", PredictedTier: &tier},
+	}))
+	specs := []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}
+	for _, item := range []string{"I1", "I2", "I3", "I4"} {
+		ok(eng.StartPlan(ctx, "pat", "", "default", item))
+		if item == "I1" || item == "I2" {
+			ok(eng.ProposePlan(ctx, "pat", "", item, specs, "lee"))
+		} else {
+			ok(eng.ProposePlan(ctx, "pat", "", item, specs, "sam"))
+			ok(eng.ApprovePlan(ctx, "sam", "", item, nil))
+		}
+	}
+	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "lee"))
+	var answer string
+	eng.View(func(state *flow.State) {
+		for _, flag := range state.Inbox("lee") {
+			if flag.Subject.ID == "I1" && flag.Ask == flow.AskAnswer {
+				answer = flag.ID
+			}
+		}
+	})
+	if answer == "" {
+		t.Fatal("missing answer ask for I1")
+	}
+
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Ready(eng, events)
+	page := openBoardBrowser(t, svc)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	proposal := boardDialogSection("Proposed plan")
+	approval := boardDialogSection("Plan approval")
+	page.open("/items/I1?workstream=default")
+	page.waitFor(proposal + `?.querySelectorAll('code').length === 2`)
+	page.check(noBoardWrites + ` && Array.from(` + proposal + `.querySelectorAll('code'), node => node.textContent).join('\n') ===
+		'metronome plan approve I1\nmetronome plan send-back I1 --reason TEXT' &&
+		` + boardDialogSection("Next step") + `?.querySelector('pre code')?.textContent === ` + strconv.Quote(`metronome answer `+answer+` "ANSWER"`))
+	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "Too broad"))
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat declined the plan for ACME-1 “Pending proposal”: “Too broad”')`)
+
+	boardSetView(page, "/items/I2?workstream=default")
+	page.waitFor(`document.querySelector('#detail-title')?.textContent === 'ACME-2 Backlog proposal' &&
+		` + proposal + `?.textContent.includes('awaiting lee')`)
+	page.check(noBoardWrites + ` && !` + proposal + `.querySelector('code')`)
+
+	checkWithdrawal := func(item string) {
+		t.Helper()
+		boardSetView(page, "/items/"+item+"?workstream=default")
+		page.waitFor(approval + `?.querySelector('code')?.textContent === ` + strconv.Quote("metronome plan send-back "+item+" --reason TEXT"))
+		page.check(noBoardWrites + ` && ` + approval + `.textContent.includes('Approved by sam.')`)
+	}
+	checkWithdrawal("I3")
+	ok(eng.Claim(ctx, "pat", "", "laptop", "default", "I3.1"))
+	ok(eng.ReleaseRun(ctx, "pat", "", "R1"))
+	elapsed.Store(int64(cfg.StallTimeout + time.Second))
+	ok(eng.Tick(ctx))
+	eng.View(func(state *flow.State) {
+		item, slice := state.Items["I3"], state.Slices["I3.1"]
+		if item.Status != flow.ItemExecuting || slice.Status != flow.SliceQueued || slice.LastRunID == "" || slice.PR != nil || slice.Adopted != nil {
+			t.Fatalf("expected an executing item with a formerly claimed, queued slice and no PR; item status = %s, slice = %+v", item.Status, slice)
+		}
+	})
+	boardRefresh(page)
+	page.waitFor(boardDialogSection("Slices") + `?.querySelector('li p')?.textContent === 'queued' &&
+		` + boardDialogSection("Slices") + `?.textContent.includes('Last run: R1')`)
+	page.check(approval + `?.textContent.includes('Approved by sam.') && !` + approval + `.querySelector('code')`)
+
+	checkWithdrawal("I4")
+	ok(eng.PROpened(ctx, "pat", "", "I4.1", "acme/app", 7, "abcdef0"))
+	boardRefresh(page)
+	page.waitFor(approval + `?.textContent.includes('Approved by sam.') && !` + approval + `.querySelector('code')`)
 }
 
 func TestBoardPageRunnerHandoff(t *testing.T) {

@@ -249,6 +249,10 @@ it; it does not block claims. The first slice claim closes any outstanding notic
   a hand proposal replaced the original one. Those plans cannot be declined or withdrawn, and their approval
   asks do not list the commands.
 
+The board's item dialog lists approval and decline commands under **Proposed plan** for eligible proposals
+and the withdrawal command under **Plan approval** for eligible approved plans, even when **Next step**
+shows how to answer another open ask.
+
 Run tokens cannot set the gate or send plans back. This setting does not change merge, execution or release gates.
 
 ## Merge readiness
@@ -434,6 +438,8 @@ Stop working on that run. The person can see and answer the ask in their inbox, 
 metronome inbox pat
 metronome answer F2 "CSV"
 ```
+
+Pass the actor ID as-is to `metronome inbox` (for example, `metronome inbox pat/example`); do not URL-encode it.
 
 Use the flag ID from the inbox. When the last open ask on the flagged slice is answered, the slice becomes
 stalled. A new claim can resume it with a new run ID. The answer is in the new brief's `history.asks`.
@@ -641,17 +647,17 @@ CLI's rules: `METRONOME_TOKEN` if set, otherwise the cache written by `metronome
 `METRONOME_CREDENTIALS=none` skips the cache when `METRONOME_TOKEN` is not set; it does not override that
 token. Sign in before starting the client, and do not put a token in the client's `args`, where it would
 be visible to other processes and often committed with the configuration. `--as` and `METRONOME_ACTOR` work
-as elsewhere. The global `--request-id` is refused; each mutating tool takes its own `request_id` instead.
+as elsewhere. The global `--request-id` is refused; lifecycle write tools take their own `request_id` instead.
 Repeating `next_work` with the same `request_id`, even concurrently, returns the same run.
 
 `--runner NAME`, or `METRONOME_RUNNER` when the flag is absent, names the runner that claims work. Without
-either, only the read-only tools work and `next_work` explains how to set one. The flag wins over the
-environment.
+either, `next_work` explains how to set one. The flag wins over the environment.
 
 | Tool | Does |
 | --- | --- |
 | `list_work` | Workstreams with limits and usage, open items and slices, and open asks. Read-only. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
+| `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Human review asks have no tool; review the PR on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
 | `renew` | Renews the lease of a held run. |
 | `report` | Records a progress note and renews the lease. |
@@ -660,9 +666,8 @@ environment.
 | `drop_work` | Gives up a held run. |
 | `propose_plan` | Proposes slices for a held planning run. The workstream's plan gate may approve it automatically. |
 
-There are no approval, merge, answer or command-execution tools: people approve plans that the gate does not
-approve automatically and still approve PRs, and
-every tracker denial comes back as a tool error. The lifecycle tools only act on runs this session
+By default, including with `--runner`, no inbox write tools are listed. There are no arbitrary command
+or HTTP tools. Every tracker denial comes back as a tool error. The lifecycle tools only act on runs this session
 claimed; any other run ID is refused before a request is sent. They use the run's token for HTTPS or
 loopback service URLs, as a `run` child would, and the token never appears in tool results.
 
@@ -675,6 +680,48 @@ becomes claimable again under the usual rules.
 If a claim succeeds but its brief cannot be read, `next_work` fails with an error that names the run.
 The session still holds and renews that run, so call `get_brief` with that `run_id` to fetch the brief
 without taking another slot, or `drop_work` to give it back.
+
+### Clear your inbox over MCP
+
+For a separate local session as yourself, sign in to the tracker and enable `--write` in the MCP client:
+
+```json
+{
+  "mcpServers": {
+    "metronome-inbox": {
+      "command": "metronome",
+      "args": ["--server", "https://metronome.example.com", "mcp", "--write"]
+    }
+  }
+}
+```
+
+Do not use `--runner`, `METRONOME_RUNNER`, `METRONOME_RUN_TOKEN` or a run token in `METRONOME_TOKEN` with
+`--write`. Writes also refuse if the session holds a run. Start with `my_inbox`, then use the suggested tool:
+
+| Tool | What you confirm |
+| --- | --- |
+| `answer_ask` | The open ask addressed to you, and the answer you can edit. Answering an auto-approval notice acknowledges it without losing the option to send the plan back. |
+| `approve_plan` | The proposed slices at the shown revision and tier. |
+| `send_back_plan` | The materialised slices of an unclaimed, automatically approved plan, and the reason you can edit. To send back a pending plan, use `metronome plan send-back` instead. |
+| `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
+| `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
+
+The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
+CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
+are single-use, and must be requested again if the shown details change.
+
+Confirmation protects against an agent acting through someone else's MCP client. It does not protect
+against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
+
+`merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
+link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is
+an accepted gap under the cached-login rule. Exported GitHub tokens and Metronome environment settings
+are not passed to `gh`. The tool rechecks green checks, review at the recorded head, mergeability and the
+base rules. It refuses merge queues,
+classic branch protection or unknown queue status. From the repository's and branch rules' common
+methods it prefers merge, then squash, then rebase. If the response is lost, check the PR before trying
+again. The usual GitHub poll records successful merges and closes their asks.
 
 ## Sign-in and child credentials
 
