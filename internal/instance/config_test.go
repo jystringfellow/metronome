@@ -126,6 +126,33 @@ func TestTeamNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyWorkstreamsConfig(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  []string
+	}{
+		{"", nil}, {`["default"]`, []string{"default"}}, {`["default","runtime-ws"]`, []string{"default", "runtime-ws"}},
+		{`[]`, nil}, {`null`, nil}, {`["default","default"]`, nil}, {`["Bad Name"]`, nil}, {`[1]`, nil}, {`[null]`, nil}, {`"default"`, nil},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			field := ""
+			if test.value != "" {
+				field = `,"workstreams":` + test.value
+			}
+			cfg, err := Parse(strings.NewReader(`{"version":1,"team_notify":{"every":"1m","command":["notice"],"route_command":["route"],"route_since":"2026-12-03T08:00:00Z"` + field + `}}`))
+			if test.value != "" && test.want == nil {
+				if err == nil || !strings.Contains(err.Error(), "workstreams must be a nonempty list of unique workstream names") {
+					t.Fatalf("invalid workstreams: %v", err)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(cfg.TeamNotify.Workstreams, test.want) {
+				t.Fatalf("config: %+v (%v)", cfg.TeamNotify, err)
+			}
+		})
+	}
+}
+
 func TestTeamNotifyRouteConfig(t *testing.T) {
 	const team = `{"name":"example","repos":["acme/app"],"channel":"#example","mention":"@example","since":"2026-12-03T07:00:00Z"}`
 	const command = `,"route_command":["./route-team","lookup"]`

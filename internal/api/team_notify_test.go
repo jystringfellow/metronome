@@ -24,8 +24,15 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := eng.CreateWorkstream(ctx, "instance", "", "excluded", flow.PartialLimits{}); err != nil {
+		t.Fatal(err)
+	}
 	for number, repo := range []string{"acme/app", "acme/app", "acme/unmapped"} {
-		_, err := eng.AdoptPR(ctx, "instance", "", flow.Adoption{Repo: repo, HeadRepo: repo, Number: number + 1, Branch: fmt.Sprintf("example-%d", number), HeadSHA: "head", Author: "pat", Title: "Example"})
+		workstream := "default"
+		if repo == "acme/unmapped" {
+			workstream = "excluded"
+		}
+		_, err := eng.AdoptPR(ctx, "instance", "", flow.Adoption{Workstream: workstream, Repo: repo, HeadRepo: repo, Number: number + 1, Branch: fmt.Sprintf("example-%d", number), HeadSHA: "head", Author: "pat", Title: "Example"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,6 +70,28 @@ func TestTeamNotifyRoutes(t *testing.T) {
 		t.Fatalf("unexpected route: %v", err)
 	}
 	route := flow.TeamRoute{Repo: "acme/app", Since: now}
+	var scopedRepos flow.TeamRepos
+	if err := client.Post(ctx, path+"/repos", "", api.TeamNotifyReposRequest{
+		Since: now, Limit: 200, Workstreams: []string{"default"}, Carry: []string{"acme/unmapped#3", "acme/app#2"},
+	}, &scopedRepos); err != nil || !scopedRepos.Exhausted || !slices.Equal(scopedRepos.Repos, []string{"acme/app"}) ||
+		!slices.Equal(scopedRepos.Carry, []string{"acme/app#2"}) {
+		t.Fatalf("scoped repos: %+v (%v)", scopedRepos, err)
+	}
+	var scopedCandidates flow.TeamCandidates
+	if err := client.Post(ctx, path+"/candidates", "", api.TeamNotifyCandidatesRequest{
+		Routes: []flow.TeamRoute{route, {Repo: "acme/unmapped", Since: now}}, Limit: 50, Workstreams: []string{"default"}, Carry: []string{"acme/unmapped#3"},
+	}, &scopedCandidates); err != nil || !scopedCandidates.Exhausted || len(scopedCandidates.Candidates) != 2 ||
+		scopedCandidates.Candidates[0].Repo != "acme/app" || scopedCandidates.Candidates[1].Repo != "acme/app" {
+		t.Fatalf("scoped candidates: %+v (%v)", scopedCandidates, err)
+	}
+	for suffix, invalid := range map[string]any{
+		"/repos":      api.TeamNotifyReposRequest{Since: now, Limit: 200, Workstreams: []string{"Bad Name"}},
+		"/candidates": api.TeamNotifyCandidatesRequest{Routes: []flow.TeamRoute{route}, Limit: 50, Workstreams: []string{"Bad Name"}},
+	} {
+		if err := client.Post(ctx, path+suffix, "", invalid, nil); !errors.As(err, &status) || status.Code != http.StatusBadRequest || flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatalf("%s accepted invalid workstream: %v", suffix, err)
+		}
+	}
 	request := api.TeamNotifyCandidatesRequest{Routes: []flow.TeamRoute{route}, Carry: []string{"acme/app#2"}, Limit: 1}
 	var page flow.TeamCandidates
 	if err := client.Post(ctx, path+"/candidates", "", request, &page); err != nil || len(page.Candidates) != 1 || page.Candidates[0].PR != "acme/app#2" || page.Next != nil || page.Exhausted {

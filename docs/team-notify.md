@@ -15,6 +15,17 @@ recorded as ended; a merge recorded by Metronome also ends the slice's current P
 an ended PR is never issued, even if it is later reopened. Missing or unreadable PRs are skipped
 without adding them to carry; a round in which every candidate read fails reports a failure.
 
+## Limit to workstreams
+
+Set `team_notify.workstreams` to a nonempty list of unique workstream names, for example `["default"]`.
+Names need not be declared in the instance file. Omit the field to consider every workstream. The same
+filter applies to all teams and routes.
+
+Scope follows the workstream recorded when the PR was last registered (`pr_opened`) or adopted
+(`pr_adopted`), so recording the PR again can move it into or out of scope. The filter applies to repo
+pages, carried PRs, and new candidates before sorting and limits. A PR outside scope does not trigger
+an owning-team lookup, a GitHub read, a notice, or an ended or delivered record from this loop.
+
 ## Look up the owning team
 
 Set `team_notify.route_command` to the argv of an operator-provided lookup command and

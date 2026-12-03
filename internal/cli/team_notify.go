@@ -75,6 +75,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 	var repoAfter string
 	carryRounds := 0
 	routeMode := len(cfg.TeamNotify.RouteCommand) > 0
+	scope := cfg.TeamNotify.Workstreams
 	return func(ctx context.Context, local *app) error {
 		if local.pullRequests == nil {
 			return errTeamNotifyUnavailable
@@ -94,9 +95,15 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 			}
 		}
 		if routeMode {
-			request := api.TeamNotifyReposRequest{Since: cfg.TeamRouteFloor(), After: repoAfter, Limit: 200}
+			request := api.TeamNotifyReposRequest{Since: cfg.TeamRouteFloor(), After: repoAfter, Limit: 200, Workstreams: scope}
+			if len(scope) > 0 {
+				request.Carry = roundCarry
+			}
 			if err := local.client.Post(ctx, teamNotifyPath+"/repos", "", request, &repos); err != nil {
 				return errTeamNotifyRepos
+			}
+			if len(scope) > 0 {
+				roundCarry = repos.Carry
 			}
 			var err error
 			roundRoutes, destinations, err = lookupTeamRoutes(ctx, cfg.TeamNotify, teams, repos.Repos, roundCarry)
@@ -112,7 +119,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 		}
 		carry, carryRounds = roundCarry, roundCarryRounds
 		var page flow.TeamCandidates
-		request := api.TeamNotifyCandidatesRequest{Routes: roundRoutes, After: cursor, Carry: carry, Limit: cfg.TeamNotify.BatchSize()}
+		request := api.TeamNotifyCandidatesRequest{Routes: roundRoutes, After: cursor, Carry: carry, Limit: cfg.TeamNotify.BatchSize(), Workstreams: scope}
 		if err := local.client.Post(ctx, teamNotifyPath+"/candidates", "", request, &page); err != nil {
 			return errTeamNotifyCandidates
 		}

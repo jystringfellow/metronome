@@ -44,6 +44,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   ],
   "team_notify": {
     "every": "1m", "command": ["./notify-team.sh"], "batch": 50,
+    "workstreams": ["default"],
     "route_command": ["./route-team.sh"], "route_since": "2026-12-03T07:00:00Z"
   }
 }
@@ -61,7 +62,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   their team's `since` are eligible.
 - `team_notify`: optional instance-wide [team notice command](team-notify.md) with a positive duration
   `every`, nonempty `command` argv, optional `actor` (defaults to the instance actor), and optional
-  `batch` from 1 to 100 (default 50). Requires at least one file team or a nonempty `route_command`
+  `batch` from 1 to 100 (default 50). Optional `workstreams` is a nonempty list of unique names in
+  workstream-name format. Names need not be declared in the file. When omitted, all workstreams are
+  eligible; when set, scope follows the workstream recorded at PR registration or adoption.
+  Requires at least one file team or a nonempty `route_command`
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round

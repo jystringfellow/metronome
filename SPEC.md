@@ -284,7 +284,9 @@ Humans are a flag and an inbox, not a stage.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
-  at or after that team's `since`. An optional `route_command` looks up owning teams in repo pages:
+  at or after that team's `since`. The optional instance-level `workstreams` filter limits notices
+  to the workstream recorded at the most recent PR registration or adoption; omission includes all
+  workstreams. An optional `route_command` looks up owning teams in repo pages:
   returned routes override the file and use the later of `route_since` and their own optional cutoff.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
   The registry follows PR identities, so replaced-but-open PRs still
