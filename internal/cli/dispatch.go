@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -159,9 +160,39 @@ func (a *app) dispatchProfile(ctx context.Context, args []string) error {
 }
 
 type finishedRun struct {
-	id, reason string
-	err        error
-	closed     bool
+	id, reason                        string
+	err                               error
+	closed                            bool
+	stderr, remoteState, remoteReason string
+}
+
+func failureMessages(reporter *supervise.Reporter, redact func(string) string, result finishedRun, failures, maxFailures int) (failing, stopped string) {
+	detail := result.reason
+	if result.err != nil {
+		detail += ", " + redact(result.err.Error())
+	}
+	baseDetail, lead, prefix, raw := detail, "", "", ""
+	if result.remoteState != "" && (result.err == nil || result.err == exitStatus(1)) {
+		prefix = "remote task " + result.remoteState + ": "
+		baseDetail, lead, raw = result.reason, ", "+prefix, result.remoteReason
+	} else if status, ok := result.err.(exitStatus); ok && status > 0 {
+		lead, raw = ": ", result.stderr
+	}
+	withDiagnostic := func(format func(string) string) string {
+		budget := min(160-utf8.RuneCountInString(prefix), 300-utf8.RuneCountInString(format(baseDetail))-utf8.RuneCountInString(lead))
+		if diagnostic, ok := reporter.Diagnostic(raw, budget); ok {
+			message := format(baseDetail + lead + diagnostic)
+			if reporter.Shows(message, ": "+diagnostic+")") {
+				return message
+			}
+		}
+		return format(detail)
+	}
+	return withDiagnostic(func(detail string) string {
+			return fmt.Sprintf("run %s failed (%s); %d/%d consecutive failures", result.id, detail, failures, maxFailures)
+		}), withDiagnostic(func(detail string) string {
+			return fmt.Sprintf("stopped after %d consecutive failed runs; last: %s (%s); fix the command and restart", failures, result.id, detail)
+		})
 }
 
 func (a app) dispatchChild(ctx context.Context, b brief, options runOptions) finishedRun {
@@ -184,7 +215,8 @@ func (a app) dispatchChild(ctx context.Context, b brief, options runOptions) fin
 	if reason == "" {
 		reason = "not known to be closed"
 	}
-	return finishedRun{id: id, reason: reason, err: err, closed: run.Closed || result.action != ""}
+	return finishedRun{id: id, reason: reason, err: err, closed: run.Closed || result.action != "",
+		stderr: result.stderr, remoteState: result.remoteState, remoteReason: result.remoteReason}
 }
 
 func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, options runOptions, signals <-chan os.Signal) error {
@@ -233,7 +265,8 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 			detail += ", " + a.redact(result.err.Error())
 		}
 		failure := fmt.Errorf("run %s failed (%s); %d/%d consecutive failures", result.id, detail, failures, config.MaxFailures)
-		reporter.Failed(failure)
+		failing, stopped := failureMessages(reporter, a.redact, result, failures, config.MaxFailures)
+		reporter.Failed(errors.New(failing))
 		fmt.Fprintf(a.errOut, "metronome dispatch: %v\n", failure)
 		if stopping {
 			if stopErr == nil {
@@ -243,7 +276,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		if failures >= config.MaxFailures {
 			stopping = true
-			reporter.Stopped(fmt.Errorf("stopped after %d consecutive failed runs; last: %s (%s); fix the command and restart", failures, result.id, detail))
+			reporter.Stopped(errors.New(stopped))
 			fmt.Fprintf(a.errOut, "metronome dispatch: stopped dispatching for runner %s (%s) after %d consecutive failed runs; last: %s (%s); fix the command and start dispatch again\n", options.runner, options.stage, failures, result.id, detail)
 			stopErr = errors.Join(errDispatchStopped, exitStatus(1))
 			return

@@ -109,10 +109,10 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string) (
 }
 
 type remoteOutcome struct {
-	code      int
-	reason    string
-	report    bool
-	succeeded bool
+	code                          int
+	reason                        string
+	report, succeeded             bool
+	platformState, platformReason string
 }
 
 func (a *app) pollRemote(ctx context.Context, task remoteTask, env []string, interval time.Duration) remoteOutcome {
@@ -136,7 +136,7 @@ func (a *app) pollRemote(ctx context.Context, task remoteTask, env []string, int
 		case "succeeded":
 			return remoteOutcome{reason: "no branch in $METRONOME_BRANCH_FILE", succeeded: true}
 		case "failed", "cancelled":
-			return remoteOutcome{code: 1, reason: fmt.Sprintf("remote task %s %s: %s", task.Task, state, reason), report: true}
+			return remoteOutcome{code: 1, reason: fmt.Sprintf("remote task %s %s: %s", task.Task, state, reason), report: true, platformState: state, platformReason: reason}
 		}
 	}
 	return stoppedRemote(task.Task, syscall.SIGTERM)
@@ -201,6 +201,9 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner, branchPath stri
 		}
 		fmt.Fprintf(a.errOut, "metronome run: remote task %s submitted for run %s%s\n", task.Task, b.Claim.RunID, polling)
 		outcome = a.waitRemote(ctx, task, env, poll, signals, monitor.done)
+		if a.group && outcome.platformState != "" && (b.runToken == "" || !strings.Contains(outcome.platformReason, b.runToken)) {
+			result.remoteState, result.remoteReason = outcome.platformState, outcome.platformReason
+		}
 	}
 	lease := monitor.stop()
 	var branch string

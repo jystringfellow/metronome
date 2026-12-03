@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
@@ -164,6 +165,38 @@ func (r *Reporter) sanitize(text string) string {
 		text = r.redact(text)
 	}
 	return r.health.sanitize(text)
+}
+
+func (r *Reporter) Diagnostic(raw string, budget int) (string, bool) {
+	if r == nil || r.health == nil || budget < 2 || !utf8.ValidString(raw) {
+		return "", false
+	}
+	normalized := strings.TrimSpace(strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) || char == '\u2028' || char == '\u2029' {
+			return ' '
+		}
+		return char
+	}, raw))
+	if normalized == "" {
+		return "", false
+	}
+	for _, redact := range []func(string) string{r.redact, r.health.redact, githubapp.Redact, flow.RedactRunTokens} {
+		if redact != nil && (redact(raw) != raw || redact(normalized) != normalized) {
+			return "", false
+		}
+	}
+	if runes := []rune(normalized); len(runes) > budget {
+		return string(runes[:budget-1]) + "…", true
+	}
+	return normalized, true
+}
+
+func (r *Reporter) Shows(message, fragment string) bool {
+	if r == nil || r.health == nil {
+		return false
+	}
+	sanitized := r.sanitize(message)
+	return utf8.RuneCountInString(sanitized) <= 300 && strings.Contains(sanitized, fragment)
 }
 
 func (r *Reporter) Summarize(text string) {

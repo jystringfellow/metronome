@@ -48,7 +48,8 @@ type runOptions struct {
 }
 
 type runResult struct {
-	branch, action string
+	branch, action                    string
+	stderr, remoteState, remoteReason string
 }
 
 func (options *runOptions) flags(fs *flag.FlagSet) {
@@ -241,10 +242,12 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	}
 	remoteErrOut := cmd.Stderr
 	var childStderr *prefixedOutput
+	var tail *stderrTail
 	if a.group {
 		// Keep child fragments separate from renewal and close diagnostics.
 		childStderr = &prefixedOutput{writer: cmd.Stderr}
-		cmd.Stderr = childStderr
+		tail = &stderrTail{token: b.runToken}
+		cmd.Stderr = io.MultiWriter(childStderr, tail)
 	}
 	var submitOutput remoteOutput
 	if poll > 0 {
@@ -276,6 +279,9 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 				}
 			}()
 		}
+	}
+	if tail != nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() > 0 && ctx.Err() == nil {
+		result.stderr = tail.finish()
 	}
 	if a.group && ctx.Err() != nil && code == 0 {
 		code = 128 + int(syscall.SIGTERM)

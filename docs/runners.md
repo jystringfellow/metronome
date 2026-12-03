@@ -784,6 +784,11 @@ After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
 that dispatcher stays stopped until service restart; other loops continue.
 
+For a dispatched run's real nonzero exit, loop health can show the last non-blank stderr line. Redaction
+checks the whole line and omits it if it contains a secret. The displayed diagnostic is at most 160 runes,
+including any truncation ellipsis. It is visible to anonymous board readers when anonymous reads are on.
+Command stderr does not reach the event log.
+
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
@@ -963,6 +968,10 @@ Each status call has one minute to finish, then gets SIGTERM and five seconds be
 Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper
 best-effort records the reason in a heartbeat (`last_note`). A drop stalls the slice with its slots,
 just like a local failure. The normal close retries and branch recovery instructions still apply.
+For dispatched remote runs, loop health can show the `failed` or `cancelled` reason without the task
+reference. The same whole-line redaction applies, and the state prefix counts toward the 160-rune limit.
+If lease loss stops polling first, the reason is omitted. A submit command's real nonzero exit can show
+its last stderr line, but status-command stderr is never used. The heartbeat note is unchanged.
 Stopping the wrapper **does not cancel the remote task**. Use the printed reference to inspect or
 cancel it on the platform; don't keep working on a closed claim.
 
