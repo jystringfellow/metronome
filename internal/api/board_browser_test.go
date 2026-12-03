@@ -280,6 +280,8 @@ type boardCDPMessage struct {
 type boardBrowser struct {
 	t                 *testing.T
 	origin            string
+	scheme            string
+	reducedMotionOn   bool
 	session           string
 	id                int
 	input             *os.File
@@ -809,8 +811,28 @@ func (b *boardBrowser) viewport(width, height int) {
 
 func (b *boardBrowser) media(scheme string) {
 	b.t.Helper()
+	b.scheme = scheme
+	b.emulateMedia()
+}
+
+func (b *boardBrowser) reducedMotion(on bool) {
+	b.t.Helper()
+	b.reducedMotionOn = on
+	b.emulateMedia()
+}
+
+func (b *boardBrowser) emulateMedia() {
+	b.t.Helper()
+	scheme := b.scheme
+	if scheme == "" {
+		scheme = "light"
+	}
+	motion := "no-preference"
+	if b.reducedMotionOn {
+		motion = "reduce"
+	}
 	b.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{
 		{"name": "prefers-color-scheme", "value": scheme},
-		{"name": "prefers-reduced-motion", "value": "reduce"},
+		{"name": "prefers-reduced-motion", "value": motion},
 	}}, true)
 }

@@ -637,6 +637,54 @@ func TestBoardPageDialogFitsLongContent(t *testing.T) {
 	})()`)
 }
 
+func TestBoardPageReducedMotion(t *testing.T) {
+	boardBrowserPath(t)
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	inner := boardBadgeServer(t, nil)
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(release)
+
+	const spinner = `document.querySelector('[aria-label="Loading board"]')`
+	const animation = spinner + ` && getComputedStyle(` + spinner + `).animationName`
+	page.reducedMotion(true)
+	page.navigate("/?workstream=example")
+	page.waitFor(animation + ` === 'none'`)
+	page.reducedMotion(false)
+	page.waitFor(animation + ` !== 'none'`)
+	release()
+	page.waitFor(`document.getElementById('updated')?.textContent.startsWith('Last updated')`)
+
+	page.reducedMotion(true)
+	page.open("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Ready item')`)
+	const transitions = `(reduced => {
+		const selectors = ['.MuiDialog-container', '.MuiBackdrop-root', '[data-tone].MuiChip-root'];
+		return selectors.every(selector => {
+			const element = document.querySelector(selector);
+			if (!element) return false;
+			const durations = getComputedStyle(element).transitionDuration.split(',').map(entry => {
+				const duration = entry.trim();
+				return parseFloat(duration) / (duration.endsWith('ms') ? 1000 : 1);
+			});
+			return reduced ? durations.every(duration => duration === 0) : durations.some(duration => duration > 0);
+		});
+	})`
+	page.waitFor(transitions + `(true)`)
+	page.reducedMotion(false)
+	page.waitFor(transitions + `(false)`)
+}
+
 func TestBoardPageDialog(t *testing.T) {
 	boardBrowserPath(t)
 	page := openBoardBrowser(t, boardBadgeServer(t, nil))
