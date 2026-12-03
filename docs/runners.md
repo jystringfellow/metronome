@@ -177,8 +177,10 @@ for its assigned slices. Plain claims also report work skipped because of anothe
 including Ready items that could otherwise be planned. Assignment does not bypass dependencies or slot limits.
 
 Assign, reassign and unassign leave already-claimed runs alone: their lease, token and run identity do
-not change. The next claim uses the assignment in effect then. Closed items cannot be assigned, but an
-old assignment can still be cleared.
+not change. A run's asks without a named owner go to its claim-time assigner, or to the item owner if
+the run was claimed without an assignment. Changing the item owner only moves open asks addressed to
+the old owner. The next claim uses the assignment in effect then. Closed items cannot be assigned, but
+an old assignment can still be cleared.
 
 ## Plan gate
 
@@ -346,7 +348,10 @@ metronome ask --run R1 --type answer --question "CSV or JSON?"
 
 The general form is `metronome ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]`.
 Give exactly one subject. For an open run, use `--run`, not `--slice`. The latter fails if the slice has an
-open run. The ask goes to the item's owner unless you supply `--owner`.
+open run. Without `--owner`, `--run` sends the ask to the person who assigned the item at claim time
+(the run's `assigned_by`), or to the item owner if the run was claimed without an assignment.
+Asks via `--item` or `--slice` default to the item owner. The workstream's `run_as` service identity
+is not used to route asks.
 
 | Type | When to use it |
 | --- | --- |
