@@ -67,6 +67,7 @@ type Item struct {
 	ReleaseStalls   int              `json:"release_stalls,omitempty"`
 	LastRelease     *ReleaseOutcome  `json:"last_release,omitempty"`
 	ReleaseSignoff  string           `json:"release_signoff,omitempty"`
+	ReleaseWait     *ReleaseWait     `json:"release_wait,omitempty"`
 	ReleaseFailure  string           `json:"release_failure,omitempty"`
 	LastReleaseRun  string           `json:"-"`
 	ReleaseReporter string           `json:"-"`

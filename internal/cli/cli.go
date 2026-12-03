@@ -64,7 +64,7 @@ Workstreams:
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
-  workstream set NAME --release-claim-tiers 2_and_3|all  choose which tiers require release
+  workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer

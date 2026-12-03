@@ -94,6 +94,71 @@ func TestReleaseServiceEnvIsReady(t *testing.T) {
 	}
 }
 
+func startConfiguredReleaseService(t *testing.T, db, config string) (api.Client, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	started, done := make(chan string, 1), make(chan int, 1)
+	var log runOutputBuffer
+	go func() {
+		done <- cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+			serveOutput{&log, started}, &log)
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exited %d: %s", code, log.String())
+		}
+	})
+	t.Cleanup(stop)
+	probe, stopProbe := context.WithTimeout(ctx, 5*time.Second)
+	defer stopProbe()
+	var client api.Client
+	select {
+	case address := <-started:
+		client = api.Client{BaseURL: address, Actor: "owner"}
+	case code := <-done:
+		done <- code
+		t.Fatalf("serve exited before listening: %s", log.String())
+	case <-probe.Done():
+		t.Fatalf("serve did not start: %s", log.String())
+	}
+	waitFor(t, func() bool {
+		var readiness struct{ Status string }
+		return client.Get(probe, "/readyz", &readiness) == nil && readiness.Status == "ready"
+	})
+	return client, stop
+}
+
+func TestStartupReleasePolicyNoneIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"example-bot","operators":["operator"],
+		"workstreams":[{"name":"default","owners":["owner"],"release":{"claim_tiers":"none"}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, stop := startConfiguredReleaseService(t, db, config)
+	var streams []flow.WorkstreamView
+	if err := client.Get(t.Context(), "/v1/workstreams", &streams); err != nil || len(streams) != 1 || streams[0].Release.ClaimTiers != "none" {
+		t.Fatal(streams, err)
+	}
+	stop()
+	client, stop = startConfiguredReleaseService(t, db, config)
+	defer stop()
+	var events []flow.Event
+	if err := client.Get(t.Context(), "/v1/events", &events); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range events {
+		if event.Type == flow.EvWorkstreamReleaseSet {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d release policy events, want 1", count)
+	}
+}
+
 func TestServeConfigDispatcher(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "tracker.db")

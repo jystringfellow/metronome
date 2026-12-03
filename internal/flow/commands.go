@@ -1228,7 +1228,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 			return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
 		}
 		it := d.s.Items[sl.ItemID]
-		finishesWithoutRelease := !entersRelease && !it.needsRelease() && it.Status == ItemExecuting
+		finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
 		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {

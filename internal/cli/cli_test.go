@@ -206,6 +206,22 @@ func seedRelease(e *env) {
 	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat", "--merge-commit", releaseTestCommit, "--merged-at", releaseTestMergeTime)
 }
 
+func TestWorkstreamReleasePolicyNone(t *testing.T) {
+	e := newEnv(t)
+	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "none")
+	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "owner"}
+	var streams []flow.WorkstreamView
+	if err := client.Get(t.Context(), "/v1/workstreams", &streams); err != nil || len(streams) != 1 || streams[0].Release.ClaimTiers != "none" {
+		t.Fatal(streams, err)
+	}
+	if text, code := e.run("operator", "workstream", "set", "default", "--release-claim-tiers", "bogus"); code == 0 || !strings.Contains(text, "2_and_3, all or none") {
+		t.Fatal(code, text)
+	}
+	if text := e.ok("owner", "help"); !strings.Contains(text, "--release-claim-tiers 2_and_3|all|none") {
+		t.Fatal(text)
+	}
+}
+
 func TestNextReleaseBriefAndBoard(t *testing.T) {
 	e := newReleaseServiceEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "all")

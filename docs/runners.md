@@ -225,7 +225,8 @@ Base-related rework must submit the recorded PR branch.
 When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
 item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
 poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
-All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+All slices of the item must be approved or merged. An item on the release path must hold a Release slot;
+items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
@@ -970,9 +971,13 @@ For tiers 2 and 3 a successful report creates a verify ask in the owner's `inbox
 launched the runner for a token-verified or historical run report. For a new report made without a
 run token, the owner must be distinct from both reporter and claimant. The answer is case-insensitive
 and ignores surrounding whitespace. Other answers are refused and leave the ask
-open; rejecting a reported release is not supported. Tier 0 and 1 items normally finish at merge.
-If `workstream set NAME --release-claim-tiers all` was in effect at final
-PR approval, those items instead finish on a successful release report without sign-off.
+open; rejecting a reported release is not supported. With the default `2_and_3` policy, tiers 0 and 1
+finish at merge. Set `metronome workstream set NAME --release-claim-tiers all` to send those tiers
+through Release too; they finish on a successful release report without sign-off. Set
+`metronome workstream set NAME --release-claim-tiers none` to skip Release at every tier and finish
+items at their last merge. Final PR approval fixes the path: switching to `none` leaves items already
+in or waiting for Release on that path. Open release runs can still report and raise the owner's sign-off
+ask at tiers 2 and 3. Switching away from `none` does not reroute items approved under it.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping
@@ -981,6 +986,12 @@ prioritize retries after an answered failure ask or a first drop or lease expiry
 or lease expiries without a report, the item goes behind other eligible release work until its next
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
 merge to finish by hand and close any open release run and item asks.
+
+When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
+line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an
+open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
+fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
+unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 
 ## Rules for agents
 

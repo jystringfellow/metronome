@@ -2173,3 +2173,41 @@ not match, the poller reports the mismatch rather than retrying silently.
   at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
   same threshold in wait notes. No new setting, event or API field is needed.
 - Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
+
+## Agent decision (2026-12-02): none release policy and release_wait (I66.1)
+
+- Keep `2_and_3` as the default and `all` as the opt-in for every tier. With `none`, every tier finishes
+  on its last merge without Release capacity, a release run or sign-off. Final approval fixes the path:
+  items already in or waiting for Release keep that path, and items approved under `none` still finish
+  at merge if the policy switches to `2_and_3`.
+- Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
+  Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
+  even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
+- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
+  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
+  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
+- Release settings follow the 2026-12-02 decision "workstream settings use management permissions"
+  (PR #147): a workstream owner or instance operator can change them, but a run token cannot.
+  `serve --config` applies the file's release policy at startup through the in-process instance-config marker.
+  Validate `workstream_release_set` on replay as well as on write.
+- Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
+  sign-off as before.
+
+## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
+
+PR #143 raised three questions. PR #147 answered the first:
+
+- Answered: Workstream owners and instance operators can set the release policy. `serve --config`
+  uses the in-process instance-config marker, not a seed path or an owner requirement for its actor.
+- Should `release_wait` name configured release dispatchers (stored or from `serve --config`) and
+  blocking failure or item asks before falling back to the unclaimed text?
+- Should items in `awaiting_release` without a Release slot get a line explaining that they are waiting
+  for a slot?
+
+The remaining questions would change I66.1's board acceptance criterion (12). Amend that criterion
+before changing the board behavior, or specify the new contracts in a follow-up slice.
+
+**2026-12-02, I66.1 rework:** CI tests the PR merged with `main`. Since PR #147 restricts release
+settings to owners and operators, these tests now set the policy as an operator. PR #147 supersedes
+criterion 11's requirement to keep `SetReleaseSettings` on `e.execute` and out of `managementWorkstream`;
+the valid run-token refusal still applies.
