@@ -243,8 +243,10 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   and discards its old uncarried commands.
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
   the distinct reply entries fit within 100 slots, with the Request changes body reserving the last slot if present.
-  The brief lists carried commands in posting order and puts their entries first. It reports commands left for a
-  later brief and other entries omitted by the cap separately.
+  The brief lists carried commands in posting order and puts their entries first. Among other entries, current-head
+  entries and threads opened by required AI reviewers come first. Within each group, entries sort by newest
+  counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
+  by the cap separately.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
