@@ -2,12 +2,247 @@ package flow_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func queueApprovalRework(h *harness, id, request string) string {
+	h.t.Helper()
+	head := h.slice(id).PR.HeadSHA
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+	result := h.ok(h.eng.PRRework(ctx(), "github", request, id, head, flow.ResumeChecksFailedAfterApproval, ""))
+	for _, event := range result.Events {
+		if event.Type == flow.EvPRReworkRequested {
+			return event.ID
+		}
+	}
+	h.t.Fatal("missing rework event")
+	return ""
+}
+
+func TestChecksRecoveredAfterApprovalRestoresTheApproval(t *testing.T) {
+	for _, scenario := range []string{"queued", "dropped", "expired", "parked", "release free", "release full"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 1 })
+			h.backlog(2)
+			tier := 1
+			if strings.HasPrefix(scenario, "release") {
+				tier = 2
+			}
+			h.approvedItemAt("I1", 1, tier)
+			id := h.claimAndApprove()
+			head := h.slice(id).PR.HeadSHA
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+			h.ok(h.eng.ChecksRerunRequested(ctx(), "github", "", id, head, h.clock.now))
+			eventID := queueApprovalRework(h, id, "after-approval")
+			switch scenario {
+			case "dropped", "expired", "parked":
+				claim := h.claim("fixer")
+				if scenario == "expired" {
+					h.clock.advance(h.cfg.Lease)
+					h.ok(h.eng.Tick(ctx()))
+				} else {
+					h.ok(h.eng.ReleaseRun(ctx(), "fixer", "", claim.RunID))
+				}
+				if sl := h.slice(id); sl.Status != flow.SliceStalled {
+					t.Fatal(sl)
+				}
+				if scenario == "parked" {
+					h.clock.advance(h.cfg.StallTimeout)
+					h.ok(h.eng.Tick(ctx()))
+					if sl := h.slice(id); sl.Status != flow.SliceQueued || !sl.Front {
+						t.Fatal(sl)
+					}
+				}
+			case "release full":
+				h.approvedItemAt("I2", 1, 2)
+				h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", "I2.1"))
+				h.toReview("I2.1")
+				h.ok(h.eng.PRApproved(ctx(), "github", "", "I2.1", "sha-I2.1", "rev"))
+			}
+			before := h.slice(id)
+			h.eng = h.reload()
+			if sl := h.slice(id); !reflect.DeepEqual(before, sl) || sl.ReworkEvent != eventID || sl.PR.ApprovedBy != "" {
+				t.Fatalf("replayed rework = %+v, PR = %+v", sl, sl.PR)
+			}
+			restore := func() flow.Result {
+				return h.ok(h.eng.ReworkFixedWith(ctx(), "github", "restore", id, "acme/app", 10, head, "", eventID))
+			}
+			result := restore()
+			want := []string{flow.EvChecksCompleted, flow.EvReworkFixed, flow.EvPRApproved}
+			if scenario == "release free" {
+				want = append(want, flow.EvReleaseSlotTaken)
+			} else if scenario == "release full" {
+				want = append(want, flow.EvItemAwaitsRelease)
+			}
+			var got []string
+			for _, event := range result.Events {
+				got = append(got, event.Type)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("events = %v, want %v", got, want)
+			}
+			after := h.slice(id)
+			if after.Status != flow.SliceApproved || after.PR.HeadSHA != head || after.PR.ApprovedSHA != head || after.PR.ApprovedBy != "rev" || !after.PR.ChecksGreen || after.Rework || after.Front || after.ReworkReason != "" || after.Resume != "" || after.FailedHead != "" || after.ReworkEvent != "" || !reflect.DeepEqual(before.ChecksRerun, after.ChecksRerun) || after.LastRunID != before.LastRunID {
+				t.Fatalf("restored slice = %+v, PR = %+v", after, after.PR)
+			}
+			count := len(h.eng.EventsAfter(0, 0))
+			if !restore().Duplicate || len(h.eng.EventsAfter(0, 0)) != count {
+				t.Fatal("restore request was not idempotent")
+			}
+			h.eng = h.reload()
+			if !reflect.DeepEqual(after, h.slice(id)) {
+				t.Fatal("restored slice did not replay")
+			}
+		})
+	}
+}
+
+func TestChecksRecoveredAfterApprovalRefusesStaleOrIneligibleRework(t *testing.T) {
+	for _, test := range []struct {
+		name, reason string
+		wrongHead    bool
+	}{
+		{name: "running"},
+		{name: "flagged"},
+		{name: "repo"},
+		{name: "number"},
+		{name: "wrong head", wrongHead: true},
+		{name: "stale head"},
+		{name: "pusher"},
+		{name: "stale event"},
+		{name: "changes requested", reason: flow.ResumeChangesRequested},
+		{name: "changes requested with wrong head", reason: flow.ResumeChangesRequested, wrongHead: true},
+		{name: "conflict", reason: flow.ResumeConflictsWithBase},
+		{name: "conflict with wrong head", reason: flow.ResumeConflictsWithBase, wrongHead: true},
+		{name: "never approved", reason: flow.ResumeChecksFailed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItemAt("I1", 1, 1)
+			id := h.claim("runner").SliceID
+			h.toReview(id)
+			repo, number, head, by := "acme/app", 10, h.slice(id).PR.HeadSHA, ""
+			eventID := "after-approval/1"
+			switch test.reason {
+			case flow.ResumeChangesRequested:
+				h.ok(h.eng.PRChangesRequested(ctx(), "github", "", id, "rev"))
+			case flow.ResumeConflictsWithBase:
+				h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeConflictsWithBase, ""))
+			case flow.ResumeChecksFailed:
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+			default:
+				h.ok(h.eng.PRApproved(ctx(), "github", "", id, head, "rev"))
+				eventID = queueApprovalRework(h, id, "after-approval")
+			}
+			switch test.name {
+			case "running", "flagged":
+				claim := h.claim("fixer")
+				if test.name == "flagged" {
+					h.ok(h.eng.FlagRun(ctx(), "fixer", "", claim.RunID, flow.AskAnswer, "Which fix?", ""))
+				}
+			case "repo":
+				repo = "acme/other"
+			case "number":
+				number++
+			case "stale head":
+				h.newHead(id, "other")
+			case "pusher":
+				by = "sam"
+			case "stale event":
+				eventID += "-old"
+			}
+			if test.wrongHead {
+				head = "other"
+			}
+			recordedHead := h.slice(id).PR.HeadSHA
+			before := len(h.eng.EventsAfter(0, 0))
+			_, err := h.eng.ReworkFixedWith(ctx(), "github", "restore", id, repo, number, head, by, eventID)
+			wantCode(t, err, flow.CodeConflict)
+			if len(h.eng.EventsAfter(0, 0)) != before {
+				t.Fatal("refused restore appended events")
+			}
+			if got := h.slice(id).PR.HeadSHA; got != recordedHead {
+				t.Fatalf("recorded head changed from %s to %s", recordedHead, got)
+			}
+		})
+	}
+}
+
+func TestUnboundChecksFailedRerunStillReturnsToReview(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItemAt("I1", 1, 1)
+	id := h.claim("runner").SliceID
+	h.toReview(id)
+	head := h.slice(id).PR.HeadSHA
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+	result := h.ok(h.eng.ReworkFixedWith(ctx(), "github", "recover", id, "acme/app", 10, head, "", ""))
+	if sl := h.slice(id); sl.Status != flow.SliceInReview || sl.PR.ApprovedSHA != "" || sl.PR.ApprovedBy != "" || len(result.Events) != 2 {
+		t.Fatal(sl, result)
+	}
+}
+
+func TestKeptApprovalClearsWhenRecordedPRChanges(t *testing.T) {
+	for _, test := range []struct {
+		name, repo, head string
+		number           int
+	}{
+		{"repo", "acme/other", "sha-I1.1", 10},
+		{"number", "acme/app", "sha-I1.1", 11},
+		{"head", "acme/app", "other", 10},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItemAt("I1", 1, 1)
+			id := h.claimAndApprove()
+			eventID := queueApprovalRework(h, id, "after-approval")
+			h.ok(h.eng.PROpened(ctx(), "github", "", id, test.repo, test.number, test.head))
+			h.eng = h.reload()
+			if sl := h.slice(id); sl.ReworkEvent != "" || sl.PR.ApprovedBy != "" {
+				t.Fatal(sl)
+			}
+			_, err := h.eng.ReworkFixedWith(ctx(), "github", "restore", id, test.repo, test.number, test.head, "", eventID)
+			wantCode(t, err, flow.CodeConflict)
+		})
+	}
+}
+
+func TestChecksRecoveredAfterApprovalRequiresBothRecordedHeads(t *testing.T) {
+	for _, mismatch := range []string{flow.EvPRReworkRequested, flow.EvPRApproved} {
+		t.Run(mismatch, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItemAt("I1", 1, 1)
+			id := h.claimAndApprove()
+			eventID := queueApprovalRework(h, id, "after-approval")
+			head := h.slice(id).PR.HeadSHA
+			events := h.eng.EventsAfter(0, 0)
+			for index, event := range events {
+				if event.Type == mismatch {
+					events[index].Data = []byte(strings.Replace(string(event.Data), `"head_sha":"`+head+`"`, `"head_sha":"other"`, 1))
+				}
+			}
+			h.store = store.NewMemory()
+			if _, err := h.store.Append(ctx(), events); err != nil {
+				t.Fatal(err)
+			}
+			h.eng = h.reload()
+			_, err := h.eng.ReworkFixedWith(ctx(), "github", "restore", id, "acme/app", 10, head, "", eventID)
+			wantCode(t, err, flow.CodeConflict)
+			if len(h.eng.EventsAfter(0, 0)) != len(events) {
+				t.Fatal("refused restore appended events")
+			}
+		})
+	}
+}
 
 func TestMergeReworkReplay(t *testing.T) {
 	h := newHarness(t, nil)

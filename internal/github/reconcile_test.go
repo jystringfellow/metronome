@@ -331,6 +331,40 @@ func TestSameHeadRerunDoesNotReturnOtherSlicesToReview(t *testing.T) {
 	}
 }
 
+func TestApprovalRecoveryDoesNotChangeOtherReworkPaths(t *testing.T) {
+	for _, test := range []struct {
+		name, head string
+		status     flow.SliceStatus
+		checks     Checks
+		draft, fix bool
+	}{
+		{name: "still red", head: "aaa", checks: ChecksFailure},
+		{name: "new head red", head: "bbb", checks: ChecksFailure},
+		{name: "new head green", head: "bbb", checks: ChecksSuccess, fix: true},
+		{name: "draft", head: "aaa", checks: ChecksSuccess, draft: true},
+		{name: "running", head: "aaa", checks: ChecksSuccess, status: flow.SliceRunning},
+		{name: "flagged", head: "aaa", checks: ChecksSuccess, status: flow.SliceFlagged},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sl := checksFailed(flow.SliceQueued)
+			sl.ReworkReason, sl.ReworkEvent = flow.ResumeChecksFailedAfterApproval, "queued/1"
+			if test.status != "" {
+				sl.Status = test.status
+			}
+			snap := open(test.head, test.checks)
+			snap.Draft, snap.HeadAuthor = test.draft, "sam"
+			actions, notes := Reconcile(sl, snap)
+			if test.fix {
+				if !slices.Equal(events(actions), []string{"rework-fixed"}) || actions[0].Request.By != "sam" || actions[0].Request.ReworkEvent != "" {
+					t.Fatal(actions, notes)
+				}
+			} else if len(actions) != 0 {
+				t.Fatal(actions, notes)
+			}
+		})
+	}
+}
+
 func TestSameHeadGreenRerunRecordsReviews(t *testing.T) {
 	for _, tc := range []struct {
 		verdict ReviewState
