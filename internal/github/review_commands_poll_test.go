@@ -339,6 +339,24 @@ func TestPollBareReviewCommandEntries(t *testing.T) {
 	}
 }
 
+func TestPollReviewCommandSurvivesGreenRerun(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "pat", "Address A")}
+	test.snap.HeadChecks = github.ChecksFailure
+	test.poll("review-command", "checks")
+	test.clock = test.clock.Add(time.Minute)
+	test.snap.HeadChecks = github.ChecksSuccess
+	result := test.poll("rework-fixed", "review-rework")
+	if action := result.Recorded[1]; action.Request.Trigger != "command" || action.Request.By != "pat" {
+		t.Fatal(result)
+	}
+	test.poll()
+	brief := test.brief(test.claim(), "A")
+	if len(brief.ReviewComments) != 1 || brief.ReviewComments[0].ID != "A" {
+		t.Fatal(brief)
+	}
+}
+
 func TestPollReviewCommandCapReachesLaterBrief(t *testing.T) {
 	test := newCommandPoll(t, true)
 	var ids []string
@@ -358,20 +376,23 @@ func TestPollReviewCommandCapReachesLaterBrief(t *testing.T) {
 	test.reviews.activity.ReviewBodies = append(test.reviews.activity.ReviewBodies, github.ReviewBody{Comment: github.Comment{ID: verdict.ID, Author: github.Author{Login: verdict.Author, Person: true}, Body: "Request changes"}, State: verdict.State, CommitSHA: verdict.CommitSHA})
 	test.poll(append(events, "changes-requested")...)
 	first := test.claim()
-	brief := test.brief(first, ids[20:]...)
-	if brief.ReviewTrigger != "changes_requested" || len(brief.ReviewComments) != 100 || brief.ReviewCommandsOmitted != 20 {
+	brief := test.brief(first, ids[21:]...)
+	if brief.ReviewTrigger != "changes_requested" || len(brief.ReviewComments) != 100 || brief.ReviewCommandsOmitted != 21 || brief.ReviewCommentsOmitted != 0 {
 		t.Fatal(brief)
 	}
-	for index, entry := range brief.ReviewComments {
-		if entry.ID != ids[index+20] || brief.ReviewCommands[index].Text != "Address "+entry.ID {
+	for index, entry := range brief.ReviewComments[:99] {
+		if entry.ID != ids[index+21] || brief.ReviewCommands[index].Text != "Address "+entry.ID {
 			t.Fatal(index, entry)
 		}
+	}
+	if body := brief.ReviewComments[99]; body.ID != verdict.ID || body.Text != "Request changes" {
+		t.Fatal(body)
 	}
 	test.submit(first)
 	test.snap.HeadSHA = "head-b"
 	test.poll("pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
-	brief = test.brief(test.claim(), ids[:20]...)
-	if brief.ReviewTrigger != "command" || brief.ReviewCommandsOmitted != 0 || len(brief.ReviewComments) != 20 {
+	brief = test.brief(test.claim(), ids[:21]...)
+	if brief.ReviewTrigger != "command" || brief.ReviewCommandsOmitted != 0 || brief.ReviewCommentsOmitted != 0 || len(brief.ReviewComments) != 21 {
 		t.Fatal(brief)
 	}
 }

@@ -310,6 +310,7 @@ type SliceHistory struct {
 
 	ReviewCommands        []HistoryCommand `json:"review_commands"`
 	ReviewCommandsOmitted int              `json:"review_commands_omitted"`
+	ReviewCommentsOmitted int              `json:"review_comments_omitted"`
 }
 
 type HistoryPR struct {
@@ -494,16 +495,6 @@ func (sl *Slice) addCommandHistory(history *SliceHistory) {
 			excluded[cmd.EntryID] = true
 		}
 	}
-	slices.SortFunc(candidates, CompareReviewCommands)
-	if len(candidates) > limit {
-		history.ReviewCommandsOmitted = len(candidates) - limit
-		for _, cmd := range candidates[:history.ReviewCommandsOmitted] {
-			if cmd.Kind != "thread" {
-				excluded[cmd.EntryID] = true
-			}
-		}
-		candidates = candidates[history.ReviewCommandsOmitted:]
-	}
 	if len(candidates) == 0 && len(excluded) == 0 {
 		return
 	}
@@ -511,16 +502,41 @@ func (sl *Slice) addCommandHistory(history *SliceHistory) {
 	for _, entry := range history.ReviewComments {
 		existing[entry.ID] = entry
 	}
+	body := sl.changesRequestedBody(existing)
+	budget := limit
+	if body.ID != "" {
+		budget--
+		excluded[body.ID] = true
+	}
+	slices.SortFunc(candidates, CompareReviewCommands)
+	selected := make([]RecordedCommand, 0, min(len(candidates), limit))
+	commandEntries := map[string]bool{}
+	for _, cmd := range slices.Backward(candidates) {
+		_, exists := existing[cmd.EntryID]
+		needsEntry := cmd.EntryID != body.ID && !commandEntries[cmd.EntryID] && (exists || !cmd.Bare || cmd.Kind == "thread")
+		if len(selected) == limit || (needsEntry && len(commandEntries) == budget) {
+			if cmd.Kind != "thread" {
+				excluded[cmd.EntryID] = true
+			}
+			continue
+		}
+		selected = append(selected, cmd)
+		if needsEntry {
+			commandEntries[cmd.EntryID] = true
+		}
+	}
+	history.ReviewCommandsOmitted = len(candidates) - len(selected)
+	slices.Reverse(selected)
 	threadText := map[string][]string{}
-	for _, cmd := range candidates {
+	for _, cmd := range selected {
 		if cmd.Kind == "thread" {
 			threadText[cmd.EntryID] = append(threadText[cmd.EntryID], cmd.Author+": "+cmd.Text)
 		}
 	}
 	entries := []ReviewComment{}
-	for _, cmd := range candidates {
+	for _, cmd := range selected {
 		history.ReviewCommands = append(history.ReviewCommands, cmd.HistoryCommand)
-		if excluded[cmd.EntryID] {
+		if !commandEntries[cmd.EntryID] {
 			continue
 		}
 		entry, exists := existing[cmd.EntryID]
@@ -534,6 +550,7 @@ func (sl *Slice) addCommandHistory(history *SliceHistory) {
 			}
 		}
 		entries = append(entries, entry)
+		delete(commandEntries, cmd.EntryID)
 		excluded[cmd.EntryID] = true
 	}
 	for _, entry := range history.ReviewComments {
@@ -541,10 +558,29 @@ func (sl *Slice) addCommandHistory(history *SliceHistory) {
 			entries = append(entries, entry)
 		}
 	}
-	if slices.ContainsFunc(entries, func(entry ReviewComment) bool { return entry.Kind == "thread" || strings.TrimSpace(entry.Text) != "" }) {
-		entries = slices.DeleteFunc(entries, func(entry ReviewComment) bool { return entry.Kind != "thread" && strings.TrimSpace(entry.Text) == "" })
+	isBareFallback := func(entry ReviewComment) bool { return entry.Kind != "thread" && strings.TrimSpace(entry.Text) == "" }
+	if body.ID != "" || slices.ContainsFunc(entries, func(entry ReviewComment) bool { return !isBareFallback(entry) }) {
+		entries = slices.DeleteFunc(entries, isBareFallback)
 	}
-	history.ReviewComments = entries[:min(len(entries), limit)]
+	history.ReviewCommentsOmitted = max(0, len(entries)-budget)
+	entries = entries[:min(len(entries), budget)]
+	if body.ID != "" {
+		entries = append(entries, body)
+	}
+	history.ReviewComments = entries
+}
+
+func (sl *Slice) changesRequestedBody(entries map[string]ReviewComment) ReviewComment {
+	if sl.ReviewTrigger == "changes_requested" && len(sl.ReviewRequestIDs) > 0 {
+		requestID := eventRequestPrefix(sl.ReviewRequestIDs[len(sl.ReviewRequestIDs)-1])
+		if marker := strings.LastIndex(requestID, ":review:"); marker >= 0 {
+			id := requestID[marker+len(":review:"):]
+			if entry := entries[id]; entry.Kind == "review" {
+				return entry
+			}
+		}
+	}
+	return ReviewComment{}
 }
 
 func CapReviewText(text string) string {

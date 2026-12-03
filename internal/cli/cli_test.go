@@ -1016,6 +1016,7 @@ func TestReviewCommandsInTextAndServedBrief(t *testing.T) {
 	pr := e.board().Slices[0].PR
 	req.Number = pr.Number
 	post("review-commands-tracked", req)
+	req.Comments = []flow.ReviewComment{{Kind: "conversation", ID: "older", Text: "Older feedback"}}
 	post("changes-requested", req)
 	for index := range 101 {
 		clock.advance(time.Second)
@@ -1031,6 +1032,7 @@ func TestReviewCommandsInTextAndServedBrief(t *testing.T) {
 		"C100 conversation by rev https://example.com/C100 (entry C100)",
 		"      > First line\n      > �[31mSecond line\n",
 		"1 older review commands omitted; they reach a later brief", api.ReviewCommentsNotice,
+		"1 older review comment entries omitted from this brief",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q from text brief", want)
@@ -1041,7 +1043,7 @@ func TestReviewCommandsInTextAndServedBrief(t *testing.T) {
 	}
 	out := e.ok("laptop", append(args, "--json")...)
 	history := decodeBrief(t, out)["history"]
-	if history["review_commands_omitted"] != float64(1) || len(history["review_commands"].([]any)) != 100 {
+	if history["review_commands_omitted"] != float64(1) || history["review_comments_omitted"] != float64(1) || len(history["review_commands"].([]any)) != 100 {
 		t.Fatal(history)
 	}
 	e.requireServedBrief(out)
@@ -1217,7 +1219,7 @@ func TestNextIncludesLabels(t *testing.T) {
 }
 
 func emptyHistory() map[string]any {
-	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "review_commands": []any{}, "review_commands_omitted": float64(0), "review_comments_notice": "", "handoff": nil}
+	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "review_commands": []any{}, "review_commands_omitted": float64(0), "review_comments_omitted": float64(0), "review_comments_notice": "", "handoff": nil}
 }
 
 func (e *env) resumedBrief(requestID string, wantText ...string) map[string]any {

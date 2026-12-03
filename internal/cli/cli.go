@@ -1283,6 +1283,9 @@ func writeHistoryText(text *strings.Builder, h briefHistory) {
 	if h.ReviewCommandsOmitted > 0 {
 		fmt.Fprintf(text, "%d older review commands omitted; they reach a later brief\n", h.ReviewCommandsOmitted)
 	}
+	if h.ReviewCommentsOmitted > 0 {
+		fmt.Fprintf(text, "%d older review comment entries omitted from this brief\n", h.ReviewCommentsOmitted)
+	}
 	if h.ReviewCommentsNotice != "" {
 		fmt.Fprintln(text, h.ReviewCommentsNotice)
 	}

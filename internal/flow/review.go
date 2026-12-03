@@ -416,10 +416,17 @@ func (sl *Slice) startReworkCycle() {
 }
 
 func (sl *Slice) endReworkCycle(onlyMarked bool) {
-	sl.ReworkCycle = false
 	sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
 		return cmd.CarriedBy == "" && (!onlyMarked || cmd.ForRework)
 	})
+	sl.resetReworkMarks()
+}
+
+func (sl *Slice) resetReworkMarks() {
+	sl.ReworkCycle = false
+	for index := range sl.ReviewCommands {
+		sl.ReviewCommands[index].ForRework = false
+	}
 }
 
 func validateComments(comments []ReviewComment) error {

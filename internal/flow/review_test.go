@@ -2,11 +2,15 @@ package flow_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
 )
@@ -437,7 +441,14 @@ func TestReviewCommandRecordValidation(t *testing.T) {
 	}
 }
 
-func TestRestoredApprovalClearsQueuedReviewCommands(t *testing.T) {
+func TestRestoredApprovalWithQueuedCommandStartsCommandRework(t *testing.T) {
+	for _, scenario := range []string{"queued", "dropped", "parked", "bare"} {
+		t.Run(scenario, func(t *testing.T) { testApprovalRecoveryWithCommand(t, scenario) })
+	}
+}
+
+func testApprovalRecoveryWithCommand(t *testing.T, scenario string) {
+	t.Helper()
 	h := newHarness(t, nil)
 	h.backlog(1)
 	h.approvedItem("I1", 1)
@@ -445,23 +456,130 @@ func TestRestoredApprovalClearsQueuedReviewCommands(t *testing.T) {
 	pr := h.slice(id).PR
 	reworkEvent := queueApprovalRework(h, id, "after-approval")
 	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", id, pr.Repo, pr.Number))
+	if scenario == "dropped" || scenario == "parked" {
+		run := h.claim("fixer")
+		h.ok(h.eng.ReleaseRun(ctx(), "fixer", "", run.RunID))
+		if stalled := h.slice(id); stalled.Status != flow.SliceStalled || !stalled.HoldsExecute || stalled.StalledAt.IsZero() {
+			t.Fatal(stalled)
+		}
+		if scenario == "parked" {
+			h.clock.advance(h.cfg.StallTimeout)
+			h.ok(h.eng.Tick(ctx()))
+			if parked := h.slice(id); parked.Status != flow.SliceQueued || !parked.Front || parked.HoldsReview {
+				t.Fatal(parked)
+			}
+		}
+	}
 	h.clock.advance(time.Minute)
 	command := flow.RecordedCommand{Repo: pr.Repo, Number: pr.Number, HistoryCommand: flow.HistoryCommand{
 		CommandID: "A", EntryID: "A", Kind: "conversation", Author: "rev", URL: "https://example.com/A", CreatedAt: h.clock.Now(), Text: "Add tests",
 	}}
+	if scenario == "bare" {
+		command.Bare, command.Text = true, ""
+	}
 	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", id, command))
 	if queued := h.slice(id); len(queued.ReviewCommands) != 1 || queued.ReviewCommands[0] != command {
 		t.Fatalf("queued commands = %+v, want %+v", queued.ReviewCommands, command)
 	}
 	h.ok(h.eng.ReworkFixedWith(ctx(), "github", "", id, pr.Repo, pr.Number, pr.HeadSHA, "", reworkEvent))
-	restored := h.slice(id)
-	if restored.Status != flow.SliceApproved || restored.PR.ApprovedBy != pr.ApprovedBy || restored.ReworkCycle || len(restored.ReviewCommands) != 0 ||
-		restored.CommandTracking == nil || !restored.CommandTracking.Since.IsZero() || !reflect.DeepEqual(restored.CommandTracking.Seen, []string{"A"}) {
-		t.Fatalf("restored slice = %+v, PR = %+v, tracking = %+v", restored, restored.PR, restored.CommandTracking)
+	queued := h.slice(id)
+	command.ForRework = true
+	if queued.Status != flow.SliceQueued || !queued.Rework || !queued.ReworkCycle || queued.Resume != flow.ResumeReviewCommand || queued.ReworkReason != flow.ResumeReviewCommand ||
+		queued.HoldsExecute || !queued.HoldsReview || queued.Front || !queued.StalledAt.IsZero() ||
+		queued.ReviewTrigger != "command" || queued.ReworkBy != "rev" || queued.PR.ApprovedSHA != "" || !queued.PR.ChecksGreen || queued.ReworkEvent != "" ||
+		!reflect.DeepEqual(queued.ReviewCommands, []flow.RecordedCommand{command}) || !reflect.DeepEqual(queued.CommandTracking.Seen, []string{"A"}) {
+		t.Fatalf("queued slice = %+v, PR = %+v, tracking = %+v", queued, queued.PR, queued.CommandTracking)
 	}
+	_, err := h.eng.ReworkFixedWith(ctx(), "github", "", id, pr.Repo, pr.Number, pr.HeadSHA, "", reworkEvent)
+	wantCode(t, err, flow.CodeConflict)
 	h.eng = h.reload()
-	if !reflect.DeepEqual(restored, h.slice(id)) {
-		t.Fatal("restored approval and command tracking did not replay")
+	if !reflect.DeepEqual(queued, h.slice(id)) {
+		t.Fatal("command rework after approval recovery did not replay")
+	}
+	run := h.claim("example")
+	wantCommandBrief(t, h, run, command)
+	if scenario == "bare" {
+		h.ok(h.eng.Submit(ctx(), "example", "", run.RunID, queued.Branch, []flow.ReviewReply{{Comment: command.EntryID, Addressed: true}}))
+		if submitted := h.slice(id); len(submitted.PendingReplies) != 1 || len(submitted.ReviewCommands) != 1 {
+			t.Fatal(submitted)
+		}
+	}
+}
+
+func wantCommandBrief(t *testing.T, h *harness, claim flow.Claim, command flow.RecordedCommand) {
+	t.Helper()
+	response := httptest.NewRecorder()
+	api.Handler(h.eng).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/runs/"+claim.RunID+"/brief", nil))
+	var brief api.Brief
+	if err := json.Unmarshal(response.Body.Bytes(), &brief); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("brief: %d %s (%v)", response.Code, response.Body, err)
+	}
+	if !reflect.DeepEqual(brief.History.ReviewCommands, []flow.HistoryCommand{command.HistoryCommand}) || !reflect.DeepEqual(brief.History.ReviewComments, []flow.ReviewComment{command.Entry()}) {
+		t.Fatal(brief.History)
+	}
+}
+
+func TestReviewCommandSurvivesNonCommandRework(t *testing.T) {
+	for _, scenario := range []string{"failed checks", "failed checks after run", "base conflict"} {
+		t.Run(scenario, func(t *testing.T) {
+			h, sl, command := reviewCommandHarness(t)
+			h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number))
+			head := sl.PR.HeadSHA
+			if scenario == "failed checks after run" {
+				h.ok(h.eng.PRChangesRequested(ctx(), "github", "", sl.ID, "rev"))
+				run := h.claim("example")
+				command.CommandID, command.EntryID = "B", "B"
+				h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, command))
+				h.ok(h.eng.Submit(ctx(), "example", "", run.RunID, sl.Branch))
+				head = "head-b"
+				h.newHead(sl.ID, head)
+				if opened := h.slice(sl.ID); opened.Status != flow.SlicePROpen || !opened.ReworkCycle {
+					t.Fatal(opened)
+				}
+			} else {
+				h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, command))
+			}
+			if scenario == "base conflict" {
+				h.ok(h.eng.PRRework(ctx(), "github", "", sl.ID, head, flow.ResumeConflictsWithBase, ""))
+				head = "head-fixed"
+			} else {
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sl.ID, head, false))
+			}
+			before := h.slice(sl.ID)
+			if len(before.ReviewCommands) != 1 || !before.ReviewCommands[0].ForRework {
+				t.Fatal(before.ReviewCommands)
+			}
+			h.ok(h.eng.ReworkFixedWith(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, head, "", ""))
+			after := h.slice(sl.ID)
+			if after.Status != flow.SliceInReview || after.ReworkCycle || !reflect.DeepEqual(after.ReviewCommands, []flow.RecordedCommand{command}) {
+				t.Fatal(after)
+			}
+			h.eng = h.reload()
+			if !reflect.DeepEqual(after, h.slice(sl.ID)) {
+				t.Fatal("surviving command did not replay")
+			}
+			h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, head, "command", command.Author, []flow.ReviewComment{command.Entry()}))
+			wantCommandBrief(t, h, h.claim("example"), command)
+		})
+	}
+}
+
+func TestReviewCommandBriefReservesChangesRequestedBody(t *testing.T) {
+	h, sl, command := reviewCommandHarness(t)
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number))
+	var entries []flow.ReviewComment
+	for index := range 99 {
+		entries = append(entries, flow.ReviewComment{ID: fmt.Sprintf("N%02d", index), Kind: "conversation", Text: "Review note"})
+	}
+	body := flow.ReviewComment{ID: "changes/123", Kind: "review", Author: "rev", Text: "Request changes"}
+	entries = append(entries, body)
+	requestID := fmt.Sprintf("github:%s:%s#%d:review:%s", sl.ID, sl.PR.Repo, sl.PR.Number, body.ID)
+	h.ok(h.eng.PRChangesRequested(ctx(), "github", requestID, sl.ID, "rev", entries))
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, command))
+	history := h.history(h.claim("example").RunID)
+	if !reflect.DeepEqual(history.ReviewCommands, []flow.HistoryCommand{command.HistoryCommand}) || history.ReviewCommandsOmitted != 0 ||
+		history.ReviewCommentsOmitted != 1 || len(history.ReviewComments) != 100 || history.ReviewComments[0] != command.Entry() || history.ReviewComments[99] != body {
+		t.Fatal(history)
 	}
 }
 

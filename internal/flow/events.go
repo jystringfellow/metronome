@@ -1056,7 +1056,11 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		s.startReviewWait(sl, e)
-		sl.endReworkCycle(true)
+		if sl.ReworkReason == ResumeReviewCommand {
+			sl.endReworkCycle(true)
+		} else {
+			sl.resetReworkMarks()
+		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
@@ -1068,10 +1072,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		s.startReviewWait(sl, e)
-		sl.ReworkCycle = false
-		for index := range sl.ReviewCommands {
-			sl.ReviewCommands[index].ForRework = false
-		}
+		sl.resetReworkMarks()
 		sl.Status, sl.HoldsExecute = SliceInReview, false
 		sl.Version++
 	case EvPRApproved:

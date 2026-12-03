@@ -116,6 +116,7 @@ type BriefHistory struct {
 
 	ReviewCommands        []flow.HistoryCommand `json:"review_commands"`
 	ReviewCommandsOmitted int                   `json:"review_commands_omitted"`
+	ReviewCommentsOmitted int                   `json:"review_comments_omitted"`
 }
 
 type BriefPR struct {
@@ -141,6 +142,7 @@ func newBriefHistory(snapshot flow.SliceHistory) BriefHistory {
 	history.ReviewComments = append([]flow.ReviewComment{}, snapshot.ReviewComments...)
 	history.ReviewCommands = append([]flow.HistoryCommand{}, snapshot.ReviewCommands...)
 	history.ReviewCommandsOmitted = snapshot.ReviewCommandsOmitted
+	history.ReviewCommentsOmitted = snapshot.ReviewCommentsOmitted
 	if len(history.ReviewComments) > 0 || len(history.ReviewCommands) > 0 {
 		history.ReviewCommentsNotice = ReviewCommentsNotice
 	}
