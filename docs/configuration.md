@@ -98,10 +98,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `required_ai_reviewers` lists GitHub logins expected to review the current head. Like `trusted_bots`, it
   trims whitespace, lowercases logins, and strips `[bot]`. It grants no rework trust: add a login to
   `trusted_bots` for that. Reviews from either list never approve a slice. The empty default turns the
-  AI-review signal off; this setting does not yet send review-ready notices.
+  human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
-  exact identities. This setting is stored now and will be used when notices are available.
+  exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.
   `reply_footer` lets a project identify automated replies when the poller uses a person's GitHub token.
   `pr_footer` is optional PR attribution with the same validation. `run --open-pr` reads it at PR opening
   time and appends it verbatim; the reply footer is captured on submission instead. Both are supplied by

@@ -92,6 +92,12 @@ An update that moves the head withdraws approval. When a PR is ready, the poller
 item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
 A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
+With required AI reviewers configured, the poller asks the item owner to review on GitHub once all checks
+pass, all required AI reviewers have reviewed the current head, and no thread they opened remains unresolved.
+For ownerless items it asks each configured fallback approver. The ask closes when the PR or head changes,
+readiness is lost, review is acted on, the slice is parked, or the reviewer or fallback list changes.
+See [human review readiness](docs/runners.md#human-review-readiness).
+
 Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
 Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
 releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all` sends every tier through

@@ -51,7 +51,7 @@ function Details({ item, lookup, events, selection }: {
   const slices = lookup.itemSlices.get(item.id) ?? [];
   const asks = lookup.itemFlags.get(item.id) ?? [];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
-  const [command, explanation, alternative, pr, mergeAsk] = nextStep(item, slices, asks, lookup, now);
+  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now);
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
   return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
@@ -98,7 +98,7 @@ function Details({ item, lookup, events, selection }: {
         <Typography color="text.secondary">Older events are not loaded. Run metronome events for the full log.</Typography>}
     </Section>
     <Section title="Next step"><Typography>{explanation}</Typography>
-      {pr && <PRLink pr={pr} ask={mergeAsk} linkKey="detail:next:pr" />}
+      {pr && <PRLink pr={pr} ask={prAsk} linkKey="detail:next:pr" />}
       {command && <Command key={command} command={command} alternative={alternative} release={item.holds_release} />}
     </Section>
   </DialogContent>;

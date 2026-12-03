@@ -120,7 +120,9 @@ Humans are a flag and an inbox, not a stage.
 - Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
-- Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
+- Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
+  non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
+  green checks and complete current-head readiness evidence and exists only while that PR is in review.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
 

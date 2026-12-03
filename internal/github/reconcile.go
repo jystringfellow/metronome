@@ -23,6 +23,10 @@ type Action struct {
 func (a Action) String() string {
 	r := a.Request
 	switch a.Event {
+	case "human-review":
+		return fmt.Sprintf("%s ready for human review on %s#%d", r.SliceID, r.Repo, r.Number)
+	case "human-review-unready":
+		return r.SliceID + " no longer ready for human review: " + r.Reason
 	case "merge-ready":
 		if r.Success {
 			return r.SliceID + " ready to merge"

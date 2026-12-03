@@ -239,6 +239,28 @@ The board marks the PR ready to merge, and `metronome board` and `metronome inbo
 ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
 closes or stops being ready. Metronome opens a new ask if the PR becomes ready again.
 
+## Human review readiness
+
+With a non-empty `required_ai_reviewers` list and a GitHub review activity source, the poller can raise a
+`review` ask without approving the slice or changing `in_review`. The PR must be open and not a draft, with
+all checks green on the snapshot head. It must be mergeable and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a
+`REVIEW_REQUIRED` decision. `BEHIND` is not ready even if mergeability is unknown.
+
+Every required AI reviewer must have submitted an approval, request for changes, or comment review on that head.
+Dismissed reviews do not count. An unresolved thread opened by a required reviewer blocks readiness, including
+outdated threads. The earliest comment by creation time determines the opener; a tie counts if a required
+reviewer is among the earliest commenters. Top-level comments and replies in threads opened by others do not block.
+
+The item owner gets the ask, or each configured `fallback_approvers` identity gets one if the item has no owner.
+With neither, the poller reports a note instead. The ask appears on the board and in the recipient's inbox,
+not in run briefs. Review on GitHub, not with `metronome answer`; the ask never times out.
+
+The ask closes on PR replacement, a new head, a checks reset or failure, human approval, request for changes,
+rework, merge, parking, or a change to the required reviewer or fallback list. A successful poll also closes
+the observed asks when the PR is missing, closed or no longer ready. A failed PR snapshot fetch leaves asks
+unchanged. Incomplete activity never raises an ask and withdraws only on definite evidence, such as a draft,
+a different activity head or an observed unresolved required-reviewer thread. Fresh evidence can raise a new ask.
+
 ## Review comments
 
 An in-review slice can return to the queue after a Request changes review, an exact command on the first

@@ -70,9 +70,13 @@ func discoveryEngine(t *testing.T, specs ...flow.SliceSpec) *flow.Engine {
 }
 
 func discoveryEngineWithClock(t *testing.T, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
+	return discoveryEngineWithConfig(t, flow.DefaultConfig(), now, specs...)
+}
+
+func discoveryEngineWithConfig(t *testing.T, cfg flow.Config, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
 	t.Helper()
 	ctx := t.Context()
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), now)
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), now)
 	if err != nil {
 		t.Fatal(err)
 	}

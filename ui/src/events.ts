@@ -100,10 +100,11 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits?.[stage.toLowerCase()]}`).join(', ')}`; break;
     case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'merge' ?
-      `${data.subject.id} ready to merge, asked ${data.owner}` : `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
+      `${data.subject.id} ready to merge, asked ${data.owner}` : data.ask === 'review' ? `${data.subject.id} ready for human review, asked ${data.owner}` :
+      `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
     case 'flag_resolved': if (flag && data.answer !== undefined) {
       const raised = lookup.flags.get(flag);
-      text = raised?.ask === 'merge' ? `${raised.subject?.id} merge ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
+      text = raised?.ask === 'merge' || raised?.ask === 'review' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
     } break;
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;

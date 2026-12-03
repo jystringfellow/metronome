@@ -75,13 +75,13 @@ func TestGHPRAndLabelledPRArguments(t *testing.T) {
 	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
 	list := []string{"pr", "list", "--repo", "acme/app", "--label", "adopt", "--state", "open", "--limit", "1000", "--json", "number,isCrossRepository,labels"}
 	gh, check := exchanges(t, []ghExchange{
-		{args: view, response: `{"number":12,"state":"OPEN","headRefOid":"abc","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export"}`},
+		{args: view, response: `{"number":12,"state":"OPEN","headRefOid":"abc","reviewDecision":"REVIEW_REQUIRED","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export"}`},
 		{args: view, err: errors.New("GraphQL: Could not resolve to a PullRequest with the number of 12.")},
 		{args: list, response: `[{"number":12,"isCrossRepository":true,"labels":[{"name":"adopt"}]}]`},
 		{args: list, response: "[" + strings.Repeat(`{"number":12},`, 999) + `{"number":12}]`},
 	})
 	pr, err := gh.PR(t.Context(), "acme/app", 12)
-	if err != nil || pr.Number != 12 || pr.HeadRepo != "acme/app" {
+	if err != nil || pr.Number != 12 || pr.HeadRepo != "acme/app" || pr.ReviewDecision != "REVIEW_REQUIRED" {
 		t.Fatal(pr, err)
 	}
 	if pr, err = gh.PR(t.Context(), "acme/app", 12); pr != nil || err != nil {
