@@ -42,44 +42,46 @@ func (snap *Snapshot) reviewBlocker(approvers []string) string {
 }
 
 func (snap *Snapshot) readyToMerge(approvers []string) bool {
-	return snap.notReadyReason(approvers) == ""
+	return snap.mergeReadiness(approvers).Readiness == ReadinessReady
 }
 
-func (snap *Snapshot) notReadyReason(approvers []string) string {
+func (snap *Snapshot) mergeReadiness(approvers []string) HumanReviewResult {
 	switch {
 	case snap.State == PRMerged:
-		return "PR merged"
+		return reviewNotReady("PR merged")
 	case snap.State == PRClosed:
-		return "PR closed without merging"
+		return reviewNotReady("PR closed without merging")
 	case snap.State != PROpen:
-		return "no longer ready: PR is not open"
+		return reviewNotReady("no longer ready: PR is not open")
 	case snap.Draft || snap.MergeState == "DRAFT":
-		return "no longer ready: PR is a draft"
+		return reviewNotReady("no longer ready: PR is a draft")
 	case snap.conflicting() || snap.MergeState == "DIRTY":
-		return "no longer ready: merge conflict"
+		return reviewNotReady("no longer ready: merge conflict")
 	case snap.MergeState == "BEHIND":
-		return "no longer ready: behind its base"
+		return reviewNotReady("no longer ready: behind its base")
 	case snap.MergeState == "BLOCKED":
-		return "no longer ready: GitHub blocks the merge"
+		return reviewNotReady("no longer ready: GitHub blocks the merge")
+	case snap.HeadChecks == ChecksFailure:
+		return reviewNotReady("no longer ready: checks failed")
+	case snap.HeadChecks != ChecksSuccess:
+		return reviewNotReady("no longer ready: checks are not green")
+	case snap.ReviewsIncomplete:
+		return HumanReviewResult{ReadinessUnknown, "review list incomplete"}
+	}
+	if blocker := snap.reviewBlocker(approvers); blocker != "" {
+		return reviewNotReady(blocker)
 	}
 	if snap.unknown() {
-		if blocker := snap.reviewBlocker(approvers); blocker != "" {
-			return blocker
-		}
+		return HumanReviewResult{ReadinessUnknown, "GitHub is still computing mergeability"}
 	}
-	switch {
-	case snap.Mergeable != "MERGEABLE":
-		return "no longer ready: PR is not mergeable"
-	case snap.HeadChecks == ChecksFailure:
-		return "no longer ready: checks failed"
-	case snap.HeadChecks != ChecksSuccess:
-		return "no longer ready: checks are not green"
+	if snap.Mergeable != "MERGEABLE" {
+		return reviewNotReady("no longer ready: PR is not mergeable")
 	}
 	switch snap.MergeState {
 	case "CLEAN", "HAS_HOOKS", "UNSTABLE":
-		return snap.reviewBlocker(approvers)
+		return HumanReviewResult{Readiness: ReadinessReady}
 	default:
-		return "no longer ready: merge state unavailable"
+		return reviewNotReady("no longer ready: merge state unavailable")
 	}
 }
 

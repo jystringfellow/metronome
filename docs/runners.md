@@ -302,7 +302,8 @@ before requesting a branch update or rerun, at most once per head. If an accepte
 A green rerun keeps approval or, if rework for failed checks after approval was queued, restores the recorded
 approval with the original approver while the slice is still waiting. If recorded commands for the current PR
 are waiting for a brief, the green rerun queues command rework instead and leaves approval withdrawn. Unknown mergeability, or a conflict or
-behind policy of `rework` that applies, defers restoration. The merge ask returns only when the usual readiness
+behind policy of `rework` that applies, defers restoration. An incomplete review list or incomplete activity
+on a command-tracked PR also holds same-head recovery. The merge ask returns only when the usual readiness
 gates below pass. A branch update changes the head, so any approval is withdrawn when the new head
 is observed; new green checks and approval are needed. The poller uses its own credentials, not the runner's.
 Base-related rework must submit the recorded PR branch.
@@ -317,8 +318,8 @@ A PR GitHub reports as blocked is not ready.
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
 none are named), there must be an approval on the current head and no Request changes verdict. A later
 Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
-the recorded approval, even when mergeability is unknown. Otherwise unknown mergeability leaves an
-existing ask unchanged.
+the recorded approval, even when mergeability is unknown. Unknown mergeability or an incomplete review list
+holds new merge asks and leaves existing asks unchanged unless a definite blocker is visible.
 
 The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
 ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
@@ -344,7 +345,7 @@ The ask closes on PR replacement, a new head, a checks reset or failure, human a
 rework, merge, parking, or when `workstream set` (including `--inherit`) changes the effective required AI
 reviewer or fallback approver list. Changing only the setting's source leaves the ask open. A successful
 poll also closes the observed asks when the PR is missing, closed or no longer ready. A failed PR snapshot fetch leaves asks
-unchanged. Incomplete activity never raises an ask and withdraws only on definite evidence, such as a draft,
+unchanged. Incomplete activity or snapshot reviews never raise an ask and withdraw only on definite evidence, such as a draft,
 a different activity head or an observed unresolved required-reviewer thread. Fresh evidence can raise a new ask.
 
 ## Review comments
@@ -390,10 +391,19 @@ began. For other rework, a fix or green rerun preserves recorded commands so the
 
 Unresolved threads from earlier work can still appear in the next brief. Plain conversation comments and
 review bodies still need to be newer than the first PR recording to count towards quiet-period rework;
-comments are marked handled once the poller has replied. If GitHub returns partial review data, or a
-required activity or permission read fails, the poller reports the error and records neither approval
-nor review rework for that slice. It can still record visible trusted commands from partial results if the read
-and trust checks succeed. It retries on the next poll.
+comments are marked handled once the poller has replied. The poller pages threads, their comments, PR
+conversation comments and reviews. On a tracked PR it captures visible trusted first-page commands before
+recording lifecycle events such as `pr-opened`, then captures commands on later pages before acting on
+review verdicts. Replies use the complete read to find existing reply markers. Posting or resolving a reply
+invalidates that read; subsequent verdicts use a fresh read.
+
+The first page counts against `github poll --review-page-budget N` (default 50, minimum 1). The same limit
+applies separately to a bounded snapshot review read when `gh pr list` returns at least 100 reviews and the
+poll does not read activity to fill the list. A failed `gh pr view` can be retried without
+reviews to record lifecycle facts without treating the missing reviews as an empty list. Incomplete reads
+report the parts, counts and reasons once per slice per round. The poller holds approval, review rework and
+same-head approval recovery while review data is incomplete, but still records visible trusted commands.
+Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.
 
 `history.review_trigger` is `changes_requested`, `command`, `comments`, or empty. `history.rework_by` names
 the reviewer when known. `history.review_comments` is a list of entries with `kind`, `id`, `author`, `path`,

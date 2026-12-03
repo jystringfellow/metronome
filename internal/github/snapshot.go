@@ -49,24 +49,26 @@ type Review struct {
 }
 
 type Snapshot struct {
-	Mergeable      string
-	MergeState     string
-	ReviewDecision string
-	FailedAt       time.Time
-	Unrerunnable   []string
-	Repo           string
-	Number         int
-	WebURL         string
-	HeadSHA        string
-	HeadAuthor     string
-	Draft          bool
-	State          PRState
-	HeadChecks     Checks
-	Reviews        []Review
-	MergedBy       string
-	MergeCommit    string
-	MergedAt       time.Time
-	UpdatedAt      time.Time
+	Mergeable         string
+	MergeState        string
+	ReviewDecision    string
+	FailedAt          time.Time
+	Unrerunnable      []string
+	Repo              string
+	Number            int
+	WebURL            string
+	HeadSHA           string
+	HeadAuthor        string
+	Draft             bool
+	State             PRState
+	HeadChecks        Checks
+	Reviews           []Review
+	ReviewsIncomplete bool
+	ReviewsGap        Gap
+	MergedBy          string
+	MergeCommit       string
+	MergedAt          time.Time
+	UpdatedAt         time.Time
 }
 
 type Source interface {
@@ -74,10 +76,11 @@ type Source interface {
 }
 
 type GH struct {
-	Run     func(ctx context.Context, args ...string) ([]byte, error)
-	Environ func(context.Context, string, []string) ([]string, error)
-	Redact  func(string) string
-	Holds   func([]byte) bool
+	ReviewPageBudget int
+	Run              func(ctx context.Context, args ...string) ([]byte, error)
+	Environ          func(context.Context, string, []string) ([]string, error)
+	Redact           func(string) string
+	Holds            func([]byte) bool
 }
 
 const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision"
@@ -177,7 +180,12 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 		}
 		return prs[i].UpdatedAt.After(prs[j].UpdatedAt)
 	})
-	return snapshotOf(repo, prs[0]), nil
+	snap := snapshotOf(repo, prs[0])
+	if len(snap.Reviews) >= 100 {
+		snap.ReviewsIncomplete = true
+		snap.ReviewsGap = Gap{"snapshot.reviews", len(snap.Reviews), -1, "gh pr list returns at most 100"}
+	}
+	return snap, nil
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {

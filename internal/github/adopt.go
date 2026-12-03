@@ -85,12 +85,19 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 }
 
 func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, error) {
-	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", prFields+",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels")
+	const fields = prFields + ",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
+	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", fields)
+	var gap Gap
 	if err != nil {
 		if strings.Contains(err.Error(), "Could not resolve to a PullRequest with the number of "+strconv.Itoa(number)+".") {
 			return nil, nil
 		}
-		return nil, err
+		var retryErr error
+		data, retryErr = g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", strings.Replace(fields, ",reviews,", ",", 1))
+		if retryErr != nil {
+			return nil, err
+		}
+		gap = Gap{"snapshot.reviews", 0, -1, strings.Replace(g.reviewError(err), "error:", "unread:", 1)}
 	}
 	pr, err := ParsePR(repo, data)
 	if err != nil {
@@ -99,6 +106,7 @@ func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, erro
 	if pr.Number != number {
 		return nil, fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
 	}
+	pr.ReviewsIncomplete, pr.ReviewsGap = gap.Part != "", gap
 	return pr, nil
 }
 

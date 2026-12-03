@@ -773,7 +773,11 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 			} else {
 				wantRecorded(t, res)
 			}
-			if len(res.Errors) == 0 || slice(t, eng).Status != flow.SliceInReview {
+			wantError := "I1.1: acme/app#7: incomplete GitHub review data:"
+			if mode == "permission" {
+				wantError = "I1.1: permission unavailable"
+			}
+			if len(res.Errors) != 1 || !strings.HasPrefix(res.Errors[0], wantError) || slice(t, eng).Status != flow.SliceInReview {
 				t.Fatal(res, slice(t, eng))
 			}
 			reviews.activity.Truncated, reviews.activityErr, reviews.permissionErr = false, nil, nil

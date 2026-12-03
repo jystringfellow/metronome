@@ -676,6 +676,24 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestGitHubPollReviewPageBudget(t *testing.T) {
+	for _, test := range []struct {
+		field string
+		want  int
+	}{
+		{"", 50}, {`,"review_page_budget":1`, 1}, {`,"review_page_budget":0`, 0}, {`,"review_page_budget":-5`, 0},
+	} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"github_poll":{"every":"1m"` + test.field + `}}`))
+		if test.want == 0 {
+			if err == nil || !strings.Contains(err.Error(), "github_poll: review_page_budget must be at least 1") {
+				t.Fatal(test.field, err)
+			}
+		} else if err != nil || cfg.GitHubPoll.Budget() != test.want {
+			t.Fatal(test.field, cfg.GitHubPoll, err)
+		}
+	}
+}
+
 func TestManagerConfig(t *testing.T) {
 	parse := func(fields string) (Config, error) {
 		return Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","manager":{` + fields + `}}]}`))

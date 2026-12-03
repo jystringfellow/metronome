@@ -25,7 +25,7 @@ func TestMergePRLiveGate(t *testing.T) {
 		{name: "failed checks", fixture: "pr_view", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
 		{name: "pending checks", fixture: "pr_view", from: `"COMPLETED"`, to: `"IN_PROGRESS"`, refusal: "not green"},
 		{name: "no review at head", fixture: "pr_view", from: `{"oid": "` + mergeFixtureHead, to: `{"oid": "` + strings.Repeat("1", 40), refusal: "no approving review"},
-		{name: "unknown mergeability", fixture: "pr_view", from: `"MERGEABLE"`, to: `"UNKNOWN"`, refusal: "not mergeable"},
+		{name: "unknown mergeability", fixture: "pr_view", from: `"MERGEABLE"`, to: `"UNKNOWN"`, refusal: "still computing mergeability"},
 		{name: "blocked", fixture: "pr_view", from: `"CLEAN"`, to: `"BLOCKED"`, refusal: "blocks the merge"},
 		{name: "queue", fixture: "rules_branches", from: "[[]]", to: `[[{"type":"creation"}],[{"type":"merge_queue"}]]`, refusal: "merge queue"},
 		{name: "classic protection", fixture: "branches", from: "false", to: "true", refusal: "classic branch protection"},

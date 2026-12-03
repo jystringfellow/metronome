@@ -203,7 +203,9 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
 
 - On the recorded open PR, tracking fixes a floor at the latest of head recording, rework start and entry to review.
   Capture records trusted commands once, after both that floor and the first PR recording, before actions use the
-  activity read. It does not change status, rework, run or version. Reply writes invalidate the activity read.
+  activity read. On an already tracked PR, first-page commands are captured before lifecycle recording;
+  commands on later pages are captured after lifecycle recording and before verdicts. Capture does not
+  change status, rework, run or version. Reply writes invalidate the activity read; verdicts use a fresh read.
   The first `pr_open`, `approved`, and `pr_open` after approval withdrawal are not capture windows. Approval
   resets the floor but keeps seen IDs; replacing the PR resets tracking and discards its old uncarried commands.
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
@@ -217,6 +219,12 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   quiet period when the command setting is enabled. A green rerun that would restore approval instead queues
   command rework if the current PR has uncarried commands. The newest uncarried command supplies the author.
   If none of the waiting commands would have a reply entry, the newest gets a fallback entry so it can be answered.
+- Polling pages review threads, thread comments, conversation comments and reviews, independently of lifecycle
+  recording. Each activity read and each bounded snapshot review read allows 50 GraphQL calls by default,
+  including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
+  Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
+  Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
+  withdraw them. Visible trusted commands can still be captured from partial activity.
 
 ## 5. Humans in the loop
 

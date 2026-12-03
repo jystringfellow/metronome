@@ -103,7 +103,7 @@ func (fixture *reviewPollFixture) run(_ context.Context, args ...string) ([]byte
 			return nil, fixture.activityError
 		}
 		return fmt.Appendf(nil, `{"data":{"viewer":{"login":"viewer"},"repository":{"visibility":"PUBLIC","pullRequest":{"headRefOid":%q,
-		"reviewThreads":{"pageInfo":{"hasNextPage":%t}},"reviews":{"nodes":%s}}}}}`, fixture.activityHead, fixture.truncated, fixture.reviews), nil
+		"reviewThreads":{"pageInfo":{"hasNextPage":%t}},"comments":{"nodes":[]},"reviews":{"nodes":%s}}}}}`, fixture.activityHead, fixture.truncated, fixture.reviews), nil
 	default:
 		fixture.t.Fatalf("unexpected GitHub call: %v", args)
 		return nil, nil
@@ -173,6 +173,32 @@ func TestHumanReviewPollRejectsStaleSettings(t *testing.T) {
 	if len(requests) != 1 || !reflect.DeepEqual(requests[0].Request.Reviewers, []string{"ai"}) || len(result.Recorded) != 0 || len(result.Errors) != 0 ||
 		!strings.Contains(strings.Join(result.Notes, " "), "required AI reviewers no longer match") || len(sl.ReviewAsks) != 0 {
 		t.Fatal(requests, result, sl)
+	}
+}
+
+func TestHumanReviewPollWithholdsIncompleteReviewList(t *testing.T) {
+	fixture := newReviewPollFixture(t, []string{"ai"}, nil)
+	_, _, before := fixture.poll()
+	if len(before.ReviewAsks) != 1 {
+		t.Fatal(before)
+	}
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen,
+		HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", ReviewsIncomplete: true}
+	fixture.poller.Source = fakeGitHub{"acme/app metronome/I1.1": snap}
+	fixture.poller.Reviews = &fakeReviews{activity: github.Activity{Truncated: true}}
+	result, requests, after := fixture.poll()
+	if len(result.Errors) != 1 || len(result.Coverage) != 1 || len(requests) != 0 || !reflect.DeepEqual(before.ReviewAsks, after.ReviewAsks) {
+		t.Fatal(result, requests, after)
+	}
+	snap.Draft = true
+	_, requests, after = fixture.poll()
+	if len(requests) != 1 || requests[0].Event != "human-review-unready" || len(after.ReviewAsks) != 0 {
+		t.Fatal(requests, after)
+	}
+	snap.Draft = false
+	result, requests, after = fixture.poll()
+	if len(result.Errors) != 1 || len(requests) != 0 || len(after.ReviewAsks) != 0 {
+		t.Fatal(result, requests, after)
 	}
 }
 

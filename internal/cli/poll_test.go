@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -201,5 +202,46 @@ func TestGitHubPollRefusesANegativeInterval(t *testing.T) {
 	e := newEnv(t)
 	if out, code := e.poll(branchPRs{}, "--every", "-1m"); code != 2 || !strings.Contains(out, "--every") {
 		t.Fatalf("poll --every -1m exited %d:\n%s", code, out)
+	}
+}
+
+func TestGitHubPollReviewPageBudget(t *testing.T) {
+	e := newEnv(t)
+	submitBranchWithoutPR(e)
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa")
+	if out, code := e.poll(branchPRs{}, "--review-page-budget", "0"); code != 2 || !strings.Contains(out, "--review-page-budget must be at least 1") {
+		t.Fatal(out, code)
+	}
+	var calls int
+	var fail bool
+	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "pr" && args[1] == "list" {
+			return []byte(`[{"number":7,"state":"OPEN","headRefOid":"aaa","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
+		}
+		calls++
+		if fail {
+			return nil, errors.New("unavailable")
+		}
+		if !strings.Contains(strings.Join(args, " "), "withThreads=") {
+			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}],"pageInfo":{"hasNextPage":true}},"comments":{},"reviews":{}}}}}`), nil
+		}
+		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}]},"comments":{},"reviews":{}}}}}`), nil
+	}}
+	if out, code := e.poll(gh, "--review-page-budget", "1"); code != 1 || calls != 1 || !strings.Contains(out, "reviewThreads 1/1 (budget exhausted)") {
+		t.Fatal(out, code, calls)
+	}
+	calls = 0
+	if out, code := e.poll(gh); code != 0 || calls != 2 {
+		t.Fatal(out, code, calls)
+	}
+	calls, fail = 0, true
+	out, code := e.poll(gh)
+	if code != 1 || calls != 1 || strings.Count(out, "incomplete GitHub review data") != 1 {
+		t.Fatal(out, code, calls)
+	}
+	for _, part := range []string{"reviewThreads", "thread comments", "comments", "reviews"} {
+		if !strings.Contains(out, part+" 0/? (error: unavailable)") {
+			t.Fatal(out, part)
+		}
 	}
 }

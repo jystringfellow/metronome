@@ -23,23 +23,67 @@ type HumanReviewResult struct {
 	Reason    string
 }
 
-func (p Poller) readActivity(ctx context.Context, snap *Snapshot, read *ActivityRead) {
-	if read.done || p.Reviews == nil {
+type readStage int
+
+const (
+	readNone readStage = iota
+	readFirst
+	readFull
+)
+
+func (p Poller) readActivity(ctx context.Context, snap *Snapshot, read *ActivityRead, want readStage) {
+	if read.stage >= want || p.Reviews == nil {
 		return
 	}
-	read.done = true
-	activity, err := p.Reviews.Activity(ctx, snap.Repo, snap.Number)
+	pager, paged := p.Reviews.(ActivityPager)
+	activity, err := read.Activity, read.Err
+	if read.stage == readNone {
+		if paged {
+			activity, err = pager.ActivityPage(ctx, snap.Repo, snap.Number)
+		} else {
+			activity, err = p.Reviews.Activity(ctx, snap.Repo, snap.Number)
+		}
+	}
+	read.stage = readFull
+	if paged && err == nil && activity != nil && activity.HeadSHA == snap.HeadSHA && activity.Truncated {
+		if want == readFirst {
+			read.stage = readFirst
+		} else {
+			activity, err = pager.ActivityRest(ctx, snap.Repo, snap.Number, snap.HeadSHA, activity)
+		}
+	}
+	var gaps []Gap
+	switch {
+	case activity == nil:
+		reason := "error: no activity returned"
+		if err != nil {
+			reason = (GH{}).reviewError(err)
+		}
+		gaps = activityGaps(nil, reason)
+	case (paged || activity.HeadSHA != "") && activity.HeadSHA != snap.HeadSHA:
+		gaps = activityGaps(activity, fmt.Sprintf("head %s differs from snapshot %s", short(activity.HeadSHA), short(snap.HeadSHA)))
+	case activity.Truncated && len(activity.Gaps) > 0:
+		gaps = activity.Gaps
+	case err != nil:
+		gaps = activityGaps(activity, (GH{}).reviewError(err))
+	case activity.Truncated:
+		gaps = []Gap{{"activity", 0, -1, "truncated"}}
+	}
+	read.Activity = nil
 	if activity != nil {
 		copy := *activity
 		copy.Threads = slices.Clone(activity.Threads)
 		read.Activity = &copy
 	}
 	read.Err = err
-	read.Truncated = activity == nil || activity.Truncated
+	read.Truncated = len(gaps) > 0 || err != nil
+	if read.coverage != nil {
+		read.coverage.activity, read.coverage.activityErr = gaps, err
+	}
 }
 
 func (p Poller) raiseHumanReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
-	if len(settings.RequiredAIReviewers) == 0 || HumanReviewReadiness(settings, snap, read).Readiness != ReadinessReady {
+	if len(settings.RequiredAIReviewers) == 0 || snap.ReviewsIncomplete || read.Truncated || read.stage != readFull || HumanReviewReadiness(settings, snap, read).Readiness != ReadinessReady {
 		return
 	}
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, URL: snap.WebURL,
@@ -63,8 +107,8 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 			req.Reason = "PR head moved to " + short(snap.HeadSHA)
 		default:
 			result := HumanReviewReadiness(settings, snap, read)
-			if result.Readiness == ReadinessUnknown && !read.done && !read.captureAttempted {
-				p.readActivity(ctx, snap, read)
+			if result.Readiness == ReadinessUnknown && read.stage < readFull && !snap.ReviewsIncomplete {
+				p.readActivity(ctx, snap, read, readFull)
 				result = HumanReviewReadiness(settings, snap, read)
 			}
 			if result.Readiness != ReadinessNotReady {
@@ -73,7 +117,7 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 			req.Reason = result.Reason
 		}
 	}
-	if read.Activity != nil && (!read.captureAttempted || read.captured) {
+	if read.Activity != nil && (read.capturedStage == readNone || read.captured) {
 		req.ActivityHead = read.Activity.HeadSHA
 	}
 	id := flow.HumanReviewWithdrawID(req.SliceID, req.AskIDs, req.TargetRepo, req.TargetNumber, req.TargetHead,
@@ -82,13 +126,13 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 }
 
 type ActivityRead struct {
-	Activity         *Activity
-	Err              error
-	Truncated        bool
-	done             bool
-	captureAttempted bool
-	captured         bool
-	reported         bool
+	Activity      *Activity
+	Err           error
+	Truncated     bool
+	stage         readStage
+	capturedStage readStage
+	captured      bool
+	coverage      *reviewCoverage
 }
 
 func reviewNotReady(reason string) HumanReviewResult {
@@ -110,7 +154,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *Ac
 	case snap.MergeState == "BLOCKED" && snap.ReviewDecision != "REVIEW_REQUIRED":
 		return reviewNotReady("PR is blocked for a reason other than required review")
 	}
-	if read == nil || read.Activity == nil || (read.captureAttempted && !read.captured) {
+	if read == nil || read.Activity == nil || (read.capturedStage != readNone && !read.captured) {
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
 	activity := read.Activity
@@ -133,7 +177,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *Ac
 			}
 		}
 	}
-	if read.Err != nil || read.Truncated || activity.Truncated {
+	if snap.ReviewsIncomplete || read.stage == readFirst || read.Err != nil || read.Truncated || activity.Truncated {
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
 	for _, login := range settings.RequiredAIReviewers {

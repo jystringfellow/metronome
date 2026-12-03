@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,10 +16,66 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+type pollBoardTransport struct {
+	t     *testing.T
+	board api.Board
+}
+
+func (transport pollBoardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != "GET" || req.URL.Path != "/v1/board" {
+		transport.t.Fatal(req.Method, req.URL.Path)
+	}
+	data, err := json.Marshal(transport.board)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+}
+
+func TestInstanceGitHubPollPassesReviewPageBudget(t *testing.T) {
+	for _, field := range []string{"", `,"review_page_budget":1`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"actor":"github","github_poll":{"every":"1m"` + field + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			if args[0] == "pr" {
+				return []byte(`[{"number":7,"state":"OPEN","headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
+			}
+			calls++
+			if calls == 1 {
+				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R1"}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}}}}}}`), nil
+			}
+			if !slices.Contains(args, "after=cursor") {
+				t.Fatal(args)
+			}
+			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R2"}]}}}}}`), nil
+		}}
+		sl := flow.Slice{ID: "I1.1", Repo: "acme/app", Branch: "metronome/I1.1", Status: flow.SliceApproved,
+			PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "abc", ChecksRecorded: true, ChecksGreen: true}}
+		var output bytes.Buffer
+		local := app{out: io.Discard, errOut: &output, prs: gh, pullRequests: gh, reviews: gh,
+			client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
+		loops := local.instanceLoops(cfg)
+		if len(loops) != 1 || loops[0].Kind != "github_poll" {
+			t.Fatal(loops)
+		}
+		err = loops[0].Round(t.Context())
+		if field == "" && (err != nil || calls != 2) {
+			t.Fatal(field, calls, err, output.String())
+		}
+		if field != "" && (err == nil || calls != 1 || !strings.Contains(output.String(), "snapshot.reviews 1/2 (budget exhausted)")) {
+			t.Fatal(field, calls, err, output.String())
+		}
+	}
+}
 
 func TestInstanceConfigPinsLegacySettingsOnce(t *testing.T) {
 	ctx := t.Context()
