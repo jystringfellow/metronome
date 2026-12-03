@@ -312,7 +312,8 @@ func (s *State) apply(e Event) error {
 		return nil
 	case EvActionProposed, EvActionConfirmed, EvActionClosed:
 		return s.applyProposal(e)
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:
 		var p runAsSet

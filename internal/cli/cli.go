@@ -81,6 +81,7 @@ Workstreams:
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
+  dispatcher pause|resume|status WORKSTREAM NAME [--json]
 
 Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)

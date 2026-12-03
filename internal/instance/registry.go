@@ -145,6 +145,10 @@ func (p *LoopRegistry) safe(value string) bool {
 	return !flow.HoldsRunToken(value) && githubapp.Redact(value) == value && (p.redact == nil || p.redact(value) == value)
 }
 
+func (p *LoopRegistry) FileDispatcher(ws, name string) bool {
+	return p.file[ws+"/"+name] == "dispatch"
+}
+
 func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[string]string) error {
 	if !flow.ValidWorkstreamName(name) || !flow.ValidWorkstreamName(command) || !p.safe(name) || !p.safe(command) {
 		return fmt.Errorf("invalid loop or registered command name")

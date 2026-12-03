@@ -55,8 +55,12 @@ func TestRemoteTaskRevisionFenceAndRelease(t *testing.T) {
 			if len(change.Events) != 2 || change.Events[1].Type != flow.EvRunClosed || !strings.Contains(string(change.Events[1].Data), "remote task T1") {
 				t.Fatalf("definition change did not atomically release the recorded run: %+v", change.Events)
 			}
+			before := len(h.eng.EventsAfter(0, 1000))
 			_, err = h.eng.RecordRemoteTask(hosted, "runner", "", late, "T2", status)
 			wantCode(t, err, flow.CodeConflict)
+			if len(h.eng.EventsAfter(0, 1000)) != before {
+				t.Fatal("obsolete dispatcher appended a recovery record")
+			}
 			restarted := h.reload()
 			if len(restarted.RecoverableRuns(ref, "runner", h.clock.now)) != 0 {
 				t.Fatal("obsolete revision is recoverable")

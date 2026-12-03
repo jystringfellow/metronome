@@ -843,6 +843,7 @@ type Workstream struct {
 	OwnersSeeded bool                         `json:"-"`
 	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
 	Dispatchers  map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
+	Paused       map[string]bool              `json:"-"`
 	Repos        []string                     `json:"repos,omitempty"`
 	RunAs        string                       `json:"run_as,omitempty"`
 	AdoptLabel   string                       `json:"adopt_label,omitempty"`

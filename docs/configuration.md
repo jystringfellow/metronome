@@ -244,6 +244,13 @@ change introduces a clash, that file loop runs on restart and the stored loop sh
 pair, a clash with its single source name disables both intake and publishing; the file publisher keeps
 its own cursor.
 
+`metronome dispatcher pause WS NAME` persists a pause for a file or stored dispatcher across restarts.
+The tracker allows only replays of the dispatcher's matching open claims with live leases until
+`metronome dispatcher resume WS NAME`. Manual `metronome run` is not fenced. Pause does not cancel runs
+or prevent adoption, and loop health reports the open run count even at capacity. A dispatcher is
+`drained` only while paused and when no attributed runs of any revision are open with a live lease.
+Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
+
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
 the database. Recorded [resumable remote execute runs](runners.md#run-on-a-remote-execution-platform) stay
 open and are adopted by a matching dispatcher on restart if their leases are still live. File changes take

@@ -420,6 +420,11 @@ Both models run at the same time through one claim protocol.
   runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
+- Owners and operators can persistently pause a hosted dispatcher by workstream and name without
+  stopping or preventing adoption of its runs. The claim fence permits only replays of matching claims
+  with live leases; manual `metronome run` is not fenced. A dispatcher is drained only when paused and
+  no attributed run of any revision is open with a live lease. Older binaries cannot replay the pause
+  and resume events; rollback requires restoring a pre-upgrade backup.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
 - A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup

@@ -19,6 +19,10 @@ func workstreamPath(name string) string {
 	return "/v1/workstreams/" + url.PathEscape(name)
 }
 
+func dispatcherPath(ws, name string) string {
+	return workstreamPath(ws) + "/dispatchers/" + url.PathEscape(name)
+}
+
 func (a *app) workstreamOwners(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "list" {
 		var result api.OwnersResponse
@@ -71,6 +75,11 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 			return err
 		}
 		return a.post(ctx, workstreamPath(fs.Arg(0))+"/"+collection+"/"+url.PathEscape(fs.Arg(1))+"/remove", nil)
+	case "pause", "resume", "status":
+		if kind == "dispatcher" {
+			return a.dispatcherStatusCommand(ctx, action, fs, args)
+		}
+		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
 	case "add", "set":
 	default:
 		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
@@ -151,6 +160,39 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	return a.post(ctx, path, spec)
 }
 
+func (a *app) dispatcherStatusCommand(ctx context.Context, action string, fs *flag.FlagSet, args []string) error {
+	asJSON := fs.Bool("json", false, "")
+	if err := parse(fs, args, 2); err != nil {
+		return err
+	}
+	ws, name := fs.Arg(0), fs.Arg(1)
+	if !flow.ValidWorkstreamName(ws) || !flow.ValidWorkstreamName(name) {
+		return usagef("invalid workstream or dispatcher name")
+	}
+	path := dispatcherPath(ws, name)
+	if action != "status" {
+		if err := a.client.Post(ctx, path+"/"+action, a.requestID, struct{}{}, nil); err != nil {
+			return err
+		}
+	}
+	var status flow.DispatcherStatus
+	if err := a.client.Get(ctx, path+"/status", &status); err != nil {
+		if action == "resume" && flow.CodeOf(err) == flow.CodeNotFound {
+			if *asJSON {
+				return writeJSON(a.out, nil)
+			}
+			_, err := fmt.Fprintln(a.out, "dispatcher resumed; no current definition")
+			return err
+		}
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.out, status)
+	}
+	_, err := fmt.Fprintf(a.out, "paused: %t\nopen runs: %d\ndrained: %t\n", status.Paused, status.OpenRuns, status.Drained)
+	return err
+}
+
 func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) error {
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
 	if kind == "source" {
@@ -166,7 +208,7 @@ func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) err
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.Name, v.Command, loopParamsText(v.Params), v.Every)
 		}
 	} else {
-		var views []flow.StoredDispatcher
+		var views []api.DispatcherView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}

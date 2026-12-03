@@ -895,6 +895,28 @@ The tracker releases recorded runs of the replaced or removed stored revision in
 with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.
 
+To drain a hosted dispatcher without stopping its children, run `metronome dispatcher pause WS NAME`.
+Workstream owners and instance operators can pause or resume file and stored dispatchers.
+Any authenticated reader can run `metronome dispatcher status WS NAME`; run tokens cannot use any of
+these commands. The three commands accept `--json`. `dispatcher list WS --json` also includes `paused`
+for each stored dispatcher.
+
+Pause persists across a restart. It is keyed by workstream and dispatcher name, not by revision or
+origin. At the tracker, pause allows only a retry of that dispatcher's own existing, open claim of the
+same kind and identity with a live lease. It refuses any new claim. Manual `metronome run` and standalone
+`metronome dispatch` are not fenced. A paused hosted dispatcher can still adopt resumable runs at startup.
+
+Status reports `paused`, `open_runs` and `drained`. `open_runs` includes all attributed runs for that name
+with a live lease, whether adopted, from an older revision or left behind by an offline loop. `drained`
+means paused with zero such runs. While paused, loop health reports `paused; N open runs` even when all
+slots are busy. Use `metronome dispatcher resume WS NAME` to allow new claims. Updating a stored
+definition keeps its pause; removing it clears the pause. After resume, a busy loop updates its health
+on the next status refresh without waiting for a run to finish. Resume can also clear a pause left by a
+removed file dispatcher (the resume command succeeds and prints `null` with `--json`; subsequent status
+reads return not found).
+
+Older binaries cannot replay pause or resume events; see [rollback](operations.md#staging-and-rolling-back-runtime-loop-management).
+
 ### Runner profiles
 
 Use `metronome dispatch --profile runner.json` to run multiple stages in one process:
