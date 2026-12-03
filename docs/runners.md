@@ -903,8 +903,8 @@ for each stored dispatcher.
 
 Pause persists across a restart. It is keyed by workstream and dispatcher name, not by revision or
 origin. At the tracker, pause allows only a retry of that dispatcher's own existing, open claim of the
-same kind and identity with a live lease. It refuses any new claim. Manual `metronome run` and standalone
-`metronome dispatch` are not fenced. A paused hosted dispatcher can still adopt resumable runs at startup.
+same kind and identity with a live lease. It refuses any new claim. Manual `metronome run` is not fenced,
+and neither is standalone `metronome dispatch`. A paused hosted dispatcher can still adopt resumable runs at startup.
 
 Status reports `paused`, `open_runs` and `drained`. `open_runs` includes all attributed runs for that name
 with a live lease, whether adopted, from an older revision or left behind by an offline loop. `drained`
@@ -915,7 +915,8 @@ on the next status refresh without waiting for a run to finish. Resume can also 
 removed file dispatcher (the resume command succeeds and prints `null` with `--json`; subsequent status
 reads return not found).
 
-Older binaries cannot replay pause or resume events; see [rollback](operations.md#staging-and-rolling-back-runtime-loop-management).
+Older binaries cannot replay pause or resume events; [rollback](operations.md#staging-and-rolling-back-runtime-loop-management)
+requires restoring a pre-upgrade backup.
 
 ### Runner profiles
 

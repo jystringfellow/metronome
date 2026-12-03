@@ -30,7 +30,7 @@ func TestDispatcherPauseClaimFence(t *testing.T) {
 		for _, stage := range []string{"plan", "execute", "release"} {
 			t.Run(origin+"/"+stage, func(t *testing.T) {
 				h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = dispatcherFilePolicy{exists: origin == "config"} })
-				h.backlog(2)
+				h.backlog(3)
 				ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: origin}
 				if origin == "stored" {
 					ref = addPauseTestDispatcher(h)
@@ -68,9 +68,10 @@ func TestDispatcherPauseClaimFence(t *testing.T) {
 					t.Fatal(err)
 				}
 				if stage != "plan" {
+					h.ok(h.eng.ClaimPlan(hosted, "runner", "same-dispatcher-plan", "runner", "default", "I2"))
 					other := ref
 					other.Name = "another"
-					h.ok(h.eng.ClaimPlan(flow.WithDispatcher(identity, other), "runner", "other-claim", "runner", "default", "I2"))
+					h.ok(h.eng.ClaimPlan(flow.WithDispatcher(identity, other), "runner", "other-claim", "runner", "default", "I3"))
 				}
 				pause := h.ok(h.eng.PauseDispatcher(ctx(), "operator", "pause", "default", "build"))
 				replay := h.ok(claim(hosted, "runner", "claim"))
@@ -102,6 +103,7 @@ func TestDispatcherPauseClaimFence(t *testing.T) {
 						return h.eng.ClaimRelease(ctx, actor, id, flow.ReleaseClaimRequest{Runner: "runner", Workstream: "default"})
 					})
 				} else {
+					refuse(hosted, "runner", "same-dispatcher-plan", claim)
 					refuse(hosted, "runner", "other-claim", claim)
 				}
 				if stage == "plan" {
