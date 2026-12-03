@@ -126,6 +126,9 @@ func TestPollDiscoversOpenPRAfterEmptyAndClosedOnlyRounds(t *testing.T) {
 	source := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		switch args[0] {
 		case "api":
+			if args[1] == "graphql" {
+				return requiredNodesPage("abc", `{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}`), nil
+			}
 			listCalls++
 			return []byte(listing), nil
 		case "pr":

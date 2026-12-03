@@ -171,6 +171,16 @@ The board turns off transitions and animations when the browser prefers reduced 
   protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
   to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
+  The poller reads GitHub's required-check flags for the current head. When at least one check is required,
+  only required checks set the head's check state; failing optional checks are named in a poll note but
+  don't trigger rework or reruns or block review or merge. When none are required, or when the read is
+  unavailable, every check counts. An unavailable read adds a poll note and a notice to the supervised
+  poll's health summary or error without itself failing the round. Merge confirmation uses the same fallback.
+  Reruns target only Actions runs with failing required checks when the required set is known and nonempty;
+  an unmatched scope never widens. Otherwise all failed Actions runs are eligible. The attempt records the
+  latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
+  Moving into review and recording approval both require green checks on the current snapshot head, even
+  when that head was previously recorded green.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
@@ -236,6 +246,9 @@ Humans are a flag and an inbox, not a stage.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
   green checks and complete current-head readiness evidence and exists only while that PR is in review.
+  A mergeable `UNSTABLE` PR is ready for human review only when a complete read proves that at least one
+  check is required, the required checks are green, and an optional check is failing or pending. Other
+  readiness gates still apply.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded

@@ -147,7 +147,8 @@ func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *Ac
 	if snap.Mergeable == "" || snap.Mergeable == "UNKNOWN" || snap.MergeState == "" || snap.MergeState == "UNKNOWN" {
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
-	if snap.Mergeable != "MERGEABLE" || (snap.MergeState != "CLEAN" && snap.MergeState != "HAS_HOOKS" && snap.MergeState != "BLOCKED") {
+	if snap.Mergeable != "MERGEABLE" || (snap.MergeState != "CLEAN" && snap.MergeState != "HAS_HOOKS" && snap.MergeState != "BLOCKED" &&
+		!(snap.MergeState == "UNSTABLE" && snap.requiredOnlyUnstable())) {
 		return reviewNotReady("PR is not ready for review alone")
 	}
 	return HumanReviewResult{Readiness: ReadinessReady}

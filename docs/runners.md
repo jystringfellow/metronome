@@ -300,7 +300,14 @@ The poller continues checking approved PRs. Workstreams choose three independent
 
 - `--on-conflict rework|ignore` (default `rework`): queue work on conflicting PRs and withdraw approval.
 - `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base. The poller requests a branch update, falling back to rework on failure.
-- `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed GitHub Actions jobs once; if they fail again or cannot be rerun, withdraw approval and queue rework.
+- `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed jobs once in the Actions runs with failing required checks; if they fail again or cannot be rerun, withdraw approval and queue rework. A known scope never widens to other runs.
+
+Metronome reads GitHub's required-check flags for each open PR head. If any checks are required, only those
+checks set the head's check state. Failing optional checks are named in a poll note but do not block review or
+merge or cause a rerun or rework. If none are required, or the read is unavailable, every check counts and a
+rerun can target all failed Actions runs. An unavailable read adds a poll note and a health notice without
+itself failing the round. Merge confirmation uses the same check state and fallback. A slice enters review
+or records approval only if checks are green on the current snapshot head, even if it was previously green.
 
 Drafts are skipped by these policies, and unknown mergeability is retried next round. The poller records an attempt
 before requesting a branch update or rerun, at most once per head. If an accepted request has no new result after
@@ -334,8 +341,11 @@ closes or stops being ready. Metronome opens a new ask if the PR becomes ready a
 
 With a non-empty `required_ai_reviewers` list and a GitHub review activity source, the poller can raise a
 `review` ask without approving the slice or changing `in_review`. The PR must be open and not a draft, with
-all checks green on the snapshot head. It must be mergeable and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a
-`REVIEW_REQUIRED` decision. `BEHIND` is not ready even if mergeability is unknown.
+green checks on the snapshot head under the [merge readiness](#merge-readiness) rules. It must be mergeable
+and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a `REVIEW_REQUIRED` decision. `UNSTABLE` is allowed only when a
+complete read shows at least one required check, all required checks green, and at least one optional check
+failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is not ready even
+if mergeability is unknown.
 
 Every required AI reviewer must have submitted an approval, request for changes, or comment review on that head.
 Dismissed reviews do not count. An unresolved thread opened by a required reviewer blocks readiness, including

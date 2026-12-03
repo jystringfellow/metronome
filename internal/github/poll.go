@@ -53,14 +53,15 @@ func (s *SkippedCommands) first(sliceID, commentID string) bool {
 }
 
 type PollResult struct {
-	pollID        string
-	mergeSettings map[string]flow.MergeSettings
-	Recorded      []Action
-	Notes         []string
-	Errors        []string
-	missing       map[string]bool
-	settings      map[string]flow.ReviewSettings
-	permissions   map[string]bool
+	RequiredChecksUnavailable []string
+	pollID                    string
+	mergeSettings             map[string]flow.MergeSettings
+	Recorded                  []Action
+	Notes                     []string
+	Errors                    []string
+	missing                   map[string]bool
+	settings                  map[string]flow.ReviewSettings
+	permissions               map[string]bool
 }
 
 func (res *PollResult) reviewSettings(board api.Board) {
@@ -214,6 +215,18 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		if pr != nil && pr.State == PRMerged {
 			snap = &pr.Snapshot
+		}
+	}
+	if reader, ok := p.Source.(RequiredCheckReader); ok && snap != nil && snap.State == PROpen {
+		if err := reader.RequiredChecks(ctx, snap); err != nil {
+			ref := FormatPRRef(snap.Repo, snap.Number)
+			if !slices.Contains(res.RequiredChecksUnavailable, ref) {
+				res.RequiredChecksUnavailable = append(res.RequiredChecksUnavailable, ref)
+				res.Notes = append(res.Notes, fmt.Sprintf("%s: required-check data unavailable for %s; counting every check this round: %s", sl.ID, ref, mergeDetail(err.Error())))
+			}
+		} else if len(snap.NonRequiredFailing) > 0 {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s: non-required checks failing on %s (no rework, no re-run): %s",
+				sl.ID, short(snap.HeadSHA), mergeDetail(strings.Join(snap.NonRequiredFailing, ", "))))
 		}
 	}
 	if len(target.AskIDs) > 0 {
