@@ -1188,6 +1188,10 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 }
 
 func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID, headSHA string, success bool) (Result, error) {
+	return e.ChecksCompletedWith(ctx, actor, requestID, sliceID, headSHA, success, false)
+}
+
+func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, sliceID, headSHA string, success, ready bool) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1199,7 +1203,7 @@ func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID,
 		if !success {
 			d.closeReviewAsks(sl.ID, "PR checks failed")
 		}
-		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success})
+		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success, Ready: success && ready})
 		return nil
 	})
 }
@@ -1295,6 +1299,10 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) er
 }
 
 func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID string) (Result, error) {
+	return e.ReadyForReviewAt(ctx, actor, requestID, sliceID, "", 0, "")
+}
+
+func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1302,6 +1310,9 @@ func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID s
 		}
 		if sl.Status != SlicePROpen {
 			return fail(CodeConflict, "slice %s is %s; it moves into review from pr_open", sl.ID, sl.Status)
+		}
+		if (repo != "" && repo != sl.PR.Repo) || (number != 0 && number != sl.PR.Number) || (head != "" && head != sl.PR.HeadSHA) {
+			return fail(CodeConflict, "ready for review is for a different PR or head than %s#%d at %s", sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA)
 		}
 		if !sl.PR.ChecksGreen {
 			return fail(CodeConflict, "slice %s has no green checks on %s", sl.ID, sl.PR.HeadSHA)

@@ -350,7 +350,7 @@ func TestIntakeIgnoresDependencyEditsOnTerminalAndForeignItems(t *testing.T) {
 func TestSourceAdoptionWithPredecessorDoesNotPreventIntake(t *testing.T) {
 	h := newHarness(t, nil)
 	issues := []github.Issue{{Number: 1, Title: "Library"}, {Number: 2, Title: "Adopt", Body: "After: #1"}, {Number: 3, Title: "Other work"}}
-	items, notes, err := github.IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", map[int][]string{2: {"acme/app#7"}})
+	items, notes, err := github.IssueBacklogWithNotes("acme/app", "pat", issues, nil, github.IssueOptions{Linked: map[int][]string{2: {"acme/app#7"}}})
 	if err != nil || len(notes) != 1 {
 		t.Fatal(items, notes, err)
 	}

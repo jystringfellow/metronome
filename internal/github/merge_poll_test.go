@@ -122,7 +122,7 @@ func TestPollMergePolicies(t *testing.T) {
 			if tc.fail {
 				merges.err = errors.New("permission denied\n" + "ghs_" + strings.Repeat("a", 20))
 			}
-			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: func() time.Time { return clock }}
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: func() time.Time { return clock }, Reviews: settledReviews(snap)}
 			poll := func() github.PollResult {
 				return pollMerge(t, poller)
 			}
@@ -239,7 +239,8 @@ func newChecksPollFixture(t *testing.T) *checksPollFixture {
 		branchOnlySource
 		github.RequiredCheckReader
 	}{branchOnlySource{gh}, gh}
-	fixture.poller = github.Poller{Client: mergePollClient(fixture.engine), Source: source, Merges: fixture.merges, Now: now}
+	fixture.poller = github.Poller{Client: mergePollClient(fixture.engine), Source: source, Merges: fixture.merges, Now: now,
+		Reviews: settledReviews(&github.Snapshot{HeadSHA: "aaa"})}
 	return fixture
 }
 
@@ -454,7 +455,7 @@ func TestPollRestoresApprovalAcrossTwoSameHeadReruns(t *testing.T) {
 			}
 			merges := &fakeMerges{}
 			client := mergePollClient(eng)
-			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now}
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now, Reviews: settledReviews(snap)}
 			poll := func() github.PollResult { return pollMerge(t, poller) }
 			current := func() flow.Slice {
 				var sl flow.Slice
@@ -573,7 +574,7 @@ func TestPollApprovalRecoveryRespectsReadinessAndMergePolicies(t *testing.T) {
 				Mergeable: "MERGEABLE", MergeState: "CLEAN",
 				Reviews: []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}},
 			}
-			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: &fakeMerges{}}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: &fakeMerges{}, Reviews: settledReviews(snap)}
 			pollMerge(t, poller)
 			snap.HeadChecks, snap.MergeState = github.ChecksFailure, "UNSTABLE"
 			pollMerge(t, poller)
@@ -674,7 +675,7 @@ func TestPollMergeAskLifecycleAfterSameHeadRerun(t *testing.T) {
 		HeadAuthor: "sam", Mergeable: "MERGEABLE", MergeState: "CLEAN",
 	}
 	merges := &fakeMerges{}
-	poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges}
+	poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Reviews: settledReviews(snap)}
 	poll := func() github.PollResult {
 		t.Helper()
 		res := pollMerge(t, poller)
@@ -851,7 +852,7 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 			if test.initial == flow.SliceInReview {
 				snap.HeadChecks = github.ChecksSuccess
 			}
-			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Reviews: &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}}}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Reviews: settledReviews(snap)}
 			pollMerge(t, poller)
 			if current := slice(t, eng); current.Status != test.initial {
 				t.Fatal(current)
@@ -907,7 +908,7 @@ func TestPollMergeAttemptSurvivesRestartAndTimesOut(t *testing.T) {
 			submittedSlice(t, eng)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess, Reviews: []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: clock}}}
 			merges := &fakeMerges{}
-			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now, Reviews: settledReviews(snap)}
 			pollMerge(t, poller)
 			if current := slice(t, eng); current.Status != flow.SliceApproved {
 				t.Fatal(current)
