@@ -49,6 +49,31 @@ func TestNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestADOConnectorTakeAssigned(t *testing.T) {
+	cfg := Config{Connectors: []Connector{{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://dev.azure.com/example", Projects: []string{"acme"}, Assignee: "team@example.com"}}}
+	policy, err := cfg.LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]string{"project": "acme", "query": "12345678-1234-1234-1234-123456789abc"}
+	legacy, err := policy.ResolveSource("example", "alpha", "boards", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params["take_assigned"] = "pat@example.com,lee@example.com"
+	resolved, err := policy.ResolveSource("example", "alpha", "boards", params)
+	flag := "--take-assigned=" + params["take_assigned"]
+	if err != nil || resolved.Target != legacy.Target || resolved.PublishTarget != legacy.PublishTarget || !slices.Equal(resolved.Intake.Command, append(slices.Clone(legacy.Intake.Command), flag)) || !slices.Equal(resolved.Publish, append(slices.Clone(legacy.Publish), flag)) {
+		t.Fatal(resolved, legacy, err)
+	}
+	for _, invalid := range []string{"a,,b", " ", "a,\tb"} {
+		params["take_assigned"] = invalid
+		if _, err := policy.ResolveSource("example", "alpha", "boards", params); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+}
+
 func TestConnectorProfiles(t *testing.T) {
 	wiql := filepath.Join(t.TempDir(), "ready.wiql")
 	if err := os.WriteFile(wiql, []byte("SELECT [System.Id] FROM WorkItems"), 0600); err != nil {

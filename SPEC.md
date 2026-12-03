@@ -97,12 +97,22 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 - Limits are tuned in a monthly retro using review cycle time and blocked-item age. Raise a limit only after a stage stays idle.
 - Scope: stage limits are set per workstream. A workstream is a board with a backlog: one team's board, or an initiative that spans teams. Two caps protect one person across every workstream they touch, and are ceilings, not capacity. The per-approver cap (Default 2) is the number of PRs ready for review that wait on one named approver. Because a Review slot is reserved at claim, it is what measures reviewer attention. A PR whose approvers are all at their cap stays a draft until one frees. The local runner cap is how many claims one person's runners may hold. Cloud Execute capacity is a workstream budget.
 
+The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
+a positive limit is Full (warning); other stages show the counts without a state word (info).
+Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
+when a merge ask is open.
+
 ## 4. Work model and backward transitions
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
+- Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
+  owner. Taken items can adopt GitHub PRs from Hyperlinks. On claim or adoption the publisher tags the source
+  item without changing its State or assignment; later mapped writes respect human edits using the snapshot's
+  State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its tests are green and its PR moves into review, and it reserves a Review slot at claim.
 - PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.

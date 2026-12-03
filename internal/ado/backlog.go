@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -69,7 +70,25 @@ const maxLabels = 20
 
 const claimPrefix = "metronome:claimed:"
 
-func Backlog(items []WorkItem, owner string, ready []string, instance, assignee string) (Result, error) {
+func takeoverText(value string) string {
+	clean := strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) {
+			return -1
+		}
+		return char
+	}, value)
+	clean = strings.TrimSpace(clean)
+	count := 0
+	for index := range clean {
+		if count == 200 {
+			return strings.TrimSpace(clean[:index])
+		}
+		count++
+	}
+	return clean
+}
+
+func Backlog(items []WorkItem, owner string, ready []string, instance, assignee string, takeAssigned ...string) (Result, error) {
 	items = slices.Clone(items)
 	slices.SortFunc(items, func(left, right WorkItem) int {
 		if left.Rank != nil && right.Rank == nil {
@@ -91,17 +110,31 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 		states[work.ID] = work.State
 	}
 	var problems []error
+	matched := false
 	for _, work := range items {
 		id := ref(work.ID)
+		taken := work.AssignedTo != "" && includesFold(takeAssigned, work.AssignedTo)
+		matched = matched || taken
 		if finished(work.State) {
 			result.Notes = append(result.Notes, fmt.Sprintf("%s is %s; finished, not offered", id, work.State))
 			continue
 		}
 		backlog := flow.BacklogItem{Ref: id, Title: work.Title, Owner: work.AssignedTo, ClaimedBy: work.AssignedTo}
+		if taken {
+			person, state := takeoverText(work.AssignedTo), takeoverText(work.State)
+			if person == "" || state == "" {
+				taken = false
+				result.Notes = append(result.Notes, fmt.Sprintf("%s has an empty takeover assignee or State after cleaning; not taken", id))
+			} else {
+				backlog.Takeover = &flow.Takeover{Assignee: person, State: state}
+				backlog.ClaimedBy = ""
+			}
+		}
 		if strings.TrimSpace(work.Title) == "" {
 			problems = append(problems, fmt.Errorf("%s needs a title", id))
 		}
-		if backlog.ClaimedBy == "" && !slices.ContainsFunc(ready, func(state string) bool { return strings.EqualFold(state, work.State) }) {
+		isReady := includesFold(ready, work.State)
+		if !taken && backlog.ClaimedBy == "" && !isReady {
 			backlog.ClaimedBy = "state " + work.State
 		}
 		var foreign []string
@@ -115,7 +148,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				}
 			}
 		}
-		if own && backlog.Owner != "" {
+		if !taken && own && backlog.Owner != "" {
 			if assignee == "" {
 				problems = append(problems, fmt.Errorf("%s has this instance's claim and an Assigned To; pass --assignee with the publisher's assignee", id))
 			} else if strings.EqualFold(backlog.Owner, assignee) {
@@ -173,15 +206,40 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 		backlog.PRs, err = flow.NormalisePRs(backlog.PRs)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
+		} else if taken {
+			merged := slices.Clone(backlog.PRs)
+			for _, link := range work.Hyperlinks {
+				if strings.HasPrefix(link.Comment, "Metronome slice ") {
+					continue
+				}
+				if pr, ok := github.PRURLRef(link.URL); ok {
+					merged = append(merged, pr)
+				}
+			}
+			if refs, err := flow.NormalisePRs(merged); err == nil {
+				backlog.PRs = refs
+			} else {
+				if backlog.ClaimedBy == "" {
+					backlog.ClaimedBy = "too many linked pull requests"
+				}
+				result.Notes = append(result.Notes, fmt.Sprintf("%s has more than 10 linked pull requests; only PR: lines are kept and the item is held; remove extra hyperlinks or add PR: lines", id))
+			}
 		}
 		if repo == "" && len(backlog.PRs) > 0 {
 			repo, _, _ = github.ParsePRRef(backlog.PRs[0])
 		}
 		for count := 0; count < work.LinkedPRs; count++ {
-			result.Notes = append(result.Notes, fmt.Sprintf("%s has a linked pull request that Metronome cannot resolve to a repository; add a PR: OWNER/NAME#N line", id))
+			note := fmt.Sprintf("%s has a linked pull request that Metronome cannot resolve to a repository; add a PR: OWNER/NAME#N line", id)
+			if taken {
+				note += " or a Hyperlink to the GitHub pull request URL"
+			}
+			result.Notes = append(result.Notes, note)
 		}
 		if work.LinkedPRs > 0 && len(backlog.PRs) == 0 && backlog.ClaimedBy == "" {
 			backlog.ClaimedBy = "linked pull request"
+		}
+		if taken && !isReady && len(backlog.PRs) == 0 && backlog.ClaimedBy == "" {
+			backlog.Started = backlog.Takeover.State
 		}
 		for _, entry := range description {
 			if entry.kind == paragraph {
@@ -218,6 +276,9 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 			}
 		}
 		result.Items = append(result.Items, backlog)
+	}
+	if len(takeAssigned) > 0 && !matched {
+		result.Notes = append(result.Notes, "take_assigned matches no Assigned To in the query result")
 	}
 	if err := errors.Join(problems...); err != nil {
 		return Result{}, err

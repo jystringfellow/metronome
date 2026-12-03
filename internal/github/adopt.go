@@ -14,6 +14,18 @@ import (
 
 var prURL = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)(?:/|/files|/commits|/checks)?$`)
 
+func PRURLRef(value string) (string, bool) {
+	match := prURL.FindStringSubmatch(value)
+	if match == nil {
+		return "", false
+	}
+	repo, number, err := ParsePRRef(match[1] + "#" + match[2])
+	if err != nil {
+		return "", false
+	}
+	return FormatPRRef(repo, number), true
+}
+
 func ParsePRRef(value string) (string, int, error) {
 	if match := prURL.FindStringSubmatch(value); match != nil {
 		value = match[1] + "#" + match[2]
