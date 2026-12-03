@@ -17,7 +17,7 @@ export type Item = {
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;
   proposal?: { title: string }[]; proposed_by?: string; proposal_runner?: string;
-  planned_slices?: { title: string }[]; plan_approved_by?: string;
+  planned_slices?: { title: string }[]; plan_approved_by?: string; started?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
   earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
   pr_observed?: { ref: string; state: string; updated_at: string }[];
@@ -30,7 +30,7 @@ export type Slice = {
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask;
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
-  pr?: PR; adopted?: unknown; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
+  pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; last_run_id?: string;
   item_dependencies?: ItemDependency[];
 };

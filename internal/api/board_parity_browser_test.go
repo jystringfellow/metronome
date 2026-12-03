@@ -470,7 +470,7 @@ func TestBoardPagePlanGate(t *testing.T) {
 	page.open("/items/I1?workstream=example")
 	page.waitFor(`document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.querySelector('main').innerText.includes('Plan gate: a person approves tier 2 and above') &&
-		document.querySelector('[role="dialog"]').innerText.includes('plan send-back I1') &&
+		` + boardDialogSection("Plan approval") + `?.querySelector('code')?.textContent.includes('plan send-back I1') &&
 		document.querySelector('[role="dialog"]').innerText.includes('Claim the next available slice.') &&
 		Array.from(document.querySelectorAll('[data-history] li')).filter(row =>
 			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
@@ -479,6 +479,48 @@ func TestBoardPagePlanGate(t *testing.T) {
 		!document.querySelector('[data-history]').innerText.includes('approved automatically')`)
 	boardSetView(page, "/")
 	page.waitFor(`document.querySelector('.overview-card[data-workstream="example"]')?.innerText.includes('Plan gate: a person approves tier 2 and above')`)
+}
+
+func TestBoardPagePlanGatePR(t *testing.T) {
+	boardBrowserPath(t)
+	for _, kind := range []string{"opened", "adopted only"} {
+		t.Run(kind, func(t *testing.T) {
+			handler := api.Handler(planGatePRFixture(t))
+			fixture := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if kind != "adopted only" || r.URL.Path != "/v1/board" {
+					handler.ServeHTTP(w, r)
+					return
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, r)
+				var board api.Board
+				if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid board fixture", http.StatusInternalServerError)
+					return
+				}
+				for index := range board.Slices {
+					slice := &board.Slices[index]
+					if slice.ID == "I1.1" {
+						slice.Adopted = &flow.AdoptedPR{Repo: slice.PR.Repo, Number: slice.PR.Number}
+						slice.PR = nil
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(board)
+			})
+			observed, _ := observeBoardRequests(t, fixture)
+			page := openBoardBrowser(t, observed)
+			page.open("/items/I1?workstream=example")
+			if kind == "opened" {
+				page.waitFor(`document.querySelector('[role="dialog"] a[href="https://github.com/acme/app/pull/12"]')`)
+			}
+			page.waitFor(boardDialogSection("Asks") + `?.textContent.includes('pat · verify · I1')`)
+			page.check(noBoardWrites + ` && ` + boardDialogSection("Plan approval") + `?.textContent.includes('Approved automatically') &&
+				` + boardDialogSection("Asks") + `?.textContent.includes('Answer to acknowledge') &&
+				!document.querySelector('[role="dialog"]').textContent.includes('metronome plan send-back I1')`)
+		})
+	}
 }
 
 func TestBoardPagePlanSendBack(t *testing.T) {
@@ -502,11 +544,13 @@ func TestBoardPagePlanSendBack(t *testing.T) {
 			Slices: []flow.SliceSpec{{Title: "Original slice", Repo: "acme/app"}}},
 		{Ref: "ACME-3", Title: "Claimed after approval", Owner: "pat", PredictedTier: &tier},
 		{Ref: "ACME-4", Title: "PR after approval", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-5", Title: "Started proposal", Owner: "pat", PredictedTier: &tier, Started: "Active",
+			Slices: []flow.SliceSpec{{Title: "Original slice", Repo: "acme/app"}}},
 	}))
 	specs := []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}
-	for _, item := range []string{"I1", "I2", "I3", "I4"} {
+	for _, item := range []string{"I1", "I2", "I3", "I4", "I5"} {
 		ok(eng.StartPlan(ctx, "pat", "", "default", item))
-		if item == "I1" || item == "I2" {
+		if item == "I1" || item == "I2" || item == "I5" {
 			ok(eng.ProposePlan(ctx, "pat", "", item, specs, "lee"))
 		} else {
 			ok(eng.ProposePlan(ctx, "pat", "", item, specs, "sam"))
@@ -537,14 +581,20 @@ func TestBoardPagePlanSendBack(t *testing.T) {
 	page.check(noBoardWrites + ` && Array.from(` + proposal + `.querySelectorAll('code'), node => node.textContent).join('\n') ===
 		'metronome plan approve I1\nmetronome plan send-back I1 --reason TEXT' &&
 		` + boardDialogSection("Next step") + `?.querySelector('pre code')?.textContent === ` + strconv.Quote(`metronome answer `+answer+` "ANSWER"`))
-	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "Too broad"))
+	ok(eng.SendBackPlan(ctx, "lee", "", "I1", "Too broad"))
 	boardRefresh(page)
-	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat declined the plan for ACME-1 “Pending proposal”: “Too broad”')`)
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('lee declined the plan for ACME-1 “Pending proposal”: “Too broad”')`)
 
 	boardSetView(page, "/items/I2?workstream=default")
 	page.waitFor(`document.querySelector('#detail-title')?.textContent === 'ACME-2 Backlog proposal' &&
 		` + proposal + `?.textContent.includes('awaiting lee')`)
 	page.check(noBoardWrites + ` && !` + proposal + `.querySelector('code')`)
+
+	boardSetView(page, "/items/I5?workstream=default")
+	page.waitFor(`document.querySelector('#detail-title')?.textContent === 'ACME-5 Started proposal' &&
+		` + proposal + `?.querySelectorAll('code').length === 2`)
+	page.check(noBoardWrites + ` && Array.from(` + proposal + `.querySelectorAll('code'), node => node.textContent).join('\n') ===
+		'metronome plan approve I5\nmetronome plan send-back I5 --reason TEXT'`)
 
 	checkWithdrawal := func(item string) {
 		t.Helper()

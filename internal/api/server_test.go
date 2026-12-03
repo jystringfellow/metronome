@@ -493,6 +493,49 @@ func TestPlanGateAPI(t *testing.T) {
 	}
 }
 
+func TestRetargetedTokenlessPlanRefusesSelfApprovalAndDecline(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	post := func(path string, body any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/backlog/sync", api.BacklogRequest{
+		Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}},
+	})
+	client.Actor = "lee"
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "example", ItemID: "I1"})
+	post("/v1/runs/R1/propose", api.RunProposeRequest{
+		Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}},
+	})
+	client.Actor = "pat"
+	post("/v1/items/I1/owner", api.ItemOwnerRequest{Owner: "lee"})
+	client.Actor = "lee"
+	for _, action := range []struct {
+		name   string
+		body   any
+		status int
+		code   flow.ErrorCode
+	}{
+		{"send-back", api.SendBackRequest{Reason: "Split the export"}, http.StatusForbidden, flow.CodeForbidden},
+		{"approve", api.ApproveRequest{}, http.StatusConflict, flow.CodeConflict},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			err := client.Post(t.Context(), "/v1/items/I1/plan/"+action.name, "", action.body, nil)
+			var status *api.StatusError
+			var refusal *flow.Error
+			if !errors.As(err, &status) || !errors.As(err, &refusal) {
+				t.Fatalf("want HTTP %d %s, got %v", action.status, action.code, err)
+			}
+			if status.Code != action.status || refusal.Code != action.code {
+				t.Fatalf("want HTTP %d %s, got HTTP %d %v", action.status, action.code, status.Code, refusal)
+			}
+		})
+	}
+}
+
 func TestPlanningAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}

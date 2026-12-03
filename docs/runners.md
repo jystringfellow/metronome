@@ -258,20 +258,28 @@ The item owner receives a verify ask identifying the automatic gate and tier. Th
 it; it does not block claims. The first slice claim closes any outstanding notice.
 
 - The owner or named approver can decline a pending plan with `metronome plan send-back ITEM --reason TEXT`.
+  Whoever proposed it by hand or through a run without its token cannot approve or decline it. The ask
+  names the proposer and says so. Self-decline on an otherwise eligible plan returns `forbidden` (HTTP 403),
+  even if the proposer becomes the owner. If the proposer is also the owner and sole approver, they can
+  replace it with `metronome plan propose`, naming another approver.
   The approval ask closes and the item keeps its Plan slot. An open answer ask still blocks the next planning
   claim. Once it is answered, the stall timer restarts and the next planner still sees `sent_back` and the
   decline reason. Eligible approval asks name both `metronome plan approve ITEM` and the send-back command.
 - With the same command, the owner or the person whose approval was recorded can withdraw a person-approved
-  plan before any slice has been claimed and only if none of the slices has a PR. Only the owner can
-  withdraw an automatic approval, before any slice is claimed. Withdrawal removes the slices, closes their
-  asks and returns the item to Plan (or the front of Ready if Plan is full). The next planner receives the reason.
-- Slices authored in the backlog are not set aside until a rule for updating authored plans exists, even if
-  a hand proposal replaced the original one. Those plans cannot be declined or withdrawn, and their approval
-  asks do not list the commands.
+  plan. Only the owner can withdraw an automatic approval. In either case, no slice can have been claimed
+  or have a PR. Withdrawal removes the slices, closes their asks and returns the item to Plan (or the front
+  of Ready if Plan is full). The next planner receives the reason.
+- For an item without `started` whose backlog entry lists slices, the plan is those authored slices. It
+  cannot be declined or withdrawn, even after a hand proposal replaces it; to change the plan, edit the
+  backlog item. Its approval ask does not list the commands. Authored slices do not block send-back on
+  started items.
 
-The board's item dialog lists approval and decline commands under **Proposed plan** for eligible proposals
-and the withdrawal command under **Plan approval** for eligible approved plans, even when **Next step**
-shows how to answer another open ask.
+Unless the item is unstarted with authored slices, the board's item dialog lists approval and decline
+commands under **Proposed plan**, or the withdrawal command under **Plan approval** if the plan is approved
+and no slice has been claimed or has a PR. These commands appear even when **Next step** shows how to answer
+another open ask.
+An open automatic-approval notice under **Asks** is shown without the withdrawal instruction when the
+plan can no longer be withdrawn. The stored notice is unchanged.
 
 Run tokens cannot set the gate or send plans back. This setting does not change merge, execution or release gates.
 
@@ -753,9 +761,9 @@ Do not use `--runner`, `METRONOME_RUNNER`, `METRONOME_RUN_TOKEN` or a run token 
 
 | Tool | What you confirm |
 | --- | --- |
-| `answer_ask` | The open ask addressed to you, and the answer you can edit. Answering an auto-approval notice acknowledges it without losing the option to send the plan back. |
+| `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices at the shown revision and tier. |
-| `send_back_plan` | The materialised slices of an unclaimed, automatically approved plan, and the reason you can edit. To send back a pending plan, use `metronome plan send-back` instead. |
+| `send_back_plan` | The materialised slices of an automatically approved plan, and the reason you can edit. The inbox offers it and the tool asks for confirmation only before any slice is claimed or has a PR. To send back a pending plan, use `metronome plan send-back` instead. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 
@@ -1080,7 +1088,8 @@ When `item.started` is set, look for an existing branch or PR for the item first
 starting over. Propose the ordinary [slices array](backlog.md) with `metronome plan propose I1 --run R1 --slices plan.json`.
 The proposal is fenced by the active lease. Invalid proposals leave the run open for correction; a successful
 proposal closes it. The [plan gate](#plan-gate) may approve a token-verified run proposal automatically.
-Send-back remains refused for items with authored slices. If there is nothing left to do, ask rather than
+Send-back remains refused for an item without `started` whose backlog entry lists slices, including one
+offered for earlier PR work; see [Plan gate](#plan-gate). If there is nothing left to do, ask rather than
 proposing an empty plan. The owner closes the source item and runs `metronome plan drop`.
 Otherwise, for token-verified and historical run proposals, the owner must approve before slice work, with a
 separate request that does not use a run token, even if they launched the planner under their own sign-in.

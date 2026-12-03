@@ -133,7 +133,7 @@ when a merge ask is open.
   single open sibling under the usual rules. The brief includes
   `earlier_prs` and any authored slices as quoted input, not an automatic proposal. A reopen observed while
   Ready blocks the offer; observations do not unwind a started plan. Approval follows the usual gate rules,
-  and send-back stays refused when the item has authored slices. If nothing remains, the planner asks;
+  and send-back stays refused when an item without `started` has authored slices. If nothing remains, the planner asks;
   the owner closes the source item and runs `metronome plan drop`. On claim or adoption the publisher tags
   the source item without changing its State or assignment; later mapped writes respect human edits using
   the snapshot's State as the initial baseline and never clear the person's assignment.
@@ -153,8 +153,20 @@ when a merge ask is open.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
 
-- Plan rejected: the owner or named approver can decline a pending plan with a reason. The item stays in Plan and keeps its slot. The owner or the person who approved a plan can withdraw it if that approval is recorded, no slice has been claimed, and no slice has a PR. Only the owner can withdraw an automatic approval, before any slice is claimed. Withdrawal returns the item to Plan or to the front of Ready if Plan is full. Slices authored in the backlog are not set aside until a rule for updating authored plans exists. The next planner receives the reason, and later run proposals require human approval. Dropping the plan frees its slot.
-  The board's item dialog lists the decline or withdrawal command for eligible plans without replacing the next step for an open ask.
+- Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
+  run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
+  on an otherwise eligible plan returns `forbidden` (HTTP 403), even if the proposer becomes the owner. If the
+  proposer is also the owner and sole approver, they can replace the proposal with `plan propose`, naming another approver.
+  A decline leaves the item in Plan with its slot. The owner or recorded approver can withdraw a person-approved
+  plan; only the owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
+  and no slice has a PR. Withdrawal returns the item to Plan or to the front of Ready if Plan is full.
+  For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
+  cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
+  block send-back on started items. The next planner receives the reason, and later run proposals require
+  human approval. Dropping the plan frees its slot.
+  The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
+  the next step for an open ask. If withdrawal is unavailable, an open automatic-approval notice in the
+  dialog only asks for acknowledgement; the stored notice is unchanged.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
   A slice waiting for rework after failed checks returns to review when the same head turns green on a rerun.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
@@ -342,7 +354,9 @@ expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `m
 runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
-and flag ID. Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
+if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
+Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the

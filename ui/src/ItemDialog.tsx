@@ -55,8 +55,10 @@ function Details({ item, lookup, events, selection }: {
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
   const sendBack = `metronome plan send-back ${shellArg(item.id)} --reason TEXT`;
+  const authored = !!item.planned_slices?.length && !item.started;
   const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
-  const canWithdraw = untouched && !item.planned_slices?.length && slices.every(slice => !slice.pr && !slice.adopted);
+  const noPR = slices.every(slice => !slice.pr && !slice.adopted);
+  const canWithdraw = untouched && noPR && !authored;
   return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
     <Typography color="text.secondary">{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
       data-key="detail:workstream" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
@@ -67,14 +69,14 @@ function Details({ item, lookup, events, selection }: {
     {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
-      {!item.planned_slices?.length && <>
+      {!authored && <>
         <pre><code>metronome plan approve {shellArg(item.id)}</code></pre>
         <pre><code>{sendBack}</code></pre>
       </>}
     </Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
-      {untouched && <pre><code>{sendBack}</code></pre>}
+      {canWithdraw && <pre><code>{sendBack}</code></pre>}
     </Section> : item.plan_approved_by && <Section title="Plan approval">
       <Typography>Approved by {item.plan_approved_by}.</Typography>
       {canWithdraw && <pre><code>{sendBack}</code></pre>}
@@ -100,7 +102,9 @@ function Details({ item, lookup, events, selection }: {
     <Section title="Assignment"><Typography>{item.assignment ?
       `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography></Section>
     <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
-      <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong><Typography>{ask.question}</Typography>
+      <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong>
+      <Typography>{ask.id === item.auto_approval?.notice_id && !canWithdraw ?
+        'Answer to acknowledge the automatic plan approval.' : ask.question}</Typography>
       {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
     </li>)}</ul> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :

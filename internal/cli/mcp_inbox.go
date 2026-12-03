@@ -47,7 +47,7 @@ func inboxSlice(board api.Board, id string) *flow.Slice {
 	return &board.Slices[index]
 }
 
-func inboxTools(flag flow.Flag, item *flow.Item) (string, []string, int64) {
+func inboxTools(board api.Board, flag flow.Flag, item *flow.Item) (string, []string, int64) {
 	switch {
 	case flag.Ask == flow.AskReview:
 		return "", nil, 0
@@ -60,6 +60,9 @@ func inboxTools(flag flow.Flag, item *flow.Item) (string, []string, int64) {
 		case flag.Ask == flow.AskApprove:
 			return "approve_plan", []string{"send_back_plan"}, item.ProposalRevision
 		case item.AutoApproval != nil && item.AutoApproval.NoticeID == flag.ID:
+			if _, err := materialisedSlices(board, item, true); err != nil {
+				return "answer_ask", nil, item.ProposalRevision
+			}
 			return "answer_ask", []string{"send_back_plan"}, item.ProposalRevision
 		}
 	}
@@ -108,7 +111,7 @@ func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 				ask.ItemID = slice.ItemID
 			}
 		}
-		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(flag, inboxItem(board, ask.ItemID))
+		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(board, flag, inboxItem(board, ask.ItemID))
 		asks = append(asks, ask)
 	}
 	notice := "Inbox actions require your confirmation in this MCP client."

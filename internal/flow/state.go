@@ -133,6 +133,8 @@ type Item struct {
 	HandProposer   string `json:"-"`
 }
 
+func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
+
 func (it *Item) needsRelease() bool {
 	return it.ConfirmedTier >= 2
 }
