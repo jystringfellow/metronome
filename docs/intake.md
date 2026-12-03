@@ -270,11 +270,12 @@ The command uses these read-only requests (the POST bodies are in private tempor
 
 ```sh
 az devops invoke --org ORG --area wit --resource wiql --route-parameters project=P --http-method POST --in-file TMP --api-version 7.1 --detect false --output json
-az devops invoke --org ORG --area wit --resource wiql --route-parameters project=P id=GUID --http-method GET --api-version 7.1 --detect false --output json
+az devops invoke --org ORG --area wit --resource queries --route-parameters project=P query=GUID --query-parameters $expand=wiql --http-method GET --api-version 7.1 --detect false --output json
 az devops invoke --org ORG --area wit --resource workitemsbatch --route-parameters project=P --http-method POST --in-file TMP --api-version 7.1 --detect false --output json
 ```
 
-The first body is `{"query":"<WIQL text>"}`. The batch body is
+The first body is `{"query":"<WIQL text>"}`. A saved query is read first with the `queries` request, and its WIQL is then
+sent in that body. The batch body is
 `{"ids":[1,2],"$expand":"relations","errorPolicy":"fail"}`. Details are read in batches of at most 200 IDs.
 Ranked items come first, lowest rank first, with ties broken by ID; unranked items come last.
 

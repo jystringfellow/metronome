@@ -53,10 +53,12 @@ func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-func (az AZ) invoke(ctx context.Context, org, project, resource, id, method, mediaType string, body any) ([]byte, error) {
+func (az AZ) invoke(ctx context.Context, org, project, resource string, route, query []string, method, mediaType string, body any) ([]byte, error) {
 	args := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", resource, "--route-parameters", "project=" + project}
-	if id != "" {
-		args = append(args, "id="+id)
+	args = append(args, route...)
+	if len(query) > 0 {
+		args = append(args, "--query-parameters")
+		args = append(args, query...)
 	}
 	args = append(args, "--http-method", method)
 	if body != nil {
@@ -96,19 +98,41 @@ func (az AZ) invoke(ctx context.Context, org, project, resource, id, method, med
 }
 
 func (az AZ) Query(ctx context.Context, target Target) ([]int, error) {
-	var body any
-	if target.QueryID == "" {
-		body = map[string]string{"query": target.WIQL}
+	wiql := target.WIQL
+	if target.QueryID != "" {
+		saved, err := az.savedQueryWIQL(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		wiql = saved
 	}
-	method := "GET"
-	if body != nil {
-		method = "POST"
-	}
-	data, err := az.invoke(ctx, target.Org, target.Project, "wiql", target.QueryID, method, "", body)
+	data, err := az.invoke(ctx, target.Org, target.Project, "wiql", nil, nil, "POST", "", map[string]string{"query": wiql})
 	if err != nil {
 		return nil, err
 	}
 	return ParseQuery(data)
+}
+
+func (az AZ) savedQueryWIQL(ctx context.Context, target Target) (string, error) {
+	data, err := az.invoke(ctx, target.Org, target.Project, "queries", []string{"query=" + target.QueryID}, []string{"$expand=wiql"}, "GET", "", nil)
+	if err != nil {
+		return "", err
+	}
+	return ParseSavedQuery(data)
+}
+
+func ParseSavedQuery(data []byte) (string, error) {
+	var result struct {
+		IsFolder bool   `json:"isFolder"`
+		WIQL     string `json:"wiql"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", fmt.Errorf("saved query: %w", err)
+	}
+	if result.IsFolder || strings.TrimSpace(result.WIQL) == "" {
+		return "", fmt.Errorf("the saved query has no WIQL; use a saved query, not a folder")
+	}
+	return result.WIQL, nil
 }
 
 func ParseQuery(data []byte) ([]int, error) {
@@ -234,7 +258,7 @@ func (az AZ) WorkItems(ctx context.Context, org, project string, ids []int) ([]W
 	for start := 0; start < len(ids); start += 200 {
 		batch := ids[start:min(start+200, len(ids))]
 		body := map[string]any{"ids": batch, "$expand": "relations", "errorPolicy": "fail"}
-		data, err := az.invoke(ctx, org, project, "workitemsbatch", "", "POST", "", body)
+		data, err := az.invoke(ctx, org, project, "workitemsbatch", nil, nil, "POST", "", body)
 		if err != nil {
 			return nil, err
 		}
