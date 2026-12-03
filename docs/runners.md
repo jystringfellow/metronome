@@ -432,16 +432,18 @@ Unresolved threads from earlier work can still appear in the next brief. Plain c
 review bodies still need to be newer than the first PR recording to count towards quiet-period rework;
 comments are marked handled once the poller has replied. The poller pages threads, their comments, PR
 conversation comments and reviews. On a tracked PR it captures visible trusted first-page commands before
-recording PR opening, checks and conflict or behind rework, then captures commands on later pages before
-review entry or verdicts. Review entry waits for the full read to establish that activity is settled. Replies
-use the complete read to find existing reply markers. Posting or resolving a reply invalidates that read;
-review entry and verdicts use a fresh full read.
+recording lifecycle facts (PR opening, checks, conflict or behind rework, and merge or closure observations).
+It captures later-page commands after those facts and before review entry or verdicts. `ready-for-review`
+waits for the full read to establish that activity is settled. Replies use the complete read to find existing
+reply markers. Posting a reply or resolving a thread invalidates that read; review entry and verdicts use a
+fresh full read. After a PR merges or closes, the poller only reads activity when it has pending replies to
+post or threads to resolve. It does not complete the snapshot review list or record verdicts for those PRs.
 
 The first page counts against `github poll --review-page-budget N` (default 50, minimum 1). The same limit
 applies separately to a bounded snapshot review read when `gh pr list` returns at least 100 reviews and the
 poll does not read activity to fill the list. The per-round required-check read does not count against
 this budget. A failed `gh pr view` can be retried without reviews to record lifecycle facts without treating
-the missing reviews as an empty list. Incomplete reads
+the missing reviews as an empty list or bypassing the review-entry hold. Incomplete reads
 report the parts, counts and reasons once per slice per round. The poller holds approval, review rework and
 same-head approval recovery while review data is incomplete, but still records visible trusted commands.
 Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.

@@ -247,9 +247,11 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   rework reuses its tracking. Changing back to draft does not pause existing tracking.
 - Outside the hold, tracking normally fixes a floor at the latest of head recording, rework start and entry
   to review. Capture records trusted commands once, strictly after both the tracking floor and the first PR
-  recording. On an already tracked PR, first-page commands are captured before lifecycle recording; commands
-  on later pages are captured after lifecycle recording and before verdicts. The held capture pass runs over
-  the full paged read and scans resolved as well as unresolved threads so a command resolved before the next
+  recording. On an already tracked PR, first-page commands are captured before lifecycle recording (PR opening,
+  checks, conflict or behind rework, and merge or closure observations). Later-page commands follow those
+  observations and precede verdicts. `ready-for-review` is separate and waits for complete, settled activity.
+  The held capture pass runs over the full paged read and scans resolved as well as unresolved threads so a
+  command resolved before the next
   read is not lost. Other capture passes skip resolved threads. Reply writes invalidate the activity read;
   admission and verdicts use a fresh full read. Capture does not advance status or version.
   Approval ends the capture window and resets the floor but keeps seen IDs; replacing the PR resets tracking
@@ -275,7 +277,9 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
   withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an
   unanswered trusted thread) even when the snapshot review list is incomplete. Visible trusted commands can
-  still be captured from partial activity.
+  still be captured from partial activity. A merged or closed PR gets no verdicts or snapshot review-list
+  completion. Pending replies still use bounded activity to find existing markers, post replies and resolve
+  addressed threads.
 
 ## 5. Humans in the loop
 

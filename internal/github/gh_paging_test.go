@@ -800,23 +800,88 @@ func TestPollPagedRepliesRefreshVerdicts(t *testing.T) {
 	}
 }
 
+func TestPollPostsRepliesOnTerminalPR(t *testing.T) {
+	for _, state := range []github.PRState{github.PRMerged, github.PRClosed} {
+		t.Run(strings.ToLower(string(state)), func(t *testing.T) {
+			poll := newCommandPoll(t, true)
+			poll.conflict()
+			thread := poll.comment("thread-command", "pat", "Thread")
+			conversation := poll.comment("conversation-command", "pat", "Conversation")
+			poll.reviews.activity.Threads = []github.Thread{{ID: "T150", Comments: []github.Comment{thread}}}
+			poll.reviews.activity.Conversation = []github.Comment{conversation}
+			poll.poll("review-command", "review-command")
+			run := poll.claim()
+			poll.brief(run, thread.ID, conversation.ID)
+			poll.submit(run, flow.ReviewReply{Comment: "T150", Addressed: true}, flow.ReviewReply{Comment: conversation.ID, Addressed: true})
+			pages := newReviewPages(t)
+			pages.head, pages.state = "head-b", string(state)
+			if state == github.PRClosed {
+				result, err := poll.engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, pages.head)
+				must(t, result, err)
+			}
+			pages.conversationComment = func(index int) pageObject {
+				if index != 8 {
+					return nil
+				}
+				return pageObject{"id": "existing-marker", "body": "<!-- metronome:reply " + run.RunID + " " + conversation.ID + " -->", "author": pageObject{"login": "viewer", "__typename": "User"}}
+			}
+			var threadPosts, resolves int
+			gh := github.GH{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				switch {
+				case len(args) > 3 && strings.Contains(args[3], "addPullRequestReviewThreadReply"):
+					if !slices.Contains(args, "id=T150") || !strings.Contains(strings.Join(args, " "), "Addressed in `head-b` by run "+run.RunID) {
+						t.Fatal(args)
+					}
+					threadPosts++
+					return []byte(`{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"posted"}}}}`), nil
+				case len(args) > 3 && strings.Contains(args[3], "resolveReviewThread"):
+					if threadPosts != 1 || !slices.Contains(args, "id=T150") {
+						t.Fatal(threadPosts, args)
+					}
+					resolves++
+					return []byte(`{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}`), nil
+				default:
+					return pages.run(ctx, args...)
+				}
+			}}
+			poll.poller.Source, poll.poller.Reviews = gh, gh
+			if state == github.PRMerged {
+				poll.poll("pr-opened", "merged", "review-replies")
+			} else {
+				result := poll.poll("review-replies")
+				if !strings.Contains(strings.Join(result.Notes, "\n"), "closed without merging") {
+					t.Fatal(result)
+				}
+			}
+			if threadPosts != 1 || resolves != 1 || pages.activityCalls != 7 || pages.reviewCalls != 0 || len(slice(t, poll.engine).PendingReplies) != 0 {
+				t.Fatal(threadPosts, resolves, pages.activityCalls, pages.reviewCalls, slice(t, poll.engine).PendingReplies)
+			}
+		})
+	}
+}
+
 func TestPollTerminalPRsSkipReviewReads(t *testing.T) {
 	for _, mode := range []string{"closed", "merged", "adopted merged", "merged fallback"} {
 		t.Run(mode, func(t *testing.T) {
 			pages := newReviewPages(t)
 			gh := github.GH{Run: pages.run}
 			var poller github.Poller
+			var engine *flow.Engine
 			if mode == "adopted merged" {
-				_, poller = adoptPagePR(t, gh)
+				engine, poller = adoptPagePR(t, gh)
 				pollMerge(t, poller)
 			} else {
 				poll := newCommandPoll(t, true)
-				poller = poll.poller
+				engine, poller = poll.engine, poll.poller
 				poller.Source, poller.Reviews, poller.Adopt = gh, gh, gh
 				if mode == "merged fallback" {
 					poll.conflict()
 					poller.Source = fakeGitHub{}
 				}
+			}
+			// TestPollPostsRepliesOnTerminalPR covers the pending-replies case.
+			if pending := slice(t, engine).PendingReplies; len(pending) != 0 {
+				t.Fatal(pending)
 			}
 			pages.activityCalls, pages.reviewCalls = 0, 0
 			pages.state = "MERGED"
@@ -837,6 +902,32 @@ func TestPollTerminalPRsSkipReviewReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPollVerdictNotesWithReviewSource(t *testing.T) {
+	t.Run("stale approval", func(t *testing.T) {
+		poll := newCommandPoll(t, true)
+		poll.snap.Reviews = []github.Review{{ID: "stale", Author: "rev", State: github.ReviewApproved, CommitSHA: "old", SubmittedAt: poll.clock}}
+		result := poll.poll()
+		if !slices.Contains(result.Notes, "I1.1 acme/app#7: approval by rev is for old, not the head head-a") {
+			t.Fatal(result.Notes)
+		}
+	})
+	t.Run("incomplete review list", func(t *testing.T) {
+		poll := newCommandPoll(t, true)
+		poll.snap.Reviews = []github.Review{{ID: "approval", Author: "rev", State: github.ReviewApproved, CommitSHA: poll.snap.HeadSHA, SubmittedAt: poll.clock}}
+		poll.snap.ReviewsIncomplete = true
+		poll.reviews.head = nil
+		poll.reviews.activity.HeadSHA = ""
+		result, err := poll.poller.Once(t.Context())
+		if err != nil || len(result.Errors) != 1 || len(result.Coverage) != 1 {
+			t.Fatal(result, err)
+		}
+		wantRecorded(t, result)
+		if strings.Count(strings.Join(result.Notes, "\n"), "I1.1 acme/app#7: review list incomplete; approval and change requests held") != 1 {
+			t.Fatal(result.Notes)
+		}
+	})
 }
 
 func TestPollSameHeadRecoveryHoldsIncompleteReviews(t *testing.T) {

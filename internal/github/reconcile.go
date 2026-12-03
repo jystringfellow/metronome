@@ -126,6 +126,7 @@ const (
 )
 
 const recoveryHold = "checks green again at %s after approval; approval restore held until review data is complete"
+const reviewListHold = "review list incomplete; approval and change requests held"
 
 func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool) ([]Action, []string) {
 	return reconcileInPhase(sl, snap, settings, review, discovered, phaseAll)
@@ -350,7 +351,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 
 func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any)) {
 	if snap.ReviewsIncomplete {
-		note("review list incomplete; approval and change requests held")
+		note(reviewListHold)
 		return
 	}
 	latest := latestVerdicts(snap.Reviews, sl.Approvers)

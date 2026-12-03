@@ -287,25 +287,29 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if ok && snap == nil && p.Reviews != nil && len(sl.PendingReplies) > 0 {
 		res.Notes = append(res.Notes, sl.ID+": PR unavailable; review replies deferred")
 	}
-	if ok && open {
-		wroteReplies := false
-		if held == nil {
-			needsCurrent := p.Reviews != nil || len(snap.Reviews) > 0 || snap.ReviewsIncomplete || len(target.AskIDs) > 0
-			if needsCurrent && (len(actions) > 0 || len(sl.PendingReplies) > 0) && !refresh() {
+	wroteReplies := false
+	if ok && snap != nil && held == nil {
+		needsCurrent := p.Reviews != nil && len(sl.PendingReplies) > 0
+		if open {
+			needsCurrent = (p.Reviews != nil || len(snap.Reviews) > 0 || snap.ReviewsIncomplete || len(target.AskIDs) > 0) &&
+				(len(actions) > 0 || len(sl.PendingReplies) > 0)
+		}
+		if needsCurrent && !refresh() {
+			return
+		}
+		capture(readFull)
+		if p.Reviews != nil && len(sl.PendingReplies) > 0 && (read.capturedStage == readNone || read.captured) {
+			before := len(res.Recorded)
+			if p.postReplies(ctx, sl, snap, &read, res) {
+				wroteReplies = true
+				read = ActivityRead{coverage: &coverage, reported: read.reported}
+			}
+			if len(res.Recorded) > before && !refresh() {
 				return
 			}
-			capture(readFull)
-			if p.Reviews != nil && len(sl.PendingReplies) > 0 && (read.capturedStage == readNone || read.captured) {
-				before := len(res.Recorded)
-				if p.postReplies(ctx, sl, snap, &read, res) {
-					wroteReplies = true
-					read = ActivityRead{coverage: &coverage, reported: read.reported}
-				}
-				if len(res.Recorded) > before && !refresh() {
-					return
-				}
-			}
 		}
+	}
+	if ok && open {
 		sameHead := sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
 		inReview := (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
 		recovering := sameHead && sameHeadRecovery(sl, snap)
@@ -650,7 +654,11 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if p.Now != nil {
 		now = p.Now()
 	}
-	if read.stage != readFull || read.Truncated || snap.ReviewsIncomplete {
+	if read.stage != readFull || read.Truncated {
+		return nil
+	}
+	if snap.ReviewsIncomplete {
+		res.Notes = append(res.Notes, fmt.Sprintf("%s %s#%d: %s", sl.ID, snap.Repo, snap.Number, reviewListHold))
 		return nil
 	}
 	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, read.Activity, snap, now, p.canWrite(ctx, snap.Repo, res))
@@ -677,7 +685,8 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if merge == (flow.MergeSettings{}) {
 		merge = flow.DefaultMergeSettings()
 	}
-	actions, _ := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
+	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
+	res.Notes = append(res.Notes, verdictNotes...)
 	for _, action := range actions {
 		if action.Event == "approved" {
 			return []Action{action}
