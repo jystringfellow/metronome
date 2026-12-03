@@ -209,7 +209,10 @@ Humans are a flag and an inbox, not a stage.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
-  at or after that team's `since`. The registry follows PR identities, so replaced-but-open PRs still
+  at or after that team's `since`. An optional `route_command` looks up owning teams in repo pages:
+  returned routes override the file and use the later of `route_since` and their own optional cutoff.
+  Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
+  The registry follows PR identities, so replaced-but-open PRs still
   qualify. Drafts are held; ended is final and ended PRs are never issued. Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The

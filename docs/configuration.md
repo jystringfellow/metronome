@@ -42,7 +42,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   "teams": [
     {"name": "example", "repos": ["acme/app"], "channel": "#example", "mention": "@example", "since": "2026-12-03T07:00:00Z"}
   ],
-  "team_notify": {"every": "1m", "command": ["./notify-team.sh"], "batch": 50}
+  "team_notify": {
+    "every": "1m", "command": ["./notify-team.sh"], "batch": 50,
+    "route_command": ["./route-team.sh"], "route_since": "2026-12-03T07:00:00Z"
+  }
 }
 ```
 
@@ -50,7 +53,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
-- `teams`: optional with `team_notify`; configure both or neither. Each team has a unique `name` using
+- `teams`: requires `team_notify`; optional when `team_notify.route_command` is set. Each team has a unique `name` using
   the workstream-name format, a nonempty list of `repos` in `OWNER/NAME` format (lowercased on load),
   and required `channel`, `mention` and RFC 3339 `since` values. Each repo can appear only once and
   there are at most 1000 repos across all teams. `channel` and `mention` must each be 1–256 UTF-8
@@ -58,7 +61,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   their team's `since` are eligible.
 - `team_notify`: optional instance-wide [team notice command](team-notify.md) with a positive duration
   `every`, nonempty `command` argv, optional `actor` (defaults to the instance actor), and optional
-  `batch` from 1 to 100 (default 50). Requires at least one team, not `github_poll`.
+  `batch` from 1 to 100 (default 50). Requires at least one file team or a nonempty `route_command`
+  argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
+  refused without it. Command routes override the file and use the later of `route_since` and their
+  own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
+  without falling back to the file or moving the cursors. See [owning-team lookup](team-notify.md#look-up-the-owning-team).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
   an owner or operator for later changes.
@@ -207,7 +214,7 @@ next round waits the configured interval minus the elapsed round time (at least 
 retry after one second, doubling on consecutive failures and capped at the configured interval, except for
 [manager loops](manager.md), which retry at the next scheduled round. Success resets the backoff. Logs include
 the loop name, round number, elapsed time, status and retry delay if applicable; command output is prefixed
-with its loop name, except that `notify` and `team_notify` command output is never logged. Metronome does
+with its loop name, except that `notify`, `team_notify` and `route_command` output is never logged. Metronome does
 not log command arguments or environment, or a team's channel or mention.
 
 **Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show

@@ -76,6 +76,12 @@ type deliveryErrors struct {
 }
 
 func runDeliveryCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors) error {
+	return runReportCommand(ctx, args, envName, fileName, payload, extraEnv, errs, func(body []byte) bool {
+		return validDeliveredReport(body, issued)
+	})
+}
+
+func runReportCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool) error {
 	dir, err := os.MkdirTemp("", "metronome-notify-*")
 	if err != nil {
 		return errs.input
@@ -102,7 +108,7 @@ func runDeliveryCommand(ctx context.Context, args []string, envName, fileName st
 	if err != nil {
 		return errs.command
 	}
-	if !validDeliveredReport(report.buf.Bytes(), issued) {
+	if !accept(report.buf.Bytes()) {
 		return errs.report
 	}
 	return nil
