@@ -120,6 +120,58 @@ func TestHumanReviewAskLifecycle(t *testing.T) {
 	}
 }
 
+func TestHumanReviewAskInheritedSettings(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		defaults  []string
+		wantClose bool
+	}{
+		{name: "different effective reviewers", defaults: []string{"other"}, wantClose: true},
+		{name: "same effective reviewers", defaults: []string{"ai"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, req := reviewAskHarness(t)
+			h.cfg.WorkstreamDefaults.Review.RequiredAIReviewers = &test.defaults
+			h.eng = h.reload()
+			h.raiseReview(req)
+			askID := h.inbox("pat")[0].ID
+			assertOpen := func() {
+				t.Helper()
+				if inbox := h.inbox("pat"); len(inbox) != 1 || inbox[0].ID != askID {
+					t.Fatalf("expected review ask %s to remain open, got %v", askID, inbox)
+				}
+			}
+			partial := flow.PartialReviewSettings{RequiredAIReviewers: &req.Reviewers}
+			result := h.ok(h.eng.SetReviewSettings(ctx(), "operator", "same-reviewers", "default", partial))
+			wantEventTypes(t, result)
+			assertOpen()
+
+			result = h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "inherit-reviewers", "default", []string{"review.required_ai_reviewers"}))
+			if test.wantClose {
+				wantEventTypes(t, result, flow.EvWorkstreamSettingsInherited, flow.EvFlagResolved)
+				var closed struct {
+					ID         string `json:"flag_id"`
+					Answer     string `json:"answer"`
+					Resolution string `json:"resolution"`
+				}
+				if err := json.Unmarshal(result.Events[1].Data, &closed); err != nil || closed.ID != askID ||
+					closed.Answer != "review settings changed" || closed.Resolution != "closed_without_answer" {
+					t.Fatalf("unexpected review ask resolution: %+v (%v)", closed, err)
+				}
+				if inbox := h.inbox("pat"); len(inbox) != 0 {
+					t.Fatalf("expected review ask to close, got %v", inbox)
+				}
+				return
+			}
+			wantEventTypes(t, result, flow.EvWorkstreamSettingsInherited)
+			assertOpen()
+			result = h.ok(h.eng.SetReviewSettings(ctx(), "operator", "pin-reviewers", "default", partial))
+			wantEventTypes(t, result, flow.EvWorkstreamReviewSet)
+			assertOpen()
+		})
+	}
+}
+
 func TestHumanReviewAskOwnerTimeoutAndHistory(t *testing.T) {
 	h, req := reviewAskHarness(t)
 	result := h.raiseReview(req)

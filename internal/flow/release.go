@@ -32,29 +32,25 @@ func (p ReleaseSettings) Validate() error {
 	}
 }
 
+var defaultReleaseSettings = ReleaseSettings{ClaimTiers: "2_and_3"}
+
 func (ws Workstream) ReleaseSettings() ReleaseSettings {
-	if ws.Release == nil {
-		return ReleaseSettings{ClaimTiers: "2_and_3"}
-	}
-	return *ws.Release
+	return resolveSettings(releaseFields, defaultReleaseSettings, ws.settingDefaults().Release, ws.OwnRelease)
 }
 
 type releaseSettingsSet struct {
+	Own        *[]string       `json:"own,omitempty"`
 	Workstream string          `json:"workstream"`
 	Settings   ReleaseSettings `json:"settings"`
 }
 
 func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, workstream string, settings ReleaseSettings) (Result, error) {
-	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
-		ws := d.s.Workstreams[workstream]
-		if ws == nil {
-			return errUnknown("workstream", workstream)
-		}
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
 		if err := settings.Validate(); err != nil {
 			return err
 		}
-		if settings != ws.ReleaseSettings() {
-			d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: workstream, Settings: settings})
+		if own, changed := settingsUpdate(releaseFields, ws.OwnRelease, &settings, ws.ReleaseSettings(), settings); changed {
+			d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: workstream, Settings: settings, Own: own})
 		}
 		return nil
 	})

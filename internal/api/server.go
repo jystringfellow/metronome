@@ -171,6 +171,10 @@ func (req *AssignRequest) UnmarshalJSON(data []byte) error {
 	return dec.Decode((*wire)(req))
 }
 
+type InheritRequest struct {
+	Fields []string `json:"fields"`
+}
+
 type WorkstreamCreateRequest struct {
 	Name string `json:"name"`
 	flow.PartialLimits
@@ -318,6 +322,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/limits", command(func(r *http.Request, c call, req flow.PartialLimits) (flow.Result, error) {
 		return eng.SetWorkstreamLimits(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/inherit", command(func(r *http.Request, c call, req InheritRequest) (flow.Result, error) {
+		return eng.InheritWorkstreamSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Fields)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/adopt-label", command(func(r *http.Request, c call, req AdoptLabelRequest) (flow.Result, error) {
 		return eng.SetAdoptLabel(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Label)

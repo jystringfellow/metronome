@@ -125,7 +125,7 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			return nil
 		}
 		fits := func(it *Item) error {
-			if it.Status == ItemReady && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan {
+			if it.Status == ItemReady && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits().Plan {
 				return fail(CodeNoCapacity, "Plan in workstream %s is at its limit", it.Workstream)
 			}
 			return nil

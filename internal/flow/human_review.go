@@ -102,3 +102,16 @@ func (e *Engine) HumanReviewUnready(ctx context.Context, actor, requestID string
 func (d *decider) closeReviewAsks(sliceID, reason string) {
 	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sliceID}, AskReview, reason)
 }
+
+func reviewAskSettingsChanged(before, after ReviewSettings) bool {
+	return !slices.Equal(before.RequiredAIReviewers, after.RequiredAIReviewers) ||
+		!slices.Equal(before.FallbackApprovers, after.FallbackApprovers)
+}
+
+func (d *decider) closeWorkstreamReviewAsks(workstream, reason string) {
+	for _, sl := range sortedSlices(d.s) {
+		if sl.Workstream == workstream {
+			d.closeReviewAsks(sl.ID, reason)
+		}
+	}
+}

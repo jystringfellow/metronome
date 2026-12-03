@@ -65,6 +65,7 @@ Workstreams:
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
+  workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
@@ -1595,11 +1596,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval *string
+	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval, inherit *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
 	if sub == "set" {
+		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
 		for name := range mergeValues {
@@ -1627,12 +1629,25 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet, planGateSet := false, false, false
+		reposSet, releaseSet, planGateSet, inheritSet := false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
 			planGateSet = planGateSet || f.Name == "plan-approval"
+			inheritSet = inheritSet || f.Name == "inherit"
 		})
+		if inheritSet {
+			if fs.NFlag() != 1 {
+				return usagef("--inherit cannot be combined with other settings")
+			}
+			fields := []string{}
+			if *inherit != "" {
+				for _, field := range strings.Split(*inherit, ",") {
+					fields = append(fields, strings.TrimSpace(field))
+				}
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/inherit", api.InheritRequest{Fields: fields})
+		}
 		if planGateSet {
 			if fs.NFlag() != 1 {
 				return usagef("--plan-approval cannot be combined with other settings")

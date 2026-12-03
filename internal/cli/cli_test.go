@@ -28,6 +28,34 @@ type env struct {
 	url   string
 }
 
+func TestWorkstreamInheritCLI(t *testing.T) {
+	env := newEnv(t)
+	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS               MERGE                            PLAN GATE\n" +
+		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto  rework,update,rerun_then_rework  always\n"
+	if text := env.ok("operator", "workstream", "list"); text != wantText {
+		t.Fatalf("workstream list = %q", text)
+	}
+	env.ok("operator", "workstream", "set", "default", "--ready", "10")
+	env.ok("operator", "workstream", "set", "default", "--trusted-bots", "example-bot")
+	if output, code := env.run("operator", "workstream", "set", "default", "--inherit", "review.trusted_bots,limits.ready", "--ready", "1"); code != 2 || !strings.Contains(output, "--inherit cannot be combined with other settings") {
+		t.Fatal(output, code)
+	}
+	if output, code := env.run("operator", "workstream", "set", "default", "--inherit", ""); code != 1 || !strings.Contains(output, "give at least one field to inherit") {
+		t.Fatal(output, code)
+	}
+	output := env.ok("operator", "workstream", "set", "default", "--inherit", "review.trusted_bots,limits.ready")
+	if output != "3\tworkstream_settings_inherited\t{\"workstream\":\"default\",\"fields\":[\"limits.ready\",\"review.trusted_bots\"]}\n" {
+		t.Fatal(output)
+	}
+	var views []flow.WorkstreamView
+	if err := json.Unmarshal([]byte(env.ok("operator", "workstream", "list", "--json")), &views); err != nil || len(views) != 1 || len(views[0].Sources) != len(flow.WorkstreamSettingFields) || views[0].Sources["review.trusted_bots"] != "built_in" || views[0].Sources["limits.ready"] != "built_in" {
+		t.Fatal(views, err)
+	}
+	if text := env.ok("operator", "workstream", "list"); text != wantText {
+		t.Fatalf("workstream list after inherit = %q", text)
+	}
+}
+
 func intp(tier int) *int { return &tier }
 
 type handlerTransport struct{ h http.Handler }

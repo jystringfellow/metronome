@@ -96,6 +96,10 @@ The approver cap remains global per person. Existing logs and backlog syncs with
 `default`. A zero stage limit prevents new slot allocations in that stage; existing slots stay held.
 Ranks are local to each workstream. Without a filter, planning and claims choose eligible work across
 workstreams, and each workstream has its own board view.
+Stage limits and review, merge, release and plan approval settings resolve per field: a workstream's
+own value, then the instance default if provided, then the built-in value. Setting a field pins it;
+`workstream set NAME --inherit FIELD,...` removes the override. Use `workstream list --json` for the
+complete CLI settings view, including `sources` (`workstream`, `defaults` or `built_in`).
 Each workstream can configure review triggers and trust with `workstream set`: Request changes is on,
 the command is `/metronome fix`, and the quiet period is `10m` by default. Automatic trust counts people on
 private and internal repositories, and only people with write access on public repositories. Bots require an
@@ -121,6 +125,8 @@ releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all`
 Release and `none` lets every tier finish at its last merge. The policy is set for an item at final PR
 approval, so items already in Release keep their path. The `/v1/board` item's `release_wait` line shows
 the open release run, the open verify ask, or that no release runner is dispatching for the workstream.
+Ticks fill available slots for items awaiting Release in rank order, breaking ties by item ID. Lowering
+the limit does not revoke any slots.
 See [release work](docs/runners.md#release-work).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
@@ -210,6 +216,8 @@ metronome intake --workstream metronome --every 10m -- metronome github issues -
 metronome intake --workstream default -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat
 ./metronome workstream set example --execute 2
 ./metronome workstream list
+./metronome workstream set example --inherit limits.execute
+./metronome workstream list --json
 ./metronome board --workstream example
 ./metronome board --label slow
 ```

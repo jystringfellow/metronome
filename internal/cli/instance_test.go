@@ -4,14 +4,73 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+func TestInstanceConfigPinsLegacySettingsOnce(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	configPath := filepath.Join(t.TempDir(), "instance.json")
+	if err := os.WriteFile(configPath, []byte(`{"version":1,"workstreams":[{"name":"default","limits":{"ready":10},"merge":{"on_behind":"update"},"release":{"claim_tiers":"2_and_3"},"review":{"changes_requested":true,"trusted_bots":["example-bot"]}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := flow.Event{ID: "legacy", Type: flow.EvWorkstreamReviewSet, Data: []byte(`{"workstream":"default","settings":{"changes_requested":true,"command":"/metronome fix","quiet_seconds":600,"trust":"auto","trusted_bots":["example-bot"]}}`)}
+	if _, err := storage.Append(ctx, []flow.Event{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(engine *flow.Engine) flow.WorkstreamView {
+		var result flow.WorkstreamView
+		engine.View(func(state *flow.State) { result = state.WorkstreamViews()[0] })
+		result.Sources = nil
+		return result
+	}
+	for _, wantNew := range []int{4, 0} {
+		cfg, err := instance.Load(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := read(engine)
+		previous, err := storage.Load(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))}, out: io.Discard}
+		if err := service.applyInstance(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if after := read(engine); !reflect.DeepEqual(before, after) {
+			t.Fatal(before, after)
+		}
+		events, err := storage.Load(ctx)
+		if err != nil || len(events)-len(previous) != wantNew {
+			t.Fatal(events, err)
+		}
+		if wantNew > 0 {
+			var types []string
+			for _, event := range events[len(previous):] {
+				types = append(types, event.Type)
+			}
+			if !slices.Equal(types, []string{flow.EvWorkstreamLimitsSet, flow.EvWorkstreamReleaseSet, flow.EvWorkstreamMergeSet, flow.EvWorkstreamReviewSet}) {
+				t.Fatal(types)
+			}
+		}
+	}
+}
 
 type flushSink struct {
 	attempts *[]string

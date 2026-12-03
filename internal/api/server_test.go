@@ -183,6 +183,7 @@ func TestReleaseAPI(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &denial); err != nil || denial.Code != flow.CodeForbidden {
 		t.Fatal(refused.Body.String(), err)
 	}
+	request(http.MethodPost, "/v1/workstreams/default/inherit", "", executeClaim.RunToken, `{"fields":["release.claim_tiers"]}`, http.StatusForbidden)
 	post("/v1/runs/R1/submit", `{"branch":"feature"}`)
 	post("/v1/github/pr-opened", `{"slice_id":"I1.1","repo":"acme/app","number":42,"head_sha":"abc"}`)
 	request(http.MethodPost, "/v1/github/merged", "github", "", `{"slice_id":"I1.1","by":"pat","merged_at":"invalid"}`, 400)
@@ -610,6 +611,73 @@ func TestWorkstreamAIReviewSettings(t *testing.T) {
 	events, err := storage.Load(t.Context())
 	if err != nil || !reflect.DeepEqual(events, result.Events) {
 		t.Fatal(events, err)
+	}
+}
+
+func TestWorkstreamInheritAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "operator"}
+	post := func(path, id string, body, response any) error {
+		return client.Post(t.Context(), path, id, body, response)
+	}
+	mustPost := func(path, id string, body, response any) {
+		t.Helper()
+		if err := post(path, id, body, response); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const path = "/v1/workstreams/default/inherit"
+	const ordinary = "/v1/backlog/sync"
+	mustPost("/v1/workstreams", "", api.WorkstreamCreateRequest{Name: "example"}, nil)
+	mustPost("/v1/workstreams/default/review", "", map[string][]string{"trusted_bots": {"example-bot"}}, nil)
+	mustPost("/v1/workstreams/default/limits", "", map[string]int{"ready": 15}, nil)
+	request := api.InheritRequest{Fields: []string{"review.trusted_bots", "limits.ready", "review.trusted_bots", "limits.plan"}}
+	for _, fields := range [][]string{{}, {"limits.ready", "review.command"}} {
+		if err := post(path, "", api.InheritRequest{Fields: fields}, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatal(fields, err)
+		}
+	}
+	client.Actor = "pat"
+	if err := post(path, "", request, nil); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "operator"
+	items := api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "example", Owner: "pat"}}}
+	var previous, result flow.Result
+	mustPost(ordinary, "ordinary", items, &previous)
+	mustPost(path, "ordinary", request, &result)
+	if !result.Duplicate || !reflect.DeepEqual(previous.Events, result.Events) {
+		t.Fatal(previous, result)
+	}
+	result = flow.Result{}
+	mustPost(path, "inherit", request, &result)
+	if len(result.Events) != 1 || result.Events[0].Type != flow.EvWorkstreamSettingsInherited || string(result.Events[0].Data) != `{"workstream":"default","fields":["limits.ready","review.trusted_bots"]}` {
+		t.Fatal(result)
+	}
+	if err := post(ordinary, "inherit", items, nil); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatal(err)
+	}
+	if err := post("/v1/workstreams/example/inherit", "inherit", request, nil); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatal(err)
+	}
+	mustPost(path, "", request, &result)
+	if len(result.Events) != 0 {
+		t.Fatal(result)
+	}
+	var workstreams []flow.WorkstreamView
+	var board api.Board
+	if err := client.Get(t.Context(), "/v1/workstreams", &workstreams); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || !reflect.DeepEqual(workstreams, board.Workstreams) {
+		t.Fatal(board.Workstreams, err)
+	}
+	for _, view := range workstreams {
+		for _, field := range flow.WorkstreamSettingFields {
+			if view.Sources[field] != "built_in" {
+				t.Fatal(view.Name, field, view.Sources)
+			}
+		}
 	}
 }
 
