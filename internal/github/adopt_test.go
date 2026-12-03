@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func TestPRURLRef(t *testing.T) {
+	for _, suffix := range []string{"", "/", "/files", "/commits", "/checks"} {
+		if ref, ok := PRURLRef("https://github.com/ACME/App/pull/12" + suffix); !ok || ref != "acme/app#12" {
+			t.Fatal(suffix, ref, ok)
+		}
+	}
+	for _, value := range []string{"acme/app#12", "https://github.com/acme/app/issues/12", "https://example.com/acme/app/pull/12", "https://github.com/acme/app/pull/0", "https://github.com/acme/../pull/12"} {
+		if ref, ok := PRURLRef(value); ok || ref != "" {
+			t.Fatal(value, ref, ok)
+		}
+	}
+}
+
 func TestParsePRRefAndSourceChoice(t *testing.T) {
 	for _, ref := range []string{"ACME/App#12", "https://github.com/ACME/App/pull/12", "https://github.com/ACME/App/pull/12/files"} {
 		repo, number, err := ParsePRRef(ref)

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"maps"
 	"os"
 	"strings"
@@ -17,6 +18,7 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	project := fs.String("project", "", "")
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
+	takeAssigned := fs.String("take-assigned", "", "")
 	process := fs.String("process", "scrum", "")
 	overrides := map[string]string{}
 	fs.Func("map", "", func(value string) error {
@@ -40,10 +42,16 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*assignee) == "" || strings.ContainsFunc(*assignee, unicode.IsControl) {
 		return usagef("--assignee must be nonempty and contain no control characters")
 	}
+	var takeAssignedSet bool
+	fs.Visit(func(option *flag.Flag) { takeAssignedSet = takeAssignedSet || option.Name == "take-assigned" })
+	taken, err := parseTakeAssigned(*takeAssigned, takeAssignedSet)
+	if err != nil {
+		return err
+	}
 	mapping, ok := ado.ProcessMapping(*process)
 	if !ok {
 		return usagef("--process must be scrum, agile, basic or cmmi")
 	}
 	maps.Copy(mapping, overrides)
-	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
+	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TakeAssigned: taken}, a.stdin, a.out, a.errOut)
 }

@@ -18,11 +18,14 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     (flag.ask !== 'approve' || flag.subject.kind !== 'item'));
   if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
-    if (item.release_signoff) return [`metronome answer ${shellArg(item.release_signoff)} "Signed off"`, `Waiting for ${item.owner} to sign off ${item.release_signoff}.`, manual];
-    if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to answer ${answerable.id}.`, manual];
+    const wait = item.release_wait;
     const run = lookup.openReleases.get(item.id);
-    if (run) return [manual, `Release run ${run.id} is claimed by ${run.runner_id}.`];
-    return [`metronome next --stage release --runner ${runner} --item ${id}`, 'Waiting for a release runner.', manual];
+    if (run) return [manual, wait?.kind === 'run' ? wait.text : `Release run ${run.id} is claimed by ${run.runner_id}.`];
+    if (item.release_signoff) return [`metronome answer ${shellArg(item.release_signoff)} "Signed off"`,
+      wait?.kind === 'verify' ? wait.text : `Waiting for ${item.owner} to sign off ${item.release_signoff}.`, manual];
+    if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to answer ${answerable.id}.`, manual];
+    return [`metronome next --stage release --runner ${runner} --item ${id}`,
+      wait?.kind === 'unclaimed' ? wait.text : 'Waiting for a release runner.', manual];
   }
   if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
   const ready = slices.find(slice => slice.merge_ask && slice.pr);
