@@ -118,6 +118,7 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
 Humans are a flag and an inbox, not a stage.
 
 - Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
+- A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
 - Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.

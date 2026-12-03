@@ -929,21 +929,27 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 				}
 				return fail(CodeInvalid, "planning approval is requested by proposing a plan")
 			}
-			if owner == "" {
-				owner = d.s.Items[r.ItemID].Owner
-			}
+			owner := d.s.runAskOwner(r, r.ItemID, owner)
 			d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
 			d.raiseFlag(Subject{Kind: SubjectItem, ID: r.ItemID}, ask, owner, question)
 			return nil
 		}
 		sl := d.s.Slices[r.SliceID]
-		if owner == "" {
-			owner = d.s.Items[sl.ItemID].Owner
-		}
+		owner := d.s.runAskOwner(r, sl.ItemID, owner)
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, ask, owner, question)
 		return nil
 	})
+}
+
+func (s *State) runAskOwner(run *Run, itemID, owner string) string {
+	if owner != "" {
+		return owner
+	}
+	if run.AssignedBy != "" {
+		return run.AssignedBy
+	}
+	return s.Items[itemID].Owner
 }
 
 func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch string, replyLists ...[]ReviewReply) (Result, error) {
