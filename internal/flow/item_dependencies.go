@@ -421,7 +421,7 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 	}
 	for _, event := range d.events {
 		// Owner changes do not affect dependencies, and this projection shares flags with live state.
-		if event.Type == EvItemOwnerChanged {
+		if event.Type == EvItemOwnerChanged || event.Type == EvActionClosed {
 			continue
 		}
 		if err := projected.apply(event); err != nil {

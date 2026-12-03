@@ -26,6 +26,7 @@ Metronome is a design and an early proof of concept.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
+- [docs/proposals.md](docs/proposals.md): propose an answer or plan approval and let the addressee confirm it.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.
 - [docs/configuration.md](docs/configuration.md): declare workstreams and supervised loops in one file.
 - [docs/container.md](docs/container.md): running and extending the container image.
@@ -247,6 +248,13 @@ with commands that follow the [stage contracts](docs/runners.md#stage-contracts)
 The multi-architecture image packages the same binary and `gh` for single-instance hosted shadow mode.
 See [running a container](docs/container.md) for persistent storage, adjacent intake and publish loops,
 and extending the generic image. Registry publication requires the maintainer-reviewed release workflow.
+
+## Proposed actions
+
+With OIDC enabled, a signed-in agent can draft an answer or approval without acting as the person. The
+addressee reviews the draft and confirms it using their own sign-in; Metronome then records the action as
+that person. Use `metronome proposal answer` or `approve-plan` to propose, `list` or `show` to review, and
+`confirm`, `decline` or `withdraw` to act on a proposal. See [proposed actions](docs/proposals.md) for examples.
 
 ## Developing
 

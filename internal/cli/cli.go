@@ -130,6 +130,10 @@ People:
   handoff take-back H             restore the previous assignments from handoff H
   owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
   answer FLAG TEXT
+  proposal answer FLAG TEXT [--note TEXT]
+  proposal approve-plan ITEM [--tier N] [--note TEXT]
+  proposal list [--all] | show ID | confirm ID
+  proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
   release-done ITEM               finish a release by hand
 
 GitHub:
@@ -422,6 +426,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.runOnly(ctx, args, "drop", "release")
 	case "answer":
 		return a.answer(ctx, args)
+	case "proposal":
+		return a.proposal(ctx, args)
 	case "release-done":
 		return a.itemOnly(ctx, args, "release-done", "/release-done")
 	case "github":

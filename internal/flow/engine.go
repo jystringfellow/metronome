@@ -52,10 +52,11 @@ func CodeOf(err error) ErrorCode {
 }
 
 type Result struct {
-	Events    []Event  `json:"events"`
-	Duplicate bool     `json:"duplicate,omitempty"`
-	Notes     []string `json:"notes,omitempty"`
-	RunToken  string   `json:"run_token,omitempty"`
+	ProposalID string   `json:"proposal_id,omitempty"`
+	Events     []Event  `json:"events"`
+	Duplicate  bool     `json:"duplicate,omitempty"`
+	Notes      []string `json:"notes,omitempty"`
+	RunToken   string   `json:"run_token,omitempty"`
 }
 
 type Engine struct {
@@ -164,10 +165,10 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 }
 
 func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
-	return e.executeScoped(ctx, actor, requestID, "", false, fn)
+	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, fn)
 }
 
-func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, fn func(d *decider) error) (Result, error) {
+func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, fn func(d *decider) error) (Result, error) {
 	now := e.clock()
 	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
 	var lifetimeErr error
@@ -186,6 +187,10 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			}
 			return Result{}, fail(CodeConflict, "request ID was already used outside this run credential")
 		}
+		proposalID, err := e.proposalReplay(ctx, actor, requestID, i, proposal)
+		if err != nil {
+			return Result{}, err
+		}
 		op, _ := ctx.Value(handoffOpKey{}).(string)
 		priorOp := handoffOp(e.events[i])
 		if op != priorOp || (op != "" && e.events[i].Actor != actor) {
@@ -200,7 +205,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			}
 			prior = append(prior, ev)
 		}
-		return Result{Events: prior, Duplicate: true}, nil
+		return Result{Events: prior, Duplicate: true, ProposalID: proposalID}, nil
 	}
 	if lifetimeErr != nil {
 		return Result{}, lifetimeErr
@@ -246,6 +251,14 @@ func AuthFrom(ctx context.Context) *EventAuth {
 	return auth
 }
 
+func VerifiedAuth(ctx context.Context) *EventAuth {
+	auth := AuthFrom(ctx)
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped || auth == nil || auth.RunToken != "" || auth.Issuer == "" || auth.Subject == "" {
+		return nil
+	}
+	return auth
+}
+
 func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	if len(d.events) == 0 {
 		return Result{Events: []Event{}, Notes: d.notes}, nil
@@ -273,7 +286,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 		close(e.changed)
 		e.changed = make(chan struct{})
 	}
-	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken}, nil
+	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken, ProposalID: d.proposalID}, nil
 }
 
 func (e *Engine) newDecider(now time.Time, actor, requestID string) *decider {
@@ -293,18 +306,19 @@ func randomID() string {
 }
 
 type decider struct {
-	s         *State
-	cfg       Config
-	now       time.Time
-	actor     string
-	requestID string
-	events    []Event
-	notes     []string
-	newItems  int
-	newRuns   int
-	newFlags  int
-	runToken  string
-	runGrant  RunGrant
+	s          *State
+	cfg        Config
+	now        time.Time
+	actor      string
+	requestID  string
+	events     []Event
+	notes      []string
+	newItems   int
+	newRuns    int
+	newFlags   int
+	runToken   string
+	runGrant   RunGrant
+	proposalID string
 
 	closedFlags map[string]bool
 	gateEvents  map[int]bool

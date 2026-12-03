@@ -129,6 +129,14 @@ Humans are a flag and an inbox, not a stage.
 - The inbox is a query per person, oldest first, not a column.
 - Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
 
+With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
+specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,
+using their own verified bearer; the tracker then runs the normal command as that actor and records both
+identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, and respect
+the same actor rules as direct plan approval. Slice approval, merge, and release sign-off asks cannot be handled
+this way. Closing or superseding the pinned ask makes confirmation stale; moving it to a new owner permanently
+closes its pending proposals. See [proposed actions](docs/proposals.md) for permissions and audit visibility.
+
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
 
 - Backlog, Decide: the human sets the top of the ranked list and kills items. The agent keeps discovering and scoring. The queue stays as ranked.
@@ -251,6 +259,11 @@ Behavior:
 - Identity: the engineer signs in once and the connector holds a person token for next_work and my_inbox, which run before any claim. On claim it swaps to a token scoped to the claimed item only. Each session gets a runner id and a lease. Lease and heartbeat length are Open.
 - Offline: events queue locally with ids and replay on reconnect. The tracker ignores duplicates and trusts git and CI events over late reports.
 - Least privilege: the connector cannot approve, merge, or change limits. Those stay with the tracker and humans.
+
+Confirmation inside the local MCP client remains local to that client. An agent acting from another channel
+can instead use [proposed actions](docs/proposals.md): the agent signs in with its own identity and proposes,
+and the addressee signs in separately to confirm through Metronome. Trusted-local requests and scoped run
+tokens cannot use this tracker-checked channel. This does not change permissions on direct commands.
 
 Adapter anatomy:
 

@@ -117,6 +117,8 @@ type Item struct {
 	AddedAt         time.Time        `json:"added_at"`
 
 	ProposalSource string `json:"-"`
+	ProposalSeq    int64  `json:"-"`
+	ProposalFlag   string `json:"-"`
 	HandProposer   string `json:"-"`
 }
 
@@ -326,7 +328,9 @@ type State struct {
 	Runs        map[string]*Run            `json:"runs"`
 	Flags       map[string]*Flag           `json:"flags"`
 	Handoffs    map[string]*Handoff        `json:"handoffs"`
+	Proposals   map[string]*Proposal       `json:"-"`
 
+	proposalEvents map[string]string
 	inReviewSeq    map[string]int64
 	inReviewAt     map[string]time.Time
 	waitWorkstream map[string]string
@@ -347,6 +351,8 @@ func NewState() *State {
 		Runs:           map[string]*Run{},
 		Flags:          map[string]*Flag{},
 		Handoffs:       map[string]*Handoff{},
+		Proposals:      map[string]*Proposal{},
+		proposalEvents: map[string]string{},
 		inReviewSeq:    map[string]int64{},
 		inReviewAt:     map[string]time.Time{},
 		waitWorkstream: map[string]string{},
