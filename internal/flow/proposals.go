@@ -299,8 +299,16 @@ func (d *decider) prepareAnswer(req ProposalRequest, data *actionProposed) error
 		return fail(CodeConflict, "flag %s cannot take an answer proposal", f.ID)
 	}
 	itemID := f.Subject.ID
-	if f.Subject.Kind == SubjectSlice {
-		itemID = d.s.Slices[f.Subject.ID].ItemID
+	switch f.Subject.Kind {
+	case SubjectItem:
+	case SubjectSlice:
+		slice := d.s.Slices[f.Subject.ID]
+		if slice == nil {
+			return errUnknown("slice", f.Subject.ID)
+		}
+		itemID = slice.ItemID
+	default:
+		return fail(CodeConflict, "flag %s cannot take an answer proposal", f.ID)
 	}
 	if it := d.s.Items[itemID]; it != nil && it.ReleaseSignoff == f.ID {
 		return fail(CodeConflict, "flag %s asks for release sign-off", f.ID)
@@ -407,8 +415,8 @@ func (e *Engine) closeProposal(ctx context.Context, actor, requestID string, op 
 		if actor != allowed && !d.cfg.isOperator(actor) {
 			return fail(CodeForbidden, "cannot %s proposal %s", op.op, p.ID)
 		}
-		if p.Status != proposalPending {
-			return fail(CodeConflict, "proposal %s is %s", p.ID, p.Status)
+		if current := d.s.ProposalStatus(p); current != proposalPending {
+			return fail(CodeConflict, "proposal %s is %s", p.ID, current)
 		}
 		if !validNoteText(reason) {
 			return fail(CodeInvalid, "invalid proposal close reason")

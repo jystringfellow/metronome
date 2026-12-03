@@ -200,10 +200,15 @@ func TestProposalHTTPCommandsReplayAndVisibility(t *testing.T) {
 		f.request("GET", path, actor, "", "", 200, &p)
 		checkProposalView(t, f, p, first.ProposalID, actor == "operator")
 	}
+	f.ok(f.eng.RaiseFlag(t.Context(), "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Another question?", "pat"))
 	for _, op := range []struct{ name, actor, body string }{
 		{"decline", "pat", `{"reason":"private reason"}`}, {"withdraw", "bot", `{"reason":"private reason"}`}, {"confirm", "pat", ""},
 	} {
-		id := f.create("", answerProposalBody).ProposalID
+		draft := answerProposalBody
+		if op.name == "confirm" {
+			draft = strings.Replace(draft, `"F1"`, `"F2"`, 1)
+		}
+		id := f.create("", draft).ProposalID
 		target := "/v1/proposals/" + id + "/" + op.name
 		var result, duplicate flow.Result
 		f.request("POST", target, op.actor, op.name, op.body, 200, &result)
@@ -219,12 +224,24 @@ func TestProposalHTTPCommandsReplayAndVisibility(t *testing.T) {
 			t.Fatal("replay added events")
 		}
 	}
+	before = f.eng.LastSeq()
+	f.request("POST", "/v1/flags/F1/resolve", "pat", "confirm", `{"answer":"direct"}`, 409, nil)
+	if f.eng.LastSeq() != before {
+		t.Fatal("legacy replay added events")
+	}
+	f.request("POST", "/v1/flags/F1/resolve", "pat", "", `{"answer":"direct"}`, 200, nil)
 	var stale flow.Proposal
 	f.request("GET", path, "pat", "", "", 200, &stale)
 	if stale.Status != "stale" {
 		t.Fatalf("status %s, want stale", stale.Status)
 	}
+	before = f.eng.LastSeq()
 	f.request("POST", path+"/confirm", "pat", "", "", 409, nil)
+	f.request("POST", path+"/decline", "pat", "", "", 409, nil)
+	f.request("POST", path+"/withdraw", "bot", "", "", 409, nil)
+	if f.eng.LastSeq() != before {
+		t.Fatalf("rejected commands appended events: %+v", f.eng.EventsAfter(before, 0))
+	}
 	for _, path := range []string{"/v1/board", "/v1/inbox/pat"} {
 		body := f.request("GET", path, "pat", "", "", 200, nil).Body.String()
 		for _, hidden := range []string{`"proposals"`, `"proposal_id"`, `"proposal_seq"`, `"proposal_flag"`, `"proposalEvents"`, "private note"} {
@@ -232,6 +249,38 @@ func TestProposalHTTPCommandsReplayAndVisibility(t *testing.T) {
 				t.Fatalf("%s exposed %s", path, hidden)
 			}
 		}
+	}
+}
+
+func TestProposalReplayPrecedesWorkstreamSettingsAuthorization(t *testing.T) {
+	f := newProposalAPI(t)
+	const path = "/v1/workstreams/default/run-as"
+	const body = `{"run_as":"other"}`
+	const proposalKey = "create-identity"
+	const settingsKey = "legacy-settings"
+	f.create(proposalKey, answerProposalBody)
+	var written flow.Result
+	f.request("POST", path, "operator", settingsKey, body, 200, &written)
+	before := f.eng.LastSeq()
+	for _, actor := range []string{"other", "operator"} {
+		var problem flow.Error
+		f.request("POST", path, actor, proposalKey, body, 409, &problem)
+		if problem.Code != flow.CodeConflict || problem.Message != "request ID belongs to a proposal operation" {
+			t.Fatalf("wrong proposal replay error for %s: %+v", actor, problem)
+		}
+	}
+	for _, key := range []string{"unused-settings", settingsKey} {
+		f.request("POST", path, "other", key, body, 403, nil)
+	}
+	var replay flow.Result
+	f.request("POST", path, "operator", settingsKey, body, 200, &replay)
+	if !replay.Duplicate || !reflect.DeepEqual(replay.Events, written.Events) {
+		t.Fatalf("legacy settings replay changed: %+v", replay)
+	}
+	f.request("POST", "/v1/tick", "pat", proposalKey, "", 200, nil)
+	f.request("POST", "/v1/tick", "pat", settingsKey, "", 403, nil)
+	if f.eng.LastSeq() != before {
+		t.Fatalf("rejected or replayed commands appended events: %+v", f.eng.EventsAfter(before, 0))
 	}
 }
 

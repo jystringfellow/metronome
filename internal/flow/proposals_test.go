@@ -115,6 +115,23 @@ func TestProposalAnswerConfirmation(t *testing.T) {
 	proposalStatus(h, created.ProposalID, "confirmed")
 }
 
+func TestProposalAnswerForSlice(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItemAt("I1", 1, 1)
+	flag := proposalFlag(h, flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, flow.AskAnswer, "pat")
+	created := proposeAnswer(h, "", flag)
+	wantEventTypes(t, created, flow.EvActionProposed)
+	if data := proposalData(t, created.Events[0]); data["item_id"] != "I1" || data["flag_id"] != flag {
+		t.Fatalf("wrong slice ask target: %v", data)
+	}
+	confirmed := h.ok(h.eng.ConfirmAction(proposalAuth("pat"), "pat", "", created.ProposalID))
+	wantEventTypes(t, confirmed, flow.EvFlagResolved, flow.EvActionConfirmed)
+	if data := proposalData(t, confirmed.Events[0]); data["flag_id"] != flag || data["resolution"] != "answered" {
+		t.Fatalf("wrong slice ask resolution: %v", data)
+	}
+}
+
 func TestProposalPlanPinsRevisionAcrossReplay(t *testing.T) {
 	setup := func() (*harness, flow.Result) {
 		h := newHarness(t, nil)
@@ -235,6 +252,14 @@ func TestProposalStaleness(t *testing.T) {
 			before := h.eng.LastSeq()
 			_, err := h.eng.ConfirmAction(proposalAuth("pat"), "pat", "confirm", created.ProposalID)
 			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.DeclineAction(proposalAuth("pat"), "pat", "", created.ProposalID, "")
+			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.WithdrawAction(proposalAuth("bot"), "bot", "", created.ProposalID, "")
+			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.DeclineAction(proposalAuth("other"), "other", "", created.ProposalID, "")
+			wantCode(t, err, flow.CodeForbidden)
+			_, err = h.eng.WithdrawAction(proposalAuth("other"), "other", "", created.ProposalID, "")
+			wantCode(t, err, flow.CodeForbidden)
 			after := flow.Result{Events: h.eng.EventsAfter(before, 0)}
 			if cause == "timeout" {
 				wantEventTypes(t, after, flow.EvFlagTimedOut)
@@ -327,7 +352,7 @@ func TestProposalAuthorizationAndReplay(t *testing.T) {
 	if replay := h.ok(h.eng.ResolveFlag(ctx(), "bot", "legacy", flag, "Direct")); !replay.Duplicate || !reflect.DeepEqual(legacy.Events, replay.Events) {
 		t.Fatalf("legacy replay changed: %+v", replay)
 	}
-	for _, op := range []struct {
+	ops := []struct {
 		name      string
 		allowed   []string
 		forbidden []string
@@ -340,7 +365,8 @@ func TestProposalAuthorizationAndReplay(t *testing.T) {
 			return h.eng.WithdrawAction(auth, actor, key, id, "Withdrawn")
 		}},
 		{"confirm", []string{"pat"}, []string{"bot", "operator", "other"}, h.eng.ConfirmAction},
-	} {
+	}
+	for _, op := range ops {
 		for _, actor := range op.allowed {
 			id := proposeAnswer(h, "", flag).ProposalID
 			for _, forbidden := range op.forbidden {
@@ -353,6 +379,12 @@ func TestProposalAuthorizationAndReplay(t *testing.T) {
 			replay := h.ok(op.call(proposalAuth(actor), actor, key, id))
 			if !replay.Duplicate || !reflect.DeepEqual(replay.Events, result.Events) {
 				t.Fatalf("wrong %s replay: %+v", op.name, replay)
+			}
+			for _, other := range ops {
+				if other.name != op.name {
+					_, err := other.call(proposalAuth(actor), actor, key, id)
+					wantCode(t, err, flow.CodeConflict)
+				}
 			}
 			_, err := op.call(proposalAuth(actor), actor, key, second.ProposalID)
 			wantCode(t, err, flow.CodeConflict)
@@ -367,4 +399,22 @@ func TestProposalAuthorizationAndReplay(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestProposalReplayPrecedesLegacyManagementChecks(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	flag := proposalFlag(h, proposalItem, flow.AskAnswer, "pat")
+	proposeAnswer(h, "create", flag)
+	legacy := h.ok(h.eng.CreateWorkstream(ctx(), "pat", "management", "team", flow.PartialLimits{}))
+	before := h.eng.LastSeq()
+	_, err := h.eng.CreateWorkstream(proposalAuth("bot"), "bot", "create", "team", flow.PartialLimits{})
+	wantCode(t, err, flow.CodeConflict)
+	_, err = h.eng.CreateWorkstream(proposalAuth("bot"), "bot", "management", "team", flow.PartialLimits{})
+	wantCode(t, err, flow.CodeForbidden)
+	replay := h.ok(h.eng.CreateWorkstream(ctx(), "pat", "management", "team", flow.PartialLimits{}))
+	if !replay.Duplicate || !reflect.DeepEqual(replay.Events, legacy.Events) {
+		t.Fatalf("legacy management replay changed: %+v", replay)
+	}
+	wantEventTypes(t, flow.Result{Events: h.eng.EventsAfter(before, 0)})
 }

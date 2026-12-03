@@ -38,29 +38,32 @@ run `confirm`. Operators can use `list --all` to see non-party records with priv
   `?all=1` lists every proposal. Non-party operator views omit `args`, `note` and `reason` and mark
   `redacted: true`. Anyone else gets 404 for a proposal they are not party to.
 - `POST /v1/proposals/{id}/confirm` takes no body. `/decline` and `/withdraw` accept `{reason?}`.
-  A new request cannot close a proposal again after a recorded confirmation, decline, withdrawal or stale
-  close. A pending proposal that only *reads* as stale may still be declined or withdrawn to close it out.
+  Once a proposal is confirmed, declined, withdrawn or stale (recorded or computed), new confirm, decline
+  and withdraw requests from an authorized caller return 409.
 
 | Caller | Create | List / show | Confirm | Decline | Withdraw | Proposal data in `/v1/events` |
 | --- | --- | --- | --- | --- | --- | --- |
 | Auth off, with or without actor header | 403 | 403 | 403 | 403 | 403 | Redacted |
 | Trusted local transport | 403 | 403 | 403 | 403 | 403 | Redacted |
-| Valid run token | 403 | 403 | 403 | 403 | 403 | Not allowed for run tokens |
+| Valid run token | 403 | 403 | 403 | 403 | 403 | 403 (run tokens read only their own run) |
 | OIDC on, no bearer | 401 | 401 | 401 | 401 | 401 | 401, or redacted with anonymous reads |
 | Signed-in proposer | Yes | Own: full | 403 unless also addressee | 403 unless also addressee or operator | Yes | Full for own |
 | Signed-in addressee | Yes | Own: full | Yes | Yes | 403 unless also proposer or operator | Full for own |
-| Signed-in operator, not a party | Yes | `all=1` lists all; show redacted | 403 | Yes | Yes | Redacted |
+| Signed-in operator, not a party | Yes | Default list excludes non-party records; `all=1` includes them; show redacted | 403 | Yes | Yes | Redacted |
 | Other signed-in actor | Yes | Empty list; show 404; `all=1` gives 403 | 403 | 403 | 403 | Redacted |
 
-An invalid bearer gets 401. Party membership uses the actor name from a verified bearer, not an actor
-header. The [actor claim](authentication.md) must be stable, unique and provider-controlled. A proposal can
-be addressed to its own proposer, who can then confirm as the addressee if the domain rules allow it.
+The confirm, decline and withdraw permissions in the table apply to pending proposals. For a new request
+on a proposal that is no longer pending, an authorized caller gets 409; an unauthorized caller still gets
+403. `all=1` is operator-only, even for parties. An invalid bearer gets 401. Party membership uses the
+actor name from a verified bearer, not an actor header. The [actor claim](authentication.md) must be stable,
+unique and provider-controlled. A proposal can be addressed to its own proposer, who can then confirm as
+the addressee if the domain rules allow it.
 
 ## Staleness and retries
 
-Proposals have no separate expiry. A pending proposal reads as stale and cannot be confirmed if its pinned
-ask is closed or the plan revision is superseded. Housekeeping runs before confirmation, so a timed-out answer
-ask can close during that same request and cause 409. If an owner change moves the pinned ask, pending
+Proposals have no separate expiry. A pending proposal reads as stale if its pinned ask is closed or the plan
+revision is superseded. Housekeeping runs before proposal commands, so a timed-out answer ask can close
+during a confirm request and cause 409. If an owner change moves the pinned ask, pending
 proposals against it close as stale without a reason. Changing ownership back cannot reopen them. Intake
 that updates only the recorded source owner, without moving the ask, does not close its proposals.
 
@@ -68,7 +71,9 @@ that updates only the recorded source owner, without moving the ask, does not cl
 subject. A retry of confirm, decline or withdraw also requires the same operation, proposal ID and actor.
 Successful retries are `duplicate` and append no events. A mismatch or reuse between a proposal operation
 and a legacy command returns 409. A legacy owner-change batch that happens to close proposals as stale
-still replays as a legacy batch. `POST /v1/tick` retains its existing behavior.
+still replays as a legacy batch. After run-credential ownership is checked, a proposal key used on a
+workstream management or handoff route returns 409 before the legacy replay checks, including the management
+403 check. Legacy keys on those routes behave as before. `POST /v1/tick` retains its existing behavior.
 
 ## Audit events
 
@@ -80,12 +85,19 @@ resolutions followed by `plan_approved` (plan approval), with the confirming act
 records the target metadata, `status` (`declined`, `withdrawn` or `stale`) and an optional `reason` for
 decline and withdrawal.
 
-Proposal reads and `/v1/events` use `Cache-Control: no-store`. The event feed omits `args`, `note` and
-`reason` from proposal events for readers who are not verified parties. For confirmation results it omits
-`answer` from `flag_resolved` and `confirmed_tier` from `plan_approved`. Redacted payloads carry
-`redacted: true`; the event envelope (including `seq`, `id`, `type`, `actor` and `auth`) is preserved. Each
-redacted result carries `proposal_id`, `kind`, `addressee`, `item_id` and `flag_id`, even when the result is
-the only event on the page. For a flag resolution, `flag_id` is the flag actually resolved. The remaining
-domain fields (`resolution` or `slice_ids`) stay as recorded. `action_confirmed` has no private text and is
-unchanged. Direct-command events are unchanged, as are board and inbox projections: the resulting flag
-answer and confirmed item tier remain visible wherever those projections already show them.
+Proposal reads and `/v1/events` use `Cache-Control: no-store`. For readers who are not verified parties,
+the event feed preserves the envelope (including `seq`, `id`, `type`, `actor` and `auth`). Redacted payloads
+carry `redacted: true` and the following fields, even when the result is the only event on the page:
+
+| Event | Fields retained or added for redacted readers |
+| --- | --- |
+| `action_proposed` | `proposal_id`, `kind`, `item_id`, `flag_id`, `addressee`, and `plan_seq` when present |
+| `action_closed` | `proposal_id`, `kind`, `item_id`, `flag_id`, `addressee`, and `status` |
+| Confirmation's `flag_resolved` | `proposal_id`, `kind`, `addressee`, `item_id`, the resolved flag's `flag_id`, and `resolution` |
+| Confirmation's `plan_approved` | `proposal_id`, `kind`, `addressee`, `item_id`, the pinned ask's `flag_id`, and `slice_ids` |
+
+This omits `args`, `note` and `reason` from proposal events, `answer` from a confirmation's `flag_resolved`,
+and `confirmed_tier` from its `plan_approved`. Parties get the stored payloads unchanged, without the injected
+fields; they link results to proposals through `action_confirmed.events`. `action_confirmed` has no private
+text and is unchanged for all readers. Direct-command events are unchanged, as are board and inbox projections:
+the resulting flag answer and confirmed item tier remain visible wherever those projections already show them.
