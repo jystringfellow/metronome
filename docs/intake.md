@@ -350,6 +350,9 @@ resource names and response shapes have been tested against fixtures, not a live
 
 ## Built in: Notion
 
+To schedule intake with an operator-bound credential and database allowlist, use the
+[`notion` source profile](configuration.md#built-in-source-profiles).
+
 Use one standalone feed per Notion data source. This connector writes no claim marker and does not
 coordinate shared intake across instances. Share the source with the integration and put its token in
 an environment variable such as `NOTION_TOKEN`. Both Notion commands pin API version `2025-09-03`
@@ -364,9 +367,9 @@ Optional `--intent-property` and `--criteria-property` read rich
 text; each nonblank criteria line is one criterion (maximum 50). An empty title becomes `Untitled`.
 Without `--intent-property`, intent comes from the plain text of nonempty top-level paragraphs, joined
 with blank lines. Other block types and nested blocks are ignored. Reading stops after collecting more
-than 500 runes or reading 200 blocks. Intent is capped at 500 runes and ends in `…` when the block
-bound cuts the scan short. This adds up to two block requests per row with full 100-block pages;
-setting `--intent-property` skips block reads entirely.
+than 500 runes, reading 200 blocks, or making two block pagination requests per row. Intent is
+capped at 500 runes and ends in `…` when a bound cuts the scan short. Setting `--intent-property`
+skips block reads entirely.
 `--rank-property` reads a number (unranked last, then creation time and page ID break ties), and
 `--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
 normalised, deduplicated, and limited to 20.
@@ -608,6 +611,9 @@ unassignment have been tested against recorded-shape fixtures, not a live Azure 
 
 ## Built in: Notion publisher
 
+For stored sources, opt in with `publish: true` on the
+[`notion` source profile](configuration.md#built-in-source-profiles).
+
 Run `metronome publish --workstream example --name notion -- metronome notion publish ...`, using
 the same data source as intake. Keep `--name` stable: the parent commits the cursor and publisher
 state under that name, including state from a failed round. Running the child on its own does not
@@ -617,7 +623,9 @@ transition input to validate the schema and mapping before scheduling any writes
 
 The default mapping sets `In progress` for `claimed`, `adopted`, `submitted`, `pr_open`, `rework`,
 `in_review`, and `approved`, and `Done` for `done`. Repeat `--map TRANSITION=STATUS` to override;
-`--map TRANSITION=` disables a mapping. Targets must already be options. Mapping `planning` also
+`--map TRANSITION=` disables a mapping. Use `--no-default-map` to start with an empty mapping,
+regardless of flag order; with no `--map` flags, only PR links can be written. Targets must already
+be options. Mapping `planning` also
 requires mapping `ready` so a return to Ready restores a status that intake recognises as ready.
 For example, use `--map 'planning=In progress' --map ready=Ready` and configure `Ready` in the intake
 command's `--ready-statuses`. The publisher only writes status/select by property and option ID and

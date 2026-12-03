@@ -134,14 +134,19 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
-  500 rows. Without `--intent-property`, intake reads top-level paragraphs using up to two extra block requests
-  per row with full 100-block pages, stopping after more than 500 runes or 200 blocks; intent is capped at 500
-  runes and ends with an ellipsis if the block bound cuts the scan short. `--after-property` reads a paginated
+  500 rows. Without `--intent-property`, intake reads top-level paragraphs, stopping after more than 500 runes,
+  200 blocks, or two block pagination requests per row; intent is capped at 500 runes and ends with an ellipsis
+  if a bound cuts the scan short. `--after-property` reads a paginated
   same-data-source relation, carrying only refs in the query result and noting excluded refs on stderr.
   Publishing respects recorded human status edits, persists replay progress and pending writes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
-  The integration writes no claim marker or assignment. See [Notion intake and publishing](docs/intake.md#built-in-notion).
+  The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
+  environment name at the operator level. The server unsets the captured token before starting loops and gives it
+  only to the matching stored Notion children. Stored loops do not start unless the token is nonblank and at
+  least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
+  an explicit `status_map` replaces the defaults.
+  See [Notion intake and publishing](docs/intake.md#built-in-notion).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.

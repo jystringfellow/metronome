@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/notion"
 )
 
 type Connector struct {
@@ -34,6 +36,10 @@ type Connector struct {
 	WIQL            map[string]string `json:"wiql,omitempty"`
 	AllowedPrefixes []string          `json:"allowed_prefixes,omitempty"`
 	TokenEnvs       []string          `json:"token_envs,omitempty"`
+	Databases       []string          `json:"databases,omitempty"`
+	TokenEnv        string            `json:"token_env,omitempty"`
+	Publish         bool              `json:"publish,omitempty"`
+	StatusMap       map[string]string `json:"status_map,omitzero"`
 }
 
 func (c *Connector) UnmarshalJSON(data []byte) error {
@@ -55,10 +61,16 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql")
 	case "http":
 		allowed = append(allowed, "allowed_prefixes", "token_envs")
+	case "notion":
+		allowed = append(allowed, "databases", "token_env", "publish", "status_map")
 	}
-	for field := range fields {
-		if !slices.Contains(allowed, strings.ToLower(field)) {
+	for field, value := range fields {
+		key := strings.ToLower(field)
+		if !slices.Contains(allowed, key) {
 			return fmt.Errorf("field %q is not allowed on a %s connector", field, c.Kind)
+		}
+		if key == "status_map" && !bytes.HasPrefix(bytes.TrimSpace(value), []byte("{")) {
+			return fmt.Errorf("status_map must be a JSON object")
 		}
 	}
 	return nil
@@ -71,6 +83,7 @@ type ResolvedSource struct {
 	Target        string
 	PublishTarget string
 	Provider      string
+	TokenEnv      string
 }
 
 var (
@@ -81,6 +94,21 @@ var (
 func ValidHTTPTokenEnv(name string) bool {
 	return tokenEnv.MatchString(name) && !strings.HasPrefix(name, "METRONOME_") &&
 		!slices.Contains([]string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}, name)
+}
+
+func reservedProcessEnv(name string) bool {
+	if slices.Contains([]string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR",
+		"TERM", "LANG", "LANGUAGE", "TZ", "TMP", "TEMP", "ENV", "BASH_ENV", "CDPATH", "SHELLOPTS", "BASHOPTS",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"}, name) ||
+		strings.HasSuffix(name, "_PROXY") {
+		return true
+	}
+	for _, prefix := range []string{"METRONOME_", "LC_", "XDG_", "GIT_", "GH_", "GITHUB_", "SSL_CERT_", "GO", "LD_", "DYLD_", "SSH_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseHTTP(raw string, prefix bool) (*url.URL, error) {
@@ -146,11 +174,14 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 			return fmt.Errorf("invalid operator-bound field")
 		}
 	}
-	if c.Kind != "http" && !github.InstanceName.MatchString(c.Instance) {
+	if (c.Kind == "github" || c.Kind == "ado") && !github.InstanceName.MatchString(c.Instance) {
 		return fmt.Errorf("invalid claim instance")
 	}
 	if c.Kind != "http" && (c.AllowedPrefixes != nil || c.TokenEnvs != nil) {
 		return fmt.Errorf("HTTP policy requires an HTTP connector")
+	}
+	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.Publish || c.StatusMap != nil) {
+		return fmt.Errorf("Notion settings require a Notion connector")
 	}
 	switch c.Kind {
 	case "github":
@@ -215,13 +246,45 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 				return fmt.Errorf("invalid HTTP token environment name")
 			}
 		}
+	case "notion":
+		if c.Instance != "" || c.Assignee != "" || c.Org != "" || c.Process != "" || c.GitHubOwner != "" || c.Repos != nil || c.Projects != nil || c.WIQL != nil {
+			return fmt.Errorf("invalid Notion profile")
+		}
+		if len(c.Databases) == 0 {
+			return fmt.Errorf("Notion databases are required")
+		}
+		databases := make([]string, 0, len(c.Databases))
+		for _, database := range c.Databases {
+			id, ok := notion.ID(database)
+			if !ok || !p.connectorValue(database) || !p.connectorValue(id) || slices.Contains(databases, id) {
+				return fmt.Errorf("invalid or duplicate Notion database")
+			}
+			databases = append(databases, id)
+		}
+		c.Databases = databases
+		if !ValidHTTPTokenEnv(c.TokenEnv) || reservedProcessEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
+			return fmt.Errorf("invalid Notion token environment name")
+		}
+		if c.StatusMap != nil && !c.Publish {
+			return fmt.Errorf("status_map requires publish")
+		}
+		for transition, value := range c.StatusMap {
+			if !github.KnownTransition(transition) || value == "" || strings.TrimSpace(value) != value || !p.connectorValue(value) {
+				return fmt.Errorf("invalid Notion status_map entry")
+			}
+		}
+		if c.StatusMap["planning"] != "" && c.StatusMap["ready"] == "" {
+			return fmt.Errorf("status_map maps planning without ready")
+		}
 	default:
-		return fmt.Errorf("connector kind must be github, ado or http")
+		return fmt.Errorf("connector kind must be github, ado, http or notion")
 	}
 	return nil
 }
 
 func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (ResolvedSource, error) {
+	notionOptions := []string{"done_statuses", "status_property", "title_property", "intent_property", "criteria_property",
+		"owner_property", "rank_property", "labels_property", "after_property"}
 	var allowed []string
 	switch c.Kind {
 	case "github":
@@ -230,6 +293,11 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		allowed = []string{"project", "query", "wiql", "ready_states", "owner", "take_assigned"}
 	case "http":
 		allowed = []string{"url", "token_env"}
+	case "notion":
+		allowed = append([]string{"database", "ready_statuses", "owner"}, notionOptions...)
+		if c.Publish {
+			allowed = append(allowed, "links_property")
+		}
 	}
 	for name, value := range params {
 		if !slices.Contains(allowed, name) {
@@ -309,6 +377,44 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		intake = optionalFlag(intake, "token-env", params["token_env"])
 		for _, prefix := range c.AllowedPrefixes {
 			intake = append(intake, "--allow-prefix="+prefix)
+		}
+	case "notion":
+		database, ok := notion.ID(params["database"])
+		if !ok || !slices.Contains(c.Databases, database) {
+			return ResolvedSource{}, fmt.Errorf("database is not allowed")
+		}
+		if params["ready_statuses"] == "" {
+			return ResolvedSource{}, fmt.Errorf("ready_statuses is required")
+		}
+		for _, key := range []string{"ready_statuses", "done_statuses"} {
+			for _, status := range strings.Split(params[key], ",") {
+				if params[key] != "" && strings.TrimSpace(status) == "" {
+					return ResolvedSource{}, fmt.Errorf("%s cannot contain empty entries", key)
+				}
+			}
+		}
+		if params["owner"] == "" && params["owner_property"] == "" {
+			return ResolvedSource{}, fmt.Errorf("Notion sources need owner or owner_property")
+		}
+		args := []string{"--database=" + database, "--token-env=" + c.TokenEnv}
+		intake = append([]string{"notion", "items"}, args...)
+		intake = append(intake, "--ready-statuses="+params["ready_statuses"])
+		for _, key := range notionOptions {
+			intake = optionalFlag(intake, strings.ReplaceAll(key, "_", "-"), params[key])
+		}
+		resolved.Target = "notion " + database
+		resolved.TokenEnv = c.TokenEnv
+		if c.Publish {
+			resolved.PublishTarget = resolved.Target
+			resolved.Publish = append([]string{"notion", "publish"}, args...)
+			resolved.Publish = optionalFlag(resolved.Publish, "status-property", params["status_property"])
+			resolved.Publish = optionalFlag(resolved.Publish, "links-property", params["links_property"])
+			if c.StatusMap != nil {
+				resolved.Publish = append(resolved.Publish, "--no-default-map")
+				for _, transition := range slices.Sorted(maps.Keys(c.StatusMap)) {
+					resolved.Publish = append(resolved.Publish, "--map="+transition+"="+c.StatusMap[transition])
+				}
+			}
 		}
 	}
 	resolved.Intake.Command = optionalFlag(intake, "owner", params["owner"])
