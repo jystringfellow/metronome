@@ -1,0 +1,15 @@
+{
+  "data": {"repository": {"pullRequest": {
+    "headRefOid": "c93d9229bbee5cda699d19a474b5eaaef95f77d3",
+    "commits": {"nodes": [{"commit": {
+      "oid": "c93d9229bbee5cda699d19a474b5eaaef95f77d3",
+      "statusCheckRollup": {"contexts": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [
+          {"__typename": "CheckRun", "name": "Build", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-01T17:06:52Z", "isRequired": true, "checkSuite": {"workflowRun": {"databaseId": 1, "workflow": {"name": "CI"}}}},
+          {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-01T17:06:52Z", "isRequired": false, "checkSuite": {"workflowRun": {"databaseId": 2, "workflow": {"name": "CI"}}}}
+        ]
+      }}
+    }}]}
+  }}}
+}

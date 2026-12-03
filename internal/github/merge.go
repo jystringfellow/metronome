@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -85,7 +86,7 @@ func (snap *Snapshot) notReadyReason(approvers []string) string {
 
 type MergeSource interface {
 	UpdateBranch(context.Context, string, int, string) error
-	RerunFailedChecks(context.Context, string, string) error
+	RerunFailedChecks(context.Context, string, string, RerunScope) error
 }
 
 func (g GH) UpdateBranch(ctx context.Context, repo string, number int, head string) error {
@@ -93,7 +94,7 @@ func (g GH) UpdateBranch(ctx context.Context, repo string, number int, head stri
 	return err
 }
 
-func (g GH) RerunFailedChecks(ctx context.Context, repo, head string) error {
+func (g GH) RerunFailedChecks(ctx context.Context, repo, head string, scope RerunScope) error {
 	data, err := g.call(ctx, repo, "api", "-X", "GET", "repos/"+repo+"/actions/runs", "-f", "head_sha="+head, "-f", "per_page=100")
 	if err != nil {
 		return err
@@ -114,6 +115,9 @@ func (g GH) RerunFailedChecks(ctx context.Context, repo, head string) error {
 	}
 	found := false
 	for _, run := range response.Runs {
+		if scope.Scoped && !slices.Contains(scope.Runs, run.ID) {
+			continue
+		}
 		if run.Status != "completed" || run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped" {
 			continue
 		}
@@ -123,6 +127,9 @@ func (g GH) RerunFailedChecks(ctx context.Context, repo, head string) error {
 		}
 	}
 	if !found {
+		if scope.Scoped {
+			return fmt.Errorf("no failed GitHub Actions run of a required check on %s to re-run", head)
+		}
 		return fmt.Errorf("no failed GitHub Actions run on %s to re-run", head)
 	}
 	return nil
@@ -221,7 +228,8 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 	}
 	if kind == "rerun" {
 		event, reason = "checks-rerun", flow.ResumeChecksFailedAfterApproval
-		base.FailedAt = snap.FailedAt
+		// Record all-check timing so a later round in either mode needs a newer failure.
+		base.FailedAt = snap.rerunBaseline()
 	}
 	action := Action{Event: event, RequestID: prefix + kind + ":" + snap.HeadSHA, Request: base}
 	var out flow.Result
@@ -245,7 +253,7 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 	case step.Kind == "update":
 		err = p.Merges.UpdateBranch(ctx, snap.Repo, snap.Number, snap.HeadSHA)
 	default:
-		err = p.Merges.RerunFailedChecks(ctx, snap.Repo, snap.HeadSHA)
+		err = p.Merges.RerunFailedChecks(ctx, snap.Repo, snap.HeadSHA, snap.RerunScope)
 	}
 	if err != nil {
 		rework(reason, err.Error())

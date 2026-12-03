@@ -1560,14 +1560,18 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 	}
 	err = a.printPoll(res)
 	if reporter := supervise.ReporterFrom(ctx); reporter != nil {
+		var notice string
+		if len(res.RequiredChecksUnavailable) > 0 {
+			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
+		}
 		if err != nil {
-			return fmt.Errorf("%w; first: %s", err, res.Errors[0])
+			return fmt.Errorf("%w%s; first: %s", err, notice, res.Errors[0])
 		}
 		summary := "nothing new"
-		if len(res.Recorded)+len(res.Notes) > 0 {
+		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary)
+		reporter.Summarize(summary + notice)
 	}
 	return err
 }

@@ -131,7 +131,7 @@ func TestGHMergeActions(t *testing.T) {
 	if err := gh.UpdateBranch(t.Context(), "acme/app", 7, "aaa"); err != nil {
 		t.Fatal(err)
 	}
-	if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa"); err != nil {
+	if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa", RerunScope{}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"api -X PUT repos/acme/app/pulls/7/update-branch -f expected_head_sha=aaa", "api -X GET repos/acme/app/actions/runs -f head_sha=aaa -f per_page=100", "api -X POST repos/acme/app/actions/runs/12/rerun-failed-jobs"}
@@ -161,7 +161,7 @@ func TestGHRerunFailedChecksErrors(t *testing.T) {
 				}
 				return nil, errors.New("permission denied")
 			}}
-			if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa"); err == nil || err.Error() != test.wantError || posts != test.wantPosts {
+			if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa", RerunScope{}); err == nil || err.Error() != test.wantError || posts != test.wantPosts {
 				t.Fatal(err, posts)
 			}
 		})

@@ -89,8 +89,13 @@ are still unverified.
 | Follow-up filing | Contents: read; Issues: read/write; Metadata: read | Projects: read/write |
 | Flake filing | Actions: read; Issues: read/write; Metadata: read | Projects: read/write if using --project |
 
-Reading mergeability requires no additional permissions. The poller uses its own installation credentials for branch
-updates and failed-job reruns; non-Actions checks are not rerun and instead cause rework.
+Reading mergeability requires no additional permissions. Reading `isRequired(pullRequestNumber:)` with an
+installation token on a repository with required status checks is **Unverified**. If the read is unavailable,
+the poller counts all checks and reports the fallback in poll health.
+
+The poller uses its own installation credentials for branch updates and failed-job reruns. Reruns are limited
+to runs of failing required checks, or all failed runs when there are no required checks or the read is
+unavailable. A failing non-Actions check that counts toward the head state cannot be rerun and causes rework.
 
 The publisher needs `--assignee LOGIN` with an installation token, because there is no signed-in person.
 A GitHub App cannot reach a Project owned by a user account. Use an organisation-owned Project or run that

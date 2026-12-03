@@ -49,6 +49,13 @@ type Review struct {
 }
 
 type Snapshot struct {
+	ChecksRead         bool
+	AnyRequired        bool
+	NonRequiredFailing []string
+	NonRequiredPending []string
+	RerunScope         RerunScope
+	RerunBaseline      time.Time
+
 	Mergeable      string
 	MergeState     string
 	ReviewDecision string
@@ -208,36 +215,13 @@ func snapshotOf(repo string, p ghPR) *Snapshot {
 		}
 		snap.Reviews = append(snap.Reviews, Review{ID: id, Author: r.Author.Login, State: r.State, CommitSHA: r.Commit.Oid, SubmittedAt: r.SubmittedAt})
 	}
-	type run struct {
-		result       Checks
-		started      time.Time
-		unrerunnable string
-	}
-	latest := map[string]run{}
+	obs := make([]checkObs, 0, len(p.StatusCheckRollup))
 	for _, c := range p.StatusCheckRollup {
-		key := c.Typename + "/" + c.WorkflowName + "/" + c.Name + "/" + c.Context
-		r := run{result: checkResult(c.Typename, c.Status, c.Conclusion, c.State), started: c.StartedAt}
-		if c.Typename == "StatusContext" {
-			r.unrerunnable = c.Context
-		} else if c.WorkflowName == "" {
-			r.unrerunnable = c.Name
-		}
-		if prev, ok := latest[key]; !ok || !r.started.Before(prev.started) {
-			latest[key] = r
-		}
+		obs = append(obs, checkObs{typename: c.Typename, workflow: c.WorkflowName, name: c.Name, context: c.Context,
+			status: c.Status, conclusion: c.Conclusion, state: c.State, started: c.StartedAt})
 	}
-	for _, r := range latest {
-		snap.HeadChecks = worse(snap.HeadChecks, r.result)
-		if r.result == ChecksFailure {
-			if r.started.After(snap.FailedAt) {
-				snap.FailedAt = r.started
-			}
-			if r.unrerunnable != "" {
-				snap.Unrerunnable = append(snap.Unrerunnable, r.unrerunnable)
-			}
-		}
-	}
-	sort.Strings(snap.Unrerunnable)
+	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable, _ = foldChecks(latestChecks(obs), nil)
+	snap.RerunBaseline = snap.FailedAt
 	return snap
 }
 
