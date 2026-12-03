@@ -37,6 +37,10 @@ An older binary also cannot replay `remote_task_recorded`, written by resumable 
 dispatchers. To roll back after recording one, restore a pre-upgrade backup before starting the older
 binary. Older binaries ignore the new optional `dispatcher` on claims and `note` on run closures.
 
+`workstream_dispatcher_paused` and `workstream_dispatcher_resumed` are also forward-only. To roll back
+after either event has been written, restore a pre-upgrade backup before starting the older binary.
+Resuming or removing a dispatcher does not remove its earlier pause events from the log.
+
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 

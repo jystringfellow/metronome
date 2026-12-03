@@ -263,15 +263,16 @@ type RunAsRequest struct {
 type server struct {
 	eng         *flow.Engine
 	health      *supervise.Health
+	reviews     ReviewReader
 	reviewReads *reviewReadStore
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	return handler(eng, nil, nil, newReviewReadStore())
+	return handler(eng, nil, nil, nil, newReviewReadStore())
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviewReads *reviewReadStore) http.Handler {
-	s := &server{eng: eng, health: health, reviewReads: reviewReads}
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore) http.Handler {
+	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads}
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
@@ -459,7 +460,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		if flow.HoldsRunToken(req.Branch) || githubapp.Redact(req.Branch) != req.Branch {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "submit branch must not contain a credential such as a run token or GitHub token"}
 		}
-		return eng.Submit(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Branch, req.Replies)
+		return s.submit(r, c, req)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.ReleaseRun(r.Context(), c.actor, c.requestID, r.PathValue("id"))
@@ -803,6 +804,7 @@ func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	}
 	var b *Brief
 	var err error
+	var scope flow.ReviewScope
 	s.eng.View(func(st *flow.State) {
 		run := st.Runs[id]
 		if run == nil {
@@ -813,8 +815,15 @@ func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 			err = &flow.Error{Code: flow.CodeInvalid, Message: "review_page applies to execution briefs only"}
 			return
 		}
-		if page > max(1, run.History.ReviewPages) {
+		if page >= 3 {
+			scope, _ = run.History.ReviewScope()
+		}
+		if page > max(1, run.History.ReviewPages) && !scope.Live {
 			err = &flow.Error{Code: flow.CodeInvalid, Message: fmt.Sprintf("review page %d is not stored; %d review comment entries are not stored (review_comments_unstored)", page, run.History.ReviewCommentsUnstored)}
+			return
+		}
+		if scope.Live && !matchesReviewPR(st, run, scope) {
+			err = reviewPRConflict()
 			return
 		}
 		switch run.Stage {
@@ -835,6 +844,12 @@ func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if scope.Live {
+		if err := s.fillLiveReviewPage(r.Context(), id, scope, &b.History, page); err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, b)
 }

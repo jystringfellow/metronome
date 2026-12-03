@@ -328,6 +328,7 @@ type SliceHistory struct {
 	ReviewCommentsUnstored int             `json:"review_comments_unstored,omitempty"`
 	ReviewPages            int             `json:"review_pages,omitempty"`
 	Overflow               []ReviewComment `json:"-"`
+	reviewScope            *ReviewScope
 }
 
 type HistoryPR struct {
@@ -448,6 +449,31 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 		history.ReviewCommentsUnstored = sl.ReviewOverflowOmitted
 	}
 	sl.addCommandHistory(&history)
+	if history.ReviewCommentsUnstored > 0 && sl.PR != nil && !sl.ReworkAt.IsZero() {
+		scope := ReviewScope{
+			Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, FirstSeenAt: sl.PR.FirstSeenAt,
+			Cutoff: sl.ReworkAt, SliceID: sl.ID, Approvers: slices.Clone(sl.Approvers),
+			Handled: slices.Clone(sl.ReviewHandled), Replies: slices.Clone(sl.ReviewReplies), Live: true,
+			Settings: DefaultReviewSettings(),
+		}
+		if ws := s.Workstreams[sl.Workstream]; ws != nil {
+			scope.Settings = ws.ReviewSettings()
+		}
+		for _, cmd := range sl.ReviewCommands {
+			if cmd.CarriedBy != "" && sl.MatchesPR(cmd.Repo, cmd.Number) {
+				scope.Owned = append(scope.Owned, cmd.CommandID)
+				if cmd.Kind != "thread" {
+					scope.Owned = append(scope.Owned, cmd.EntryID)
+				}
+			}
+		}
+		for _, page := range [][]ReviewComment{history.ReviewComments, history.Overflow} {
+			for _, entry := range page {
+				scope.Stored = append(scope.Stored, entry.ID)
+			}
+		}
+		history.reviewScope = &scope
+	}
 	history.ReviewCommentsOmitted += len(history.Overflow) + history.ReviewCommentsUnstored
 	if len(history.Overflow) > 0 {
 		history.ReviewPages = 2
@@ -878,6 +904,7 @@ type Workstream struct {
 	OwnersSeeded bool                         `json:"-"`
 	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
 	Dispatchers  map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
+	Paused       map[string]bool              `json:"-"`
 	Repos        []string                     `json:"repos,omitempty"`
 	RunAs        string                       `json:"run_as,omitempty"`
 	AdoptLabel   string                       `json:"adopt_label,omitempty"`

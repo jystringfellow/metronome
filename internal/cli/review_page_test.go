@@ -41,7 +41,7 @@ func TestStoredReviewPagesAndOverflowVisibility(t *testing.T) {
 			file := e.file("replies.json", []flow.ReviewReply{{Comment: "T2", Addressed: true}})
 			e.ok("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
 		}
-		if text := e.ok("laptop", claim...); strings.Contains(text, overflowText) || !strings.Contains(text, "review_page=2") || !strings.Contains(text, "17 lower-ranked") {
+		if text := e.ok("laptop", claim...); strings.Contains(text, overflowText) || !strings.Contains(text, "review_page=2") || !strings.Contains(text, "review_page=3") || !strings.Contains(text, "17 lower-ranked") {
 			t.Fatal(text)
 		}
 		for _, path := range []string{"/v1/board", "/v1/runs/R2/history", briefPath} {
@@ -55,7 +55,7 @@ func TestStoredReviewPagesAndOverflowVisibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		history := page.History
-		if history.ReviewPage != 2 || history.ReviewPages != 2 || history.ReviewCommentsNotice != api.ReviewCommentsNotice ||
+		if history.ReviewPage != 2 || history.ReviewPages != 2 || !history.ReviewPagesLive || history.ReviewCommentsNotice != api.ReviewCommentsNotice ||
 			history.ReviewCommentsUnstored != 17 || history.ReviewCommentsOmitted != 19 || len(history.ReviewCommands) != 0 ||
 			len(history.ReviewComments) != 2 || history.ReviewComments[0].Text != overflowText || history.ReviewComments[1].ID != "C2" {
 			t.Fatal(history)
@@ -64,8 +64,12 @@ func TestStoredReviewPagesAndOverflowVisibility(t *testing.T) {
 	for _, value := range []string{"", "abc", "0", "-1"} {
 		requireInvalidReviewPage(t, &client, briefPath+"?review_page="+value, "positive integer")
 	}
-	requireInvalidReviewPage(t, &client, briefPath+"?review_page=3", "17 review comment entries are not stored")
+	var status *api.StatusError
+	if err := client.Get(t.Context(), briefPath+"?review_page=3", nil); !errors.As(err, &status) || status.Code != http.StatusServiceUnavailable || !strings.Contains(err.Error(), "no GitHub reader is configured") {
+		t.Fatalf("live page without a reader: %v", err)
+	}
 	requireInvalidReviewPage(t, &client, "/v1/runs/R1/brief?review_page=2", "0 review comment entries are not stored")
+	requireInvalidReviewPage(t, &client, "/v1/runs/R1/brief?review_page=3", "0 review comment entries are not stored")
 	var defaultBrief, pageOne json.RawMessage
 	if err := client.Get(t.Context(), briefPath, &defaultBrief); err != nil {
 		t.Fatal(err)
@@ -95,7 +99,7 @@ func TestReviewPageRejectsPlanAndRelease(t *testing.T) {
 			}
 			e.ok("laptop", "next", "--stage", stage, "--runner", "laptop", "--item", "I1")
 			client := api.Client{BaseURL: e.serverURL(), Actor: "laptop", HTTP: e.http}
-			for _, page := range []string{"1", "2"} {
+			for _, page := range []string{"1", "2", "3"} {
 				requireInvalidReviewPage(t, &client, "/v1/runs/"+run+"/brief?review_page="+page, "execution briefs only")
 			}
 		})
@@ -140,7 +144,6 @@ func TestMCPReviewPageAndReplyValidation(t *testing.T) {
 	}{
 		{"missing", []flow.ReviewReply{{Comment: ""}}, "missing or duplicate reply comment ID"},
 		{"duplicate", []flow.ReviewReply{{Comment: "T2"}, {Comment: "T2"}}, "missing or duplicate reply comment ID"},
-		{"unknown", []flow.ReviewReply{{Comment: "not-in-brief"}}, "reply does not name a brief comment"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			args["replies"] = test.replies
@@ -149,6 +152,11 @@ func TestMCPReviewPageAndReplyValidation(t *testing.T) {
 				t.Fatal("invalid reply ID closed the run")
 			}
 		})
+	}
+	args["replies"] = []flow.ReviewReply{{Comment: "not-in-brief"}}
+	peer.fails("submit_work", args, "no GitHub reader is configured")
+	if e.runRecord("R2").Closed {
+		t.Fatal("unavailable live verification closed the run")
 	}
 	before := e.runEventKinds("R2")
 	for _, invalid := range []flow.ReviewReply{

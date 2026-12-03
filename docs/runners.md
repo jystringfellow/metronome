@@ -481,10 +481,22 @@ carried commands. A command promoted to page one is not repeated on page two. Pa
 briefs. Omit `review_page` for the default brief; an explicit page must be a positive integer. The default brief
 and the text brief never show page-two text.
 
-`history.review_comments_unstored` counts eligible entries beyond the stored feedback. Read those live on
-the PR for context; Metronome does not serve a live page or accept replies to unstored IDs. A request for
-an unavailable page returns an error with the unstored count. `history.review_comments_omitted` counts
-page-two entries plus unstored entries, plus any page-one entries displaced by carried commands. If a
+When `history.review_pages_live` is true, start at `review_page=3` using the same endpoint or MCP tool.
+Each live page reads the run's PR from GitHub, returns up to 100 entries with at most 8 KiB of text each,
+and reports `history.review_pages` from that read. Entries already on the stored pages do not repeat.
+Live feedback uses the claim's review settings and rework-time cutoff. An unresolved thread's first
+counted comment must be at or before the rework event; it can predate the time the PR was first seen.
+Conversation comments and review bodies must also be after the PR was first seen. Comments added after
+rework do not affect live entries' text or ranking. Commands recorded between rework and claim can
+still appear on page one.
+Resolved or deleted threads disappear; a push that makes a thread outdated can move it down, and
+changes in GitHub write permission can also move entries between pages. Read every page before pushing.
+A missing reader or a failed or incomplete GitHub read returns 503, not a partial page. If the slice
+no longer tracks the run's PR, live pages return 409. The stored pages remain available.
+
+`history.review_comments_unstored` counts eligible entries beyond the stored feedback at claim time; it
+is not a limit on live pages. `history.review_comments_omitted` counts page-two entries plus unstored
+entries, plus any page-one entries displaced by carried commands. If a
 command recorded after the rework event promotes an unstored entry to page one, the unstored count still
 includes it: there are no stored IDs for the remainder, so the omitted count can overcount by at most
 the number of such carried commands (at most 100). Counts describe the claim-time brief.
@@ -502,12 +514,14 @@ After pushing, tell Metronome what was addressed by writing an array to `$METRON
 ]
 ```
 
-Use the IDs from either stored page, not GitHub line numbers; write one replies file for both pages.
+Use IDs from the stored or live pages, not GitHub line numbers; write one replies file for all pages.
+For unstored IDs the server verifies eligibility against a fresh GitHub read before accepting the submit.
+If the ID is no longer eligible (for example, its thread was resolved), submit rejects it and leaves the run open.
 Notes and reasons are single lines of at most 500 bytes. Leave the array empty if nothing was reported.
 The poller, not the runner, posts replies after
 recording the submitted head, resolves addressed review threads, and leaves other threads open with a reason.
-Unreported page-one entries receive a note that the run did not report on them; unreported page-two entries
-get no reply. If the submitted head is unchanged, the poller posts pending replies as unaddressed with the
+Unreported page-one entries receive a note that the run did not report on them; unreported page-two and live
+entries get no reply. If the submitted head is unchanged, the poller posts pending replies as unaddressed with the
 reason that the run pushed no new commit, and resolves no threads.
 Deleted threads are recorded as unavailable without blocking replies to remaining comments.
 Missing, duplicate, or out-of-brief comment IDs leave the claim open and record no replies. Correct the
@@ -946,6 +960,29 @@ commands to exit; it does not force-kill them.
 The tracker releases recorded runs of the replaced or removed stored revision in the same command,
 with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.
+
+To drain a hosted dispatcher without stopping its children, run `metronome dispatcher pause WS NAME`.
+Workstream owners and instance operators can pause or resume file and stored dispatchers.
+Any authenticated reader can run `metronome dispatcher status WS NAME`; run tokens cannot use any of
+these commands. The three commands accept `--json`. `dispatcher list WS --json` also includes `paused`
+for each stored dispatcher.
+
+Pause persists across a restart. It is keyed by workstream and dispatcher name, not by revision or
+origin. At the tracker, pause allows only a retry of that dispatcher's own existing, open claim of the
+same kind and identity with a live lease. It refuses any new claim. Manual `metronome run` is not fenced,
+and neither is standalone `metronome dispatch`. A paused hosted dispatcher can still adopt resumable runs at startup.
+
+Status reports `paused`, `open_runs` and `drained`. `open_runs` includes all attributed runs for that name
+with a live lease, whether adopted, from an older revision or left behind by an offline loop. `drained`
+means paused with zero such runs. While paused, loop health reports `paused; N open runs` even when all
+slots are busy. Use `metronome dispatcher resume WS NAME` to allow new claims. Updating a stored
+definition keeps its pause; removing it clears the pause. After resume, a busy loop updates its health
+on the next status refresh without waiting for a run to finish. Resume can also clear a pause left by a
+removed file dispatcher (the resume command succeeds and prints `null` with `--json`; subsequent status
+reads return not found).
+
+Older binaries cannot replay pause or resume events; [rollback](operations.md#staging-and-rolling-back-runtime-loop-management)
+requires restoring a pre-upgrade backup.
 
 ### Runner profiles
 

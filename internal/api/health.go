@@ -21,6 +21,7 @@ type Service struct {
 	ready       atomic.Pointer[readyService]
 	health      atomic.Pointer[supervise.Health]
 	brand       atomic.Pointer[brand.Assets]
+	reviews     atomic.Pointer[ReviewReader]
 	reviewReads *reviewReadStore
 	boardSessions
 }
@@ -42,11 +43,22 @@ func NewService(options ...AuthOptions) *Service {
 }
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReads)})
+	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads)})
 }
 
 func (s *Service) Bootstrap(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReads)})
+	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads)})
+}
+
+func (s *Service) Reviews(reader ReviewReader) {
+	s.reviews.Store(&reader)
+}
+
+func (s *Service) reviewReader() ReviewReader {
+	if reader := s.reviews.Load(); reader != nil {
+		return *reader
+	}
+	return nil
 }
 
 func (s *Service) Brand(assets *brand.Assets) {

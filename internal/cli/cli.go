@@ -82,6 +82,7 @@ Workstreams:
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
+  dispatcher pause|resume|status WORKSTREAM NAME [--json]
 
 Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)
@@ -556,6 +557,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	svc := api.NewService(a.serviceAuth(ctx, cfg.Auth))
 	svc.Health(health)
 	svc.Brand(branding)
+	if a.reviews != nil {
+		svc.Reviews(github.LiveReviews{Source: a.reviews})
+	}
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -1216,6 +1220,11 @@ func (a *app) readBrief(ctx context.Context, c flow.Claim) (brief, error) {
 				if err := a.client.Get(ctx, "/v1/runs/"+c.RunID+"/history", &snapshot); err != nil {
 					return brief{}, err
 				}
+				if snapshot.ReviewCommentsUnstored > 0 {
+					var liveBrief api.Brief
+					err := a.client.Get(ctx, "/v1/runs/"+c.RunID+"/brief", &liveBrief)
+					return brief{Brief: liveBrief}, err
+				}
 				return brief{Brief: api.ExecutionBrief(c, sl, board.Slices, it, snapshot)}, nil
 			}
 		}
@@ -1376,6 +1385,9 @@ func writeHistoryText(text *strings.Builder, h briefHistory) {
 	if h.ReviewPages > 1 {
 		fmt.Fprintf(text, "Read review page 2 (up to %d more entries) with GET /v1/runs/RUN/brief?review_page=2 or MCP get_brief with review_page 2\n",
 			min(flow.ReviewOverflowLimit, h.ReviewCommentsOmitted-h.ReviewCommentsUnstored))
+	}
+	if h.ReviewPagesLive {
+		fmt.Fprintln(text, "Read live review pages from 3 with GET /v1/runs/RUN/brief?review_page=3 or MCP get_brief with review_page 3")
 	}
 	if h.ReviewCommentsUnstored > 0 {
 		fmt.Fprintf(text, "%d lower-ranked review entries are not stored\n", h.ReviewCommentsUnstored)

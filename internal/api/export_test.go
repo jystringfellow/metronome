@@ -24,5 +24,5 @@ func StoredBoardSessionFields(s *Service) []string {
 }
 
 func RoutePatterns(eng *flow.Engine, assets *brand.Assets) []string {
-	return slices.Clone(handler(eng, nil, assets, newReviewReadStore()).(*routeMux).patterns)
+	return slices.Clone(handler(eng, nil, assets, nil, newReviewReadStore()).(*routeMux).patterns)
 }

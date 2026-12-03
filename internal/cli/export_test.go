@@ -11,6 +11,12 @@ func SetVersionTimeout(timeout time.Duration) (restore func()) {
 	return func() { versionTimeout = previous }
 }
 
+func SetDispatchStatusRefresh(interval time.Duration) (restore func()) {
+	previous := dispatchStatusRefresh
+	dispatchStatusRefresh = interval
+	return func() { dispatchStatusRefresh = previous }
+}
+
 func WithRunTokenContext(ctx context.Context) context.Context { return useRunToken(ctx) }
 
 func SetInstanceAppliedHook(hook func(int64, int64)) (restore func()) {

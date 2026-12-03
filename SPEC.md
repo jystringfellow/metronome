@@ -450,6 +450,11 @@ Both models run at the same time through one claim protocol.
   runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
+- Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing
+  adoption of its runs. Pause persists across restarts. The claim fence permits only replays of matching
+  claims with live leases; manual `metronome run` is not fenced. A dispatcher is drained only when paused
+  and no attributed run of any revision is open with a live lease. Older binaries cannot replay
+  `workstream_dispatcher_paused` or `workstream_dispatcher_resumed`; rollback requires restoring a pre-upgrade backup.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
 - A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup
@@ -472,7 +477,10 @@ Bundle layers (kind, resolver rank in parentheses):
 - Work item: id, title, intent, optional details (at most 4000 runes), owner, predicted tier. Authored, context only. Source: tracker.
 - Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
   at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
-  remainder, which runners read live on the PR. Only stored entries can receive replies through Metronome.
+  remainder. When there is unstored feedback, brief pages 3 and up read it live from GitHub using claim-time
+  eligibility and the rework-time cutoff. Unresolved threads can predate the PR's first observation;
+  live conversation comments and review bodies cannot. Submit verifies replies to live entries with
+  a fresh GitHub read and records only the entry metadata needed to post them.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
@@ -591,7 +599,7 @@ Default (validate):
 - A claim reserves a Review slot. Watch for Execute capacity idling while reviews are slow.
 - Tier to policy mapping is a draft. Check against real rules files.
 - Review-feedback size budget: 100 entries × 8 KiB on page one, 100 entries × 1,000 runes in overflow;
-  the rest is read live on the PR. The overall bundle size budget is still open.
+  further brief pages read GitHub live, up to 100 entries × 8 KiB per page. The overall bundle size budget is still open.
 
 Open (decide):
 

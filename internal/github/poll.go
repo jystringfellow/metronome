@@ -461,14 +461,18 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 }
 
 func (p Poller) canWrite(ctx context.Context, repo string, res *PollResult) func(string) (bool, error) {
+	return cachedCanWrite(ctx, p.Reviews, repo, res.permissions)
+}
+
+func cachedCanWrite(ctx context.Context, source ReviewSource, repo string, permissions map[string]bool) func(string) (bool, error) {
 	return func(login string) (bool, error) {
 		key := strings.ToLower(repo + "/" + login)
-		if value, ok := res.permissions[key]; ok {
+		if value, ok := permissions[key]; ok {
 			return value, nil
 		}
-		value, err := p.Reviews.CanWrite(ctx, repo, login)
+		value, err := source.CanWrite(ctx, repo, login)
 		if err == nil {
-			res.permissions[key] = value
+			permissions[key] = value
 		}
 		return value, err
 	}

@@ -67,6 +67,7 @@ func TestAuthRouteTable(t *testing.T) {
 	for _, kind := range []string{"/sources", "/dispatchers"} {
 		management = append(management, "GET "+kind, "POST "+kind, "POST "+kind+"/{loop}", "POST "+kind+"/{loop}/remove")
 	}
+	management = append(management, "POST /dispatchers/{loop}/pause", "POST /dispatchers/{loop}/resume", "GET /dispatchers/{loop}/status")
 	for _, pattern := range management {
 		method, suffix, _ := strings.Cut(pattern, " ")
 		full := method + " /v1/workstreams/{name}" + suffix
