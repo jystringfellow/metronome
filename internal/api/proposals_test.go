@@ -25,6 +25,7 @@ type proposalAPI struct {
 	service *api.Service
 	issuer  string
 	tokens  map[string]string
+	now     time.Time
 }
 
 func newProposalAPI(t *testing.T) *proposalAPI {
@@ -32,7 +33,8 @@ func newProposalAPI(t *testing.T) *proposalAPI {
 	cfg := flow.DefaultConfig()
 	cfg.Operators = []string{"operator"}
 	now := time.Now().UTC()
-	eng, err := flow.NewEngine(t.Context(), cfg, mem, func() time.Time { return now })
+	f := &proposalAPI{t: t, store: mem, tokens: map[string]string{}, now: now}
+	eng, err := flow.NewEngine(t.Context(), cfg, mem, func() time.Time { return f.now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func newProposalAPI(t *testing.T) *proposalAPI {
 	}
 	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: verifier(issuer.URL), other.URL: verifier(other.URL)}, AnonymousReads: true})
 	svc.Ready(eng, mem)
-	f := &proposalAPI{t: t, eng: eng, store: mem, service: svc, issuer: issuer.URL, tokens: map[string]string{}}
+	f.eng, f.service, f.issuer = eng, svc, issuer.URL
 	sign := func(url, actor, subject string) string {
 		return oidctest.Sign(t, "RS256", "first", map[string]any{"iss": url, "aud": "metronome", "exp": now.Add(time.Hour).Unix(), "sub": subject, "preferred_username": actor})
 	}
@@ -64,6 +66,57 @@ func (f *proposalAPI) ok(result flow.Result, err error) flow.Result {
 }
 
 const answerProposalBody = `{"kind":"answer","flag_id":"F1","args":{"answer":"JSON secret"},"note":"private note"}`
+
+func TestProposalGETReportsAnswerTimeoutWithoutTick(t *testing.T) {
+	f := newProposalAPI(t)
+	pending := f.create("pending", answerProposalBody).ProposalID
+	declined := f.create("declined", answerProposalBody).ProposalID
+	withdrawn := f.create("withdrawn", answerProposalBody).ProposalID
+	f.request("POST", "/v1/proposals/"+declined+"/decline", "pat", "decline", "{}", 200, nil)
+	f.request("POST", "/v1/proposals/"+withdrawn+"/withdraw", "bot", "withdraw", "{}", 200, nil)
+	f.ok(f.eng.RaiseFlag(t.Context(), "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskAnswer, "Which format?", "pat"))
+	confirmed := f.create("confirmed", strings.Replace(answerProposalBody, "F1", "F2", 1)).ProposalID
+	f.request("POST", "/v1/proposals/"+confirmed+"/confirm", "pat", "confirm", "", 200, nil)
+
+	f.now = f.now.Add(f.eng.Config().AskTimeout + time.Second)
+	for _, ticked := range []bool{false, true} {
+		if ticked {
+			f.ok(f.eng.Tick(t.Context()))
+		}
+		before := f.eng.LastSeq()
+		for _, actor := range []string{"pat", "operator"} {
+			listPath := "/v1/proposals"
+			if actor == "operator" {
+				listPath += "?all=1"
+			}
+			var records []flow.Proposal
+			f.request("GET", listPath, actor, "", "", 200, &records)
+			statuses := map[string]string{pending: "stale", declined: "declined", withdrawn: "withdrawn", confirmed: "confirmed"}
+			if len(records) != len(statuses) {
+				t.Fatalf("%s list: got %d records, want %d", actor, len(records), len(statuses))
+			}
+			for _, listed := range records {
+				var shown flow.Proposal
+				rec := f.request("GET", "/v1/proposals/"+listed.ID, actor, "", "", 200, &shown)
+				wantReason := ""
+				if listed.ID == pending {
+					wantReason = "timed_out"
+				}
+				if !reflect.DeepEqual(listed, shown) || shown.Status != statuses[listed.ID] || shown.StaleReason != wantReason || shown.Redacted != (actor == "operator") || strings.Contains(rec.Body.String(), `"stale_reason"`) != (wantReason != "") {
+					t.Fatalf("ticked=%t actor=%s: listed %+v, shown %s", ticked, actor, listed, rec.Body)
+				}
+			}
+		}
+		if after := f.eng.LastSeq(); after != before {
+			t.Fatalf("GET appended events: before %d, after %d", before, after)
+		}
+		f.eng.View(func(state *flow.State) {
+			if flag := state.Flags["F1"]; flag.Closed != ticked || (ticked && flag.Outcome != "timed_out") {
+				t.Fatalf("after GETs, ticked=%t: %+v", ticked, flag)
+			}
+		})
+	}
+}
 
 func (f *proposalAPI) request(method, path, actor, key, body string, want int, out any) *httptest.ResponseRecorder {
 	f.t.Helper()

@@ -135,7 +135,7 @@ People:
   answer FLAG TEXT
   proposal answer FLAG TEXT [--note TEXT]
   proposal approve-plan ITEM [--tier N] [--note TEXT]
-  proposal list [--all] | show ID | confirm ID
+  proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
   release-done ITEM               finish a release by hand
 

@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	ProposalAnswer      = "answer"
-	ProposalPlanApprove = "plan_approve"
+	ProposalAnswer        = "answer"
+	ProposalPlanApprove   = "plan_approve"
+	ProposalStaleTimedOut = "timed_out"
 
 	proposalPending   = "pending"
 	proposalConfirmed = "confirmed"
@@ -36,22 +37,23 @@ type ProposalActor struct {
 }
 
 type Proposal struct {
-	ID         string          `json:"id"`
-	Kind       string          `json:"kind"`
-	ItemID     string          `json:"item_id"`
-	FlagID     string          `json:"flag_id"`
-	Addressee  string          `json:"addressee"`
-	PlanSeq    int64           `json:"plan_seq,omitempty"`
-	Args       json.RawMessage `json:"args,omitempty"`
-	Note       string          `json:"note,omitempty"`
-	Proposer   ProposalActor   `json:"proposer"`
-	ProposedAt time.Time       `json:"proposed_at"`
-	Status     string          `json:"status"`
-	ClosedBy   string          `json:"closed_by,omitempty"`
-	ClosedAt   *time.Time      `json:"closed_at,omitempty"`
-	Reason     string          `json:"reason,omitempty"`
-	Events     []string        `json:"events,omitempty"`
-	Redacted   bool            `json:"redacted,omitempty"`
+	ID          string          `json:"id"`
+	Kind        string          `json:"kind"`
+	ItemID      string          `json:"item_id"`
+	FlagID      string          `json:"flag_id"`
+	Addressee   string          `json:"addressee"`
+	PlanSeq     int64           `json:"plan_seq,omitempty"`
+	Args        json.RawMessage `json:"args,omitempty"`
+	Note        string          `json:"note,omitempty"`
+	Proposer    ProposalActor   `json:"proposer"`
+	ProposedAt  time.Time       `json:"proposed_at"`
+	Status      string          `json:"status"`
+	StaleReason string          `json:"stale_reason,omitempty"`
+	ClosedBy    string          `json:"closed_by,omitempty"`
+	ClosedAt    *time.Time      `json:"closed_at,omitempty"`
+	Reason      string          `json:"reason,omitempty"`
+	Events      []string        `json:"events,omitempty"`
+	Redacted    bool            `json:"redacted,omitempty"`
 }
 
 type proposalRef struct {
@@ -110,21 +112,24 @@ func (s *State) ProposalsFor(actor string) []*Proposal {
 	return slices.DeleteFunc(s.AllProposals(), func(p *Proposal) bool { return !p.IsParty(actor) })
 }
 
-func (s *State) ProposalStatus(p *Proposal) string {
+func (s *State) ProposalStatus(p *Proposal, now time.Time) (string, string) {
 	if p.Status != proposalPending {
-		return p.Status
+		return p.Status, ""
 	}
 	flag := s.Flags[p.FlagID]
+	if flag != nil && ((flag.Closed && flag.Outcome == "timed_out") || flag.answerTimedOut(now)) {
+		return proposalStale, ProposalStaleTimedOut
+	}
 	if flag == nil || flag.Closed || flag.Owner != p.Addressee {
-		return proposalStale
+		return proposalStale, ""
 	}
 	if p.Kind == ProposalPlanApprove {
 		it := s.Items[p.ItemID]
 		if it == nil || it.Status != ItemPlanning || len(it.Proposal) == 0 || it.ProposalRevision != p.PlanSeq || it.ProposalFlag != p.FlagID {
-			return proposalStale
+			return proposalStale, ""
 		}
 	}
-	return proposalPending
+	return proposalPending, ""
 }
 
 func (s *State) applyProposal(e Event) error {
@@ -360,7 +365,7 @@ func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID
 		if actor != p.Addressee {
 			return fail(CodeForbidden, "only the addressee can confirm a proposal")
 		}
-		if status := d.s.ProposalStatus(p); status != proposalPending {
+		if status, _ := d.s.ProposalStatus(p, d.now); status != proposalPending {
 			return fail(CodeConflict, "proposal %s is %s", p.ID, status)
 		}
 		switch p.Kind {
@@ -415,7 +420,7 @@ func (e *Engine) closeProposal(ctx context.Context, actor, requestID string, op 
 		if actor != allowed && !d.cfg.isOperator(actor) {
 			return fail(CodeForbidden, "cannot %s proposal %s", op.op, p.ID)
 		}
-		if current := d.s.ProposalStatus(p); current != proposalPending {
+		if current, _ := d.s.ProposalStatus(p, d.now); current != proposalPending {
 			return fail(CodeConflict, "proposal %s is %s", p.ID, current)
 		}
 		if !validNoteText(reason) {

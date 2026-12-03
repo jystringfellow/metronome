@@ -215,9 +215,12 @@ using their own verified bearer; the tracker then runs the normal command as tha
 identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, respect
 the same actor rules as direct plan approval, and record the pinned revision when confirmed. Answer proposals
 cannot target item or slice approval, merge, GitHub human review, or release sign-off asks. Closing or
-superseding the pinned ask makes confirmation stale, including when the plan is declined; moving the ask to a
-new owner permanently closes its pending proposals. See [proposed actions](docs/proposals.md) for permissions
-and audit visibility.
+superseding the pinned ask makes confirmation stale, including when the plan is declined. A timed-out
+pinned answer ask makes a pending proposal stale with reason `timed_out` even before housekeeping closes it.
+Moving the ask to a new owner permanently closes its pending proposals. The CLI previews the pinned target
+before confirming and requires `y` or `yes` on a terminal, or `--yes` to skip the prompt. It refuses redacted
+records and pending proposals whose pins are not on the board. See [proposed actions](docs/proposals.md)
+for permissions and audit visibility.
 
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 

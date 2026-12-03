@@ -41,11 +41,13 @@ or with a valid run token, these routes return 403. The actor header is not proo
 uses the addressee's verified bearer and compares the mapped actor name to the pinned addressee, so the
 actor claim must be stable, unique across accepted issuers, and provider-controlled. A bot signed in with
 its own identity can still answer asks directly where the direct command permits it.
+The CLI previews the pinned target and asks before posting (unless you pass `--yes`), and refuses to
+confirm redacted records.
 
 Only a verified proposer or addressee sees private proposal text and arguments in `/v1/events`.
 Anonymous readers and signed-in non-parties, including operators, see redacted proposal and confirmation
-result data. Actor, issuer and subject remain visible to readers of the feed. This is event-feed redaction,
-not a change to the visibility of resulting board or inbox state or to direct-command events.
+result data. Actor, issuer and subject remain visible to readers of the feed. See
+[proposal audit visibility](proposals.md#audit-events) for where confirmed answers can still appear.
 
 The CLI stores tokens per server in `metronome/credentials` under the user's configuration directory,
 with mode 0600. It refreshes them near expiry; if refresh fails, run `login` again. `logout` deletes the
