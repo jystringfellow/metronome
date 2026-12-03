@@ -116,7 +116,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(body), Approvers: []string{}}}})
+		items = append(items, flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs, Slices: []flow.SliceSpec{{Title: issue.Title, Repo: repo, Criteria: bodyCriteria(body), Approvers: []string{}}}})
 	}
 	var notes []string
 	refs := map[string]string{}

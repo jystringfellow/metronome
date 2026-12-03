@@ -15,6 +15,28 @@ import (
 
 type adoptionPRs map[int]*github.PullRequest
 
+func (prs adoptionPRs) Activity(_ context.Context, _ string, number int) (*github.Activity, error) {
+	pr := prs[number]
+	if pr == nil {
+		return nil, nil
+	}
+	activity := fixtureActivity(&pr.Snapshot)
+	for _, review := range pr.Reviews {
+		activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{State: review.State, CommitSHA: review.CommitSHA,
+			Comment: github.Comment{ID: review.ID, Author: github.Author{Login: review.Author, Person: true}, CreatedAt: review.SubmittedAt}})
+	}
+	return activity, nil
+}
+
+func (adoptionPRs) CanWrite(context.Context, string, string) (bool, error) { return false, nil }
+func (adoptionPRs) ReplyToThread(context.Context, string, int, string, string) (string, error) {
+	return "", nil
+}
+func (adoptionPRs) ResolveThread(context.Context, string, string) error { return nil }
+func (adoptionPRs) CommentOnPR(context.Context, string, int, string) (string, error) {
+	return "", nil
+}
+
 func (prs adoptionPRs) PR(_ context.Context, _ string, number int) (*github.PullRequest, error) {
 	return prs[number], nil
 }

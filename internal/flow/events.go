@@ -107,6 +107,7 @@ type itemAdded struct {
 	Ref            string      `json:"ref"`
 	Title          string      `json:"title"`
 	Intent         string      `json:"intent"`
+	Details        string      `json:"details,omitempty"`
 	Labels         []string    `json:"labels,omitempty"`
 	Owner          string      `json:"owner"`
 	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
@@ -146,6 +147,7 @@ type itemUpdated struct {
 	Rank        int       `json:"rank"`
 	Title       string    `json:"title"`
 	Intent      string    `json:"intent"`
+	Details     string    `json:"details,omitempty"`
 	Labels      []string  `json:"labels,omitempty"`
 	Started     string    `json:"started,omitempty"`
 	Takeover    *Takeover `json:"takeover,omitempty"`
@@ -253,6 +255,7 @@ type checksCompleted struct {
 	SliceID string `json:"slice_id"`
 	HeadSHA string `json:"head_sha"`
 	Success bool   `json:"success"`
+	Ready   bool   `json:"ready,omitempty"`
 }
 
 type prApproved struct {
@@ -463,6 +466,7 @@ func (s *State) apply(e Event) error {
 			After:        slices.Clone(p.After),
 			Workstream:   p.Workstream,
 			ID:           p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
+			Details:     p.Details,
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
@@ -553,6 +557,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is %s, not %s", it.ID, it.Status, want)
 		}
 		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
+		it.Details = p.Details
 		it.Criteria = slices.Clone(p.Criteria)
 		it.Labels = append([]string{}, p.Labels...)
 		if e.Type == EvItemRestored || !slices.Equal(it.PRs, p.PRs) || it.PRsComplete != p.PRsComplete {
@@ -1073,6 +1078,9 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice PR", p.SliceID)
 		}
 		sl.PR.HeadSHA, sl.PR.ChecksGreen, sl.PR.ChecksRecorded = p.HeadSHA, p.Success, true
+		if p.Success && p.Ready && sl.Status == SlicePROpen && sl.PR.ReadySince.IsZero() {
+			sl.PR.ReadySince = e.At
+		}
 		sl.Version++
 		if !p.Success && (sl.Status == SlicePROpen || sl.Status == SliceSubmitted || sl.Status == SliceInReview) {
 			sl.clearKeptApproval()
@@ -1098,6 +1106,9 @@ func (s *State) apply(e Event) error {
 		} else {
 			sl.resetReworkMarks()
 		}
+		if sl.CommandTracking != nil {
+			sl.CommandTracking.Held = false
+		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
@@ -1111,6 +1122,9 @@ func (s *State) apply(e Event) error {
 		s.startReviewWait(sl, e)
 		sl.resetReworkMarks()
 		sl.Status, sl.HoldsExecute = SliceInReview, false
+		if sl.CommandTracking != nil {
+			sl.CommandTracking.Held = false
+		}
 		sl.Version++
 	case EvPRApproved:
 		var p prApproved
@@ -1126,6 +1140,7 @@ func (s *State) apply(e Event) error {
 		sl.endReworkCycle(false)
 		if sl.CommandTracking != nil {
 			sl.CommandTracking.Since = time.Time{}
+			sl.CommandTracking.Held = false
 		}
 		sl.Version++
 	case EvApprovalWithdrawn:

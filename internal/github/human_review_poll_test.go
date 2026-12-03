@@ -190,6 +190,9 @@ func TestHumanReviewPollWithholdsIncompleteReviewList(t *testing.T) {
 	if len(result.Errors) != 1 || len(result.Coverage) != 1 || len(requests) != 0 || !reflect.DeepEqual(before.ReviewAsks, after.ReviewAsks) {
 		t.Fatal(result, requests, after)
 	}
+	if !strings.Contains(result.Errors[0], "activity 0/? (truncated)") || !strings.Contains(result.Errors[0], "snapshot.reviews 0/? (unread)") {
+		t.Fatal(result.Errors)
+	}
 	snap.Draft = true
 	_, requests, after = fixture.poll()
 	if len(requests) != 1 || requests[0].Event != "human-review-unready" || len(after.ReviewAsks) != 0 {

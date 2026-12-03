@@ -118,6 +118,7 @@ func (cfg Config) LoopPolicy(redact func(string) string, githubApp ...bool) (*Lo
 		}
 	}
 	p := &LoopRegistry{commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
+	httpTokens := map[string]bool{}
 	for _, connector := range cfg.Connectors {
 		if !flow.ValidWorkstreamName(connector.Name) || !p.safe(connector.Name) || p.commands[connector.Name].Name != "" || p.connectors[connector.Name].Name != "" {
 			return nil, fmt.Errorf("invalid or duplicate connector name")
@@ -126,6 +127,16 @@ func (cfg Config) LoopPolicy(redact func(string) string, githubApp ...bool) (*Lo
 			return nil, fmt.Errorf("connector %s: %w", connector.Name, err)
 		}
 		p.connectors[connector.Name] = connector
+		if connector.Kind == "http" {
+			for _, name := range connector.TokenEnvs {
+				httpTokens[name] = true
+			}
+		}
+	}
+	for _, connector := range cfg.Connectors {
+		if connector.Kind == "notion" && httpTokens[connector.TokenEnv] {
+			return nil, fmt.Errorf("connector %s: Notion token_env is also an HTTP token environment name", connector.Name)
+		}
 	}
 	return p, nil
 }

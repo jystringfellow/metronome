@@ -157,8 +157,8 @@ GitHub:
                          file suspected flaky Actions checks as issues under a backlog manager; see docs/manager.md
   github poll [--every 1m] [--review-page-budget 50] [--adopt-repo OWNER/NAME]...  page PR activity and record review rework and replies
       budget caps GraphQL calls per review read, including the first page; minimum 1
-      on tracked PRs, capture first-page commands before lifecycle events and later-page commands after them
-      incomplete review reads hold verdicts, same-head approval recovery and new asks
+      on tracked PRs, capture first-page commands before PR opening, checks and conflict/behind rework; later-page commands follow them
+      review entry waits for complete, settled activity; incomplete reads hold verdicts, same-head approval recovery and new asks
   github adopt OWNER/NAME#N [--workstream W]  adopt an existing PR
   github pr-opened --slice S --repo OWNER/NAME --number N --head SHA
   github checks --slice S --head SHA (--success | --failure)
@@ -492,10 +492,6 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if a.auth != nil && a.auth.source != nil {
 		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
-	if err != nil {
-		return err
-	}
 	var cfg instance.Config
 	var branding *brand.Assets
 	if *configPath != "" {
@@ -535,6 +531,16 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: workstream_defaults: %v", *configPath, err)
 	}
+	for _, profile := range cfg.Connectors {
+		if profile.Kind == "notion" && profile.TokenEnv == *dbEnv {
+			return usagef("Notion token_env cannot also be used by --db-env")
+		}
+	}
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	if err != nil {
+		return err
+	}
+	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -634,7 +640,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		}
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
-	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}}
+	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
@@ -1218,6 +1224,12 @@ func (b brief) writeText(w io.Writer) error {
 		intent = "none given"
 	}
 	fmt.Fprintf(&text, "intent:    %s\n", strings.ReplaceAll(intent, "\n", "\n           "))
+	if b.Item.Details != "" {
+		fmt.Fprintln(&text, "details:")
+		for _, line := range strings.Split(cleanSourceText(b.Item.Details), "\n") {
+			fmt.Fprintln(&text, "> "+line)
+		}
+	}
 	if len(b.Item.Labels) > 0 {
 		fmt.Fprintf(&text, "labels:    %s\n", strings.Join(b.Item.Labels, ", "))
 	}

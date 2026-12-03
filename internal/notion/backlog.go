@@ -327,6 +327,7 @@ func (c Client) populate(ctx context.Context, id string, props map[string]proper
 
 func (c Client) bodyIntent(ctx context.Context, page string) (string, error) {
 	const maxBodyBlocks = 200
+	const maxBodyRequests = 2
 	const maxBodyRunes = 500
 	type block struct {
 		Object, Type string
@@ -340,7 +341,7 @@ func (c Client) bodyIntent(ctx context.Context, page string) (string, error) {
 	seen := map[string]bool{}
 	var body strings.Builder
 	read := 0
-	for {
+	for request := 1; ; request++ {
 		var response struct {
 			pagination
 			Object  string
@@ -390,6 +391,10 @@ func (c Client) bodyIntent(ctx context.Context, page string) (string, error) {
 			}
 		}
 		if cursor == "" {
+			return github.CapIntent(body.String()), nil
+		}
+		if request == maxBodyRequests {
+			body.WriteString("…")
 			return github.CapIntent(body.String()), nil
 		}
 		query.Set("start_cursor", cursor)

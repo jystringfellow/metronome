@@ -20,6 +20,28 @@ func (b branchPRs) PRForBranch(_ context.Context, _, branch string) (*github.Sna
 	return b[branch], nil
 }
 
+func (b branchPRs) Activity(_ context.Context, repo string, number int) (*github.Activity, error) {
+	for _, snap := range b {
+		if snap.Repo == repo && snap.Number == number {
+			return fixtureActivity(snap), nil
+		}
+	}
+	return nil, nil
+}
+
+func fixtureActivity(snap *github.Snapshot) *github.Activity {
+	return &github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]", HeadSHA: snap.HeadSHA}
+}
+
+func (branchPRs) CanWrite(context.Context, string, string) (bool, error) { return false, nil }
+func (branchPRs) ReplyToThread(context.Context, string, int, string, string) (string, error) {
+	return "", nil
+}
+func (branchPRs) ResolveThread(context.Context, string, string) error { return nil }
+func (branchPRs) CommentOnPR(context.Context, string, int, string) (string, error) {
+	return "", nil
+}
+
 type discoveringPRs struct{ calls chan string }
 
 func (source discoveringPRs) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {

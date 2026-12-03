@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/notion"
 )
 
-const notionPublishUsage = `  notion publish --database ID --token-env NAME [--map TRANSITION=STATUS] [--links-property NAME] [--skip-page ID]
+const notionPublishUsage = `  notion publish --database ID --token-env NAME [--no-default-map] [--map TRANSITION=STATUS] [--links-property NAME] [--skip-page ID]
                          read transitions and update Notion status and PR links
                          --skip-page ID: one-off retry after a halt; do not leave in scheduled commands`
 
@@ -20,9 +21,10 @@ func (a *app) notionPublish(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.out, notionPublishUsage)
 		return nil
 	}
-	options := notion.PublishOptions{Mapping: notion.DefaultMapping(), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE")}
+	options := notion.PublishOptions{Mapping: map[string]string{}, StateFile: os.Getenv("METRONOME_PUBLISHER_STATE")}
 	fs := newFlags("notion publish")
 	env := notionFlags(fs, &options.Database, &options.Status)
+	noDefault := fs.Bool("no-default-map", false, "")
 	fs.StringVar(&options.Links, "links-property", "", "")
 	fs.Func("map", "", func(value string) error {
 		name, target, ok := strings.Cut(value, "=")
@@ -44,6 +46,11 @@ func (a *app) notionPublish(ctx context.Context, args []string) error {
 	})
 	if err := parse(fs, args, 0); err != nil {
 		return err
+	}
+	if !*noDefault {
+		mapping := notion.DefaultMapping()
+		maps.Copy(mapping, options.Mapping)
+		options.Mapping = mapping
 	}
 	client, err := a.notionClient(options.Database, *env)
 	if err != nil {

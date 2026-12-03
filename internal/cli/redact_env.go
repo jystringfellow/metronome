@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"os"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/jystringfellow/metronome/internal/instance"
 )
 
 var (
@@ -13,11 +16,37 @@ var (
 
 const minSecretLength = 8
 
+func globalEnvSecret(value string) bool {
+	return len(value) >= minSecretLength && strings.TrimSpace(value) != ""
+}
+
+func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
+	tokens := map[string]string{}
+	for _, profile := range profiles {
+		if profile.Kind != "notion" {
+			continue
+		}
+		name := profile.TokenEnv
+		if _, seen := tokens[name]; seen {
+			continue
+		}
+		value := os.Getenv(name)
+		tokens[name] = value
+		if globalEnvSecret(value) {
+			a.envSecrets = append(a.envSecrets, value)
+			*connectorSecrets = append(*connectorSecrets, value)
+		}
+		_ = os.Unsetenv(name)
+	}
+	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	return tokens
+}
+
 func environmentSecrets(environ []string) []string {
 	secrets := []string{}
 	for _, entry := range environ {
 		name, secret, ok := strings.Cut(entry, "=")
-		if !ok || len(secret) < minSecretLength || !secretEnvName.MatchString(name) {
+		if !ok || !secretEnvName.MatchString(name) || !globalEnvSecret(secret) {
 			continue
 		}
 		secrets = append(secrets, secret)

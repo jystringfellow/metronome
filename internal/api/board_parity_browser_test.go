@@ -509,6 +509,25 @@ func TestBoardPageOwnerHandoff(t *testing.T) {
 	page.waitFor(`document.querySelector('#columns [data-card="I1"]')?.textContent.includes('Owner: sam (was lee)')`)
 }
 
+func TestBoardPageItemDetails(t *testing.T) {
+	boardBrowserPath(t)
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const details = "Problem:\n- first\n- second\n\n```\ncode\n```"
+	boardRequireResult(t)(eng.IntakeBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat", Details: details},
+	}))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/?workstream=default")
+	const card = `[data-key="item:I1:title"]`
+	page.waitFor(`document.querySelector(` + strconv.Quote(card) + `)`)
+	page.click(card)
+	page.waitFor(boardDialogSection("Details") + `?.querySelector('p')?.innerText === ` + strconv.Quote(details))
+}
+
 func TestBoardPagePlanGate(t *testing.T) {
 	boardBrowserPath(t)
 	handler, _ := observeBoardRequests(t, api.Handler(planGateFixture(t)))

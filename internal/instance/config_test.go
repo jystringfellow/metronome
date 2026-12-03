@@ -409,6 +409,47 @@ func TestADOConnectorTakeAssigned(t *testing.T) {
 }
 
 func TestConnectorProfiles(t *testing.T) {
+	const notionProfile = `"name":"notion-profile","kind":"notion"`
+	const databases = `,"databases":["ABCDEF00000000000000000000000001"]`
+	const token = `,"token_env":"ACME_NOTION_BEARER"`
+	for _, tc := range []struct{ name, fields string }{
+		{"instance", databases + token + `,"instance":"hosted"`},
+		{"repos", databases + token + `,"repos":[]`},
+		{"org", databases + token + `,"org":"https://example.com"`},
+		{"http policy", databases + token + `,"token_envs":[]`},
+		{"missing databases", token},
+		{"empty databases", token + `,"databases":[]`},
+		{"invalid database", token + `,"databases":["not-an-id"]`},
+		{"missing token", databases},
+		{"map without publish", databases + token + `,"status_map":{}`},
+		{"null map", databases + token + `,"publish":true,"status_map":null`},
+		{"list map", databases + token + `,"publish":true,"status_map":[]`},
+		{"unknown transition", databases + token + `,"publish":true,"status_map":{"unknown":"Done"}`},
+		{"empty status", databases + token + `,"publish":true,"status_map":{"done":""}`},
+		{"leading space", databases + token + `,"publish":true,"status_map":{"done":" Done"}`},
+		{"control character", databases + token + `,"publish":true,"status_map":{"done":"D\none"}`},
+		{"planning without ready", databases + token + `,"publish":true,"status_map":{"planning":"Doing"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(`{"version":1,"connectors":[{` + notionProfile + tc.fields + `}]}`)); err == nil {
+				t.Fatal("invalid Notion profile accepted")
+			}
+		})
+	}
+	for _, name := range []string{"lower_case", "METRONOME_TOKEN", "PATH", "HOME", "HTTPS_PROXY", "SSL_CERT_FILE", "LC_ALL",
+		"XDG_CONFIG_HOME", "GIT_DIR", "GH_HOST", "GITHUB_TOKEN", "GODEBUG", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "SSH_AUTH_SOCK", "BASH_ENV"} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(`{"version":1,"connectors":[{` + notionProfile + databases + fmt.Sprintf(`,"token_env":%q}]}`, name))); err == nil {
+				t.Fatal("invalid Notion token name accepted")
+			}
+		})
+	}
+	if _, err := Parse(strings.NewReader(`{"version":1,"connectors":[{` + notionProfile + databases + token + `},{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/api/"],"token_envs":["ACME_NOTION_BEARER"]}]}`)); err == nil {
+		t.Fatal("shared HTTP and Notion token name accepted")
+	}
+	if cfg, err := Parse(strings.NewReader(`{"version":1,"connectors":[{` + notionProfile + databases + token + `,"publish":true,"status_map":{}}]}`)); err != nil || cfg.Connectors[0].StatusMap == nil {
+		t.Fatalf("empty status_map did not survive parsing: %+v, %v", cfg.Connectors, err)
+	}
 	wiql := filepath.Join(t.TempDir(), "ready.wiql")
 	if err := os.WriteFile(wiql, []byte("SELECT [System.Id] FROM WorkItems"), 0600); err != nil {
 		t.Fatal(err)
@@ -522,6 +563,80 @@ func TestConnectorProfiles(t *testing.T) {
 	cfg.Commands = []RegisteredCommand{{Name: "feed", Kind: "intake", Command: []string{"example"}}}
 	if _, err := cfg.LoopPolicy(nil); err == nil {
 		t.Fatal("connector and command share a registry name")
+	}
+}
+
+func TestNotionConnectorSource(t *testing.T) {
+	const database = "abcdef00-0000-0000-0000-000000000001"
+	profile := Connector{Name: "notion-profile", Kind: "notion", Actor: "connector-bot", Databases: []string{"ABCDEF00000000000000000000000001"}, TokenEnv: "ACME_NOTION_BEARER"}
+	params := func() map[string]string {
+		return map[string]string{"database": "ABCDEF00000000000000000000000001", "ready_statuses": "Ready,New", "owner": "owner"}
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"token_env", "OTHER"}, {"publish", "true"}, {"status_map", "{}"}, {"foo", "bar"}, {"links_property", "Links"},
+		{"database", ""}, {"database", "00000000000000000000000000000002"}, {"ready_statuses", ""},
+		{"ready_statuses", "Ready,,New"}, {"done_statuses", "Done, "}, {"owner", ""},
+	} {
+		t.Run(tc.key+"/"+tc.value, func(t *testing.T) {
+			policy, err := (Config{Connectors: []Connector{profile}}).LoopPolicy(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := params()
+			if tc.value == "" {
+				delete(values, tc.key)
+			} else {
+				values[tc.key] = tc.value
+			}
+			if _, err := policy.ResolveSource("example", "alpha", profile.Name, values); err == nil {
+				t.Fatal("invalid parameter accepted")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		publish bool
+		mapping map[string]string
+		flags   []string
+	}{
+		{"intake only", false, nil, nil},
+		{"defaults", true, nil, nil},
+		{"empty replacement", true, map[string]string{}, []string{"--no-default-map"}},
+		{"sorted replacement", true, map[string]string{"done": "Done", "claimed": "Doing"}, []string{"--no-default-map", "--map=claimed=Doing", "--map=done=Done"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile.Publish, profile.StatusMap = tc.publish, tc.mapping
+			policy, err := (Config{Connectors: []Connector{profile}}).LoopPolicy(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := params()
+			for key, value := range map[string]string{"done_statuses": "Done", "status_property": "State", "title_property": "Title", "intent_property": "Intent",
+				"criteria_property": "Criteria", "owner_property": "People", "rank_property": "Rank", "labels_property": "Labels", "after_property": "After"} {
+				values[key] = value
+			}
+			var publish []string
+			target, publishTarget := "notion "+database, ""
+			if tc.publish {
+				values["links_property"] = "Links"
+				publishTarget = target
+				publish = append([]string{"notion", "publish", "--database=" + database, "--token-env=ACME_NOTION_BEARER", "--status-property=State", "--links-property=Links"}, tc.flags...)
+			}
+			want := ResolvedSource{Provider: "notion", TokenEnv: profile.TokenEnv, Target: target, PublishTarget: publishTarget, Publish: publish,
+				Intake: RegisteredCommand{Name: profile.Name, Kind: "intake", Actor: profile.Actor, Command: []string{
+					"notion", "items", "--database=" + database, "--token-env=ACME_NOTION_BEARER", "--ready-statuses=Ready,New", "--done-statuses=Done",
+					"--status-property=State", "--title-property=Title", "--intent-property=Intent", "--criteria-property=Criteria", "--owner-property=People",
+					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--owner=owner",
+				}}}
+			actual, err := policy.ResolveSource("example", "alpha", profile.Name, values)
+			if err != nil || !reflect.DeepEqual(actual, want) {
+				t.Fatalf("resolved = %+v, %v; want %+v", actual, err, want)
+			}
+			delete(values, "owner")
+			if _, err := policy.ResolveSource("example", "alpha", profile.Name, values); err != nil {
+				t.Fatalf("owner_property without owner: %v", err)
+			}
+		})
 	}
 }
 

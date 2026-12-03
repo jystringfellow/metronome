@@ -315,6 +315,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		if !recorded.ChecksRecorded || recorded.ChecksGreen != success {
 			req := base
 			req.Success = success
+			req.Ready = success && !snap.Draft
 			add("checks", fmt.Sprintf("checks:%s:%s:v%d", snap.HeadSHA, snap.HeadChecks, sl.Version), req)
 			recorded.ChecksRecorded, recorded.ChecksGreen = true, success
 		}
@@ -337,7 +338,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	green := recorded.ChecksRecorded && recorded.ChecksGreen
 
 	if status == flow.SlicePROpen && green && !snap.Draft {
-		add("ready-for-review", fmt.Sprintf("ready:%s:v%d", snap.HeadSHA, sl.Version), api.GitHubRequest{SliceID: sl.ID})
+		add("ready-for-review", fmt.Sprintf("ready:%s:v%d", snap.HeadSHA, sl.Version), base)
 		status = flow.SliceInReview
 	}
 	if status != flow.SliceInReview {

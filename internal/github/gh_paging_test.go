@@ -161,7 +161,7 @@ func (pages *reviewPages) run(_ context.Context, args ...string) ([]byte, error)
 		fields[key] = value
 	}
 	query := fields["query"]
-	pr := pageObject{"headRefOid": pages.head}
+	pr := pageObject{"headRefOid": pages.head, "author": pageObject{"login": "pat", "__typename": "User"}}
 	data := pageObject{"viewer": pageObject{"login": "viewer"}, "repository": pageObject{"visibility": "PRIVATE", "pullRequest": pr}}
 	var kind string
 	switch {
@@ -435,8 +435,16 @@ func TestPollLargeReviewVerdictsAfterLifecycle(t *testing.T) {
 				return
 			}
 			pages.beforePage = func(kind string) {
-				if kind != "first" && slice(t, poll.engine).Status != flow.SliceInReview {
-					t.Fatal("follow-up started before ready-for-review was recorded")
+				if kind == "first" {
+					return
+				}
+				sl := slice(t, poll.engine)
+				if mode == "approval" {
+					if sl.PR == nil || sl.PR.HeadSHA != pages.head || !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen {
+						t.Fatal("follow-up started before PR and green checks were recorded", sl)
+					}
+				} else if sl.Status != flow.SliceInReview {
+					t.Fatal("follow-up started outside review", sl)
 				}
 			}
 			switch mode {
@@ -489,8 +497,8 @@ func TestPollLaterThreadCommandSurvivesHeadRecording(t *testing.T) {
 	}
 	gh := github.GH{Run: pages.run}
 	poll.poller.Source, poll.poller.Reviews = gh, gh
-	result := poll.poll("review-command", "pr-opened", "checks", "ready-for-review", "review-command", "review-rework")
-	if result.Recorded[0].Request.Command.CommandID != first.ID || result.Recorded[4].Request.Command.CommandID != later.ID {
+	result := poll.poll("review-command", "pr-opened", "checks", "review-command", "ready-for-review", "review-rework")
+	if result.Recorded[0].Request.Command.CommandID != first.ID || result.Recorded[3].Request.Command.CommandID != later.ID {
 		t.Fatal(result.Recorded)
 	}
 	poll.poll()
@@ -513,7 +521,7 @@ func TestPollOnePageCost(t *testing.T) {
 	const viewFields = fields + ",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
 	const comment = `id url body createdAt author { login __typename }`
 	const page = `totalCount pageInfo { hasNextPage hasPreviousPage }`
-	const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + page + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + page + ` nodes{` + comment + `}}}} comments(last:100){` + page + ` nodes{` + comment + `}} reviews(last:100){` + page + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}}}}}`
+	const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + page + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + page + ` nodes{` + comment + `}}}} comments(last:100){` + page + ` nodes{` + comment + `}} reviews(last:100){` + page + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 	for _, adopted := range []bool{false, true} {
 		for _, approved := range []bool{false, true} {
 			t.Run(fmt.Sprintf("adopted=%t approved=%t", adopted, approved), func(t *testing.T) {
@@ -582,6 +590,15 @@ func TestPollLifecycleBeforeReviewFollowUps(t *testing.T) {
 				}
 				retry := mode == "snapshot pages" && source != "branch"
 				if mode == "snapshot pages" {
+					if source != "discovered" {
+						initial, err := poller.Once(t.Context())
+						if err != nil || len(initial.Errors) != 0 {
+							t.Fatal(initial, err)
+						}
+						assertPagedLifecycle(t, engine, mode, pages.head)
+						pages.head = "head-b"
+						pages.calls, pages.activityCalls, pages.reviewCalls = nil, 0, 0
+					}
 					poller.Reviews = nil
 				}
 				var result github.PollResult
@@ -589,7 +606,11 @@ func TestPollLifecycleBeforeReviewFollowUps(t *testing.T) {
 				if retry {
 					pages.viewError = errors.New("review preload failed")
 					result, err = poller.Once(t.Context())
-					assertPagedLifecycle(t, engine, mode)
+					lifecycleMode := mode
+					if source == "discovered" {
+						lifecycleMode = "ready"
+					}
+					assertPagedLifecycle(t, engine, lifecycleMode, pages.head)
 					var viewFields [][]string
 					for _, args := range pages.calls {
 						if args[0] == "pr" && args[1] == "view" {
@@ -601,7 +622,7 @@ func TestPollLifecycleBeforeReviewFollowUps(t *testing.T) {
 					}
 				} else {
 					result, err = pollWithBlockedReviewPage(t, poller, pages, func() {
-						assertPagedLifecycle(t, engine, mode)
+						assertPagedLifecycle(t, engine, mode, pages.head)
 					})
 				}
 				if err != nil {
@@ -613,15 +634,23 @@ func TestPollLifecycleBeforeReviewFollowUps(t *testing.T) {
 						t.Fatal(result, pages.activityCalls, pages.reviewCalls)
 					}
 				case "snapshot pages":
+					wantRecorded(t, result, "pr-opened", "checks")
+					if pages.activityCalls != 0 {
+						t.Fatal("snapshot-only poll read activity", pages.activityCalls)
+					}
 					if source == "branch" {
 						if len(result.Errors) != 0 || pages.reviewCalls != 4 {
+							t.Fatal(result, pages.reviewCalls)
+						}
+					} else if source == "discovered" {
+						if len(result.Errors) != 0 || len(result.Coverage) != 0 || pages.reviewCalls != 0 {
 							t.Fatal(result, pages.reviewCalls)
 						}
 					} else if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "snapshot.reviews 0/? (unread: review preload failed)") || pages.reviewCalls != 0 {
 						t.Fatal(result, pages.reviewCalls)
 					}
 				case "ready":
-					if len(result.Errors) != 0 || pages.activityCalls != 7 {
+					if len(result.Errors) != 0 || pages.activityCalls != 7 || !slices.ContainsFunc(result.Recorded, func(action github.Action) bool { return action.Event == "ready-for-review" }) {
 						t.Fatal(result, pages.activityCalls)
 					}
 				}
@@ -662,10 +691,10 @@ func pollWithBlockedReviewPage(t *testing.T, poller github.Poller, pages *review
 	return result, err
 }
 
-func assertPagedLifecycle(t *testing.T, engine *flow.Engine, mode string) {
+func assertPagedLifecycle(t *testing.T, engine *flow.Engine, mode, head string) {
 	t.Helper()
 	sl := slice(t, engine)
-	if sl.PR == nil || sl.PR.Number != 7 || sl.PR.HeadSHA != "head-a" {
+	if sl.PR == nil || sl.PR.Number != 7 || sl.PR.HeadSHA != head {
 		t.Fatal("follow-up before pr-opened", sl)
 	}
 	switch mode {
@@ -677,10 +706,32 @@ func assertPagedLifecycle(t *testing.T, engine *flow.Engine, mode string) {
 		if sl.Status != flow.SliceQueued || sl.ReworkReason != want {
 			t.Fatal("follow-up before rework", sl)
 		}
+	case "ready":
+		if sl.Status != flow.SlicePROpen || !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen {
+			t.Fatal("follow-up did not wait for checks while holding review entry", sl)
+		}
 	default:
 		if sl.Status != flow.SliceInReview || !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen {
 			t.Fatal("follow-up before checks and ready-for-review", sl)
 		}
+	}
+}
+
+func TestPollPagedReviewHoldReportsBudgetOnce(t *testing.T) {
+	poll := newCommandPoll(t, false)
+	pages := newReviewPages(t)
+	gh := github.GH{Run: pages.run, ReviewPageBudget: 5}
+	poll.poller.Source, poll.poller.Reviews = branchSnapshot{gh}, gh
+	result, err := poll.poller.Once(t.Context())
+	wantRecorded(t, result, "pr-opened", "checks")
+	if err != nil || pages.activityCalls != 5 || pages.reviewCalls != 0 || len(result.Errors) != 1 || len(result.Coverage) != 1 {
+		t.Fatal(result, err, pages.activityCalls, pages.reviewCalls)
+	}
+	if !strings.Contains(result.Errors[0], "I1.1: acme/app#7: incomplete GitHub review data:") ||
+		!strings.Contains(result.Errors[0], "thread T0 comments 100/250 (not reached)") || strings.Contains(result.Errors[0], "snapshot.reviews") ||
+		!strings.Contains(strings.Join(result.Notes, "\n"), "ready for review held: review activity incomplete") ||
+		slice(t, poll.engine).Status != flow.SlicePROpen {
+		t.Fatal(result)
 	}
 }
 
@@ -734,7 +785,7 @@ func TestPollPagedRepliesRefreshVerdicts(t *testing.T) {
 			t.Fatal("approval used activity from before the reply", resolved, pages.activityCalls)
 		}
 	}
-	poll.poll("pr-opened", "checks", "ready-for-review", "review-replies", "approved", "merge-ready")
+	poll.poll("pr-opened", "checks", "review-replies", "ready-for-review", "approved", "merge-ready")
 	if !resolved || pages.activityCalls != 14 || pages.reviewCalls != 0 || len(slice(t, poll.engine).PendingReplies) != 0 {
 		t.Fatal(resolved, pages.activityCalls, pages.reviewCalls)
 	}

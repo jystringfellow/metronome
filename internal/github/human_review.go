@@ -132,6 +132,8 @@ type ActivityRead struct {
 	stage         readStage
 	capturedStage readStage
 	captured      bool
+	heldCaptured  bool
+	reported      bool
 	coverage      *reviewCoverage
 }
 

@@ -237,10 +237,18 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
 	open := snap != nil && snap.State == PROpen
+	var held *Action
+	for index, action := range actions {
+		if action.Event == "ready-for-review" {
+			held = &action
+			actions = actions[:index]
+			break
+		}
+	}
 	capture := func(stage readStage) {
 		if p.Reviews != nil && open && sl.TracksReviewCommands(snap.Repo, snap.Number) {
 			if read.capturedStage == readNone || (read.capturedStage == readFirst && stage == readFull) {
-				sl = p.captureCommands(ctx, sl, snap, review, &read, stage, res)
+				sl = p.captureCommands(ctx, sl, snap, review, &read, stage, false, res)
 			}
 		}
 	}
@@ -255,28 +263,38 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	}
 	capture(readFirst)
 	merged, ok := p.recordActions(ctx, actions, res)
+	admitted := false
+	if held != nil {
+		if ok {
+			sl, admitted = p.holdReadyForReview(ctx, sl, snap, review, *held, &read, res)
+		} else {
+			res.Notes = append(res.Notes, sl.ID+": ready for review held: could not record PR or checks")
+		}
+	}
 	if ok && snap == nil && p.Reviews != nil && len(sl.PendingReplies) > 0 {
 		res.Notes = append(res.Notes, sl.ID+": PR unavailable; review replies deferred")
 	}
 	if ok && open {
-		needsCurrent := p.Reviews != nil || len(snap.Reviews) > 0 || snap.ReviewsIncomplete || len(target.AskIDs) > 0
-		if needsCurrent && (len(actions) > 0 || len(sl.PendingReplies) > 0) && !refresh() {
-			return
-		}
-		capture(readFull)
 		wroteReplies := false
-		if p.Reviews != nil && len(sl.PendingReplies) > 0 && (read.capturedStage == readNone || read.captured) {
-			before := len(res.Recorded)
-			if p.postReplies(ctx, sl, snap, &read, res) {
-				wroteReplies = true
-				read = ActivityRead{coverage: &coverage}
-			}
-			if len(res.Recorded) > before && !refresh() {
+		if held == nil {
+			needsCurrent := p.Reviews != nil || len(snap.Reviews) > 0 || snap.ReviewsIncomplete || len(target.AskIDs) > 0
+			if needsCurrent && (len(actions) > 0 || len(sl.PendingReplies) > 0) && !refresh() {
 				return
+			}
+			capture(readFull)
+			if p.Reviews != nil && len(sl.PendingReplies) > 0 && (read.capturedStage == readNone || read.captured) {
+				before := len(res.Recorded)
+				if p.postReplies(ctx, sl, snap, &read, res) {
+					wroteReplies = true
+					read = ActivityRead{coverage: &coverage, reported: read.reported}
+				}
+				if len(res.Recorded) > before && !refresh() {
+					return
+				}
 			}
 		}
 		sameHead := sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
-		inReview := sameHead && sl.Status == flow.SliceInReview
+		inReview := (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
 		recovering := sameHead && sameHeadRecovery(sl, snap)
 		usesReviews := sameHead && (inReview || recovering || sl.Status == flow.SliceApproved || sl.MergeAsk != nil || len(target.AskIDs) != 0)
 		if p.Reviews != nil && (inReview || (recovering && sl.TracksReviewCommands(snap.Repo, snap.Number)) || (wroteReplies && usesReviews)) {
@@ -326,6 +344,102 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	}
 }
 
+func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, held Action, read *ActivityRead, res *PollResult) (flow.Slice, bool) {
+	note := func(reason string) {
+		res.Notes = append(res.Notes, sl.ID+": ready for review held: "+reason)
+	}
+	refresh := func() bool {
+		current, err := p.currentSlice(ctx, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			note("slice unavailable")
+			return false
+		}
+		sl = current
+		return true
+	}
+	matches := func() bool {
+		return sl.Status == flow.SlicePROpen && sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
+	}
+	if !refresh() {
+		return sl, false
+	}
+	if !matches() {
+		note("slice PR or state changed")
+		return sl, false
+	}
+	if tracking := sl.CommandTracking; !sl.ReworkCycle && !(sl.TracksReviewCommands(snap.Repo, snap.Number) && tracking != nil && !tracking.Since.IsZero()) {
+		req := held.Request
+		if !sl.Rework && sl.PR.ReadySince.IsZero() {
+			floor := req
+			floor.Success, floor.Ready = true, true
+			id := fmt.Sprintf("github:%s:%s#%d:ready-since:%s:v%d", sl.ID, snap.Repo, snap.Number, snap.HeadSHA, sl.Version)
+			if !p.postCaptureAction(ctx, Action{Event: "checks", RequestID: id, Request: floor}, res) {
+				note("could not record the ready time")
+				return sl, false
+			}
+		}
+		req.Held = true
+		id := fmt.Sprintf("github:%s:%s#%d:commands-held", sl.ID, snap.Repo, snap.Number)
+		if sl.CommandTrackGen > 0 {
+			id += fmt.Sprintf(":%d", sl.CommandTrackGen)
+		}
+		if !p.postCaptureAction(ctx, Action{Event: "review-commands-tracked", RequestID: id, Request: req}, res) {
+			note("could not start command tracking")
+			return sl, false
+		}
+		if !refresh() {
+			return sl, false
+		}
+	}
+	if p.Reviews == nil {
+		note("no review source")
+		return sl, false
+	}
+	if !matches() {
+		note("slice PR or state changed")
+		return sl, false
+	}
+	sl = p.captureCommands(ctx, sl, snap, settings, read, readFull, true, res)
+	if matches() && len(sl.PendingReplies) > 0 && read.heldCaptured && read.Activity != nil && read.Activity.HeadSHA != "" && read.Activity.HeadSHA == snap.HeadSHA {
+		before := len(res.Recorded)
+		wrote := p.postReplies(ctx, sl, snap, read, res)
+		if wrote {
+			*read = ActivityRead{coverage: read.coverage, reported: read.reported}
+		}
+		if (wrote || len(res.Recorded) > before) && !refresh() {
+			return sl, false
+		}
+		if wrote && matches() {
+			sl = p.captureCommands(ctx, sl, snap, settings, read, readFull, true, res)
+		}
+	}
+	if !refresh() {
+		return sl, false
+	}
+	if !matches() {
+		note("slice PR or state changed")
+		return sl, false
+	}
+	settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+	if err != nil && read.Err == nil && !read.reported {
+		res.repoError(snap.Repo, sl.ID, err)
+		read.reported = true
+	}
+	if settled.Readiness != ReadinessReady {
+		note(settled.Reason)
+		return sl, false
+	}
+	if _, ok := p.recordActions(ctx, []Action{held}, res); !ok {
+		note("could not record review entry")
+		return sl, false
+	}
+	if !refresh() {
+		return sl, false
+	}
+	return sl, true
+}
+
 func (p Poller) canWrite(ctx context.Context, repo string, res *PollResult) func(string) (bool, error) {
 	return func(login string) (bool, error) {
 		key := strings.ToLower(repo + "/" + login)
@@ -340,31 +454,32 @@ func (p Poller) canWrite(ctx context.Context, repo string, res *PollResult) func
 	}
 }
 
-func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, stage readStage, res *PollResult) flow.Slice {
-	read.capturedStage, read.captured = stage, false
-	post := func(action Action) bool {
-		var out flow.Result
-		if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
-			var status *api.StatusError
-			if errors.As(err, &status) && status.Code == http.StatusConflict {
-				res.Notes = append(res.Notes, sl.ID+": "+err.Error())
-			} else {
-				res.Errors = append(res.Errors, sl.ID+": "+err.Error())
-			}
-			return false
+func (p Poller) postCaptureAction(ctx context.Context, action Action, res *PollResult) bool {
+	var out flow.Result
+	if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
+		var status *api.StatusError
+		if errors.As(err, &status) && status.Code == http.StatusConflict {
+			res.Notes = append(res.Notes, action.Request.SliceID+": "+err.Error())
+		} else {
+			res.Errors = append(res.Errors, action.Request.SliceID+": "+err.Error())
 		}
-		if action.Event == "review-command" && !out.Duplicate && len(out.Events) > 0 {
-			res.Recorded = append(res.Recorded, action)
-		}
-		return true
+		return false
 	}
+	if action.Event == "review-command" && !out.Duplicate && len(out.Events) > 0 {
+		res.Recorded = append(res.Recorded, action)
+	}
+	return true
+}
+
+func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, stage readStage, includeResolved bool, res *PollResult) flow.Slice {
+	read.capturedStage, read.captured, read.heldCaptured = stage, false, false
 	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number}
 	if tracking := sl.CommandTracking; tracking == nil || tracking.Repo != snap.Repo || tracking.Number != snap.Number || tracking.Since.IsZero() {
 		id := fmt.Sprintf("github:%s:%s#%d:commands-tracked", sl.ID, snap.Repo, snap.Number)
 		if sl.CommandTrackGen > 0 {
 			id += fmt.Sprintf(":%d", sl.CommandTrackGen)
 		}
-		if !post(Action{Event: "review-commands-tracked", RequestID: id, Request: base}) {
+		if !p.postCaptureAction(ctx, Action{Event: "review-commands-tracked", RequestID: id, Request: base}, res) {
 			return sl
 		}
 		current, err := p.currentSlice(ctx, sl.ID)
@@ -382,16 +497,19 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 	if read.Activity == nil || (read.Err != nil && !read.Activity.Truncated) {
 		return sl
 	}
-	commands, err := commandsToRecord(sl, settings, read.Activity, p.canWrite(ctx, snap.Repo, res))
+	commands, err := commandsToRecord(sl, settings, read.Activity, includeResolved, p.canWrite(ctx, snap.Repo, res))
 	if err != nil {
-		res.repoError(snap.Repo, sl.ID, err)
+		if !read.reported {
+			res.repoError(snap.Repo, sl.ID, err)
+			read.reported = true
+		}
 		return sl
 	}
 	for _, cmd := range commands {
 		req := base
 		req.Command = &cmd
 		id := fmt.Sprintf("github:%s:pr:command-seen:%s", sl.ID, cmd.CommandID)
-		if !post(Action{Event: "review-command", RequestID: id, Request: req}) {
+		if !p.postCaptureAction(ctx, Action{Event: "review-command", RequestID: id, Request: req}, res) {
 			return sl
 		}
 	}
@@ -404,6 +522,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 		sl = current
 	}
 	read.captured = true
+	read.heldCaptured = includeResolved
 	return sl
 }
 

@@ -18,6 +18,7 @@ an [intake command](intake.md).
 | `ref` | string | Yes | — | Backlog reference, unique across workstreams. Known refs are skipped. |
 | `title` | string | Yes | — | Item title. |
 | `intent` | string | No | `""` | Why the work is needed. |
+| `details` | string | No | `""` | Longer source description, at most 4000 runes. Intake rejects control characters other than newline and tab, and mirrors details on Ready items. |
 | `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
 | `owner` | string | Yes | — | Person responsible for the item and its plan approval. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |

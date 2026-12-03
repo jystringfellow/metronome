@@ -82,6 +82,7 @@ type activityPage struct {
 			Visibility  string
 			PullRequest *struct {
 				HeadRefOid    string
+				Author        Author
 				ReviewThreads *connection[wireThread]
 				Comments      *connection[Comment]
 				Reviews       *connection[wireReview]

@@ -57,6 +57,7 @@ type ReviewBody struct {
 type Activity struct {
 	Visibility, Viewer string
 	HeadSHA            string
+	Author             Author
 	Threads            []Thread
 	Conversation       []Comment
 	ReviewBodies       []ReviewBody
@@ -78,7 +79,7 @@ func (c connection[T]) truncated() bool {
 
 const commentFields = `id url body createdAt author { login __typename }`
 const pageFields = `totalCount pageInfo { hasNextPage hasPreviousPage }`
-const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}}}}}`
+const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 
 func ParseActivity(data []byte) (*Activity, error) {
 	wire, err := parseActivityPage(data)
@@ -86,7 +87,7 @@ func ParseActivity(data []byte) (*Activity, error) {
 		return nil, err
 	}
 	pr := wire.Data.Repository.PullRequest
-	activity := &Activity{HeadSHA: pr.HeadRefOid, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pageNodes(pr.Comments)}
+	activity := &Activity{HeadSHA: pr.HeadRefOid, Author: pr.Author, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pageNodes(pr.Comments)}
 	activity.Gaps = appendInitialGap(activity.Gaps, "reviewThreads", pr.ReviewThreads)
 	for _, thread := range pageNodes(pr.ReviewThreads) {
 		activity.Threads = append(activity.Threads, thread.thread(pageNodes(thread.Comments)))
@@ -384,7 +385,7 @@ func commandBody(body, command string) (bool, string) {
 	}
 	return false, body
 }
-func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, canWrite func(string) (bool, error)) ([]flow.RecordedCommand, error) {
+func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, includeResolved bool, canWrite func(string) (bool, error)) ([]flow.RecordedCommand, error) {
 	tracking := sl.CommandTracking
 	if tracking == nil || tracking.Since.IsZero() || activity == nil {
 		return nil, nil
@@ -413,7 +414,7 @@ func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Act
 		return nil
 	}
 	for _, thread := range activity.Threads {
-		if thread.Resolved {
+		if thread.Resolved && !includeResolved {
 			continue
 		}
 		for _, comment := range thread.Comments {
