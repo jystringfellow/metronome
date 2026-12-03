@@ -34,6 +34,7 @@ const (
 	EvWorkstreamLimitsSet     = "workstream_limits_set"
 	EvItemAdded               = "item_added"
 	EvItemUpdated             = "item_updated"
+	EvItemPRsObserved         = "item_prs_observed"
 	EvItemOwnerChanged        = "item_owner_changed"
 	EvItemAssigned            = "item_assigned"
 	EvItemUnassigned          = "item_unassigned"
@@ -50,6 +51,9 @@ const (
 	EvPlanDropped             = "plan_dropped"
 	EvItemParked              = "item_parked"
 	EvFlagRaised              = "flag_raised"
+	EvActionProposed          = "action_proposed"
+	EvActionConfirmed         = "action_confirmed"
+	EvActionClosed            = "action_closed"
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
 	EvSliceClaimed            = "slice_claimed"
@@ -88,6 +92,7 @@ type itemAdded struct {
 	Criteria       []string    `json:"criteria,omitempty"`
 	After          []string    `json:"after,omitempty"`
 	PRs            []string    `json:"prs,omitempty"`
+	PRsComplete    bool        `json:"prs_complete,omitempty"`
 	Workstream     string      `json:"workstream,omitempty"`
 	ItemID         string      `json:"item_id"`
 	Ref            string      `json:"ref"`
@@ -124,16 +129,17 @@ type itemOwnerChanged struct {
 }
 
 type itemUpdated struct {
-	Criteria []string  `json:"criteria,omitempty"`
-	After    []string  `json:"after,omitempty"`
-	PRs      []string  `json:"prs,omitempty"`
-	ItemID   string    `json:"item_id"`
-	Rank     int       `json:"rank"`
-	Title    string    `json:"title"`
-	Intent   string    `json:"intent"`
-	Labels   []string  `json:"labels,omitempty"`
-	Started  string    `json:"started,omitempty"`
-	Takeover *Takeover `json:"takeover,omitempty"`
+	Criteria    []string  `json:"criteria,omitempty"`
+	After       []string  `json:"after,omitempty"`
+	PRs         []string  `json:"prs,omitempty"`
+	PRsComplete bool      `json:"prs_complete,omitempty"`
+	ItemID      string    `json:"item_id"`
+	Rank        int       `json:"rank"`
+	Title       string    `json:"title"`
+	Intent      string    `json:"intent"`
+	Labels      []string  `json:"labels,omitempty"`
+	Started     string    `json:"started,omitempty"`
+	Takeover    *Takeover `json:"takeover,omitempty"`
 }
 
 type itemShelved struct {
@@ -287,6 +293,8 @@ func (s *State) Apply(e Event) error {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvActionProposed, EvActionConfirmed, EvActionClosed:
+		return s.applyProposal(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
 		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:
@@ -428,12 +436,14 @@ func (s *State) apply(e Event) error {
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
+			PRsComplete: p.PRsComplete,
 			Started:     p.Started,
 			Takeover:    p.Takeover,
 			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
 		}
+		s.Items[p.ItemID].resetPRCheck()
 		s.byRef[p.Ref] = p.ItemID
 	case EvItemOwnerChanged:
 		var p itemOwnerChanged
@@ -515,13 +525,32 @@ func (s *State) apply(e Event) error {
 		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
 		it.Criteria = slices.Clone(p.Criteria)
 		it.Labels = append([]string{}, p.Labels...)
+		if e.Type == EvItemRestored || !slices.Equal(it.PRs, p.PRs) || it.PRsComplete != p.PRsComplete {
+			it.resetPRCheck()
+		}
 		it.PRs = slices.Clone(p.PRs)
+		it.PRsComplete = p.PRsComplete
 		it.After = slices.Clone(p.After)
 		it.Started = p.Started
 		if e.Type == EvItemRestored || it.Takeover == nil {
 			it.Takeover = p.Takeover
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
+	case EvItemPRsObserved:
+		var p prsObserved
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if err := it.checkPRObservation(p.ItemID, p.Check); err != nil {
+			return err
+		}
+		if p.Unknown {
+			it.resetPRCheck()
+			it.PRUnknown = true
+		} else {
+			it.PRObserved, it.PRUnknown = slices.Clone(p.Observed), false
+		}
 	case EvItemShelved:
 		var p itemShelved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -535,6 +564,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is %s, not ready", it.ID, it.Status)
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemShelved, p.Reason, p.ClaimedBy
+		it.resetPRCheck()
 	case EvItemUnlisted:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
@@ -561,6 +591,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.ProposalRevision = e.Seq
+		it.ProposalFlag = ""
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
 		it.ProposalRunner = ""
@@ -696,6 +727,7 @@ func (s *State) apply(e Event) error {
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
 			it.Status, it.HoldsPlan, it.Front, it.PlanStalledAt = ItemReady, false, true, time.Time{}
+			it.resetPRCheck()
 		}
 	case EvPlanDropped:
 		it, err := s.itemFor(e.Data)
@@ -712,6 +744,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Front, it.Proposal = ItemReady, false, true, nil
+		it.resetPRCheck()
 		if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged && it.PlanStalledAt.IsZero() {
 			it.PlanResume = ResumeAskTimedOut
 		}
@@ -732,6 +765,15 @@ func (s *State) apply(e Event) error {
 		s.Flags[p.FlagID] = &Flag{
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt,
+		}
+		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {
+			var plan planProposed
+			if err := json.Unmarshal(s.lastEvent.Data, &plan); err != nil {
+				return err
+			}
+			if plan.ItemID == p.Subject.ID {
+				s.Items[plan.ItemID].ProposalFlag = p.FlagID
+			}
 		}
 		if ws, _ := s.waitSubject(p.Subject); ws != "" {
 			s.waitWorkstream["ask:"+p.FlagID] = ws
@@ -898,6 +940,7 @@ func (s *State) apply(e Event) error {
 		case CloseFlagged:
 			sl.Status = SliceFlagged
 		case CloseSubmitted:
+			sl.clearKeptApproval()
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
 			sl.SubmittedAt = e.At
@@ -932,6 +975,9 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		first, head := e.At, e.At
+		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
+			sl.clearKeptApproval()
+		}
 		if sl.PR != nil && sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
 			first = sl.PR.FirstSeenAt
 			if sl.PR.HeadSHA == p.HeadSHA {
@@ -960,6 +1006,7 @@ func (s *State) apply(e Event) error {
 		sl.PR.HeadSHA, sl.PR.ChecksGreen, sl.PR.ChecksRecorded = p.HeadSHA, p.Success, true
 		sl.Version++
 		if !p.Success && (sl.Status == SlicePROpen || sl.Status == SliceSubmitted || sl.Status == SliceInReview) {
+			sl.clearKeptApproval()
 			sl.ReworkAt = e.At
 			sl.Status, sl.Rework, sl.StalledAt = SliceStalled, true, e.At
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
@@ -974,6 +1021,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
+		sl.clearKeptApproval()
 		s.startReviewWait(sl, e)
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
@@ -997,7 +1045,8 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
-		sl.Status, sl.PR.ApprovedSHA, sl.HoldsReview = SliceApproved, p.HeadSHA, p.KeepsReview
+		sl.clearKeptApproval()
+		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
 		sl.Version++
 	case EvApprovalWithdrawn:
 		var p approvalWithdrawn
@@ -1037,7 +1086,12 @@ func (s *State) apply(e Event) error {
 			if sl.PR == nil {
 				return errUnknown("slice PR", p.SliceID)
 			}
-			sl.PR.ApprovedSHA = ""
+			sl.clearKeptApproval()
+			if p.Reason == ResumeChecksFailedAfterApproval && sl.PR.ApprovedSHA != "" {
+				sl.keptApproval = keptApproval{Head: sl.PR.ApprovedSHA, By: sl.PR.ApprovedBy}
+				sl.ReworkEvent = e.ID
+			}
+			sl.PR.ApprovedSHA, sl.PR.ApprovedBy = "", ""
 			sl.Status, sl.Rework = SliceQueued, true
 			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
@@ -1054,6 +1108,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
+		sl.clearKeptApproval()
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeChangesRequested, ResumeChangesRequested
 		sl.ChangesRequestedBy, sl.FailedHead = p.By, ""
@@ -1070,6 +1125,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
+		sl.clearKeptApproval()
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeReviewComments, ResumeReviewComments
 		if p.Trigger == "command" {

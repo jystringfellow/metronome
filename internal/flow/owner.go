@@ -45,6 +45,13 @@ func (d *decider) changeOwner(it *Item, owner string, source bool) {
 		slices.Sort(p.Flags)
 	}
 	d.emit(EvItemOwnerChanged, p)
+	if len(p.Flags) != 0 {
+		for _, proposal := range d.s.AllProposals() {
+			if proposal.Status == proposalPending && slices.Contains(p.Flags, proposal.FlagID) {
+				d.emit(EvActionClosed, actionClosed{proposalRef: proposal.ref(), Status: proposalStale})
+			}
+		}
+	}
 }
 
 func (s *State) subjectOnItem(subject Subject, itemID string) bool {

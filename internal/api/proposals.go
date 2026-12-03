@@ -1,0 +1,138 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func proposalVerified(r *http.Request) bool {
+	return r.Context().Value(localRequest{}) != true && flow.VerifiedAuth(r.Context()) != nil
+}
+
+func verifiedOnly(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !proposalVerified(r) {
+			writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "proposals need a verified sign-in"})
+			return
+		}
+		handler(w, r)
+	}
+}
+
+type proposalReason struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+func (s *server) registerProposals(mux *routeMux) {
+	mux.HandleFunc("POST /v1/proposals", verifiedOnly(command(func(r *http.Request, c call, req flow.ProposalRequest) (flow.Result, error) {
+		return s.eng.ProposeAction(r.Context(), c.actor, c.requestID, req)
+	})))
+	mux.HandleFunc("GET /v1/proposals", verifiedOnly(s.listProposals))
+	mux.HandleFunc("GET /v1/proposals/{id}", verifiedOnly(s.showProposal))
+	mux.HandleFunc("POST /v1/proposals/{id}/confirm", verifiedOnly(command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return s.eng.ConfirmAction(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	})))
+	mux.HandleFunc("POST /v1/proposals/{id}/decline", verifiedOnly(command(func(r *http.Request, c call, req proposalReason) (flow.Result, error) {
+		return s.eng.DeclineAction(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+	})))
+	mux.HandleFunc("POST /v1/proposals/{id}/withdraw", verifiedOnly(command(func(r *http.Request, c call, req proposalReason) (flow.Result, error) {
+		return s.eng.WithdrawAction(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+	})))
+}
+
+func proposalView(st *flow.State, p *flow.Proposal, actor string) flow.Proposal {
+	view := *p
+	view.Status = st.ProposalStatus(p)
+	if !p.IsParty(actor) {
+		view.Args, view.Note, view.Reason, view.Redacted = nil, "", "", true
+	}
+	return view
+}
+
+func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
+	actor := r.Header.Get(HeaderActor)
+	all := r.URL.Query().Get("all") == "1"
+	if all && !slices.Contains(s.eng.Config().Operators, actor) {
+		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "only operators can list every proposal"})
+		return
+	}
+	views := []flow.Proposal{}
+	s.eng.View(func(st *flow.State) {
+		var proposals []*flow.Proposal
+		if all {
+			proposals = st.AllProposals()
+		} else {
+			proposals = st.ProposalsFor(actor)
+		}
+		for _, proposal := range proposals {
+			views = append(views, proposalView(st, proposal, actor))
+		}
+	})
+	writeJSON(w, http.StatusOK, views)
+}
+
+func (s *server) showProposal(w http.ResponseWriter, r *http.Request) {
+	id, actor := r.PathValue("id"), r.Header.Get(HeaderActor)
+	operator := slices.Contains(s.eng.Config().Operators, actor)
+	var view flow.Proposal
+	s.eng.View(func(st *flow.State) {
+		p := st.Proposal(id)
+		if p != nil && (p.IsParty(actor) || operator) {
+			view = proposalView(st, p, actor)
+		}
+	})
+	if view.ID == "" {
+		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown proposal " + id})
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) error {
+	verified, actor := proposalVerified(r), r.Header.Get(HeaderActor)
+	var err error
+	s.eng.View(func(st *flow.State) {
+		for index, ev := range events {
+			p := st.ProposalForEvent(ev.ID)
+			if p == nil || (verified && p.IsParty(actor)) || ev.Type == flow.EvActionConfirmed {
+				continue
+			}
+			events[index].Data, err = redactProposalEvent(ev, p)
+			if err != nil {
+				return
+			}
+		}
+	})
+	return err
+}
+
+func redactProposalEvent(ev flow.Event, p *flow.Proposal) (json.RawMessage, error) {
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(ev.Data, &data); err != nil {
+		return nil, err
+	}
+	switch ev.Type {
+	case flow.EvActionProposed, flow.EvActionClosed:
+		delete(data, "args")
+		delete(data, "note")
+		delete(data, "reason")
+	case flow.EvFlagResolved, flow.EvPlanApproved:
+		delete(data, "answer")
+		delete(data, "confirmed_tier")
+		for key, value := range map[string]string{
+			"proposal_id": p.ID, "kind": p.Kind, "addressee": p.Addressee, "item_id": p.ItemID, "flag_id": p.FlagID,
+		} {
+			if _, exists := data[key]; !exists {
+				data[key], _ = json.Marshal(value)
+			}
+		}
+	default:
+		return ev.Data, nil
+	}
+	data["redacted"] = json.RawMessage("true")
+	return json.Marshal(data)
+}

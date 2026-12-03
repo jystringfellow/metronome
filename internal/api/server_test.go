@@ -482,6 +482,49 @@ func TestPlanGateAPI(t *testing.T) {
 	}
 }
 
+func TestRetargetedTokenlessPlanRefusesSelfApprovalAndDecline(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	post := func(path string, body any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("/v1/backlog/sync", api.BacklogRequest{
+		Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}},
+	})
+	client.Actor = "lee"
+	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "example", ItemID: "I1"})
+	post("/v1/runs/R1/propose", api.RunProposeRequest{
+		Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}},
+	})
+	client.Actor = "pat"
+	post("/v1/items/I1/owner", api.ItemOwnerRequest{Owner: "lee"})
+	client.Actor = "lee"
+	for _, action := range []struct {
+		name   string
+		body   any
+		status int
+		code   flow.ErrorCode
+	}{
+		{"send-back", api.SendBackRequest{Reason: "Split the export"}, http.StatusForbidden, flow.CodeForbidden},
+		{"approve", api.ApproveRequest{}, http.StatusConflict, flow.CodeConflict},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			err := client.Post(t.Context(), "/v1/items/I1/plan/"+action.name, "", action.body, nil)
+			var status *api.StatusError
+			var refusal *flow.Error
+			if !errors.As(err, &status) || !errors.As(err, &refusal) {
+				t.Fatalf("want HTTP %d %s, got %v", action.status, action.code, err)
+			}
+			if status.Code != action.status || refusal.Code != action.code {
+				t.Fatalf("want HTTP %d %s, got HTTP %d %v", action.status, action.code, status.Code, refusal)
+			}
+		})
+	}
+}
+
 func TestPlanningAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
@@ -663,6 +706,30 @@ func TestAdoptionAPI(t *testing.T) {
 	var board api.Board
 	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || board.Workstreams[0].AdoptLabel != "adopt" || board.Slices[0].Adopted.Number != 12 {
 		t.Fatal(board, err)
+	}
+}
+
+func TestPRObservationAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	ctx := t.Context()
+	item := flow.BacklogItem{Ref: "AB#12", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12"}, PRsComplete: true, Takeover: &flow.Takeover{Assignee: "pat", State: "Active"}}
+	if err := client.Post(ctx, "/v1/backlog/sync", "", map[string]any{"items": []flow.BacklogItem{item}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	obs := flow.PRObservation{Ref: item.PRs[0], State: "MERGED", UpdatedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
+	client.Actor = "operator"
+	var result flow.Result
+	if err := client.Post(ctx, "/v1/github/observe-prs", "", api.PRObservationRequest{ItemID: "I1", Check: 1, Observations: []flow.PRObservation{obs}}, &result); err != nil ||
+		len(result.Events) != 1 || result.Events[0].Type != flow.EvItemPRsObserved {
+		t.Fatal(result, err)
+	}
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Items) != 1 {
+		t.Fatal(board, err)
+	}
+	if got := board.Items[0]; got.PRCheck != 1 || !got.PRsComplete || !got.EarlierWork || len(got.PRObserved) != 1 || got.PRObserved[0] != obs {
+		t.Fatal(got)
 	}
 }
 

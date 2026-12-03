@@ -208,7 +208,7 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 	rework := func(reason, detail string) {
 		req := base
 		req.Reason, req.Detail = reason, mergeDetail(detail)
-		p.recordActions(ctx, []Action{{Event: "pr-rework", RequestID: prefix + "rework:" + reason + ":" + snap.HeadSHA, Request: req}}, res)
+		p.recordActions(ctx, []Action{{Event: "pr-rework", RequestID: prefix + reworkFact(sl, reason, snap.HeadSHA), Request: req}}, res)
 	}
 	if step.Kind == "rework" && !step.RecordRerun {
 		rework(step.Reason, step.Detail)
@@ -250,4 +250,12 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 	if err != nil {
 		rework(reason, err.Error())
 	}
+}
+
+func reworkFact(sl flow.Slice, reason, head string) string {
+	fact := "rework:" + reason + ":" + head
+	if reason == flow.ResumeChecksFailedAfterApproval {
+		fact += fmt.Sprintf(":v%d", sl.Version)
+	}
+	return fact
 }

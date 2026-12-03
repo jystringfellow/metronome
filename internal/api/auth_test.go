@@ -567,6 +567,8 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/items/I1/plan/drop", "", 403},
 		{"POST", "/v1/workstreams/default/limits", "", 403},
 		{"POST", "/v1/backlog/intake", "", 403},
+		{"POST", "/v1/github/adopt", "", 403},
+		{"POST", "/v1/github/observe-prs", "", 403},
 		{"POST", "/v1/flags/F1/resolve", "", 403},
 		{"POST", "/v1/tick", "", 403},
 		{"POST", "/v1/runs/R2/heartbeat", "", 403},
@@ -584,6 +586,12 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		rec := request(s, tt.method, tt.path, token, tt.body, "", "", tt.want)
 		if strings.Contains(rec.Body.String(), token) || tt.want == 403 && !strings.Contains(rec.Body.String(), "R1") {
 			t.Errorf("%s %s: unsafe or unhelpful response", tt.method, tt.path)
+		}
+		if tt.path == "/v1/github/observe-prs" {
+			var refusal flow.Error
+			if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil || refusal.Code != flow.CodeForbidden {
+				t.Fatal(refusal, err)
+			}
 		}
 	}
 	request(s, "POST", "/v1/runs/R1/heartbeat", token, "", "acme", "", 403)

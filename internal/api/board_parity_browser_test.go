@@ -241,6 +241,7 @@ func TestBoardPage(t *testing.T) {
 		{"/items/I1?workstream=example", `metronome answer ` + answer + ` "ANSWER"`, "Waiting for lee", "", ""},
 		{"/items/I37?workstream=team", "metronome plan approve I37", "Plan awaiting", "", ""},
 		{"/items/I40?workstream=default", "", "Waiting for GitHub PR adoption: acme/app#33.", "", ""},
+		{"/items/I39?workstream=default", "metronome plan start --workstream default I39", "Start planning this item; its PRs are merged or closed (earlier work).", "", ""},
 		{"/items/I41?workstream=saturated", "", "Waiting for capacity: Execute (0/0).", "execute", "0/0"},
 		{"/items/I44?workstream=capacity", "", "Waiting for capacity: Review (1/1).", "review", "1/1"},
 		{"/items/I42?workstream=saturated", "", "Waiting for Plan capacity (0/0).", "plan", "0/0"},
@@ -252,6 +253,9 @@ func TestBoardPage(t *testing.T) {
 			(` + boardDialogSection("Next step") + `?.querySelector('code')?.textContent ?? '') === ` + strconv.Quote(step.command))
 		if step.command == "" {
 			page.check(`!document.querySelector('[role="dialog"] code')`)
+		}
+		if step.path == "/items/I39?workstream=default" {
+			page.check(`!` + boardDialogSection("Next step") + `?.textContent.includes('Waiting for GitHub PR adoption')`)
 		}
 		if step.stage != "" {
 			page.check(`document.querySelector('[data-stage="` + step.stage + `"]').innerText.includes(` + strconv.Quote(step.fraction) + `)`)

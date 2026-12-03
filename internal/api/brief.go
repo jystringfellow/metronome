@@ -182,6 +182,7 @@ type PlanningItem struct {
 	TierDefaulted bool                  `json:"tier_defaulted"`
 	Dependencies  []BriefItemDependency `json:"dependencies"`
 	Slices        []flow.SliceSpec      `json:"slices,omitempty"`
+	EarlierPRs    []flow.PRObservation  `json:"earlier_prs,omitempty"`
 }
 
 type PlanningWorkstream struct {
@@ -215,8 +216,11 @@ func PlanningContext(c flow.PlanClaim, items []flow.Item, workSlices []flow.Slic
 	for _, it := range items {
 		if it.ID == c.ItemID {
 			p.Item = PlanningItem{BriefItem: makeBriefItem(it), PredictedTier: it.PredictedTier, TierDefaulted: it.TierDefaulted, Dependencies: briefDependencies(it.Dependencies)}
-			if it.Started != "" {
+			if it.Started != "" || it.EarlierWork {
 				p.Item.Slices = slices.Clone(it.PlannedSlices)
+			}
+			if it.EarlierWork {
+				p.Item.EarlierPRs = slices.Clone(it.PRObserved)
 			}
 		}
 		if it.Workstream == c.Workstream {

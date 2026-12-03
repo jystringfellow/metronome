@@ -19,6 +19,8 @@ export type Item = {
   proposal?: { title: string }[]; proposed_by?: string; proposal_runner?: string;
   planned_slices?: { title: string }[]; plan_approved_by?: string; started?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
+  earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
+  pr_observed?: { ref: string; state: string; updated_at: string }[];
   release_signoff?: string; criteria?: string[]; last_plan_run_id?: string; release_attempts?: number;
   release_wait?: ReleaseWait;
   last_release?: { outcome: string; reason?: string; summary?: string; evidence?: string };

@@ -17,6 +17,7 @@ type BacklogItem struct {
 	Criteria       []string    `json:"criteria,omitempty"`
 	After          []string    `json:"after,omitempty"`
 	PRs            []string    `json:"prs,omitempty"`
+	PRsComplete    bool        `json:"prs_complete,omitempty"`
 	Ref            string      `json:"ref"`
 	Title          string      `json:"title"`
 	Intent         string      `json:"intent"`
@@ -58,7 +59,7 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if !e.canManage(e.state.Workstreams[name], actor) {
 		scope = ""
 	}
-	return e.executeScoped(ctx, actor, requestID, scope, true, func(d *decider) error {
+	return e.executeScoped(ctx, actor, requestID, scope, true, proposalOp{}, func(d *decider) error {
 		if !ValidWorkstreamName(name) {
 			return fail(CodeInvalid, "invalid workstream name %q", name)
 		}
@@ -221,6 +222,9 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 			return nil, fail(CodeInvalid, "backlog item %q names PRs and must have at most one slice without dependencies", bi.Ref)
 		}
 		items[i].PRs = prs
+		if bi.PRsComplete && (bi.Takeover == nil || len(prs) == 0) {
+			return nil, fail(CodeInvalid, "backlog item %q prs_complete needs takeover and prs", bi.Ref)
+		}
 	}
 	return items, nil
 }
@@ -247,6 +251,7 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
+		PRsComplete:    bi.PRsComplete,
 		Started:        bi.Started,
 		Takeover:       bi.Takeover,
 		Value:          bi.Value, PredictedTier: tier, Rank: rank,
@@ -340,8 +345,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					if it.Takeover == nil {
 						takeover = bi.Takeover
 					}
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After, Started: bi.Started, Takeover: takeover})
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -467,7 +472,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 		if itemID == "" {
 			var firstErr error
 			for _, candidate := range d.s.readyItemsByPriority() {
-				if len(candidate.PRs) > 0 {
+				if len(candidate.PRs) > 0 && !candidate.hasEarlierWork() {
 					continue
 				}
 				if workstream != "" && candidate.Workstream != workstream {
@@ -499,7 +504,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			if it.Status != ItemReady {
 				return fail(CodeConflict, "item %s is %s, not ready", it.ID, it.Status)
 			}
-			if len(it.PRs) > 0 {
+			if len(it.PRs) > 0 && !it.hasEarlierWork() {
 				return fail(CodeConflict, "item %s names PR %s; github poll adopts it rather than planning fresh work", it.ID, strings.Join(it.PRs, ", "))
 			}
 			if err := fits(it); err != nil {
@@ -507,7 +512,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
-		if it.backlogAuthored() {
+		if it.backlogAuthored() && !it.hasEarlierWork() {
 			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
 		}
 		return nil
@@ -548,7 +553,7 @@ func (d *decider) validateProposal(it *Item, slices []SliceSpec) error {
 				return fail(CodeInvalid, "item %s lists after %s, which is not in this workstream", it.Ref, ref)
 			}
 		}
-		if len(it.PRs) > 0 && len(spec.AfterItems) > 0 {
+		if len(it.PRs) > 0 && len(spec.AfterItems) > 0 && !it.hasEarlierWork() {
 			return fail(CodeInvalid, "item %s names PRs and dependencies", it.Ref)
 		}
 	}
@@ -564,7 +569,7 @@ func validateSpecs(slices []SliceSpec) error {
 		return fail(CodeInvalid, "a plan needs at least one slice")
 	}
 	for i, sl := range slices {
-		if len(sl.Notes) > 8192 || !utf8.ValidString(sl.Notes) || strings.IndexFunc(sl.Notes, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) >= 0 {
+		if !validNoteText(sl.Notes) {
 			return fail(CodeInvalid, "slice %d has invalid notes", i+1)
 		}
 		if sl.Title == "" || sl.Repo == "" {
@@ -572,6 +577,12 @@ func validateSpecs(slices []SliceSpec) error {
 		}
 	}
 	return validateAfter(slices)
+}
+
+func validNoteText(text string) bool {
+	return len(text) <= 8192 && utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t'
+	}) < 0
 }
 
 func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, runID string) {
@@ -682,22 +693,8 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 		if len(it.Proposal) == 0 {
 			return fail(CodeConflict, "item %s has no proposed plan", it.ID)
 		}
-		switch it.ProposalSource {
-		case proposalRun:
-			if actor != it.Owner {
-				return fail(CodeConflict, "only the item owner can approve a plan proposed under run %s", it.ProposalRun)
-			}
-		case proposalClaimant:
-			if actor == it.ProposedBy {
-				return fail(CodeConflict, "a plan proposed without a run token needs a different actor to approve it")
-			}
-			if it.ProposedBy != it.Owner && actor != it.Owner {
-				return fail(CodeConflict, "only the item owner can approve this plan proposed without a run token")
-			}
-		case proposalHand:
-			if actor == it.HandProposer {
-				return fail(CodeConflict, "a plan proposed by hand needs a different actor to approve it")
-			}
+		if err := d.s.planApprovalRefusal(it, actor); err != nil {
+			return err
 		}
 		tier := it.PredictedTier
 		if confirmedTier != nil {
@@ -706,12 +703,7 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 			}
 			tier = *confirmedTier
 		}
-		ids := make([]string, len(it.Proposal))
-		for i := range it.Proposal {
-			ids[i] = fmt.Sprintf("%s.%d", it.ID, i+1)
-		}
-		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan approved")
-		d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: rev})
+		d.approvePlan(it, tier, rev)
 		return nil
 	})
 	if revision == nil {
@@ -720,6 +712,36 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanApproved}, func(payload planApproved) bool {
 		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
+}
+
+func (s *State) planApprovalRefusal(it *Item, actor string) error {
+	switch it.ProposalSource {
+	case proposalRun:
+		if actor != it.Owner {
+			return fail(CodeConflict, "only the item owner can approve a plan proposed under run %s", it.ProposalRun)
+		}
+	case proposalClaimant:
+		if actor == it.ProposedBy {
+			return fail(CodeConflict, "a plan proposed without a run token needs a different actor to approve it")
+		}
+		if it.ProposedBy != it.Owner && actor != it.Owner {
+			return fail(CodeConflict, "only the item owner can approve this plan proposed without a run token")
+		}
+	case proposalHand:
+		if actor == it.HandProposer {
+			return fail(CodeConflict, "a plan proposed by hand needs a different actor to approve it")
+		}
+	}
+	return nil
+}
+
+func (d *decider) approvePlan(it *Item, tier int, revision int64) {
+	ids := make([]string, len(it.Proposal))
+	for i := range it.Proposal {
+		ids[i] = fmt.Sprintf("%s.%d", it.ID, i+1)
+	}
+	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan approved")
+	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: revision})
 }
 
 func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) (Result, error) {
@@ -796,39 +818,7 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 		if f == nil {
 			return errUnknown("flag", flagID)
 		}
-		if f.Closed {
-			return fail(CodeConflict, "flag %s is already closed (%s)", f.ID, f.Outcome)
-		}
-		if owner != "" && f.Owner != owner {
-			return fail(CodeConflict, "flag %s is owned by %s, not %s", f.ID, f.Owner, owner)
-		}
-		if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
-			return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
-		}
-		if f.Ask == AskMerge {
-			return fail(CodeConflict, "merge asks close themselves when the PR merges, closes or stops being ready")
-		}
-		if f.Ask == AskReview {
-			return fail(CodeConflict, "review asks close themselves when human review is no longer needed")
-		}
-		if f.Subject.Kind == SubjectItem {
-			if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
-				if actor != it.Owner {
-					return fail(CodeConflict, "only the item owner can sign off a release")
-				}
-				if !it.ReleaseVerified && (actor == it.ReleaseReporter || actor == d.s.Runs[it.LastReleaseRun].Claimant) {
-					return fail(CodeConflict, "a release reported without a run token needs an owner distinct from the reporter and claimant to sign off")
-				}
-				if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
-					return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
-				}
-				d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
-				d.finishRelease(it, it.LastReleaseRun, f.ID)
-				return nil
-			}
-		}
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
-		return nil
+		return d.resolveFlag(f, answer, owner)
 	})
 	if owner == "" {
 		return res, err
@@ -836,6 +826,42 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 	return checkConditionReplay(res, err, actor, requestID, []string{EvFlagResolved}, func(payload flagResolved) bool {
 		return payload.FlagID == flagID && payload.Owner == owner && payload.Resolution == flagAnswered
 	})
+}
+
+func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
+	if f.Closed {
+		return fail(CodeConflict, "flag %s is already closed (%s)", f.ID, f.Outcome)
+	}
+	if owner != "" && f.Owner != owner {
+		return fail(CodeConflict, "flag %s is owned by %s, not %s", f.ID, f.Owner, owner)
+	}
+	if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
+		return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
+	}
+	if f.Ask == AskMerge {
+		return fail(CodeConflict, "merge asks close themselves when the PR merges, closes or stops being ready")
+	}
+	if f.Ask == AskReview {
+		return fail(CodeConflict, "review asks close themselves when human review is no longer needed")
+	}
+	if f.Subject.Kind == SubjectItem {
+		if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
+			if d.actor != it.Owner {
+				return fail(CodeConflict, "only the item owner can sign off a release")
+			}
+			if !it.ReleaseVerified && (d.actor == it.ReleaseReporter || d.actor == d.s.Runs[it.LastReleaseRun].Claimant) {
+				return fail(CodeConflict, "a release reported without a run token needs an owner distinct from the reporter and claimant to sign off")
+			}
+			if !strings.EqualFold(strings.TrimSpace(answer), SignoffAnswer) {
+				return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
+			}
+			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
+			d.finishRelease(it, it.LastReleaseRun, f.ID)
+			return nil
+		}
+	}
+	d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
+	return nil
 }
 
 type Claim struct {
@@ -1156,6 +1182,10 @@ func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID,
 }
 
 func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by string) (Result, error) {
+	return e.ReworkFixedWith(ctx, actor, requestID, sliceID, repo, number, headSHA, by, "")
+}
+
+func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1173,7 +1203,19 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 		if repo != sl.PR.Repo || number != sl.PR.Number {
 			return fail(CodeConflict, "only the recorded PR can return slice %s to review", sl.ID)
 		}
+		if reworkEvent != "" {
+			if sl.ReworkReason != ResumeChecksFailedAfterApproval {
+				return fail(CodeConflict, "a rework event ID can only restore approval withdrawn for failed checks on slice %s", sl.ID)
+			}
+			if headSHA != sl.PR.HeadSHA {
+				return fail(CodeConflict, "cannot restore approval at %s; the recorded PR head is %s", headSHA, sl.PR.HeadSHA)
+			}
+			return d.restoreApproval(sl, headSHA, by, reworkEvent)
+		}
 		if headSHA == sl.PR.HeadSHA {
+			if sl.ReworkReason == ResumeChecksFailedAfterApproval {
+				return d.restoreApproval(sl, headSHA, by, reworkEvent)
+			}
 			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
 				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
 			}
@@ -1189,6 +1231,25 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 		d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 		return nil
 	})
+}
+
+func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) error {
+	if sl.FailedHead != headSHA {
+		return fail(CodeConflict, "the head %s is not the one sent back for rework", headSHA)
+	}
+	if sl.keptApproval.Head != headSHA {
+		return fail(CodeConflict, "slice %s has no recorded approval at %s to restore", sl.ID, headSHA)
+	}
+	if by != "" {
+		return fail(CodeConflict, "nothing was pushed to %s; restoring the recorded approval takes no pusher, so leave out --by", headSHA)
+	}
+	if reworkEvent != "" && reworkEvent != sl.ReworkEvent {
+		return fail(CodeConflict, "rework event %s is not the current rework of slice %s", reworkEvent, sl.ID)
+	}
+	d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
+	d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+	d.approve(sl, headSHA, sl.keptApproval.By)
+	return nil
 }
 
 func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID string) (Result, error) {

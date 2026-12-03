@@ -88,9 +88,11 @@ func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Ti
 	ok(eng.ProposePlanForRun(flow.WithRunGrant(ctx, planner), "pat", "", planner.RunID, "I37", []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}))
 	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
 		{Ref: "DEFAULT-1", Title: "Default Ready one", Owner: "pat"},
-		{Ref: "DEFAULT-2", Title: "Default Ready two", Owner: "pat"},
+		{Ref: "DEFAULT-2", Title: "Default Ready two", Owner: "pat", PRs: []string{"acme/app#32"}, PRsComplete: true, Takeover: &flow.Takeover{Assignee: "pat", State: "Active"}},
 		{Ref: "DEFAULT-3", Title: "Adopt existing report", Owner: "pat", PRs: []string{"acme/app#33"}},
 	}))
+	ok(eng.ObservePRs(ctx, "github", "", flow.PRObservationRequest{ItemID: "I39", Check: 1,
+		Observations: []flow.PRObservation{{Ref: "acme/app#32", State: "MERGED", UpdatedAt: now}}}))
 	zero, one := 0, 1
 	ok(eng.CreateWorkstream(ctx, "pat", "", "saturated", flow.PartialLimits{Execute: &zero}))
 	ok(eng.SyncBacklog(ctx, "pat", "", "saturated", []flow.BacklogItem{
