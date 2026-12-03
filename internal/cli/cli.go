@@ -150,6 +150,8 @@ GitHub:
                          read transitions and update project Status, PR links and issue claims
   github follow-ups --repo OWNER/NAME --project OWNER/N --assignee LOGIN [--rank-field Rank] [--path DECISIONS.md]
                          file marked Open bullets as issues under a backlog manager; see docs/manager.md
+  github flakes --repo OWNER/NAME --assignee LOGIN [--project OWNER/N] [--min-flips 2] [--days 7] [--exclude-workflow release]...
+                         file suspected flaky Actions checks as issues under a backlog manager; see docs/manager.md
   github poll [--every 1m] [--adopt-repo OWNER/NAME]...  record PR activity, review rework and replies
       incomplete review or permission reads defer approval and review rework for the affected PR
   github adopt OWNER/NAME#N [--workstream W]  adopt an existing PR
@@ -382,7 +384,7 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
-	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups")) {
+	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
 		}
@@ -1452,6 +1454,9 @@ func (a *app) github(ctx context.Context, args []string) error {
 	}
 	if event == "follow-ups" {
 		return a.githubFollowUps(ctx, args)
+	}
+	if event == "flakes" {
+		return a.githubFlakes(ctx, args)
 	}
 	fs := newFlags("github " + event)
 	var req api.GitHubRequest

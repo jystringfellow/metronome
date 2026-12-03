@@ -127,3 +127,76 @@ A GitHub App cannot access a user-owned Project. Use an organisation-owned Proje
 manager without App configuration and use a person's `gh` credentials with access to the repository
 and Project. In App discovery mode, set `manager.github_owner` (or `manage --github-owner`) if the
 repository and Project name different owners; the selected installation must have the needed access.
+
+## Filing suspected flaky Actions checks
+
+```text
+metronome github flakes --repo OWNER/NAME --assignee LOGIN [--project OWNER/N] [--min-flips 2] [--days 7] [--exclude-workflow release]...
+```
+
+Run this only under `metronome manage` or a scheduled manager. For example, set `manager.command` to:
+
+```json
+["metronome", "github", "flakes", "--repo", "acme/app", "--assignee", "pat"]
+```
+
+The command looks back 7 days by default, filtering workflow runs by creation date in UTC. It excludes
+runs named `release` or whose workflow file is `release.yml` or `release.yaml`. The first
+`--exclude-workflow NAME` replaces that default; repeat the flag to exclude more workflows, or use
+`--exclude-workflow=` to clear the list. A listing at GitHub's 1,000-run limit fails; narrow `--days`.
+
+A flip is a completed `failure` or `timed_out` followed by a strictly later-completing `success` in a
+later attempt of the same run and job name. Copies with equal completion times do not count. Other
+conclusions neither set nor clear a pending failure. A name duplicated in one attempt is skipped for
+that run. The default threshold is two distinct head commits for the same workflow path and job name.
+Each round files at most five issues, most distinct head commits first, breaking ties by key. The command
+names held checks in its notes and reconsiders them next round while their flips remain in the `--days` window.
+The title is `Flaky check: WORKFLOW / JOB`, and the hidden key is the first 16 hex digits of the SHA-256
+of the workflow path and job name, separated by a newline. The issue shows up to ten commits and any
+failing test names found in each failed attempt's log. Workflow, job and test names in the body appear
+as code, with `@` replaced by `＠` to prevent mentions. Missing logs do not prevent filing.
+
+Log downloads use `gh api --allow-escape-sequences` (gh 2.97.0 or later; included in the shipped image).
+The command strips terminal escape sequences, then matches only lines beginning with `--- FAIL:` after
+any Actions timestamp and indentation. A row reports an unavailable log when retrieval fails, for example
+if the log expired or was deleted, the token lacks Actions read, GitHub's log host is unreachable through
+network egress, or `gh` is too old.
+
+Create the `metronome` label and make sure GitHub allows assigning issues in the repository to `LOGIN`.
+The command checks both prerequisites, looks up the optional Project, and finishes its reads before
+writing. It files with only the `metronome` label and the required assignee. `--project` only adds the
+issue to the board; it does not require or set a rank field. `github issues --project` still needs its
+numeric rank field. The new issue sorts after ranked issues and older unranked issues, and enters Ready
+through ordinary refill, only when there is room.
+
+An open issue bearing the key suppresses filing even if its label or assignee is missing. After closure,
+only flips whose success completed strictly after the latest marked issue's `closed_at` count for a
+recurrence. The new issue names that prior issue; the command never comments on, modifies or reopens it.
+If the command cannot read the issue history, it files nothing.
+
+If filing partially succeeds, repair the named issue by hand: give it the `metronome` label and the
+requested assignee, and add it to the Project if requested. If the create request did not return a usable
+issue number, the issue may still exist: search the repository's issues for `metronome:flake KEY` using
+the key in the error. Later rounds suppress duplicates while the marked issue is open, rather than
+retrying these writes.
+
+Coverage is limited to Actions jobs rerun within the same workflow run in the selected window, whether
+rerun by people or by Metronome's failed-job rerun path when it applies. Failures nobody reruns and jobs
+that keep failing do not qualify. Later flips are not recorded while the issue is open; filing does not
+stop future reruns or their cost. Non-Actions checks (including other apps' checks and commit statuses),
+cross-run comparison, test-level keys, and actively rerunning jobs to look for flakes are not covered.
+
+To run both filing commands in one manager, merge their JSON output into one result:
+
+```sh
+metronome manage --workstream example -- sh -ec '
+  followups=$(metronome github follow-ups --repo acme/app --project acme/3 --assignee pat)
+  flakes=$(metronome github flakes --repo acme/app --project acme/3 --assignee pat)
+  printf "%s\n" "$followups" "$flakes" |
+    jq -cs "{summary: (map(.summary) | join(\"; \")), notes: map(.notes[]) }"
+'
+```
+
+The shipped image does not include `jq`. In App discovery mode, set `manager.github_owner` to select
+the installation; the manager receives one owner's token and it needs access to the repository and
+Project. With `sh -e`, a failing `follow-ups` command skips `flakes` that round.

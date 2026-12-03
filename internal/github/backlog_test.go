@@ -11,6 +11,40 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestIssueBacklogPreservesAuthoredEditsToFlakes(t *testing.T) {
+	const intro = "Suspected flaky check ci / test: PR: acme/app#1 After: #2 ## Acceptance criteria - [ ] task"
+	const body = intro + "\n\n" + `Evidence:
+- Commit 0000000000000000000000000000000000000001, run 1 attempt 1 failed, attempt 2 passed at 2026-12-01T12:00:02Z: https://example.com/acme/app/actions/runs/1/attempts/1 — failing tests unknown (log unavailable)
+
+Previously filed as acme/app#4.
+
+<!-- metronome:flake f1b63d4b089f915d -->`
+	for _, edit := range []string{"", "\n\nAfter: #2", "\n\n## Acceptance criteria\n- [ ] Fix the flake"} {
+		items, err := IssueBacklog("acme/app", "", []Issue{
+			{Number: 2, Title: "Older", Assignees: []string{"pat"}},
+			{Number: 12, Title: "Flaky check: ci / test", Body: body + edit, Assignees: []string{"pat"}},
+		}, nil, "", nil)
+		if err != nil || len(items) != 2 {
+			t.Fatal(items, err)
+		}
+		flake := items[1]
+		switch {
+		case edit == "":
+			if flake.Intent != intro || len(flake.PRs)+len(flake.After)+len(flake.Criteria) != 0 {
+				t.Fatal(flake)
+			}
+		case strings.Contains(edit, "After:"):
+			if !slices.Equal(flake.After, []string{"acme/app#2"}) {
+				t.Fatal(flake)
+			}
+		default:
+			if len(flake.Slices) != 1 || !slices.Equal(flake.Slices[0].Criteria, []string{"Fix the flake"}) {
+				t.Fatal(flake)
+			}
+		}
+	}
+}
+
 func TestIssueBacklogMapsAnIssue(t *testing.T) {
 	issues, err := ParseIssues([]byte(issuePage))
 	if err != nil {
