@@ -50,7 +50,7 @@ func TestPublishTakeoverAcrossRounds(t *testing.T) {
 				}
 				state, err := loadPublishState(options.StateFile)
 				entry := state.Items["AB#12"]
-				if err != nil || !entry.Taken || entry.State != "Active" || entry.Assigned != "" {
+				if err != nil || !entry.Taken || entry.State != "Active" || entry.Baseline != "takeover" || entry.Assigned != "" {
 					t.Fatal(entry, err)
 				}
 			}
@@ -64,7 +64,10 @@ func TestPublishTakeoverAcrossRounds(t *testing.T) {
 			}
 			az := fakePublishAZ(t, batch(item(3, test.live, claimTag)), azExchange{body: takeoverPatch(test.doneOps...), response: item(4, finalState, "")})
 			_, notes, err := publishRound(t, az, options, input)
-			if err != nil || strings.Contains(notes, "changed since Metronome set Active") != (test.live != "Active") {
+			if err != nil || strings.Contains(notes, "changed since takeover (Active)") != (test.live != "Active") || strings.Contains(notes, "changed since Metronome set Active") {
+				t.Fatal(notes, err)
+			}
+			if test.live == "Active" && strings.Contains(notes, "changed since") {
 				t.Fatal(notes, err)
 			}
 			if state, err := loadPublishState(options.StateFile); err != nil || len(state.Items) != 0 {
@@ -96,6 +99,54 @@ func TestPublishTakeoverAdoptionAndCustomMapping(t *testing.T) {
 		if _, notes, err := publishRound(t, fakePublishAZ(t, exchanges...), options, input); err != nil || strings.Contains(notes, "changed since Metronome set Resolved") != (live == "Closed") {
 			t.Fatal(notes, err)
 		}
+		if live == "Active" {
+			state, err := loadPublishState(options.StateFile)
+			if entry := state.Items["AB#12"]; err != nil || entry.State != "Resolved" || entry.Baseline != "metronome" {
+				t.Fatal(entry, err)
+			}
+		}
+	}
+}
+
+func TestPublishTakeoverKeepRetainsBaseline(t *testing.T) {
+	options := publishOptions(t, "null")
+	options.TakeAssigned = []string{"pat@example.com"}
+	options.Mapping["submitted"] = "Active"
+	item := func(rev int, state, tags string) string {
+		return fixtureItem(rev, "acme", state, "pat@example.com", tags, "")
+	}
+	az := fakePublishAZ(t, batch(item(3, "Active", "")), azExchange{body: takeoverPatch(takeTagOp), response: item(4, "Active", claimTag)})
+	if _, notes, err := publishRound(t, az, options, takenRecord(claimRecord)); err != nil || notes != "" {
+		t.Fatal(notes, err)
+	}
+	submitted := strings.NewReplacer(`"done"`, `"submitted"`, `"seq":3`, `"seq":2`).Replace(doneRecord)
+	if out, notes, err := publishRound(t, fakePublishAZ(t, batch(item(4, "Active", claimTag))), options, submitted); err != nil || out != "" || notes != "" {
+		t.Fatal(out, notes, err)
+	}
+	state, err := loadPublishState(options.StateFile)
+	if entry := state.Items["AB#12"]; err != nil || state.Seq != 2 || !entry.Taken || entry.State != "Active" || entry.Baseline != "takeover" {
+		t.Fatal(state, err)
+	}
+	az = fakePublishAZ(t, batch(item(3, "Resolved", claimTag)), azExchange{body: takeoverPatch(removeTagOp), response: item(4, "Resolved", "")})
+	if _, notes, err := publishRound(t, az, options, doneRecord); err != nil || !strings.Contains(notes, "changed since takeover (Active)") || strings.Contains(notes, "Metronome set") {
+		t.Fatal(notes, err)
+	}
+}
+
+func TestPublishTakeoverLegacyBaseline(t *testing.T) {
+	for _, process := range []string{"scrum", "agile"} {
+		t.Run(process, func(t *testing.T) {
+			options := publishOptions(t, `{"items":{"AB#12":{"state":"Active","taken":true}}}`)
+			options.Mapping, _ = ProcessMapping(process)
+			az := fakePublishAZ(t, batch(fixtureItem(3, "acme", "Resolved", "pat@example.com", claimTag, "")), azExchange{body: takeoverPatch(removeTagOp), response: fixtureItem(4, "acme", "Resolved", "pat@example.com", "", "")})
+			_, notes, err := publishRound(t, az, options, doneRecord)
+			if err != nil || !strings.Contains(notes, "changed since Metronome recorded Active") || strings.Contains(notes, "changed since takeover") || strings.Contains(notes, "Metronome set") {
+				t.Fatal(notes, err)
+			}
+			if state, err := loadPublishState(options.StateFile); err != nil || len(state.Items) != 0 {
+				t.Fatal(state, err)
+			}
+		})
 	}
 }
 

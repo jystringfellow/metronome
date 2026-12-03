@@ -101,11 +101,23 @@ func (s *State) ItemView(id string) Item {
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
 	sl.ItemDependencies = s.ItemDependencies(id)
-	if f := s.lastMergeAsk(id); f != nil {
+	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {
 			copy := *f
 			sl.MergeAsk = &copy
+		}
+	}
+	if f := s.lastAsk(id, AskReview); f != nil {
+		sl.LastReviewAskID = f.ID
+		for _, open := range s.openFlagsFor(f.Subject) {
+			if open.Ask == AskReview {
+				sl.ReviewAsks = append(sl.ReviewAsks, *open)
+			}
+		}
+		sort.Slice(sl.ReviewAsks, func(left, right int) bool { return flagIDLess(sl.ReviewAsks[left].ID, sl.ReviewAsks[right].ID) })
+		if len(sl.ReviewAsks) > 0 && sl.PR != nil {
+			sl.ReviewAskHead = sl.PR.HeadSHA
 		}
 	}
 	if sl.Status == SliceQueued || sl.Status == SliceStalled {

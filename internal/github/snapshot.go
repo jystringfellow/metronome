@@ -49,23 +49,24 @@ type Review struct {
 }
 
 type Snapshot struct {
-	Mergeable    string
-	MergeState   string
-	FailedAt     time.Time
-	Unrerunnable []string
-	Repo         string
-	Number       int
-	WebURL       string
-	HeadSHA      string
-	HeadAuthor   string
-	Draft        bool
-	State        PRState
-	HeadChecks   Checks
-	Reviews      []Review
-	MergedBy     string
-	MergeCommit  string
-	MergedAt     time.Time
-	UpdatedAt    time.Time
+	Mergeable      string
+	MergeState     string
+	ReviewDecision string
+	FailedAt       time.Time
+	Unrerunnable   []string
+	Repo           string
+	Number         int
+	WebURL         string
+	HeadSHA        string
+	HeadAuthor     string
+	Draft          bool
+	State          PRState
+	HeadChecks     Checks
+	Reviews        []Review
+	MergedBy       string
+	MergeCommit    string
+	MergedAt       time.Time
+	UpdatedAt      time.Time
 }
 
 type Source interface {
@@ -79,7 +80,7 @@ type GH struct {
 	Holds   func([]byte) bool
 }
 
-const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
+const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
@@ -127,16 +128,17 @@ type ghPR struct {
 	MergeCommit *struct{ OID string } `json:"mergeCommit"`
 	MergedAt    time.Time             `json:"mergedAt"`
 
-	Mergeable  string                  `json:"mergeable"`
-	MergeState string                  `json:"mergeStateStatus"`
-	Number     int                     `json:"number"`
-	URL        string                  `json:"url"`
-	HeadRefOid string                  `json:"headRefOid"`
-	IsDraft    bool                    `json:"isDraft"`
-	State      PRState                 `json:"state"`
-	UpdatedAt  time.Time               `json:"updatedAt"`
-	MergedBy   *struct{ Login string } `json:"mergedBy"`
-	Commits    []struct {
+	Mergeable      string                  `json:"mergeable"`
+	MergeState     string                  `json:"mergeStateStatus"`
+	ReviewDecision string                  `json:"reviewDecision"`
+	Number         int                     `json:"number"`
+	URL            string                  `json:"url"`
+	HeadRefOid     string                  `json:"headRefOid"`
+	IsDraft        bool                    `json:"isDraft"`
+	State          PRState                 `json:"state"`
+	UpdatedAt      time.Time               `json:"updatedAt"`
+	MergedBy       *struct{ Login string } `json:"mergedBy"`
+	Commits        []struct {
 		Oid     string `json:"oid"`
 		Authors []struct {
 			Login string `json:"login"`
@@ -179,7 +181,7 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
-	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, UpdatedAt: p.UpdatedAt}
+	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, ReviewDecision: p.ReviewDecision, UpdatedAt: p.UpdatedAt}
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}

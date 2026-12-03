@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,13 +105,13 @@ func TestGHAsksForThePRsOfOneBranch(t *testing.T) {
 	var got []string
 	g := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		got = args
-		return []byte(`[]`), nil
+		return []byte(`[{"number":7,"state":"OPEN","reviewDecision":"REVIEW_REQUIRED"}]`), nil
 	}}
-	if _, err := g.PRForBranch(context.Background(), "acme/app", "metronome/I1.1"); err != nil {
-		t.Fatal(err)
+	if snap, err := g.PRForBranch(context.Background(), "acme/app", "metronome/I1.1"); err != nil || snap.ReviewDecision != "REVIEW_REQUIRED" {
+		t.Fatal(snap, err)
 	}
 	want := []string{"pr", "list", "--repo", "acme/app", "--head", "metronome/I1.1", "--state", "all", "--limit", "10", "--json", prFields}
-	if !slices.Equal(got, want) {
+	if !slices.Equal(got, want) || !slices.Contains(strings.Split(got[len(got)-1], ","), "reviewDecision") {
 		t.Fatalf("gh %v", got)
 	}
 }

@@ -11,9 +11,10 @@ export function Attention({ board, lookup, selection, now }: { board: Board; loo
   }
   for (const ask of board.flags) {
     const item = subjectItem(ask.subject, lookup);
-    const pr = ask.ask === 'merge' && lookup.slices.get(ask.subject.id)?.pr;
+    const pr = (ask.ask === 'merge' || ask.ask === 'review') && lookup.slices.get(ask.subject.id)?.pr;
+    const readiness = ask.ask === 'merge' ? 'ready to merge' : 'ready for human review';
     const action = item?.release_signoff === ask.id ? 'sign-off' : ask.ask === 'approve' ? 'approval' : 'an answer';
-    add(item, `flag:${ask.id}`, pr ? `${ask.owner} · ${ask.subject.id} ready to merge ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
+    add(item, `flag:${ask.id}`, pr ? `${ask.owner} · ${ask.subject.id} ${readiness} ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
   }
   for (const run of [...board.runs, ...(board.plan_runs ?? []), ...(board.release_runs ?? [])]) {
     const { state } = leaseState(run, now, board.lease_seconds);

@@ -29,6 +29,7 @@ export type PR = { repo: string; number: number; checks_recorded: boolean; check
 export type Slice = {
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask;
+  last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
   pr?: PR; adopted?: unknown; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; last_run_id?: string;
   item_dependencies?: ItemDependency[];
