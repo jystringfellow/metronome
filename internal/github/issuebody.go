@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -15,29 +16,43 @@ var (
 	bodyCheckbox = regexp.MustCompile(`^\[[ xX]\]\s+(.*)$`)
 )
 
-func bodyLines(body string) []string {
-	var lines []string
+type bodyLine struct {
+	raw, trimmed        string
+	inFence, opensFence bool
+}
+
+func scanBody(text string) []bodyLine {
+	var lines []bodyLine
 	fence := ""
-	for _, raw := range strings.Split(bodyComment.ReplaceAllString(strings.ReplaceAll(body, "\r\n", "\n"), ""), "\n") {
+	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
+		entry := bodyLine{raw: raw, trimmed: line, inFence: fence != ""}
 		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
 			marker := line[:1]
 			length := len(line) - len(strings.TrimLeft(line, marker))
 			if fence == "" {
 				if marker != "`" || !strings.Contains(line[length:], "`") {
 					fence = line[:length]
-					lines = append(lines, "")
-					continue
+					entry.inFence, entry.opensFence = true, true
 				}
 			} else {
 				if strings.HasPrefix(line, fence) && strings.TrimSpace(line[length:]) == "" {
 					fence = ""
 				}
-				continue
 			}
 		}
-		if fence == "" {
-			lines = append(lines, line)
+		lines = append(lines, entry)
+	}
+	return lines
+}
+
+func bodyLines(body string) []string {
+	var lines []string
+	for _, line := range scanBody(bodyComment.ReplaceAllString(strings.ReplaceAll(body, "\r\n", "\n"), "")) {
+		if line.opensFence {
+			lines = append(lines, "")
+		} else if !line.inFence {
+			lines = append(lines, line.trimmed)
 		}
 	}
 	return lines
@@ -149,6 +164,62 @@ func CapIntent(intent string) string {
 		intent = strings.TrimSpace(intent) + "…"
 	}
 	return intent
+}
+
+func detailLineEndings(text string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+}
+
+func CleanDetails(text string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, detailLineEndings(text)))
+}
+
+func CapDetails(text string) string {
+	text = CleanDetails(text)
+	runes := []rune(text)
+	if len(runes) <= 4000 {
+		return text
+	}
+	const breaks = " \t\n"
+	cut := string(runes[:3999])
+	if !strings.ContainsRune(breaks, runes[3998]) && !strings.ContainsRune(breaks, runes[3999]) {
+		if last := strings.LastIndexAny(cut, breaks); last >= 0 {
+			cut = cut[:last]
+		}
+	}
+	return strings.TrimRight(cut, breaks) + "…"
+}
+
+func bodyDetails(body string) string {
+	scanned := scanBody(bodyComment.ReplaceAllString(detailLineEndings(body), ""))
+	outside := make([]string, len(scanned))
+	for index, line := range scanned {
+		if !line.inFence {
+			outside[index] = line.trimmed
+		}
+	}
+	start, end := acceptanceSection(outside)
+	var lines []string
+	blank := false
+	for index, line := range scanned {
+		if index >= start && index < end {
+			continue
+		}
+		if !line.inFence && (refLine(line.trimmed) != "" || isPRLine(line.trimmed) || afterLine(line.trimmed) != "") {
+			continue
+		}
+		outsideBlank := !line.inFence && line.trimmed == ""
+		if !blank || !outsideBlank {
+			lines = append(lines, strings.TrimRightFunc(line.raw, unicode.IsSpace))
+		}
+		blank = outsideBlank
+	}
+	return CapDetails(strings.Join(lines, "\n"))
 }
 
 func bodyCriteria(body string) []string {

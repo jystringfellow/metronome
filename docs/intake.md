@@ -27,6 +27,9 @@ missing or null `items`, unknown fields, duplicate refs, and invalid items are r
 and exit non-zero if the source could not be read completely. Never print a partial list as a successful
 result: incomplete is never clean.
 
+Before a producer emits `details`, upgrade both the server and every `metronome intake` binary that
+reads its output. Older versions of both reject unknown fields.
+
 Set `owner_defaulted` when filling `owner` from a fallback rather than a source assignment. A reader
 paired with a publisher must not report the publisher's own assignment as the source owner.
 
@@ -142,7 +145,7 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, criteria, labels, PR references and `prs_complete`, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
+| Ready | Update rank, title, intent, details, criteria, labels, PR references and `prs_complete`, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
 | Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
 | Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
@@ -209,6 +212,7 @@ a person's login. Projects must be organisation-owned.
 | `ref` | `OWNER/NAME#N`, or the token in a standalone `Metronome: REF` line outside fenced code. Use the original ref to migrate existing backlog items. |
 | `title` | Issue title. |
 | `intent` | First prose paragraph, condensed to one line and capped at 500 characters; empty for no body. |
+| `details` | Issue body without HTML comments, directives outside fences, or the Acceptance criteria section. Preserves headings, list markers, indentation, paragraph breaks (collapsing blank-line runs outside fences), and fenced blocks outside that section. Capped at 4000 runes, ending in `…` when truncated. Empty for unedited filed follow-up and flake issues. |
 | `owner` | First assignee's login after excluding this instance's publisher assignment, otherwise `--owner` with `owner_defaulted: true`. |
 | `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |

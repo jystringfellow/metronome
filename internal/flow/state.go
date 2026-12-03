@@ -105,6 +105,7 @@ type Item struct {
 	Ref             string           `json:"ref"`
 	Title           string           `json:"title"`
 	Intent          string           `json:"intent"`
+	Details         string           `json:"details,omitempty"`
 	Labels          []string         `json:"labels"`
 	Owner           string           `json:"owner"`
 	SourceOwner     string           `json:"source_owner,omitempty"`

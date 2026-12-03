@@ -90,12 +90,13 @@ type BriefItem struct {
 	Ref      string   `json:"ref"`
 	Title    string   `json:"title"`
 	Intent   string   `json:"intent"`
+	Details  string   `json:"details"`
 	Labels   []string `json:"labels"`
 	Started  string   `json:"started,omitempty"`
 }
 
 func makeBriefItem(it flow.Item) BriefItem {
-	return BriefItem{ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Labels: append([]string{}, it.Labels...), Criteria: append([]string{}, it.Criteria...), Owner: it.Owner, Notice: ItemNotice, Started: it.Started}
+	return BriefItem{ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Details: it.Details, Labels: append([]string{}, it.Labels...), Criteria: append([]string{}, it.Criteria...), Owner: it.Owner, Notice: ItemNotice, Started: it.Started}
 }
 
 type BriefHistory struct {

@@ -45,6 +45,26 @@ Previously filed as acme/app#4.
 	}
 }
 
+func TestIssueBacklogDetailsForFiledIssues(t *testing.T) {
+	followUp := followUp{id: "example", text: "Add export", heading: "Open", line: 3}
+	const flake = "Suspected flaky check ci / test: failing tests unknown.\n\nEvidence:\n" +
+		"- Commit 0000000000000000000000000000000000000001, run 1 attempt 1 failed, attempt 2 passed at 2026-12-01T12:00:02Z: https://example.com/acme/app/actions/runs/1/attempts/1 — failing tests unknown (log unavailable)\n\n" +
+		"<!-- metronome:flake f1b63d4b089f915d -->"
+	for name, filed := range map[string]string{
+		"follow-up": followUp.body("docs/example.md", "https://example.com/acme/app/blob/"+strings.Repeat("a", 40)+"/docs/example.md#L3"),
+		"flake":     flake,
+	} {
+		t.Run(name, func(t *testing.T) {
+			const edit = "An authored proposal."
+			issues := []Issue{{Number: 1, Title: "Filed", Body: filed}, {Number: 2, Title: "Edited", Body: filed + "\n\n" + edit}}
+			items, err := IssueBacklog("acme/app", "pat", issues, nil, "", nil)
+			if err != nil || len(items) != 2 || items[0].Details != "" || !strings.HasSuffix(items[1].Details, "\n\n"+edit) {
+				t.Fatal(items, err)
+			}
+		})
+	}
+}
+
 func TestIssueBacklogMapsAnIssue(t *testing.T) {
 	issues, err := ParseIssues([]byte(issuePage))
 	if err != nil {
@@ -52,7 +72,7 @@ func TestIssueBacklogMapsAnIssue(t *testing.T) {
 	}
 	items, err := IssueBacklog("acme/app", "rev", issues[:1], nil, "", nil)
 	tier := 2
-	want := []flow.BacklogItem{{Ref: "acme/app#4", Title: "Export", Intent: "Export records.", Owner: "pat", PredictedTier: &tier, Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app", Criteria: []string{"CSV"}, Approvers: []string{}}}}}
+	want := []flow.BacklogItem{{Ref: "acme/app#4", Title: "Export", Intent: "Export records.", Details: "Export records.\n- [ ] CSV", Owner: "pat", PredictedTier: &tier, Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app", Criteria: []string{"CSV"}, Approvers: []string{}}}}}
 	if err != nil || !reflect.DeepEqual(items, want) {
 		t.Fatalf("%+v %v", items, err)
 	}

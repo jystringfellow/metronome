@@ -7,6 +7,48 @@ import (
 	"unicode/utf8"
 )
 
+func TestBodyDetails(t *testing.T) {
+	const problem = "Intake keeps only:\n- the first paragraph\n  - not nested bullets"
+	const proposal = "## Proposal\nKeep the full text.\n\n```json\n  {\"keep\": true}\n\n\nPR: acme/app#9\nMetronome: CODE\nAfter: #9\n## Acceptance criteria\n```"
+	const prose = "After: the release ships, revisit this.\nMetronome: makes this easier."
+	const body = problem + "\n\n" + proposal + "\n\nPR: acme/app#3\nMetronome: MET-1\nAfter: #2\n<!-- hidden -->\n\n\n" + prose + "\n\n## Acceptance criteria\n- [ ] one\n~~~\n## Not the end\n~~~\n## Notes\nkept  "
+	const want = problem + "\n\n" + proposal + "\n\n" + prose + "\n\n## Notes\nkept"
+	if got := bodyDetails(body); got != want {
+		t.Fatalf("details:\n%s\nwant:\n%s", got, want)
+	}
+	prs, err := bodyPRs(body)
+	if err != nil || !slices.Equal(prs, []string{"acme/app#3"}) || bodyRef(body) != "MET-1" || !slices.Equal(bodyAfter(body), []string{"#2"}) || !slices.Equal(bodyCriteria(body), []string{"one"}) {
+		t.Fatalf("PRs %v (%v), ref %q, after %v, criteria %v", prs, err, bodyRef(body), bodyAfter(body), bodyCriteria(body))
+	}
+	if got := bodyDetails("\x1bProblem  \r\r  - text\r\n~~~\r\n After: #9  "); got != "Problem\n\n  - text\n~~~\n After: #9" {
+		t.Fatalf("details with lone CR and an open fence: %q", got)
+	}
+}
+
+func TestCleanDetails(t *testing.T) {
+	if got := CleanDetails(" \tHello\x1b\r\nthere\r\t界\u0085\xff \n"); got != "Hello\nthere\n\t界�" {
+		t.Fatalf("cleaned details: %q", got)
+	}
+}
+
+func TestCapDetails(t *testing.T) {
+	prefix := strings.Repeat("界", 3997)
+	for _, test := range []struct{ name, input, want string }{
+		{"exact", prefix + " 日本", prefix + " 日本"},
+		{"over by one", prefix + " 日本語", prefix + "…"},
+		{"inside a word after newline", prefix + "\n日本語", prefix + "…"},
+		{"inside a word after tab", prefix + "\t日本語", prefix + "…"},
+		{"cut at a word boundary", prefix + "日本 語", prefix + "日本…"},
+		{"no whitespace", strings.Repeat("界", 5000), strings.Repeat("界", 3999) + "…"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := CapDetails(test.input); got != test.want || !utf8.ValidString(got) || utf8.RuneCountInString(got) > 4000 {
+				t.Fatalf("capped details: %d runes, want %d; match %t, valid UTF-8 %t", utf8.RuneCountInString(got), utf8.RuneCountInString(test.want), got == test.want, utf8.ValidString(got))
+			}
+		})
+	}
+}
+
 func TestBodyRef(t *testing.T) {
 	for body, want := range map[string]string{
 		"Metronome: MET-17":                             "MET-17",

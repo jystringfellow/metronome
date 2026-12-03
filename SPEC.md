@@ -132,6 +132,8 @@ The board turns off transitions and animations when the browser prefers reduced 
 ## 4. Work model and backward transitions
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
+  Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
+  and tab). Ready intake mirrors details like intent; the briefs and board show them as source data.
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
   500 rows. Without `--intent-property`, intake reads top-level paragraphs, stopping after more than 500 runes,
@@ -390,7 +392,7 @@ Every runner receives the same bundle from one resolver, wherever work starts. T
 
 Bundle layers (kind, resolver rank in parentheses):
 
-- Work item: id, title, intent, owner, predicted tier. Authored, context only. Source: tracker.
+- Work item: id, title, intent, optional details (at most 4000 runes), owner, predicted tier. Authored, context only. Source: tracker.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).

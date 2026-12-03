@@ -107,6 +107,7 @@ type itemAdded struct {
 	Ref            string      `json:"ref"`
 	Title          string      `json:"title"`
 	Intent         string      `json:"intent"`
+	Details        string      `json:"details,omitempty"`
 	Labels         []string    `json:"labels,omitempty"`
 	Owner          string      `json:"owner"`
 	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
@@ -146,6 +147,7 @@ type itemUpdated struct {
 	Rank        int       `json:"rank"`
 	Title       string    `json:"title"`
 	Intent      string    `json:"intent"`
+	Details     string    `json:"details,omitempty"`
 	Labels      []string  `json:"labels,omitempty"`
 	Started     string    `json:"started,omitempty"`
 	Takeover    *Takeover `json:"takeover,omitempty"`
@@ -463,6 +465,7 @@ func (s *State) apply(e Event) error {
 			After:        slices.Clone(p.After),
 			Workstream:   p.Workstream,
 			ID:           p.ItemID, Ref: p.Ref, Title: p.Title, Intent: p.Intent, Owner: p.Owner,
+			Details:     p.Details,
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
@@ -553,6 +556,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is %s, not %s", it.ID, it.Status, want)
 		}
 		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
+		it.Details = p.Details
 		it.Criteria = slices.Clone(p.Criteria)
 		it.Labels = append([]string{}, p.Labels...)
 		if e.Type == EvItemRestored || !slices.Equal(it.PRs, p.PRs) || it.PRsComplete != p.PRsComplete {
