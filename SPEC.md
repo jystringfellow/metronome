@@ -180,8 +180,9 @@ The board turns off transitions and animations when the browser prefers reduced 
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
   approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
   behind policy of `rework` that applies to the PR, defers restoration. Claimed rework still follows the run
-  protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
-  to restoring that occurrence at the recorded head; a manual restore without one targets the current
+  protocol. A merge ask returns only when the usual readiness gates pass and review activity on the current head
+  is settled: a complete read, no pending replies, and no unanswered trusted review thread. A rework event ID
+  binds a request to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
   The poller reads GitHub's required-check flags for the current head. When at least one check is required,
   only required checks set the head's check state; failing optional checks are named in a poll note but
