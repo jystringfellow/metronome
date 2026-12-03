@@ -265,6 +265,64 @@ func TestServeConfigPlanningDispatcher(t *testing.T) {
 	}
 }
 
+func TestServeAnonymousDispatchDiagnostic(t *testing.T) {
+	for _, test := range []struct{ name, script, detail string }{
+		{"visible", `echo "open config.yaml: no such file" >&2; exit 3`, "released, command exited 3: open config.yaml: no such file"},
+		{"secret omitted", `echo first >&2; echo "$METRONOME_TEST_TOKEN" >&2; exit 3`, "released, command exited 3"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("METRONOME_TEST_TOKEN", "example-secret-value")
+			dir := t.TempDir()
+			issuer := oidctest.New(t)
+			token := oidctest.Sign(t, "RS256", "first", map[string]any{
+				"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+			})
+			argv, err := json.Marshal([]string{"sh", "-c", test.script})
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(dir, "config.json")
+			data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","max_failures":1,"command":%s}]}]}`, argv)
+			if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			started, done := make(chan string, 1), make(chan int, 1)
+			var log runOutputBuffer
+			go func() {
+				done <- cli.Run(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "tracker.db"),
+					"--auth-issuer", issuer.URL, "--auth-audience", "metronome", "--auth-client-id", "example-cli", "--auth-actor-claim", "preferred_username", "--auth-anonymous-reads"}, serveOutput{&log, started}, &log)
+			}()
+			defer func() {
+				cancel()
+				if code := <-done; code != 0 {
+					t.Errorf("serve exited %d: %s", code, log.String())
+				}
+			}()
+			var address string
+			select {
+			case address = <-started:
+			case <-ctx.Done():
+				t.Fatal(log.String())
+			}
+			waitFor(t, func() bool { return strings.Contains(log.String(), "no work (") })
+			owner := api.Client{BaseURL: address, Token: func(context.Context) (string, error) { return token, nil }}
+			if err := owner.Post(ctx, "/v1/backlog/sync", "", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			anonymous := api.Client{BaseURL: address}
+			var board api.Board
+			waitFor(t, func() bool {
+				return anonymous.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 1 && board.Loops[0].State == "stopped"
+			})
+			want := "stopped after 1 consecutive failed runs; last: R1 (" + test.detail + "); fix the command and restart"
+			if got := board.Loops[0].LastError; got != want {
+				t.Fatalf("anonymous board LastError = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
 	t.Helper()
 	dir := t.TempDir()

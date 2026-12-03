@@ -227,6 +227,8 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
+- Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
+  stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
 
 Local vs cloud:
 

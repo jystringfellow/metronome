@@ -176,6 +176,12 @@ is instance-wide; it appears with every workstream on the web board. Standalone 
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
 
+For dispatched runs, loop health can show the last non-blank stderr line of a real nonzero exit or the
+remote `failed`/`cancelled` reason. Redaction checks the whole line before shortening it: if it contains a
+secret, the line is omitted, not masked. The diagnostic is at most 160 runes, including any remote state
+prefix and truncation ellipsis. If lease loss stops polling first, no remote diagnostic is shown. If the
+tracker read fails, loop health keeps the ordinary failure message. Command stderr does not reach the event log.
+
 Owners manage [stored sources](intake.md#stored-intake-sources) and [stored dispatchers](runners.md#dispatch)
 without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
 Names of configured publishers and dispatchers are reserved within their workstream. If a later file
