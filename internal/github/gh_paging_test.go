@@ -436,7 +436,7 @@ func TestPollLargeReviewVerdictsAfterLifecycle(t *testing.T) {
 			poll.poller.Source, poll.poller.Reviews = branchSnapshot{gh}, gh
 			if mode == "snapshot approval" {
 				poll.poller.Reviews = nil
-				poll.poll("approved", "merge-ready")
+				poll.poll("approved")
 				if pages.activityCalls != 0 || pages.reviewCalls != 4 {
 					t.Fatal(pages.activityCalls, pages.reviewCalls)
 				}
@@ -559,10 +559,7 @@ func TestPollOnePageCost(t *testing.T) {
 				}
 				pages.calls, pages.activityCalls, pages.requiredCalls = nil, 0, 0
 				pollMerge(t, poller)
-				want := [][]string{snapshot}
-				if !approved {
-					want = append(want, []string{"api", "graphql", "-f", "query=" + query, "-f", "owner=acme", "-f", "name=app", "-F", "number=7"})
-				}
+				want := [][]string{snapshot, {"api", "graphql", "-f", "query=" + query, "-f", "owner=acme", "-f", "name=app", "-F", "number=7"}}
 				if pages.reviewCalls != 0 || !slices.EqualFunc(pages.calls, want, slices.Equal[[]string]) {
 					t.Fatal(pages.calls, want)
 				}
@@ -901,11 +898,82 @@ func TestPollSameHeadRecoveryHoldsIncompleteReviews(t *testing.T) {
 					t.Fatal(waiting)
 				}
 			} else {
-				poll.poll("rework-fixed", "merge-ready")
+				if mode == "snapshot" {
+					poll.poll("rework-fixed")
+				} else {
+					poll.poll("rework-fixed", "merge-ready")
+				}
 				if restored := slice(t, poll.engine); restored.Status != flow.SliceApproved || !restored.PR.ChecksGreen {
 					t.Fatal(restored)
 				}
 			}
+		})
+	}
+}
+
+func TestPollMergeAskWithIncompleteSnapshotAndUnansweredThread(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		threads int
+	}{
+		{name: "complete activity closes ask", threads: 1},
+		{name: "incomplete activity holds ask", threads: 101},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			poll := newCommandPoll(t, true)
+			ctx := t.Context()
+			result, err := poll.engine.PRApproved(ctx, "github", "approved", "I1.1", "head-a", "rev")
+			must(t, result, err)
+			pages := newReviewPages(t)
+			pages.threads, pages.nested, pages.comments, pages.reviews = 0, 1, 0, 1
+			pages.review = func(index int) pageObject {
+				if index == 0 {
+					return pagedVerdict(pages, poll.clock, "APPROVED")
+				}
+				return nil
+			}
+			gh := github.GH{Run: pages.run, ReviewPageBudget: 1}
+			poll.poller.Source, poll.poller.Reviews = gh, gh
+			poll.poll("merge-ready")
+			before := openMergeAsk(poll.engine)
+			if before == nil {
+				t.Fatal("missing initial merge ask")
+			}
+
+			pages.threads, pages.reviews = test.threads, 101
+			pages.beforePage = func(kind string) {
+				if kind == "snapshot" {
+					pages.reviews = 100
+				}
+			}
+			pages.threadComment = func(thread, index int) pageObject {
+				if thread == 0 && index == 0 {
+					comment := pagedComment("unanswered", 0)
+					comment["author"] = pageObject{"login": "rev", "__typename": "User"}
+					return comment
+				}
+				return nil
+			}
+			pages.activityCalls, pages.reviewCalls = 0, 0
+			round, err := poll.poller.Once(ctx)
+			if err != nil || len(round.Errors) != 1 || len(round.Coverage) != 1 || pages.activityCalls != 1 || pages.reviewCalls != 1 {
+				t.Fatal(round, err, pages.activityCalls, pages.reviewCalls)
+			}
+			if test.threads > 100 {
+				wantRecorded(t, round)
+				if after := openMergeAsk(poll.engine); after == nil || after.ID != before.ID {
+					t.Fatalf("incomplete activity changed the ask: %+v", after)
+				}
+				return
+			}
+			wantRecorded(t, round, "merge-ready")
+			poll.engine.View(func(state *flow.State) {
+				flag := state.Flags[before.ID]
+				sl := state.SliceView("I1.1")
+				if sl.MergeAsk != nil || sl.Status != flow.SliceApproved || flag == nil || !flag.Closed || flag.Answer != "no longer ready: a trusted review thread is unanswered" {
+					t.Fatalf("expected ask to close without withdrawing approval: %+v", flag)
+				}
+			})
 		})
 	}
 }
@@ -1033,11 +1101,7 @@ func TestPollIncompleteSnapshotHoldsVisibleVerdictsWithoutActivity(t *testing.T)
 			}
 			gh.ReviewPageBudget = github.DefaultReviewPageBudget
 			poll.poller.Source = branchSnapshot{gh}
-			if test.event == "approved" {
-				poll.poll(test.event, "merge-ready")
-			} else {
-				poll.poll(test.event)
-			}
+			poll.poll(test.event)
 		})
 	}
 }

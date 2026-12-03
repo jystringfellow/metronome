@@ -180,8 +180,9 @@ The board turns off transitions and animations when the browser prefers reduced 
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
   approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
   behind policy of `rework` that applies to the PR, defers restoration. Claimed rework still follows the run
-  protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
-  to restoring that occurrence at the recorded head; a manual restore without one targets the current
+  protocol. A merge ask returns only when the usual readiness gates pass and review activity on the current head
+  is settled: a complete read, no pending replies, and no unanswered trusted review thread. A rework event ID
+  binds a request to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
   The poller reads GitHub's required-check flags for the current head. When at least one check is required,
   only required checks set the head's check state; failing optional checks are named in a poll note but
@@ -255,8 +256,10 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   and discards its old uncarried commands.
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
   the distinct reply entries fit within 100 slots, with the Request changes body reserving the last slot if present.
-  The brief lists carried commands in posting order and puts their entries first. It reports commands left for a
-  later brief and other entries omitted by the cap separately.
+  The brief lists carried commands in posting order and puts their entries first. Among other entries, current-head
+  entries and threads opened by required AI reviewers come first. Within each group, entries sort by newest
+  counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
+  by the cap separately.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -270,7 +273,9 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
   Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
   Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
-  withdraw them. Visible trusted commands can still be captured from partial activity.
+  withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an
+  unanswered trusted thread) even when the snapshot review list is incomplete. Visible trusted commands can
+  still be captured from partial activity.
 
 ## 5. Humans in the loop
 

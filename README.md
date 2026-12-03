@@ -118,8 +118,9 @@ Metronome reruns failed jobs at most once per head, only in runs with failing re
 required and the read succeeds, or in all failed runs otherwise. Review and approval need current-head green.
 A green rerun after approval restores the recorded approval while rework is waiting, unless mergeability is
 unknown or an applicable conflict or behind policy is `rework`. The merge ask returns only when the usual gates pass.
-An update that moves the head withdraws approval. When a PR is ready, the poller puts a merge ask in the
-item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
+An update that moves the head withdraws approval. When a PR is ready and its trusted review threads are answered,
+the poller puts a merge ask in the item approver's inbox (or the owner's inbox if there is no approver) and
+highlights it on the board.
 A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
 With required AI reviewers configured, the poller asks the item owner to review on GitHub once the current

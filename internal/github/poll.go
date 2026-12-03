@@ -353,7 +353,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
 	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
-		p.recordMergeReadiness(ctx, sl.ID, snap, res)
+		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, res)
 	}
 }
 
@@ -539,7 +539,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 	return sl
 }
 
-func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, res *PollResult) {
+func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
 	sl, err := p.currentSlice(ctx, sliceID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
@@ -553,12 +553,32 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		req.Reason = "PR not found"
 	} else {
 		readiness := snap.mergeReadiness(sl.Approvers)
-		if readiness.Readiness == ReadinessUnknown {
-			return
-		}
 		req.HeadSHA, req.URL = snap.HeadSHA, snap.WebURL
-		req.Reason = readiness.Reason
-		req.Success = readiness.Readiness == ReadinessReady
+		if readiness.Readiness == ReadinessNotReady {
+			req.Reason = readiness.Reason
+		} else {
+			known := readiness.Readiness == ReadinessReady
+			if p.Reviews == nil || (sl.MergeAsk == nil && (!known || sl.Status != flow.SliceApproved)) {
+				return
+			}
+			p.readActivity(ctx, snap, read, readFull)
+			settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+			if err != nil {
+				if read.Err == nil && !read.reported {
+					res.repoError(snap.Repo, sl.ID, err)
+					read.reported = true
+				}
+				return
+			}
+			switch {
+			case settled.Readiness == ReadinessNotReady:
+				req.Reason = "no longer ready: " + settled.Reason
+			case settled.Readiness == ReadinessReady && known:
+				req.Success = true
+			default:
+				return
+			}
+		}
 	}
 	prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
 	var fact string

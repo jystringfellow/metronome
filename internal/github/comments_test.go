@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -208,6 +209,118 @@ func TestReviewCommandFloorBoundaries(t *testing.T) {
 	}
 }
 
+func TestReviewBriefRanking(t *testing.T) {
+	_, sl, snap := commandGapFixture()
+	feedback := func(id string, seconds int) Comment {
+		return gapFixtureComment(id, "Please add tests", sl.PR.HeadSeenAt.Add(time.Duration(seconds)*time.Second))
+	}
+	botFeedback := func(id, login string, seconds int) Comment {
+		comment := feedback(id, seconds)
+		comment.Author = Author{Login: login, Bot: true}
+		return comment
+	}
+	activity := &Activity{
+		Threads: []Thread{
+			{ID: "T-old", Outdated: true, Comments: []Comment{feedback("C1", 50)}},
+			{ID: "T-reply", Outdated: true, Comments: []Comment{feedback("C2", 5), botFeedback("C3", "trusted-reviewer[bot]", 60)}},
+			{ID: "T-tie", Outdated: true, Comments: []Comment{feedback("C4", 10), botFeedback("C5", "reviewer[bot]", 10), botFeedback("C6", "reviewer[bot]", 90)}},
+			{ID: "T-ai", Outdated: true, Comments: []Comment{feedback("C7", 15), botFeedback("C8", "Reviewer[bot]", 1)}},
+			{ID: "T-current", Comments: []Comment{feedback("C9", 2), feedback("C10", 30)}},
+		},
+		Conversation: []Comment{feedback("Z-conversation", 20)},
+		ReviewBodies: []ReviewBody{
+			{Comment: feedback("R-old", 70), CommitSHA: "old"},
+			{Comment: feedback("R-head", 20), CommitSHA: snap.HeadSHA},
+		},
+	}
+	settings := flow.ReviewSettings{Trust: "all", QuietSeconds: 1, TrustedBots: []string{"trusted-reviewer"}, RequiredAIReviewers: []string{"reviewer", "trusted-reviewer"}}
+	action, notes, _, err := ReviewTrigger(sl, settings, activity, snap, sl.PR.HeadSeenAt.Add(2*time.Minute), nil)
+	if err != nil || action == nil || action.Request.Trigger != "comments" || len(notes) != 0 {
+		t.Fatal(action, notes, err)
+	}
+	comments := action.Request.Comments
+	want := []string{"T-current", "R-head", "Z-conversation", "T-ai", "T-tie", "R-old", "T-reply", "T-old"}
+	if got := reviewBriefIDs(comments); !slices.Equal(got, want) {
+		t.Fatalf("got IDs %v; want %v", got, want)
+	}
+	if entry := comments[3]; entry.Author != "pat" || entry.URL != "https://example.com/C7" || !entry.CreatedAt.Equal(feedback("C7", 15).CreatedAt) || entry.Text != "pat: Please add tests" {
+		t.Fatalf("required reviewer classification changed the counted entry: %+v", entry)
+	}
+}
+
+func TestReviewBriefKeepsLateCollectedCurrentHeadEntries(t *testing.T) {
+	_, sl, snap := commandGapFixture()
+	activity := &Activity{}
+	for index := range 130 {
+		id := fmt.Sprintf("T%d", index)
+		comment := gapFixtureComment("C"+id, "Outdated feedback", sl.PR.HeadSeenAt.Add(time.Duration(index+1)*time.Second))
+		activity.Threads = append(activity.Threads, Thread{ID: id, Outdated: true, Comments: []Comment{comment}})
+	}
+	var want []string
+	for index := range 20 {
+		id := fmt.Sprintf("C%d", index)
+		activity.Conversation = append(activity.Conversation, gapFixtureComment(id, "Current feedback", sl.PR.HeadSeenAt.Add(time.Duration(index+131)*time.Second)))
+		want = append(want, id)
+	}
+	slices.Reverse(want)
+	for index := 129; index >= 50; index-- {
+		want = append(want, fmt.Sprintf("T%d", index))
+	}
+	settings := flow.ReviewSettings{Trust: "all", QuietSeconds: 1}
+	action, notes, _, err := ReviewTrigger(sl, settings, activity, snap, sl.PR.HeadSeenAt.Add(3*time.Minute), nil)
+	if err != nil || action == nil || action.Request.Trigger != "comments" || !slices.Equal(notes, []string{"50 additional review comments omitted"}) {
+		t.Fatal(action, notes, err)
+	}
+	if got := reviewBriefIDs(action.Request.Comments); !slices.Equal(got, want) {
+		t.Fatalf("got IDs %v; want %v", got, want)
+	}
+}
+
+func TestRequestChangesBodyKeepsLastSlot(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		candidates   int
+		verdictDelay time.Duration
+		notes        []string
+	}{
+		{name: "inside page one", candidates: 3, verdictDelay: 3 * time.Minute},
+		{name: "in the tail", candidates: 150, verdictDelay: time.Second, notes: []string{"51 additional review comments omitted"}},
+		{name: "absent from candidates", candidates: 120, verdictDelay: -time.Second, notes: []string{"21 additional review comments omitted"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, sl, snap := commandGapFixture()
+			verdict := gapFixtureComment("R1", "Please add tests", sl.PR.FirstSeenAt.Add(test.verdictDelay))
+			snap.Reviews = []Review{{ID: verdict.ID, Author: verdict.Author.Login, State: ReviewChangesRequested, CommitSHA: snap.HeadSHA, SubmittedAt: verdict.CreatedAt}}
+			activity := &Activity{Visibility: "PRIVATE", ReviewBodies: []ReviewBody{{Comment: verdict, State: ReviewChangesRequested, CommitSHA: snap.HeadSHA}}}
+			for index := range test.candidates {
+				id := fmt.Sprintf("C%d", index)
+				at := sl.PR.FirstSeenAt.Add(time.Duration(index+2) * time.Second)
+				activity.Conversation = append(activity.Conversation, gapFixtureComment(id, "Plain feedback", at))
+			}
+			var want []string
+			for offset := range min(test.candidates, 99) {
+				want = append(want, fmt.Sprintf("C%d", test.candidates-1-offset))
+			}
+			want = append(want, verdict.ID)
+			action, notes, _, err := ReviewTrigger(sl, flow.DefaultReviewSettings(), activity, snap, sl.PR.HeadSeenAt.Add(4*time.Minute), nil)
+			if err != nil || action == nil || action.Event != "changes-requested" || !slices.Equal(notes, test.notes) {
+				t.Fatal(action, notes, err)
+			}
+			if got := reviewBriefIDs(action.Request.Comments); !slices.Equal(got, want) {
+				t.Fatalf("got IDs %v; want %v", got, want)
+			}
+		})
+	}
+}
+
+func reviewBriefIDs(comments []flow.ReviewComment) []string {
+	ids := make([]string, 0, len(comments))
+	for _, comment := range comments {
+		ids = append(ids, comment.ID)
+	}
+	return ids
+}
+
 func TestRequestChangesUnaffectedByCommandFloor(t *testing.T) {
 	submitted, sl, snap := commandGapFixture()
 	gapTime := submitted.Add(time.Second)
@@ -218,10 +331,9 @@ func TestRequestChangesUnaffectedByCommandFloor(t *testing.T) {
 	for index := range 101 {
 		comment := gapFixtureComment(fmt.Sprintf("C%d", index), "Please rename", sl.PR.FirstSeenAt.Add(time.Minute))
 		eligible = append(eligible, comment)
-		if index < 99 {
-			eligibleEntries = append(eligibleEntries, flow.ReviewComment{Kind: "conversation", ID: comment.ID, Author: "pat", URL: comment.URL, CreatedAt: comment.CreatedAt, Text: "Please rename"})
-		}
+		eligibleEntries = append(eligibleEntries, flow.ReviewComment{Kind: "conversation", ID: comment.ID, Author: "pat", URL: comment.URL, CreatedAt: comment.CreatedAt, Text: "Please rename"})
 	}
+	slices.SortFunc(eligibleEntries, func(left, right flow.ReviewComment) int { return strings.Compare(left.ID, right.ID) })
 	for _, test := range []struct {
 		name, body   string
 		conversation []Comment
@@ -231,7 +343,7 @@ func TestRequestChangesUnaffectedByCommandFloor(t *testing.T) {
 		{name: "plain review", body: "Please add tests"},
 		{name: "review command", body: reviewCommand},
 		{name: "separate gap command", body: reviewCommand, conversation: []Comment{gapFixtureComment("C1", reviewCommand, gapTime)}},
-		{name: "verdict replaces entry 100", body: reviewCommand, conversation: eligible, entries: eligibleEntries, notes: []string{"1 additional review comments omitted"}},
+		{name: "verdict keeps last slot", body: reviewCommand, conversation: eligible, entries: eligibleEntries[:99], notes: []string{"2 additional review comments omitted"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			verdict := gapFixtureComment("R1", test.body, gapTime)
@@ -249,12 +361,15 @@ func TestRequestChangesUnaffectedByCommandFloor(t *testing.T) {
 	}
 }
 
-func TestReviewCommandBriefCapsMergedEntriesInEncounterOrder(t *testing.T) {
+func TestReviewCommandBriefCapsMergedEntriesInRankedOrder(t *testing.T) {
 	submitted, sl, snap := commandGapFixture()
 	command := gapFixtureComment("G1", "/metronome fix\nPlease add tests", submitted.Add(time.Second))
 	activity := &Activity{Visibility: "PRIVATE"}
+	var want []string
 	for index := range 101 {
-		activity.Conversation = append(activity.Conversation, gapFixtureComment(fmt.Sprintf("C%d", index), "Plain feedback", sl.PR.FirstSeenAt.Add(time.Second)))
+		id := fmt.Sprintf("C%d", index)
+		want = append(want, id)
+		activity.Conversation = append(activity.Conversation, gapFixtureComment(id, "Plain feedback", sl.PR.FirstSeenAt.Add(time.Second)))
 		if index == 0 {
 			activity.Conversation = append(activity.Conversation, command)
 		}
@@ -264,9 +379,9 @@ func TestReviewCommandBriefCapsMergedEntriesInEncounterOrder(t *testing.T) {
 		!reflect.DeepEqual(notes, []string{"2 additional review comments omitted"}) {
 		t.Fatal(action, notes, skipped, err)
 	}
-	comments := action.Request.Comments
-	if len(comments) != 100 || comments[0].ID != "C0" || comments[1].ID != "G1" || comments[99].ID != "C98" {
-		t.Fatal(comments)
+	slices.Sort(want)
+	if got := reviewBriefIDs(action.Request.Comments); !slices.Equal(got, want[:100]) {
+		t.Fatalf("got IDs %v; want %v", got, want[:100])
 	}
 }
 
