@@ -274,6 +274,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		eng.View(func(st *flow.State) { writeJSON(w, http.StatusOK, st.WorkstreamViews()) })
 	})
 	s.registerManagement(mux)
+	s.registerRules(mux)
 	publisherBatch := func(paired bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if paired && r.Context().Value(localRequest{}) != true {

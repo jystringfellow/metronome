@@ -70,6 +70,9 @@ const (
 	EvReworkFixed             = "rework_fixed"
 	EvReworkMerged            = "rework_merged"
 	EvWaitsNotified           = "waits_notified"
+	EvRuleAdded               = "rule_added"
+	EvRuleRemoved             = "rule_removed"
+	EvRuleMatchesNotified     = "rule_matches_notified"
 	EvPREnded                 = "pr_ended"
 	EvPRNoticesRecorded       = "pr_notices_recorded"
 	EvItemAwaitsRelease       = "item_awaits_release"
@@ -1328,6 +1331,8 @@ func (s *State) apply(e Event) error {
 		it.ReleaseVerified = false
 	case EvWaitsNotified:
 		return s.applyWaitsNotified(e)
+	case EvRuleAdded, EvRuleRemoved, EvRuleMatchesNotified:
+		return s.applyRuleEvent(e)
 	case EvPREnded:
 		return s.applyPREnded(e)
 	case EvPRNoticesRecorded:
@@ -1335,6 +1340,7 @@ func (s *State) apply(e Event) error {
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}
+	s.matchRules(e)
 	return nil
 }
 

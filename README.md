@@ -303,6 +303,11 @@ that person. Use `metronome proposal answer` or `approve-plan` to propose, `list
 `confirm`, `decline` or `withdraw` to act on a proposal. `confirm` shows the pinned plan or ask and prompts
 before posting; use `--yes` to skip the prompt. See [proposed actions](docs/proposals.md) for examples.
 
+With verified sign-in, use `metronome rule add --workstream W --trigger item_done`, `rule list
+--workstream W`, or `rule remove --workstream W ID` to manage your own notification rules. Browse
+live rules with `rule list --workstream W --all` and copy one with `rule add --workstream W --copy ID`.
+Delivery is [enabled by an instance operator](docs/notify.md#personal-rules).
+
 ## Developing
 
 ```sh

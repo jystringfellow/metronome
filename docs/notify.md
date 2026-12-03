@@ -67,3 +67,98 @@ The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOM
 `GH_TOKEN`, `GITHUB_TOKEN`, or GitHub App and enterprise token settings. Other environment variables
 are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
 including any credentials that account can load from disk. Configure only commands you trust.
+
+## Personal rules
+
+With [verified sign-in](authentication.md), anyone can add and remove their own rules and list or
+copy live rules in the same workstream. An actor header or a run token is not a sign-in. Only the
+rule's owner can remove it, not a workstream owner or operator acting on someone else's behalf.
+
+```sh
+metronome login
+metronome rule add --workstream example --trigger pr_ready_for_review --approver-only
+metronome rule list --workstream example
+metronome rule list --workstream example --all
+metronome rule add --workstream example --copy N2
+metronome rule remove --workstream example N1
+```
+
+`list` prints ID, trigger, `approver_only`, dropped and pending counts. `--all` instead shows ID,
+trigger, `approver_only` and owner for all live rules. Copy takes the source rule's trigger and
+`approver_only` setting, not its owner or matches. The HTTP routes are `POST` and `GET`
+`/v1/workstreams/{name}/rules` (`?all=1` to browse), and `POST /v1/workstreams/{name}/rules/{id}/remove`.
+For add, send `{"trigger":"item_done","approver_only":true}` or `{"copied_from":"N2"}`.
+
+Rules contain no user-authored text, delivery targets, URLs or code. The trigger set is closed:
+
+| Trigger | Stored events | Subject |
+| --- | --- | --- |
+| `item_done` | `item_done`, `release_done` | Item |
+| `pr_ready_for_review` | `pr_ready_for_review`, `rework_fixed` | Slice |
+| `pr_changes_requested` | `pr_changes_requested` (not `review_rework_requested`) | Slice |
+| `flag_raised` | `flag_raised` | Item or slice the flag is on |
+
+`--approver-only` matches the signed-in actor against the slice's named approvers when there are any,
+otherwise the item's approver, or its owner if there is no item approver. Item subjects start with the
+item approver. Matching uses state as it was at the event's stored sequence, not the current board.
+
+### Delivering rule matches
+
+Set `"rules": true` inside a workstream's `notify` config to start a separate `notify-rules <ws>`
+loop. It uses the same configured command, actor, interval and batch limit as waits, with independent
+scheduling and health. With `rules` absent or false no rules loop runs; waits behave as before. Only
+the operator's instance file controls delivery. The adapter must handle `kind: "rule"` **first**,
+before looking for wait-specific fields. The rules loop sets `METRONOME_NOTIFY_PHASE=rules` and
+uses the same `METRONOME_WORKSTREAM`, `METRONOME_WAITS`, and `{"delivered":[...]}` report contract:
+
+```json
+{
+  "workstream": "example",
+  "waits": [
+    {
+      "id": "r-<sha256 hex>",
+      "match": "rule:N1@42",
+      "kind": "rule",
+      "person": "pat",
+      "since": "2026-12-03T09:00:00Z",
+      "item_id": "I1",
+      "ref": "ACME-1",
+      "slice_id": "I1.1",
+      "trigger": "pr_ready_for_review",
+      "event": "rework_fixed"
+    }
+  ]
+}
+```
+
+`id` is `r-` followed by SHA-256 hex of `match`, one NUL byte, and `person`. `person` is the rule
+owner and `since` is the event timestamp. `ref`, `slice_id` and `flag_id` are optional; `flag_id`
+identifies a `flag_raised` event. `trigger` is the rule's trigger; `event` is the actual stored event
+type. Those values are captured at match time and survive plan changes that remove a slice.
+
+A rule child cannot start during an active wait round, but a wait round can start while a rule
+child is already running. There is no overall waits-before-rules ordering guarantee. The adapter
+must tolerate concurrent invocations and deduplicate by ID. The wait loop does not wait for rule
+requests or for rule delivery to finish. Both still use the same tracker and durable event store.
+Rule batch, gate and child have a deadline of the greater of `every` and one minute. At the deadline
+the command's process group is killed if still running. Recording has a separate five-second
+deadline. Failures are reported on the rules loop only; it retries on its own schedule.
+
+### Lifecycle and rollback
+
+An event matches only after the rule's add sequence and before its removal sequence. A workstream
+can hold at most 500 live rules, with no duplicate trigger and `approver_only` combination for the
+same actor. A batch has at most 1000 pairs and a 768 KiB record budget. Outstanding matches are
+capped at 100 per rule; the oldest are dropped first and counted. Removal releases any outstanding
+matches: they leave the batch queue, but acknowledgements from an issued batch can still be recorded.
+The latest 20 removed rules per actor within a workstream and at most 200 per workstream are retained,
+along with their released keys. Pruned or already recorded keys are skipped, never requeued.
+
+Request IDs for rule writes are scoped to the verified issuer/subject, mapped actor, workstream and
+operation (including the source ID for copy or target ID for remove). They cannot be reused for
+ordinary commands, workstream management or tick. A no-op removal does not bind an ID.
+
+Design decision (2026-12-03): `rule_added`, `rule_removed` and `rule_matches_notified` are
+forward-only events. The record payload contains only match keys and people. Disabling delivery
+does not remove these events or pause matching. To roll back to a binary that predates them,
+restore a backup from before the first rule event.

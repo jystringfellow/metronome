@@ -24,6 +24,22 @@ type NotifyRecordRequest struct {
 	Waits []flow.NotifiedPair `json:"waits"`
 }
 
+type RuleBatchRequest struct {
+	Carry []string `json:"carry"`
+	Limit int      `json:"limit"`
+}
+
+type RuleBatchResponse struct {
+	Workstream string          `json:"workstream"`
+	Matches    []flow.RulePair `json:"matches"`
+}
+
+type RuleRecordRequest struct {
+	Matches []flow.RuleMatchRecord `json:"matches"`
+}
+
+type RuleRecordResponse = flow.RuleRecordResult
+
 type TeamNotifyCandidatesRequest struct {
 	Routes []flow.TeamRoute `json:"routes"`
 	After  *flow.PRCursor   `json:"after,omitempty"`
@@ -69,6 +85,18 @@ func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) 
 }
 
 func registerNotify(mux *routeMux, eng *flow.Engine) {
+	mux.HandleFunc("POST /v1/workstreams/{name}/notify/rules/batch", localNotify(RuleBatchRequest{Limit: 100}, func(r *http.Request, req RuleBatchRequest) (any, error) {
+		ws := r.PathValue("name")
+		matches, err := eng.RuleBatch(ws, req.Carry, req.Limit)
+		return RuleBatchResponse{Workstream: ws, Matches: matches}, err
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/notify/rules/record", localNotify(RuleRecordRequest{}, func(r *http.Request, req RuleRecordRequest) (any, error) {
+		actor := r.Header.Get(HeaderActor)
+		if actor == "" {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		return eng.RecordRuleMatchesNotified(r.Context(), actor, r.PathValue("name"), req.Matches)
+	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/notify/batch", localNotify(NotifyBatchRequest{Limit: 100}, func(r *http.Request, req NotifyBatchRequest) (any, error) {
 		ws := r.PathValue("name")
 		waits, err := eng.NotifyBatch(ws, req.Carry, req.Limit)

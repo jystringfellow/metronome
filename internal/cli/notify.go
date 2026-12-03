@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +31,13 @@ var (
 	errNotifyCommand = errors.New("notify command failed; waits still pending will be offered again")
 	errNotifyReport  = errors.New("invalid notify report; waits still pending will be offered again")
 	errNotifyRecord  = errors.New("could not record notified waits; waits still pending will be offered again")
+	errRuleMatches   = errors.New("could not read rule matches to notify")
+	errRuleInput     = errors.New("could not prepare rule input; pending matches will be offered again")
+	errRuleCommand   = errors.New("rule notify command failed; pending matches will be offered again")
+	errRuleReport    = errors.New("invalid rule notify report; pending matches will be offered again")
+	errRuleRecord    = errors.New("could not record rule notifications; pending matches will be offered again")
+	errRuleDeadline  = errors.New("rule notify deadline exceeded; pending matches will be offered again")
+	errRuleWait      = errors.New("wait delivery still running; rule matches will be offered again")
 )
 
 func notifyRound(ws string, config instance.Notify) func(context.Context, *app) error {
@@ -71,11 +80,104 @@ func runNotify(ctx context.Context, args []string, batch api.NotifyBatchResponse
 		[]string{"METRONOME_WORKSTREAM=" + batch.Workstream}, issued, deliveryErrors{errNotifyInput, errNotifyCommand, errNotifyReport})
 }
 
+type notifyGate struct {
+	mu   sync.Mutex
+	busy chan struct{}
+}
+
+func (g *notifyGate) wrap(round func(context.Context, *app) error) func(context.Context, *app) error {
+	return func(ctx context.Context, local *app) error {
+		g.mu.Lock()
+		g.busy = make(chan struct{})
+		g.mu.Unlock()
+		defer func() {
+			g.mu.Lock()
+			close(g.busy)
+			g.busy = nil
+			g.mu.Unlock()
+		}()
+		return round(ctx, local)
+	}
+}
+
+func (g *notifyGate) start(ctx context.Context, cmd *exec.Cmd) error {
+	for {
+		g.mu.Lock()
+		busy := g.busy
+		if busy == nil {
+			err := cmd.Start()
+			g.mu.Unlock()
+			return err
+		}
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return errRuleWait
+		case <-busy:
+		}
+	}
+}
+
+func notifyRulesRound(ws string, config instance.Notify, gate *notifyGate) func(context.Context, *app) error {
+	path := "/v1/workstreams/" + ws + "/notify/rules"
+	var carry []string
+	return func(ctx context.Context, local *app) error {
+		timeout := max(config.Interval(), time.Minute)
+		if local.notifyRulesTimeout > 0 {
+			timeout = local.notifyRulesTimeout
+		}
+		roundCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		var batch api.RuleBatchResponse
+		if err := local.client.Post(roundCtx, path+"/batch", "", api.RuleBatchRequest{Carry: carry, Limit: config.BatchSize()}, &batch); err != nil {
+			return errRuleMatches
+		}
+		carry = nil
+		if len(batch.Matches) == 0 {
+			supervise.ReporterFrom(ctx).Summarize("no rule matches to notify")
+			return nil
+		}
+		issued := make(map[string]bool, len(batch.Matches))
+		pairs := make([]flow.RuleMatchRecord, 0, len(batch.Matches))
+		for _, match := range batch.Matches {
+			issued[match.ID] = true
+			carry = append(carry, match.ID)
+			pairs = append(pairs, flow.RuleMatchRecord{Match: match.Match, Person: match.Person})
+		}
+		payload := struct {
+			Workstream string          `json:"workstream"`
+			Waits      []flow.RulePair `json:"waits"`
+		}{ws, batch.Matches}
+		err := runDeliveryWithStart(roundCtx, config.Command, "METRONOME_WAITS", "waits.json", payload,
+			[]string{"METRONOME_WORKSTREAM=" + ws, "METRONOME_NOTIFY_PHASE=rules"}, issued,
+			deliveryErrors{errRuleInput, errRuleCommand, errRuleReport}, gate.start)
+		if err != nil {
+			if !errors.Is(err, errRuleWait) && errors.Is(roundCtx.Err(), context.DeadlineExceeded) {
+				return errRuleDeadline
+			}
+			return err
+		}
+		commitCtx, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelCommit()
+		var result api.RuleRecordResponse
+		if err := local.client.Post(commitCtx, path+"/record", "", api.RuleRecordRequest{Matches: pairs}, &result); err != nil {
+			return errRuleRecord
+		}
+		carry = nil
+		supervise.ReporterFrom(ctx).Summarize(fmt.Sprintf("notified %d rule match(es), %d skipped", result.Recorded, result.Skipped))
+		return nil
+	}
+}
+
 type deliveryErrors struct {
 	input, command, report error
 }
 
 func runDeliveryCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors) error {
+	return runDeliveryWithStart(ctx, args, envName, fileName, payload, extraEnv, issued, errs, nil)
+}
+
+func runDeliveryWithStart(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors, start func(context.Context, *exec.Cmd) error) error {
 	dir, err := os.MkdirTemp("", "metronome-notify-*")
 	if err != nil {
 		return errs.input
@@ -95,7 +197,17 @@ func runDeliveryCommand(ctx context.Context, args []string, envName, fileName st
 	cmd.WaitDelay = 5 * time.Second
 	report := &notifyReport{kill: cmd.Cancel}
 	cmd.Stdout = report
-	err = cmd.Run()
+	if start == nil {
+		err = cmd.Run()
+	} else {
+		err = start(ctx, cmd)
+		if errors.Is(err, errRuleWait) {
+			return err
+		}
+		if err == nil {
+			err = cmd.Wait()
+		}
+	}
 	if report.overflow {
 		return errs.report
 	}

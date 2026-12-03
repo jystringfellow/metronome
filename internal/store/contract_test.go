@@ -74,7 +74,58 @@ func TestContract(t *testing.T) {
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
+			t.Run("rule-replay", func(t *testing.T) { contractRuleReplay(t, factory) })
 		})
+	}
+}
+
+func contractRuleReplay(t *testing.T, factory storeFactory) {
+	ctx := t.Context()
+	auth := flow.WithAuth(ctx, "https://example.com", "person-subject")
+	storage, reopen := factory(t)
+	open := func() *flow.Engine {
+		t.Helper()
+		eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eng
+	}
+	must := func(result flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	eng := open()
+	must(eng.CreateWorkstream(ctx, "pat", "", "team", flow.PartialLimits{}))
+	must(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
+	must(eng.AddRule(auth, "pat", "add", "team", flow.RuleSpec{Trigger: flow.EvFlagRaised}))
+	must(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Example question", "pat"))
+	if reopen != nil {
+		storage = reopen()
+	}
+	eng = open()
+	batch, err := eng.RuleBatch("team", nil, 100)
+	if err != nil || len(batch) != 1 || batch[0].Person != "pat" || batch[0].FlagID == "" {
+		t.Fatal(batch, err)
+	}
+	must(eng.RemoveRule(auth, "pat", "remove", "team", "N1"))
+	if reopen != nil {
+		storage = reopen()
+	}
+	replayed := open()
+	eng.View(func(left *flow.State) {
+		replayed.View(func(right *flow.State) {
+			if !reflect.DeepEqual(left, right) {
+				t.Fatal("replayed rule state differs")
+			}
+		})
+	})
+	result, err := replayed.RecordRuleMatchesNotified(ctx, "instance", "team", []flow.RuleMatchRecord{{Match: batch[0].Match, Person: "pat"}})
+	if err != nil || result.Recorded != 1 || result.Skipped != 0 {
+		t.Fatal(result, err)
 	}
 }
 

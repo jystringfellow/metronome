@@ -180,6 +180,9 @@ func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, err
 	defer e.mu.Unlock()
 	if i, ok := e.requestStart(requestID); ok {
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if ruleCommandEvent(e.events[j]) {
+				return Result{}, errRuleReplay
+			}
 			if managementWorkstream(e.events[j]) != "" {
 				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
 			}
@@ -218,6 +221,14 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		actor = grant.Actor
 	}
 	if i, ok := e.requestStart(requestID); ok {
+		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if ruleCommandEvent(e.events[j]) {
+				if lifetimeErr != nil {
+					return Result{}, lifetimeErr
+				}
+				return Result{}, errRuleReplay
+			}
+		}
 		if scoped && !grant.ownsEvent(e.events[i]) {
 			if lifetimeErr != nil {
 				return Result{}, lifetimeErr

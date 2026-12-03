@@ -154,8 +154,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   intake. `max_failures` is positive and defaults to 3. See the [manager contract](manager.md).
 - `notify`: optional single [wait notification command](notify.md) per workstream. Set `every` to a positive
   Go duration and `command` to an argument array. Optional `actor` inherits the instance actor and `batch`
-  defaults to 100 (range 1–1000). Only operators who control the instance file can configure or disable
-  delivery; there is no HTTP management or suppression route. `github_owner` is not accepted.
+  defaults to 100 (range 1–1000). Optional `rules` (default `false`) starts a separate loop using the
+  same command for [personal rule matches](notify.md#personal-rules). Only operators who control the
+  instance file can configure or disable delivery; there is no HTTP management or suppression route.
+  `github_owner` is not accepted.
 - `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
@@ -207,7 +209,7 @@ next round waits the configured interval minus the elapsed round time (at least 
 retry after one second, doubling on consecutive failures and capped at the configured interval, except for
 [manager loops](manager.md), which retry at the next scheduled round. Success resets the backoff. Logs include
 the loop name, round number, elapsed time, status and retry delay if applicable; command output is prefixed
-with its loop name, except that `notify` and `team_notify` command output is never logged. Metronome does
+with its loop name, except that `notify`, `notify-rules` and `team_notify` command output is never logged. Metronome does
 not log command arguments or environment, or a team's channel or mention.
 
 **Loop health.** The web board, `GET /v1/board` (`loops` and `loops_since`) and `metronome board` show

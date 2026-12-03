@@ -252,6 +252,15 @@ func TestNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestNotifyRulesConfig(t *testing.T) {
+	for _, every := range []string{"1s", "9s"} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"default","notify":{"every":"` + every + `","command":["example"],"rules":true}}]}`))
+		if err != nil || !cfg.Workstreams[0].Notify.Rules || cfg.Workstreams[0].Notify.Interval().String() != every {
+			t.Fatal(cfg, err)
+		}
+	}
+}
+
 func TestADOConnectorTakeAssigned(t *testing.T) {
 	cfg := Config{Connectors: []Connector{{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://dev.azure.com/example", Projects: []string{"acme"}, Assignee: "team@example.com"}}}
 	policy, err := cfg.LoopPolicy(nil)

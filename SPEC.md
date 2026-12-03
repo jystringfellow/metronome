@@ -225,6 +225,16 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
   `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
+- Personal notify rules (2026-12-03): verified actors may add, copy, list and remove their own rules
+  in a workstream; live rules are shareable and only the rule owner may remove a rule. Rule data is
+  limited to a closed trigger and an optional approver filter. Matching happens at stored event
+  sequence and snapshots subject metadata for replay. At most 500 rules per workstream and 100
+  pending matches per rule are kept; removal retains released matches for issued acknowledgements,
+  bounded by the newest 20 removed rules per owner and 200 per workstream. Rule commands bind
+  request IDs to verified identity, actor, workstream and operation. Operators opt into a separate
+  `notify-rules` loop; a rule child waits for an active wait round, but never holds up a later wait
+  round. Rule events are forward-only. See [personal rules](docs/notify.md#personal-rules) for the
+  trigger mapping, retry and rollback contracts.
 
 With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
 specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,
@@ -446,6 +456,7 @@ Open (decide):
 - Bundle size budget.
 - Merge order across repos for items with several PRs.
 - Whether plain comments arriving during running rework should trigger again on their own.
+- Whether and how operators should moderate another person's notification rules. Removal is owner-only for now.
 
 Unverified (check):
 
