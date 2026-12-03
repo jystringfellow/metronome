@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +23,19 @@ type Result struct {
 const DefaultReadyStates = "New,Approved,To Do,Proposed"
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+
+func looksLikePRLink(value string) bool {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return true
+	}
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		if strings.EqualFold(segment, "pull") || strings.EqualFold(segment, "pulls") {
+			return true
+		}
+	}
+	return false
+}
 
 func finished(state string) bool {
 	return slices.ContainsFunc([]string{"Done", "Closed", "Removed"}, func(value string) bool { return strings.EqualFold(value, state) })
@@ -208,16 +222,21 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		} else if taken {
 			merged := slices.Clone(backlog.PRs)
+			complete := work.LinkedPRs == 0
 			for _, link := range work.Hyperlinks {
 				if strings.HasPrefix(link.Comment, "Metronome slice ") {
 					continue
 				}
 				if pr, ok := github.PRURLRef(link.URL); ok {
 					merged = append(merged, pr)
+				} else if looksLikePRLink(link.URL) {
+					complete = false
+					result.Notes = append(result.Notes, fmt.Sprintf("%s has a Hyperlink that looks like a pull request but Metronome cannot read it; add a PR: OWNER/NAME#N line or a canonical GitHub pull request URL", id))
 				}
 			}
 			if refs, err := flow.NormalisePRs(merged); err == nil {
 				backlog.PRs = refs
+				backlog.PRsComplete = complete && len(refs) > 0
 			} else {
 				if backlog.ClaimedBy == "" {
 					backlog.ClaimedBy = "too many linked pull requests"
@@ -269,7 +288,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 			} else if !seenAfter[pred] {
 				seenAfter[pred] = true
 				if len(backlog.PRs) > 0 {
-					result.Notes = append(result.Notes, fmt.Sprintf("%s names PRs for adoption; after %s is not carried", id, pred))
+					result.Notes = append(result.Notes, fmt.Sprintf("%s names PRs; after %s is not carried", id, pred))
 				} else {
 					backlog.After = append(backlog.After, pred)
 				}

@@ -90,6 +90,11 @@ type Item struct {
 	After           []string         `json:"after,omitempty"`
 	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
 	PRs             []string         `json:"prs,omitempty"`
+	PRsComplete     bool             `json:"prs_complete,omitempty"`
+	PRCheck         int64            `json:"pr_check,omitempty"`
+	PRObserved      []PRObservation  `json:"pr_observed,omitempty"`
+	PRUnknown       bool             `json:"pr_unknown,omitempty"`
+	EarlierWork     bool             `json:"earlier_work,omitempty"`
 	Started         string           `json:"started,omitempty"`
 	Takeover        *Takeover        `json:"takeover,omitempty"`
 	Workstream      string           `json:"workstream"`

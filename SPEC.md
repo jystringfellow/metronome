@@ -27,7 +27,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Exit gate: the item has intent, a value score, and an owner. A human sets the top of the ranked list.
 - Source metadata (2026-12-03): `started` records the source state of work already in progress, separately
   from intent and criteria. Ready intake can change or clear it. For started items without PRs, Plan gives the
-  runner any authored slices rather than proposing them automatically. Items with PRs still go to adoption.
+  runner any authored slices rather than proposing them automatically. Items with PRs go to adoption unless
+  they qualify for planning with earlier PR work under the Azure Boards takeover rule in section 4.
 
 ### 2.2 Plan and refine
 
@@ -110,9 +111,16 @@ when a merge ask is open.
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
 - Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
-  owner. Taken items can adopt GitHub PRs from Hyperlinks. On claim or adoption the publisher tags the source
-  item without changing its State or assignment; later mapped writes respect human edits using the snapshot's
-  State as the initial baseline and never clear the person's assignment.
+  owner. Taken items can adopt GitHub PRs from Hyperlinks. If intake marks the PR list complete, a Ready
+  item is offered for planning once the poller records every PR as merged or closed. A linked PR that
+  GitHub cannot resolve blocks the offer and is named in a note, but does not prevent adoption of a
+  single open sibling under the usual rules. The brief includes
+  `earlier_prs` and any authored slices as quoted input, not an automatic proposal. A reopen observed while
+  Ready blocks the offer; observations do not unwind a started plan. Approval follows the usual gate rules,
+  and send-back stays refused when the item has authored slices. If nothing remains, the planner asks;
+  the owner closes the source item and runs `metronome plan drop`. On claim or adoption the publisher tags
+  the source item without changing its State or assignment; later mapped writes respect human edits using
+  the snapshot's State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its tests are green and its PR moves into review, and it reserves a Review slot at claim.
 - PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded

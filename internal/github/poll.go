@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -472,12 +473,24 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			continue
 		}
 		var candidates []*PullRequest
+		var check int64
+		prechecked := it.PRsComplete
+		if prechecked {
+			var proceed bool
+			it, candidates, check, proceed = p.observeSourcePRs(ctx, it, res)
+			if !proceed {
+				continue
+			}
+		}
 		failed := false
 		for _, ref := range it.PRs {
 			if id := known[ref]; id != "" {
 				res.Notes = append(res.Notes, fmt.Sprintf("%s (%s) names %s, which slice %s already follows; a person must decide", it.ID, it.Ref, ref, id))
 				failed = true
 				break
+			}
+			if prechecked {
+				continue
 			}
 			repo, num, err := ParsePRRef(ref)
 			if err != nil {
@@ -505,7 +518,7 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			res.Notes = append(res.Notes, FormatPRRef(pr.Repo, pr.Number)+" comes from a fork; runners cannot push to it; not adopted")
 			continue
 		}
-		adopt(api.AdoptRequest{ItemID: it.ID, Workstream: it.Workstream, Repo: pr.Repo, Number: pr.Number, HeadRepo: pr.HeadRepo, Branch: pr.HeadRef, HeadSHA: pr.HeadSHA, Author: pr.Author})
+		adopt(api.AdoptRequest{ItemID: it.ID, Workstream: it.Workstream, Repo: pr.Repo, Number: pr.Number, HeadRepo: pr.HeadRepo, Branch: pr.HeadRef, HeadSHA: pr.HeadSHA, Author: pr.Author, PRCheck: check})
 	}
 	seen := map[string]bool{}
 	for _, repo := range p.AdoptRepos {
@@ -558,6 +571,76 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			}
 		}
 	}
+}
+
+func (p Poller) observeSourcePRs(ctx context.Context, it flow.Item, res *PollResult) (flow.Item, []*PullRequest, int64, bool) {
+	notedMissing := map[string]bool{}
+	for attempt := 0; attempt < 2; attempt++ {
+		var candidates []*PullRequest
+		req := api.PRObservationRequest{ItemID: it.ID, Check: it.PRCheck}
+		adoptCheck := it.PRCheck
+		fetchFailed := false
+		allTerminal := true
+		for _, ref := range it.PRs {
+			repo, number, err := ParsePRRef(ref)
+			if err != nil {
+				res.Errors = append(res.Errors, err.Error())
+				fetchFailed = true
+				continue
+			}
+			pr, err := p.Adopt.PR(ctx, repo, number)
+			if err != nil {
+				res.repoError(repo, it.ID, err)
+				fetchFailed = true
+				continue
+			}
+			if pr == nil {
+				req.Unknown = true
+				adoptCheck = 0
+				if !notedMissing[ref] {
+					res.Notes = append(res.Notes, fmt.Sprintf("%s (%s): GitHub could not resolve %s; earlier-work planning blocked", it.ID, it.Ref, ref))
+					notedMissing[ref] = true
+				}
+				continue
+			}
+			if pr.UpdatedAt.IsZero() || pr.State == "" {
+				fetchFailed = true
+				continue
+			}
+			obs := flow.PRObservation{Ref: ref, State: strings.ToUpper(string(pr.State)), UpdatedAt: pr.UpdatedAt}
+			allTerminal = allTerminal && obs.Terminal()
+			req.Observations = append(req.Observations, obs)
+			candidates = append(candidates, pr)
+		}
+		req.Unknown = req.Unknown || fetchFailed
+		if req.Unknown {
+			req.Observations = nil
+		}
+		err := p.Client.Post(ctx, "/v1/github/observe-prs", "", req, nil)
+		if err == nil {
+			return it, candidates, adoptCheck, !fetchFailed && !allTerminal
+		}
+		if flow.CodeOf(err) != flow.CodeConflict {
+			res.Errors = append(res.Errors, it.ID+": "+err.Error())
+			return it, nil, 0, false
+		}
+		if attempt == 0 {
+			var board api.Board
+			if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
+				res.Errors = append(res.Errors, it.ID+": "+err.Error())
+				return it, nil, 0, false
+			}
+			index := slices.IndexFunc(board.Items, func(item flow.Item) bool { return item.ID == it.ID })
+			if index >= 0 && board.Items[index].Status == flow.ItemReady && board.Items[index].PRsComplete {
+				it = board.Items[index]
+				continue
+			}
+			res.Notes = append(res.Notes, fmt.Sprintf("%s (%s): PR observation conflicted and the item is no longer Ready with a complete PR list; adoption skipped", it.ID, it.Ref))
+			return it, nil, 0, false
+		}
+	}
+	res.Notes = append(res.Notes, fmt.Sprintf("%s (%s): PR observation conflicted twice; adoption skipped this round", it.ID, it.Ref))
+	return it, nil, 0, false
 }
 
 func (p Poller) AdoptOne(ctx context.Context, req api.AdoptRequest, requestID string) (*Action, []string, error) {

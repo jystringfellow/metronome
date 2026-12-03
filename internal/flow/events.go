@@ -34,6 +34,7 @@ const (
 	EvWorkstreamLimitsSet     = "workstream_limits_set"
 	EvItemAdded               = "item_added"
 	EvItemUpdated             = "item_updated"
+	EvItemPRsObserved         = "item_prs_observed"
 	EvItemOwnerChanged        = "item_owner_changed"
 	EvItemAssigned            = "item_assigned"
 	EvItemUnassigned          = "item_unassigned"
@@ -91,6 +92,7 @@ type itemAdded struct {
 	Criteria       []string    `json:"criteria,omitempty"`
 	After          []string    `json:"after,omitempty"`
 	PRs            []string    `json:"prs,omitempty"`
+	PRsComplete    bool        `json:"prs_complete,omitempty"`
 	Workstream     string      `json:"workstream,omitempty"`
 	ItemID         string      `json:"item_id"`
 	Ref            string      `json:"ref"`
@@ -127,16 +129,17 @@ type itemOwnerChanged struct {
 }
 
 type itemUpdated struct {
-	Criteria []string  `json:"criteria,omitempty"`
-	After    []string  `json:"after,omitempty"`
-	PRs      []string  `json:"prs,omitempty"`
-	ItemID   string    `json:"item_id"`
-	Rank     int       `json:"rank"`
-	Title    string    `json:"title"`
-	Intent   string    `json:"intent"`
-	Labels   []string  `json:"labels,omitempty"`
-	Started  string    `json:"started,omitempty"`
-	Takeover *Takeover `json:"takeover,omitempty"`
+	Criteria    []string  `json:"criteria,omitempty"`
+	After       []string  `json:"after,omitempty"`
+	PRs         []string  `json:"prs,omitempty"`
+	PRsComplete bool      `json:"prs_complete,omitempty"`
+	ItemID      string    `json:"item_id"`
+	Rank        int       `json:"rank"`
+	Title       string    `json:"title"`
+	Intent      string    `json:"intent"`
+	Labels      []string  `json:"labels,omitempty"`
+	Started     string    `json:"started,omitempty"`
+	Takeover    *Takeover `json:"takeover,omitempty"`
 }
 
 type itemShelved struct {
@@ -433,12 +436,14 @@ func (s *State) apply(e Event) error {
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
+			PRsComplete: p.PRsComplete,
 			Started:     p.Started,
 			Takeover:    p.Takeover,
 			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
 		}
+		s.Items[p.ItemID].resetPRCheck()
 		s.byRef[p.Ref] = p.ItemID
 	case EvItemOwnerChanged:
 		var p itemOwnerChanged
@@ -520,13 +525,32 @@ func (s *State) apply(e Event) error {
 		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
 		it.Criteria = slices.Clone(p.Criteria)
 		it.Labels = append([]string{}, p.Labels...)
+		if e.Type == EvItemRestored || !slices.Equal(it.PRs, p.PRs) || it.PRsComplete != p.PRsComplete {
+			it.resetPRCheck()
+		}
 		it.PRs = slices.Clone(p.PRs)
+		it.PRsComplete = p.PRsComplete
 		it.After = slices.Clone(p.After)
 		it.Started = p.Started
 		if e.Type == EvItemRestored || it.Takeover == nil {
 			it.Takeover = p.Takeover
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
+	case EvItemPRsObserved:
+		var p prsObserved
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if err := it.checkPRObservation(p.ItemID, p.Check); err != nil {
+			return err
+		}
+		if p.Unknown {
+			it.resetPRCheck()
+			it.PRUnknown = true
+		} else {
+			it.PRObserved, it.PRUnknown = slices.Clone(p.Observed), false
+		}
 	case EvItemShelved:
 		var p itemShelved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -540,6 +564,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is %s, not ready", it.ID, it.Status)
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemShelved, p.Reason, p.ClaimedBy
+		it.resetPRCheck()
 	case EvItemUnlisted:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
@@ -701,6 +726,7 @@ func (s *State) apply(e Event) error {
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
 			it.Status, it.HoldsPlan, it.Front, it.PlanStalledAt = ItemReady, false, true, time.Time{}
+			it.resetPRCheck()
 		}
 	case EvPlanDropped:
 		it, err := s.itemFor(e.Data)
@@ -717,6 +743,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Front, it.Proposal = ItemReady, false, true, nil
+		it.resetPRCheck()
 		if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged && it.PlanStalledAt.IsZero() {
 			it.PlanResume = ResumeAskTimedOut
 		}
