@@ -6,6 +6,9 @@ import (
 )
 
 func (e *Engine) Assign(ctx context.Context, actor, requestID, itemID, runner string) (Result, error) {
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot assign work")
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {

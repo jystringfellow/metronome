@@ -28,6 +28,7 @@ type Config struct {
 	WorkstreamDefaults WorkstreamDefaults `json:"-"`
 	Operators          []string           `json:"-"`
 	IntakeActors       []string           `json:"-"`
+	SignIn             bool               `json:"-"`
 	Loops              LoopPolicy         `json:"-"`
 	Limits             Limits             `json:"limits"`
 	Lease              time.Duration      `json:"lease"`

@@ -259,6 +259,10 @@ type RunAsRequest struct {
 	RunAs string `json:"run_as"`
 }
 
+type OwnerOnClaimRequest struct {
+	OwnerOnClaim string `json:"owner_on_claim"`
+}
+
 type server struct {
 	eng     *flow.Engine
 	health  *supervise.Health
@@ -360,6 +364,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/run-as", command(func(r *http.Request, c call, req RunAsRequest) (flow.Result, error) {
 		return eng.SetRunAs(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.RunAs)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/owner-on-claim", command(func(r *http.Request, c call, req OwnerOnClaimRequest) (flow.Result, error) {
+		return eng.SetOwnerOnClaim(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.OwnerOnClaim)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/merge", command(func(r *http.Request, c call, req flow.PartialMergeSettings) (flow.Result, error) {
 		return eng.SetMergeSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)

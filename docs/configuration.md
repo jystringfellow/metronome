@@ -110,8 +110,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
-  `adopt_label` and `repos` are not allowed. Each field resolves from the workstream's own value, then
-  the instance default, then the built-in value. This applies to file-declared and runtime-created
+  `adopt_label`, `owner_on_claim` and `repos` are not allowed. Each field resolves from the workstream's own
+  value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
   sorts and deduplicates bot logins and strips their `[bot]` suffix). For example:
 
@@ -130,6 +130,12 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
   surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
+- `owner_on_claim`: `keep` (default) or `driver`. Omit it to keep the stored setting; specify `keep` to turn
+  off a stored `driver`. Set it at runtime with `metronome workstream set NAME --owner-on-claim driver|keep`
+  or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,
+  so `--inherit` does not apply. `workstream list --json`, `/v1/workstreams` and `/v1/board` show the effective
+  value. Only a workstream owner or an operator can set it at runtime, never a run token. See
+  [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`

@@ -117,6 +117,27 @@ local clients, or make the service reachable only through an authenticating prox
 client-supplied actor headers and set the asserted actor from its verified identity. Never expose the
 auth-off listener directly to an untrusted network.
 
+## Ownership on claim
+
+With `owner_on_claim: driver`, the gate is the item's workstream owners and the instance operators. Only
+owners and operators can grant ownership of an existing workstream at runtime. Instance configuration
+controls the operator list and can seed owners, and creating a workstream makes its creator an owner of
+that new workstream. An operator can already make themselves the item owner with `metronome owner`.
+The setting deliberately gives a workstream owner item-owner powers on the items they drive, including
+plan approval and release sign-off under the existing rules. The default `keep` does not transfer ownership.
+
+With sign-in on, `plan start` and an unassigned planning claim require the caller's signed-in issuer and
+subject to transfer ownership. An assigned planning claim uses the assignment's recorded issuer and subject
+instead (board sessions count). Handoff records its actor's evidence; take-back restores the previous
+assignment, including any evidence it had. Historical assignments without this evidence do not transfer in
+sign-in mode. With sign-in off, the allowlist still applies to assigners and `plan start` callers, but
+identities are asserted by trusted clients, and unassigned claims never transfer ownership.
+
+Intake identities (including the instance actor), every workstream's `run_as` identity, `[bot]` actors, the
+effective `review.trusted_bots` and `review.required_ai_reviewers`, and run tokens do not qualify. These are
+extra filters to keep known services from collecting approval asks, not the gate. A run-token event marker
+is not sign-in evidence for an assignment, even if the token's claimant is an owner or operator.
+
 ## Run tokens
 
 A successful slice, planning or release claim returns `run_token` in the API response. It is an opaque bearer
@@ -126,7 +147,7 @@ requests are attributed to the claimant, including their OIDC issuer and subject
 
 The token can report, ask, submit, propose, report a release outcome or drop on its own run, and read that
 run, its history and its brief (`GET /v1/runs/{id}/brief`).
-It cannot claim work, approve plans, sign off releases, change settings, use intake or act on another run,
+It cannot claim or assign work, start a plan, approve plans, sign off releases, change settings, use intake or act on another run,
 even through the trusted in-process HTTP transport. An explicit run bearer is authenticated before local trust applies.
 A valid token used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
 token gets 401 for reads and new commands. After closure or expiry, the same token and request ID

@@ -138,6 +138,26 @@ The board turns off transitions and animations when the browser prefers reduced 
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
+- Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
+  planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
+  uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
+  defaulted owner). A manual change, even back to the source value, does not restore eligibility. Adoption,
+  shelving and claims of already-Planning items do not transfer ownership.
+  The gate is membership in the item's workstream owners or the instance operators. Only owners and
+  operators can grant ownership of an existing workstream at runtime; operator membership comes from
+  instance configuration, which can also seed workstream owners. Operators can already make themselves item
+  owner. `driver` deliberately gives workstream owners item-owner powers on work they drive, including plan
+  approval and release sign-off, subject to the usual rules. Refusing intake actors (including the instance
+  actor), any workstream's `run_as`, `[bot]` identities, effective `review.trusted_bots` and
+  `review.required_ai_reviewers`, and run tokens keeps known machines from collecting approval asks; these
+  filters are not the authorization gate.
+  With sign-in on, the driver needs issuer and subject from the request or the recorded assignment, not the
+  assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the original
+  assignment. Legacy assignments without that evidence do not transfer. With sign-in off, an eligible
+  assigner or `plan start` caller can transfer without sign-in evidence, but an unassigned claimant cannot.
+- Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
+  alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
+  or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -290,6 +310,11 @@ Humans are a flag and an inbox, not a stage.
 
 - Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
 - A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
+- A driver transfer uses the normal owner-change routing: open asks and plan approvals addressed to the old
+  owner move, and pending action proposals on moved asks become stale. If `plan start` transfers ownership
+  while proposing an authored plan, the new owner is its approver and receives the approval ask.
+  A later source owner change moves that routing but does not make direct approval of a backlog-authored
+  plan owner-only. The current-owner guard still applies to approvals of plans proposed with a run token.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,

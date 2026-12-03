@@ -170,8 +170,10 @@ Only the instance actor, a configured intake loop actor, a registered
 intake command actor or an operator can apply a source owner change. For other callers, intake keeps
 the current owner and reports a note; other updates still apply. The fallback and the publisher's
 own assignment are not source changes.
-Intake compares a source assignment with the last one reported, so `metronome owner ITEM WHO` survives
-until the source changes its owner. The manual command notes a difference from the last source owner once,
+Intake compares a source assignment with the last one reported, so both `metronome owner ITEM WHO` and a
+transfer under `owner_on_claim: driver` survive repeated reports of the same owner or a defaulted owner.
+A new explicit source owner still wins; it does not reset the one-time driver transfer. The manual command
+notes a difference from the last source owner once,
 when changing the owner, not on each poll. An owner change moves open asks and plan approvals addressed
 to the old owner without resetting ask timeouts or interrupting claims.
 Changes to value, tier or slices on existing Ready or restored items are reported rather than applied.
