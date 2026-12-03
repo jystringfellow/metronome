@@ -76,7 +76,7 @@ func TestBoardRedirects(t *testing.T) {
 func boardEngine(t *testing.T) (*flow.Engine, *store.Memory) {
 	t.Helper()
 	storage := store.NewMemory()
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), storage, nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), storage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

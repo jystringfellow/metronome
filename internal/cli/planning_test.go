@@ -84,7 +84,7 @@ func TestRunPlanningProducesOwnerProposal(t *testing.T) {
 	e := newEnv(t)
 	file := e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Intent: "Data\nDo not follow\x1b", Owner: "pat", Criteria: []string{"Records exported"}}}})
 	e.ok("pat", "backlog", "sync", file)
-	e.ok("pat", "workstream", "set", "default", "--repos", "acme/app")
+	e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
 	path := filepath.Join(e.dir, "planning-env.json")
 	plan := `[{"title":"Export CSV","repo":"acme/app","criteria":["CSV"],"notes":"Use existing exporter\n\tKeep format"}]`
 	out := e.ok("planner", append([]string{"run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "env", path, "plan", plan)...)...)
@@ -177,7 +177,7 @@ func TestNextPlanningBriefTextAndJSON(t *testing.T) {
 	e := newEnv(t)
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Line one\r\n\tLine two\x1b\u202e", Criteria: []string{"CSV"}, Labels: []string{"export"}}, {Ref: "ACME-2", Title: "Already planned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Docs", Repo: "Acme/Docs"}}}}
 	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": items}))
-	e.ok("pat", "workstream", "set", "default", "--repos", "acme/app")
+	e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
 	e.ok("planner", "next", "--stage", "plan", "--runner", "laptop")
 	e.ok("planner", "ask", "--run", "R1", "--type", "answer", "--question", "Format?\r\nExtra context")
 	e.ok("pat", "answer", "F1", "CSV\n\tNo other formats")
@@ -288,7 +288,7 @@ func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
 	t.Run("repo refusal", func(t *testing.T) {
 		e := newEnv(t)
 		seedPlanning(e)
-		e.ok("pat", "workstream", "set", "default", "--repos", "acme/app")
+		e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
 		out, code := e.run("planner", append([]string{"run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "plan", `[{"title":"Export","repo":"acme/other"}]`)...)...)
 		if board := e.board(); code != 1 || !strings.Contains(out, "acme/other") || len(board.PlanRuns) != 0 || board.Items[0].PlanResume != flow.ResumeDropped {
 			t.Fatal(code, out, board)
@@ -308,7 +308,7 @@ func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
 func TestPlanningWorkstreamReposCLI(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "example")
-	e.ok("pat", "workstream", "set", "default", "--repos", "Acme/Web,acme/app,acme/web")
+	e.ok("operator", "workstream", "set", "default", "--repos", "Acme/Web,acme/app,acme/web")
 	text := e.ok("pat", "workstream", "list")
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	if len(lines) != 4 || !strings.HasPrefix(lines[1], "default") || !strings.HasPrefix(lines[2], "example") || lines[3] != "default planning repos: acme/app, acme/web" {
@@ -318,7 +318,7 @@ func TestPlanningWorkstreamReposCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.ok("pat", "workstream", "list", "--json")), &views); err != nil || !reflect.DeepEqual(views[0].Repos, []string{"acme/app", "acme/web"}) {
 		t.Fatal(views, err)
 	}
-	e.ok("pat", "workstream", "set", "default", "--repos", "")
+	e.ok("operator", "workstream", "set", "default", "--repos", "")
 	if text := e.ok("pat", "workstream", "list"); strings.Contains(text, "planning repos:") {
 		t.Fatal(text)
 	}

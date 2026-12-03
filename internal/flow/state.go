@@ -137,6 +137,7 @@ type PR struct {
 	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
 	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
+	CommandsFrom   time.Time `json:"commands_from,omitzero"`
 	Repo           string    `json:"repo"`
 	Number         int       `json:"number"`
 	HeadSHA        string    `json:"head_sha"`

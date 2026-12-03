@@ -330,7 +330,7 @@ func TestReleaseOptInEvaluatedAtFinalApproval(t *testing.T) {
 			h.backlog(1)
 			h.approvedItemAt("I1", 1, 1)
 			set := func(value string) {
-				h.ok(h.eng.SetReleaseSettings(ctx(), "pat", "", "default", flow.ReleaseSettings{ClaimTiers: value}))
+				h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: value}))
 			}
 			if tc.enabled {
 				set("all")

@@ -52,7 +52,7 @@ func newServiceEnv(t *testing.T, events interface {
 	api.Pinger
 }) *env {
 	t.Helper()
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), events, nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), events, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,13 @@ func newServiceEnv(t *testing.T, events interface {
 
 func newEnvWithClock(t *testing.T, events flow.Store, clock *runClock) *env {
 	t.Helper()
-	return newEnvWithConfig(t, events, clock, flow.DefaultConfig())
+	return newEnvWithConfig(t, events, clock, operatedConfig())
+}
+
+func operatedConfig() flow.Config {
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	return cfg
 }
 
 func newEnvWithConfig(t *testing.T, events flow.Store, clock *runClock, cfg flow.Config) *env {
@@ -111,6 +117,47 @@ func (e *env) serverURL() string {
 
 func as(actor string, args ...string) []string {
 	return append([]string{"--server", "http://metronome.test", "--as", actor}, args...)
+}
+
+func TestGitHubMergedSendsPRIdentity(t *testing.T) {
+	e := newEnv(t)
+	deps := e.deps()
+	var calls int
+	deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/github/merged" {
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]any{
+			"slice_id": "S", "repo": "acme/app", "number": float64(7), "head_sha": "abc", "by": "pat",
+			"pushed_by": "sam", "checks_green": true,
+		} {
+			if payload[key] != want {
+				t.Errorf("%s = %v, want %v", key, payload[key], want)
+			}
+		}
+		return handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "{}")
+		})}.RoundTrip(req)
+	})}
+	var output bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), as("pat", "github", "merged", "--slice", "S", "--repo", "acme/app", "--number", "7", "--head", "abc", "--by", "pat", "--pushed-by", "sam", "--checks-green"), &output, &output, deps)
+	if code != 0 || calls != 1 {
+		t.Fatal(code, calls, output.String())
+	}
+	if help := e.ok("pat", "help"); !strings.Contains(help, "github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green]") {
+		t.Fatal("merged help is missing PR identity flags")
+	}
 }
 
 func (e *env) ok(as string, args ...string) string {
@@ -161,7 +208,7 @@ func seedRelease(e *env) {
 
 func TestNextReleaseBriefAndBoard(t *testing.T) {
 	e := newReleaseServiceEnv(t)
-	e.ok("pat", "workstream", "set", "default", "--release-claim-tiers", "all")
+	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "all")
 	seedRelease(e)
 	text := e.ok("releaser", "--request-id", "release-brief", "next", "--stage", "release", "--runner", "laptop", "--item", "I1")
 	for _, want := range []string{"claimed item I1 for release", "> Save records\n> More context", "> Records exported", releaseTestCommit, releaseTestMergeTime} {
@@ -605,7 +652,7 @@ func TestNextPrintsTheSliceBrief(t *testing.T) {
 			t.Fatalf("fresh claim contains %q:\n%s", label, out)
 		}
 	}
-	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+	e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 	out = e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.2")
 	if !strings.Contains(out, "workstream: default\nrun as:    svc-example\n") {
 		t.Fatal(out)
@@ -790,7 +837,7 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 		t.Fatalf("brief = %#v, want %#v", brief, want)
 	}
 	e.requireServedBrief(out)
-	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+	e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 	out = e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.2", "--json")
 	brief = decodeBrief(t, out)
 	want["claim"] = map[string]any{"workstream": "default", "run_as": "svc-example", "assigned_to": "", "assigned_by": "", "run_id": "R2", "slice_id": "I1.2", "lease_until": brief["claim"]["lease_until"]}
@@ -829,15 +876,15 @@ func TestServedBriefMatchesReviewCommentsAndPrerequisites(t *testing.T) {
 
 func TestWorkstreamRunAs(t *testing.T) {
 	e := newEnv(t)
-	e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+	e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 	for _, extra := range [][]string{{"--adopt-label", ""}, {"--review", "0"}} {
-		if out, code := e.run("pat", append([]string{"workstream", "set", "default", "--run-as", ""}, extra...)...); code != 2 {
+		if out, code := e.run("operator", append([]string{"workstream", "set", "default", "--run-as", ""}, extra...)...); code != 2 {
 			t.Fatal(code, out)
 		}
-		if out, code := e.run("pat", "workstream", "set", "default", "--run-as", "svc-example", "--plan", "3"); code != 2 {
+		if out, code := e.run("operator", "workstream", "set", "default", "--run-as", "svc-example", "--plan", "3"); code != 2 {
 			t.Fatal(code, out)
 		}
-		e.ok("pat", "workstream", "set", "default", "--plan", "3")
+		e.ok("operator", "workstream", "set", "default", "--plan", "3")
 		if ws := e.board().Workstreams[0]; ws.Limits.Plan != 3 || ws.RunAs != "svc-example" {
 			t.Fatal(ws)
 		}
@@ -848,7 +895,7 @@ func TestWorkstreamRunAs(t *testing.T) {
 	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"run_as": "svc-example"`) {
 		t.Fatal(out)
 	}
-	e.ok("pat", "workstream", "set", "default", "--run-as", "")
+	e.ok("operator", "workstream", "set", "default", "--run-as", "")
 	if out := e.ok("pat", "workstream", "list"); strings.Contains(out, "svc-example") || !strings.Contains(out, "REVIEW TRIGGERS") {
 		t.Fatal(out)
 	}
@@ -856,7 +903,7 @@ func TestWorkstreamRunAs(t *testing.T) {
 
 func TestWorkstreamReviewFlags(t *testing.T) {
 	e := newEnv(t)
-	e.ok("pat", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "/example fix", "--quiet-period", "2m", "--trust", "Pat,Sam", "--trusted-bots", "example[bot]", "--reply-footer", "Line one\nLine two")
+	e.ok("operator", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "/example fix", "--quiet-period", "2m", "--trust", "Pat,Sam", "--trusted-bots", "example[bot]", "--reply-footer", "Line one\nLine two")
 	out := e.ok("pat", "workstream", "list", "--json")
 	for _, want := range []string{`"changes_requested": false`, `"command": "/example fix"`, `"quiet_seconds": 120`, `"trust": "logins"`, `"pat"`, `"sam"`, `"example"`, `"reply_footer": "Line one\nLine two"`} {
 		if !strings.Contains(out, want) {
@@ -864,11 +911,11 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--changes-requested", "maybe"}, {"--quiet-period", "500ms"}, {"--changes-requested", "on", "--run-as", "example"}, {"--fix-command", "bad"}, {"--reply-footer", "<!--"}, {"--reply-footer", "\xff"}, {"--reply-footer", "X", "--run-as", "Y"}} {
-		if output, code := e.run("pat", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+		if output, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
 			t.Fatal(output)
 		}
 	}
-	e.ok("pat", "workstream", "set", "default", "--reply-footer", "")
+	e.ok("operator", "workstream", "set", "default", "--reply-footer", "")
 	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"reply_footer": ""`) {
 		t.Fatal(out)
 	}
@@ -879,11 +926,11 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 
 func TestWorkstreamPRFooterFlag(t *testing.T) {
 	e := newEnv(t)
-	e.ok("pat", "workstream", "set", "default", "--pr-footer", "For example")
+	e.ok("operator", "workstream", "set", "default", "--pr-footer", "For example")
 	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": "For example"`) {
 		t.Fatal(out)
 	}
-	e.ok("pat", "workstream", "set", "default", "--pr-footer", "")
+	e.ok("operator", "workstream", "set", "default", "--pr-footer", "")
 	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": ""`) {
 		t.Fatal(out)
 	}
@@ -891,7 +938,7 @@ func TestWorkstreamPRFooterFlag(t *testing.T) {
 
 func TestWorkstreamMergeFlags(t *testing.T) {
 	e := newEnv(t)
-	e.ok("pat", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework")
+	e.ok("operator", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework")
 	out := e.ok("pat", "workstream", "list", "--json")
 	for _, want := range []string{`"on_conflict": "ignore"`, `"on_behind": "ignore"`, `"on_red_after_approval": "rework"`} {
 		if !strings.Contains(out, want) {
@@ -902,7 +949,7 @@ func TestWorkstreamMergeFlags(t *testing.T) {
 		t.Fatal(out)
 	}
 	for _, args := range [][]string{{"--on-behind", "always"}, {"--on-conflict", "ignore", "--changes-requested", "on"}, {"--on-behind", "ignore", "--execute", "1"}} {
-		if output, code := e.run("pat", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+		if output, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
 			t.Fatal(output)
 		}
 	}

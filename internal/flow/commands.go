@@ -69,7 +69,7 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 }
 
 func (e *Engine) SetWorkstreamLimits(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, name, func(d *decider, _ *Workstream) error {
 		ws := d.s.Workstreams[name]
 		if ws == nil {
 			return errUnknown("workstream", name)
@@ -122,7 +122,7 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 			}
 		}
 		ready := d.s.StageUsage(workstream).Ready
-		d.refillItems(workstream, "", items, ready, ws.Limits.Ready, ready < d.cfg.Limits.ReadyRefillBelow, false)
+		d.refillItems(workstream, "", items, ready, ws.Limits.Ready, ready < d.cfg.Limits.readyRefillBelow(ws.Limits.Ready), false)
 		return nil
 	})
 }
@@ -327,7 +327,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 				}
 			}
 		}
-		refill := ready < d.cfg.Limits.ReadyRefillBelow
+		below := d.cfg.Limits.readyRefillBelow(ws.Limits.Ready)
+		refill := ready < below
 		for _, bi := range items {
 			it := known[bi.Ref]
 			if it != nil && it.Workstream != workstream {
@@ -359,7 +360,7 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			return err
 		}
 		if waiting > 0 {
-			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, ws.Limits.Ready, d.cfg.Limits.ReadyRefillBelow)
+			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, ws.Limits.Ready, below)
 		}
 		return nil
 	})
@@ -1056,7 +1057,11 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		if sl.Status == SliceApproved && headSHA == sl.PR.HeadSHA {
 			return fail(CodeConflict, "slice %s is approved at %s; only a new head withdraws the approval", sl.ID, headSHA)
 		}
-		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+		opened := prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA}
+		if sl.Status == SliceSubmitted && !sl.SubmittedAt.IsZero() {
+			opened.CommandsFrom = sl.SubmittedAt
+		}
+		d.emit(EvPROpened, opened)
 		if sl.Status == SliceApproved {
 			d.withdrawApproval(sl, headSHA)
 		}
@@ -1166,14 +1171,26 @@ type MergeDetails struct {
 	MergedAt    time.Time `json:"merged_at,omitzero"`
 }
 
+type MergedPR struct {
+	Repo        string
+	Number      int
+	HeadSHA     string
+	PushedBy    string
+	ChecksGreen bool
+}
+
 var mergeCommitSHA = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
 func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by string, details ...MergeDetails) (Result, error) {
+	var merge MergeDetails
+	if len(details) > 0 {
+		merge = details[0]
+	}
+	return e.PRMergedWith(ctx, actor, requestID, sliceID, by, MergedPR{}, merge)
+}
+
+func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by string, pr MergedPR, merge MergeDetails) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		var merge MergeDetails
-		if len(details) > 0 {
-			merge = details[0]
-		}
 		if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
 			return fail(CodeInvalid, "merge commit must be a 40-hex SHA")
 		}
@@ -1181,7 +1198,19 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 		if err != nil {
 			return err
 		}
+		if pr.Number < 0 {
+			return fail(CodeInvalid, "merge PR number cannot be negative")
+		}
+		if (pr.Repo != "" && pr.Repo != sl.PR.Repo) || (pr.Number != 0 && pr.Number != sl.PR.Number) {
+			return fail(CodeConflict, "merged PR %s#%d is not slice %s's recorded PR %s#%d", pr.Repo, pr.Number, sl.ID, sl.PR.Repo, sl.PR.Number)
+		}
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
+		switch sl.Status {
+		case SlicePROpen, SliceInReview, SliceApproved:
+			if pr.HeadSHA != "" && pr.HeadSHA != sl.PR.HeadSHA {
+				return fail(CodeConflict, "merged head %s is not slice %s's recorded head %s", pr.HeadSHA, sl.ID, sl.PR.HeadSHA)
+			}
+		}
 		entersRelease := false
 		switch sl.Status {
 		case SliceMerged:
@@ -1195,6 +1224,28 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 				d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
 			}
 			entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
+		case SliceQueued, SliceStalled, SliceRunning:
+			run := d.s.Runs[sl.RunID]
+			if !sl.Rework || (sl.Status == SliceRunning && (run == nil || run.Closed)) {
+				return fail(CodeConflict, "slice %s is %s without waiting or active rework", sl.ID, sl.Status)
+			}
+			if by == "" || pr.Repo == "" || pr.Number == 0 || pr.HeadSHA == "" {
+				return fail(CodeConflict, "slice %s is %s for rework; a merge is recorded only with the user who merged it and the recorded PR's repo, number and merged head", sl.ID, sl.Status)
+			}
+			if sl.Status == SliceRunning {
+				d.emit(EvRunClosed, runClosed{RunID: sl.RunID, Reason: CloseSuperseded})
+			}
+			moved := pr.HeadSHA != sl.PR.HeadSHA
+			if moved {
+				d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA})
+			}
+			if sl.Status != SliceRunning && moved && pr.ChecksGreen {
+				d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: pr.HeadSHA, Success: true})
+				d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: pr.HeadSHA, By: pr.PushedBy})
+			} else {
+				d.emit(EvReworkMerged, reworkMerged{SliceID: sl.ID, HeadSHA: pr.HeadSHA, By: by})
+			}
+			entersRelease = d.approve(sl, pr.HeadSHA, by)
 		default:
 			return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
 		}

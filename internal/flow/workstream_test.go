@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -228,12 +229,12 @@ func TestWorkstreamRunAs(t *testing.T) {
 	h := newHarness(t, nil)
 	h.workstream("example", flow.PartialLimits{})
 	set := func(ws, value string) flow.Result {
-		return h.ok(h.eng.SetRunAs(ctx(), "pat", "", ws, value))
+		return h.ok(h.eng.SetRunAs(ctx(), "operator", "", ws, value))
 	}
-	_, err := h.eng.SetRunAs(ctx(), "pat", "", "missing", "")
+	_, err := h.eng.SetRunAs(ctx(), "operator", "", "missing", "")
 	wantCode(t, err, flow.CodeNotFound)
 	for _, invalid := range []string{"a\x00b", "a\nb", " space", "space\u00a0", "\xff", strings.Repeat("é", 129)} {
-		_, err := h.eng.SetRunAs(ctx(), "pat", "", "example", invalid)
+		_, err := h.eng.SetRunAs(ctx(), "operator", "", "example", invalid)
 		wantCode(t, err, flow.CodeInvalid)
 	}
 	const identity = "Acme:team one"
@@ -265,4 +266,85 @@ func TestWorkstreamRunAs(t *testing.T) {
 			t.Fatal("run identities changed on replay")
 		}
 	})
+}
+
+func TestWorkstreamSettingsRequireManagement(t *testing.T) {
+	ignore, quiet := "ignore", 120
+	for _, test := range []struct {
+		name, event string
+		set         func(context.Context, *flow.Engine, string, string, string) (flow.Result, error)
+	}{
+		{"limits", flow.EvWorkstreamLimitsSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetWorkstreamLimits(c, actor, id, ws, flow.PartialLimits{Execute: intp(9)})
+		}},
+		{"adopt label", flow.EvWorkstreamAdoptLabelSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetAdoptLabel(c, actor, id, ws, ws+"-adopt")
+		}},
+		{"run as", flow.EvWorkstreamRunAsSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetRunAs(c, actor, id, ws, "svc-example")
+		}},
+		{"merge", flow.EvWorkstreamMergeSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetMergeSettings(c, actor, id, ws, flow.PartialMergeSettings{OnBehind: &ignore})
+		}},
+		{"repos", flow.EvWorkstreamReposSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetWorkstreamRepos(c, actor, id, ws, []string{"acme/app"})
+		}},
+		{"release", flow.EvWorkstreamReleaseSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetReleaseSettings(c, actor, id, ws, flow.ReleaseSettings{ClaimTiers: "all"})
+		}},
+		{"review", flow.EvWorkstreamReviewSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetReviewSettings(c, actor, id, ws, flow.PartialReviewSettings{QuietSeconds: &quiet})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.workstream("example", flow.PartialLimits{})
+			h.ok(h.eng.CreateWorkstream(ctx(), "lee", "", "team", flow.PartialLimits{}))
+			events := func() int {
+				t.Helper()
+				log, err := h.store.Load(ctx())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(log)
+			}
+			refuse := func(c context.Context, actor, id string) {
+				t.Helper()
+				before := events()
+				_, err := test.set(c, h.eng, actor, id, "example")
+				wantCode(t, err, flow.CodeForbidden)
+				if events() != before {
+					t.Fatal("refusal changed the event log")
+				}
+			}
+			runGrant := flow.WithRunGrant(ctx(), flow.RunGrant{RunID: "R1"})
+			refuse(ctx(), "other", "")
+			refuse(ctx(), "lee", "")
+			refuse(runGrant, "pat", "")
+			refuse(runGrant, "operator", "")
+			refuse(flow.WithInstanceConfig(runGrant), "other", "")
+
+			wantEventTypes(t, h.ok(test.set(ctx(), h.eng, "pat", "settings", "example")), test.event)
+			if !h.ok(test.set(ctx(), h.eng, "pat", "settings", "example")).Duplicate {
+				t.Fatal("owner retry is not a duplicate")
+			}
+			refuse(ctx(), "other", "settings")
+			_, err := h.eng.StartPlan(ctx(), "pat", "settings", "", "")
+			wantCode(t, err, flow.CodeForbidden)
+			_, err = h.eng.TickRequest(ctx(), "settings")
+			wantCode(t, err, flow.CodeForbidden)
+			_, err = test.set(ctx(), h.eng, "lee", "settings", "team")
+			wantCode(t, err, flow.CodeForbidden)
+
+			synced := h.ok(h.eng.SyncBacklog(ctx(), "lee", "sync", "team", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "lee"}}))
+			before := events()
+			replayed := h.ok(test.set(ctx(), h.eng, "lee", "sync", "team"))
+			if !replayed.Duplicate || !reflect.DeepEqual(replayed.Events, synced.Events) || events() != before {
+				t.Fatalf("a non-management request ID applied settings: %+v", replayed)
+			}
+
+			wantEventTypes(t, h.ok(test.set(ctx(), h.eng, "operator", "", "team")), test.event)
+			wantEventTypes(t, h.ok(test.set(flow.WithInstanceConfig(ctx()), h.eng, "other", "", "default")), test.event)
+		})
+	}
 }

@@ -61,8 +61,8 @@ slice itself and not form a cycle. Unknown JSON fields are refused. All items ar
 even known refs; an invalid slice refuses the entire sync and names its item by ref.
 
 Planner proposals additionally require `OWNER/NAME` repositories and respect the workstream restriction
-set by `metronome workstream set default --repos acme/app,acme/docs`. An empty restriction permits any valid
-repository name. Owner approval is still required.
+set by `metronome workstream set default --repos acme/app,acme/docs`, run as a workstream owner or instance
+operator. An empty restriction permits any valid repository name. Owner approval is still required.
 
 ## Dependencies between items
 
@@ -115,7 +115,11 @@ If an item held elsewhere disappears from the source, intake records `item_unlis
 item, releasing its dependants without marking the predecessor done. Items already in Plan or later
 remain held locally even when the source omits them; a person must decide.
 
-Refill adds items only when Ready is below the refill threshold, up to the workstream's Ready limit.
+Refill adds items only when Ready is below the workstream's refill threshold. For a Ready limit of 10
+or less, the threshold is `limits.ready_refill_below` (default 6). Above 10, the configured value is
+ignored: the threshold is 60% of the Ready limit, rounded down to a minimum of 1 (12 for a limit of 20).
+Refill stops at the Ready limit. A workstream at or above its Ready limit does not refill, even if
+the threshold is higher than the limit.
 Known references are skipped in their entirety, including any new slices or tier in the request.
 `backlog sync` also skips and reports items with `claimed_by` set. For an actual mirror rather than
 add-only refill, use [intake](intake.md), which requires an explicit workstream and a non-null `items` array.

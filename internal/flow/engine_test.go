@@ -33,6 +33,7 @@ type harness struct {
 func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 	t.Helper()
 	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
 	if tweak != nil {
 		tweak(&cfg)
 	}
@@ -1023,6 +1024,62 @@ func TestSubmitTimeUpdatesOnResubmitAndReplays(t *testing.T) {
 	submit(h.claim("runner"))
 }
 
+func TestPRCommandFloor(t *testing.T) {
+	for _, scenario := range []string{"new head", "rework fixed", "legacy replay"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			claim := h.claim("runner")
+			id := claim.SliceID
+			h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/"+id))
+			submitted := h.slice(id).SubmittedAt
+			h.clock.advance(time.Minute)
+			opened := h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 10, "abc"))
+			wantEventTypes(t, opened, flow.EvPROpened)
+			before := h.slice(id)
+			if submitted.IsZero() || !before.PR.CommandsFrom.Equal(submitted) {
+				t.Fatalf("command floor = %s, want %s", before.PR.CommandsFrom, submitted)
+			}
+			h.eng = h.reload()
+			if !reflect.DeepEqual(before, h.slice(id)) {
+				t.Fatal("new event replay changed slice", h.slice(id))
+			}
+			if scenario == "legacy replay" {
+				events, err := h.store.Load(ctx())
+				if err != nil {
+					t.Fatal(err)
+				}
+				events[len(events)-1].Data = json.RawMessage(`{"slice_id":"I1.1","repo":"acme/app","number":10,"head_sha":"abc"}`)
+				h.store = store.NewMemory()
+				if _, err := h.store.Append(ctx(), events); err != nil {
+					t.Fatal(err)
+				}
+				h.eng = h.reload()
+				before.PR.CommandsFrom = time.Time{}
+				if !reflect.DeepEqual(before, h.slice(id)) {
+					t.Fatal("legacy event replay changed slice", h.slice(id))
+				}
+				return
+			}
+			if scenario == "rework fixed" {
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "abc", false))
+				if got := h.slice(id).PR.CommandsFrom; !got.Equal(submitted) {
+					t.Fatal(got)
+				}
+				h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "def", "pat"))
+			} else {
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "abc", true))
+				h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+				h.newHead(id, "def")
+			}
+			if pr := h.slice(id).PR; !pr.CommandsFrom.IsZero() || pr.HeadSHA != "def" {
+				t.Fatal(pr)
+			}
+		})
+	}
+}
+
 func TestSubmitRejectsRunTokenBranches(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
@@ -1178,7 +1235,7 @@ func TestAMergeIsRefusedWhileTheSliceIsBeingReworked(t *testing.T) {
 	c := h.claim("laptop")
 	h.toReview(c.SliceID)
 	h.ok(h.eng.PRChangesRequested(ctx(), "github", "", c.SliceID, "rev"))
-	_, err := h.eng.PRMerged(ctx(), "github", "", c.SliceID, "pat")
+	_, err := h.eng.PRMerged(ctx(), "github", "missing-identity", c.SliceID, "pat")
 	wantCode(t, err, flow.CodeConflict)
 }
 
@@ -1391,7 +1448,7 @@ func TestMergeReadinessNeedsAllApprovalsAndReleaseSlot(t *testing.T) {
 		t.Fatal(got)
 	}
 	one := 1
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Release: &one}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Release: &one}))
 	if got := open(); len(got.Events) != 1 || got.Events[0].Type != flow.EvFlagRaised {
 		t.Fatal(got)
 	}
