@@ -152,7 +152,7 @@ func TestDispatchCarriesItsActor(t *testing.T) {
 			}
 			e := newBriefEnv(t)
 			footer := "Written by example."
-			e.ok("pat", "workstream", "set", "default", "--pr-footer", footer)
+			e.ok("operator", "workstream", "set", "default", "--pr-footer", footer)
 			deps := e.deps()
 			source := new(recordingPR)
 			deps.PROpener, deps.GitHub = source, source
@@ -233,7 +233,7 @@ func TestDispatchConcurrencyAndWIP(t *testing.T) {
 		t.Run(strconv.Itoa(limit), func(t *testing.T) {
 			e := newEnv(t)
 			e.approvedItem(flow.BacklogItem{Title: "Example", Ref: "ACME-1", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "first", Repo: "acme/app"}, {Title: "second", Repo: "acme/app"}, {Title: "third", Repo: "acme/app"}})
-			e.ok("pat", "workstream", "set", "default", "--execute", strconv.Itoa(limit))
+			e.ok("operator", "workstream", "set", "default", "--execute", strconv.Itoa(limit))
 			command := helper(t)
 			args := dispatchArgs("--concurrency", "2", "--idle", "10ms", "--", "sh", "-ec", `if read -r input; then exit 1; fi; exec "$1" wait "$2/$METRONOME_RUN_ID" "$2/go" branch "$METRONOME_RUN_ID"`, "sh", command[0], e.dir)
 			cmd := startRun(e, args...)

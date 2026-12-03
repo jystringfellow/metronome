@@ -248,7 +248,7 @@ func TestBoardPageColumns(t *testing.T) {
 	eng, _ := boardEngine(t)
 	ok := boardRequireResult(t)
 	zero, one := 0, 1
-	ok(eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Ready: &one, Execute: &zero}))
+	ok(eng.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Ready: &one, Execute: &zero}))
 	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
 	page := openBoardBrowser(t, api.Handler(eng))
 	page.open("/?workstream=default")
@@ -264,7 +264,7 @@ func TestBoardPageColumns(t *testing.T) {
 		})()`, `[role="group"][aria-label="`+label+`"]`, column.stage,
 			fmt.Sprintf("%d/%d", column.used, column.limit), column.capacity, column.capacity))
 	}
-	ok(eng.SetWorkstreamLimits(t.Context(), "pat", "", "default", flow.PartialLimits{Ready: &zero}))
+	ok(eng.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Ready: &zero}))
 	page.waitFor(`document.querySelector('[role="group"][aria-label="Ready: 1 of 0 used"]')?.innerText.includes('Over limit')`)
 }
 

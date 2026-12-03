@@ -45,7 +45,7 @@ type releaseSettingsSet struct {
 }
 
 func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, workstream string, settings ReleaseSettings) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
 		ws := d.s.Workstreams[workstream]
 		if ws == nil {
 			return errUnknown("workstream", workstream)

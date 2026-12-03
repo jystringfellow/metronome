@@ -1,7 +1,38 @@
 # Decisions and open questions
 
-This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
-open.
+This file records what was decided about Metronome, what the review of SPEC.md found, and what was still open,
+up to 2026-12-02. It is frozen and takes no new entries. Decisions that change behaviour now go into SPEC.md
+and the docs, and each PR records its other decisions and open questions in its description.
+
+## Agent decision (2026-12-02): submit-time review command floor (I74.1)
+
+Record `commands_from` when deciding `pr_opened` for a submitted slice, using its submit time. Other PR
+openings clear the field. Replay copies the recorded value without deriving it for older events. For fix
+commands only, use the earlier of the usual head-or-rework cutoff and the later of submit and last rework.
+The cutoff is exclusive. Plain comments, quiet periods, and Request changes (including its brief) are
+unchanged. A bare command with no other brief entries gets one empty-text entry.
+
+Report trusted, unhandled commands skipped at the cutoff once per slice and comment in a poller process,
+excluding commands at or before the last rework and reviews acted on through Request changes. The note
+omits the body, records no event, and can appear again after a restart.
+
+## Agent decision (2026-12-02): workstream settings use management permissions
+
+- Changing workstream limits, adopt label, run-as identity, merge, planning repositories, release and review
+  settings now uses workstream management permissions, like the plan gate, sources and dispatchers: a
+  workstream owner or instance operator, never a run token. Refusals return forbidden (HTTP 403) and write
+  nothing. Old logs replay unchanged.
+- Why: any authenticated actor could previously change these through `POST /v1/workstreams/{name}/...`.
+  That let an unprivileged actor change the identity remote work runs as, the merge rules, the release
+  policy and the review settings, including which bots are trusted to trigger rework.
+- Their events join workstream management for request-ID replay: an ID first used for a settings change
+  cannot be replayed through a non-management command or another workstream. An ID first used for an
+  ordinary command and repeated on a settings change returns the earlier result and changes nothing.
+  Like other management commands, a settings change no longer runs a tick before it applies.
+- `serve --config` still applies the file's workstream settings at startup without making the instance actor
+  an owner or operator. The service marks its own in-process configuration requests; HTTP callers cannot.
+- With sign-in off and no operators, a workstream without owners, including `default` unless the file seeds
+  owners, refuses settings changes. Add an `operators` entry to allow them.
 
 ## Agent decision (2026-12-02): notify people about waits (I71.1)
 
@@ -938,6 +969,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Ready zero adds nothing; the global refill threshold is compared against each workstream's Ready usage.
   This preserves the current refill policy. Refs remain globally unique and known refs are skipped, since moving
   items by reference is not implemented.
+  Resolved 2026-12-02: the threshold is now per workstream; see the maintainer decision of 2026-12-02.
 - Lowering limits retains held slots; no new slot is allocated while usage meets or exceeds the limit. Release
   increases fill waiting items immediately, and a freed Release slot goes to the same workstream only, so
   release capacity is neither stranded nor transferred to another board.
@@ -951,6 +983,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Who may change limits once membership and ownership are built? For now anyone can, with the actor recorded.
 - Should sync report refs skipped because they already belong to a different workstream?
 - Should the Ready refill threshold become per workstream?
+  Resolved 2026-12-02: yes, derived from the Ready limit; see the maintainer decision of 2026-12-02.
 - This branch lacks the main branch's claim brief, `metronome run`, runners guide and web board. On merge,
   carry `claim.workstream` from `flow.Claim` into the brief; carry `--workstream` into `next` and `run` and the
   runners guide (`docs/runners.md`); group the web board by workstream.
@@ -2096,6 +2129,15 @@ not match, the poller reports the mismatch rather than retrying silently.
 - The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
   a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
   code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Decided by the maintainer (2026-12-02): per-workstream Ready refill threshold (I75.1)
+
+- For a workstream Ready limit of 10 or less, use `limits.ready_refill_below` (default 6). Above 10,
+  ignore that setting and use 60% of the workstream's Ready limit, rounded down to a minimum of 1.
+- Sync and intake refill only below that threshold and only up to the Ready limit. A workstream
+  at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
+  same threshold in wait notes. No new setting, event or API field is needed.
+- Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
 
 ## Agent decision (2026-12-02): none release policy and release_wait (I66.1)
 

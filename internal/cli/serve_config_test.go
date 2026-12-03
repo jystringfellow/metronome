@@ -46,9 +46,13 @@ func newReleaseServiceEnv(t *testing.T) *env {
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan string, 1)
 	done := make(chan int, 1)
+	config := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"metronome","operators":["operator"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var log runOutputBuffer
 	go func() {
-		done <- cli.Run(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db")}, serveOutput{&log, started}, &log)
+		done <- cli.Run(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db"), "--config", config}, serveOutput{&log, started}, &log)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -1595,12 +1599,12 @@ func TestServeConfigApplyFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), st, nil)
 	if err != nil {
 		st.Close()
 		t.Fatal(err)
 	}
-	_, err = eng.SetAdoptLabel(t.Context(), "pat", "", "default", "adopt")
+	_, err = eng.SetAdoptLabel(t.Context(), "operator", "", "default", "adopt")
 	st.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -1613,5 +1617,32 @@ func TestServeConfigApplyFailure(t *testing.T) {
 	defer cancel()
 	if code := cli.Run(ctx, []string{"serve", "--config", config, "--db", db, "--addr", "127.0.0.1:0"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "already used") || strings.Contains(out.String()+errOut.String(), "round 1") {
 		t.Fatal(code, out.String(), errOut.String())
+	}
+}
+
+func TestServeConfigSettingsDoNotGrantTheInstanceActor(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	ws := map[string]any{"name": "default", "run_as": "svc-example", "adopt_label": "adopt", "repos": []string{"acme/app"},
+		"limits": map[string]any{"execute": 2}, "merge": map[string]any{"on_behind": "ignore"},
+		"release": map[string]any{"claim_tiers": "all"}, "review": map[string]any{"quiet_period": "2m"}}
+	data := map[string]any{"version": 1, "actor": "pat", "workstreams": []any{ws}}
+	client, _, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+	ctx := t.Context()
+	var views []flow.WorkstreamView
+	if err := client.Get(ctx, "/v1/workstreams", &views); err != nil || len(views) != 1 {
+		t.Fatal(views, err)
+	}
+	view := views[0]
+	if len(view.Owners) != 0 || view.RunAs != "svc-example" || view.AdoptLabel != "adopt" || !slices.Equal(view.Repos, []string{"acme/app"}) ||
+		view.Limits.Execute != 2 || view.Merge.OnBehind != "ignore" || view.Release.ClaimTiers != "all" || view.Review.QuietSeconds != 120 {
+		t.Fatalf("instance configuration was not applied: %+v", view)
+	}
+	client.Actor = "pat"
+	quiet := 300
+	err := client.Post(ctx, "/v1/workstreams/default/review", "", flow.PartialReviewSettings{QuietSeconds: &quiet}, nil)
+	var status *api.StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusForbidden {
+		t.Fatalf("instance actor changed settings over HTTP: %v", err)
 	}
 }
