@@ -60,6 +60,7 @@ type Assignment struct {
 
 type Item struct {
 	AutoApproval    *AutoApproval    `json:"auto_approval,omitempty"`
+	PlanApprovedBy  string           `json:"plan_approved_by,omitempty"`
 	PlanSentBack    bool             `json:"plan_sent_back,omitempty"`
 	SendBackReason  string           `json:"send_back_reason,omitempty"`
 	ReleaseRunID    string           `json:"release_run,omitempty"`
@@ -88,6 +89,8 @@ type Item struct {
 	After           []string         `json:"after,omitempty"`
 	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
 	PRs             []string         `json:"prs,omitempty"`
+	Started         string           `json:"started,omitempty"`
+	Takeover        *Takeover        `json:"takeover,omitempty"`
 	Workstream      string           `json:"workstream"`
 	ID              string           `json:"id"`
 	Ref             string           `json:"ref"`

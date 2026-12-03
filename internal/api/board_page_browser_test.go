@@ -371,11 +371,15 @@ func boardBadgeBoard() api.Board {
 
 func boardBadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
 	t.Helper()
+	return boardSnapshotServer(t, branding, boardBadgeBoard())
+}
+
+func boardSnapshotServer(t *testing.T, branding *brand.Assets, snapshot api.Board) http.Handler {
+	t.Helper()
 	eng, storage := boardEngine(t)
 	svc := api.NewService()
 	svc.Brand(branding)
 	svc.Ready(eng, storage)
-	snapshot := boardBadgeBoard()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
 			w.Header().Set("Content-Type", "application/json")
@@ -386,6 +390,89 @@ func boardBadgeServer(t *testing.T, branding *brand.Assets) http.Handler {
 		}
 		svc.ServeHTTP(w, r)
 	})
+}
+
+func boardReleaseWaitBoard() api.Board {
+	now := time.Now()
+	limits := flow.DefaultConfig().Limits.Stages()
+	limits.Release = 5
+	snapshot := api.Board{
+		Workstreams:  []flow.WorkstreamView{{Name: "example", Limits: limits}},
+		LeaseSeconds: 900,
+		ReleaseRuns: []flow.Run{
+			{ID: "R1", ItemID: "I1", RunnerID: "team-releaser", LeaseUntil: now.Add(10 * time.Minute)},
+			{ID: "R2", ItemID: "I2", RunnerID: "other-releaser", LeaseUntil: now.Add(10 * time.Minute)},
+		},
+		Flags: []flow.Flag{
+			{ID: "F7", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, Ask: flow.AskDecide, Owner: "lee", Question: "Confirm rollout window"},
+			{ID: "F8", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I3"}, Ask: flow.AskVerify, Owner: "pat", Question: "Sign off on the release"},
+			{ID: "F9", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I4"}, Ask: flow.AskDecide, Owner: "lee", Question: "Confirm release timing"},
+		},
+	}
+	unclaimed := flow.ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
+	for index, wait := range []flow.ReleaseWait{
+		{Kind: "run", RunID: "R1", Runner: "team-releaser", Text: "Release run R1 by team-releaser"},
+		{Kind: "run", RunID: "R2", Runner: "other-releaser", Text: "Release run R2 by other-releaser"},
+		{Kind: "verify", FlagID: "F8", Owner: "pat", Text: "Verify ask F8 waiting on pat"},
+		unclaimed, unclaimed,
+	} {
+		id, sliceID := fmt.Sprintf("I%d", index+1), fmt.Sprintf("I%d.1", index+1)
+		snapshot.Items = append(snapshot.Items, flow.Item{ID: id, Workstream: "example", Status: flow.ItemReleasing,
+			Title: "Release item " + id, Owner: "pat", HoldsRelease: true, Slices: []string{sliceID},
+			ReleaseRunID: wait.RunID, ReleaseSignoff: wait.FlagID, ReleaseWait: &wait})
+		snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: sliceID, ItemID: id, Status: flow.SliceMerged, Title: "Merged slice"})
+	}
+	snapshot.Items = append(snapshot.Items, flow.Item{ID: "I6", Workstream: "example", Status: flow.ItemExecuting, Title: "Execute item", Slices: []string{"I6.1"}})
+	snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: "I6.1", ItemID: "I6", Status: flow.SliceStalled, Title: "Stalled slice", StalledAt: now})
+	return snapshot
+}
+
+func TestBoardPageReleaseWaitCards(t *testing.T) {
+	boardBrowserPath(t)
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, boardReleaseWaitBoard()))
+	page.open("/?workstream=example")
+	for _, card := range []struct{ id, line string }{
+		{"I1", "Release run R1 by team-releaser"},
+		{"I2", "Release run R2 by other-releaser"},
+		{"I3", "Verify ask F8 waiting on pat"},
+		{"I4", "No release runner is dispatching for this workstream"},
+		{"I5", "No release runner is dispatching for this workstream"},
+	} {
+		selector := fmt.Sprintf(`[data-stage="release"] [data-card][data-id="%s"]`, card.id)
+		page.check(fmt.Sprintf(`(() => {
+			const card = document.querySelector(%q);
+			const lines = card?.querySelectorAll('.release-wait');
+			return lines?.length === 1 && lines[0].innerText === %q && card.innerText.includes(%q);
+		})()`, selector, card.line, card.line))
+	}
+	page.check(`!document.querySelector('[data-card][data-id="I2"] .release-wait').innerText.includes('F7')`)
+	page.check(`document.querySelector('[data-card][data-kind="slice"][data-id="I6.1"]') &&
+		!document.querySelector('[data-card][data-kind="slice"] .release-wait')`)
+}
+
+func TestBoardPageReleaseWaitNextStep(t *testing.T) {
+	boardBrowserPath(t)
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, boardReleaseWaitBoard()))
+	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+	for _, step := range []struct{ id, explanation, command, alternative string }{
+		{"I1", "Release run R1 by team-releaser", "metronome release-done I1", ""},
+		{"I2", "Release run R2 by other-releaser", "metronome release-done I2", ""},
+		{"I3", "Verify ask F8 waiting on pat", `metronome answer F8 "Signed off"`, "metronome release-done I3"},
+		{"I4", "Waiting for lee to answer F9.", `metronome answer F9 "ANSWER"`, "metronome release-done I4"},
+		{"I5", "No release runner is dispatching for this workstream", "metronome next --stage release --runner NAME --item I5", "metronome release-done I5"},
+	} {
+		page.open("/items/" + step.id + "?workstream=example")
+		page.waitFor(nextStep)
+		page.check(fmt.Sprintf(`(%s).querySelector('h3 + p')?.textContent === %q`, nextStep, step.explanation))
+		page.check(fmt.Sprintf(`(%s).querySelector('pre code')?.textContent === %q`, nextStep, step.command))
+		page.check(fmt.Sprintf(`((%s).querySelectorAll('pre code')[1]?.textContent ?? '') === %q`, nextStep, step.alternative))
+		if step.id == "I4" {
+			page.key("Escape")
+			page.waitFor(`!document.querySelector('[role="dialog"]')`)
+			page.check(`document.querySelector('[data-card][data-id="I4"] .release-wait')?.innerText ===
+				'No release runner is dispatching for this workstream'`)
+		}
+	}
 }
 
 func TestBoardPageBadges(t *testing.T) {

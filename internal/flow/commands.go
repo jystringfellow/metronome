@@ -27,6 +27,13 @@ type BacklogItem struct {
 	PredictedTier  *int        `json:"predicted_tier,omitempty"`
 	Slices         []SliceSpec `json:"slices,omitempty"`
 	ClaimedBy      string      `json:"claimed_by,omitempty"`
+	Started        string      `json:"started,omitempty"`
+	Takeover       *Takeover   `json:"takeover,omitempty"`
+}
+
+type Takeover struct {
+	Assignee string `json:"assignee"`
+	State    string `json:"state"`
 }
 
 type workstreamLimits struct {
@@ -167,6 +174,20 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 		if bi.Ref == "" || bi.Title == "" || bi.Owner == "" {
 			return nil, fail(CodeInvalid, "backlog item %d needs ref, title and owner", i+1)
 		}
+		if err := checkSourceField(bi.Ref, "started", bi.Started); err != nil {
+			return nil, err
+		}
+		if takeover := bi.Takeover; takeover != nil {
+			if strings.TrimSpace(takeover.Assignee) == "" || strings.TrimSpace(takeover.State) == "" {
+				return nil, fail(CodeInvalid, "backlog item %q takeover needs assignee and state", bi.Ref)
+			}
+			if err := checkSourceField(bi.Ref, "takeover.assignee", takeover.Assignee); err != nil {
+				return nil, err
+			}
+			if err := checkSourceField(bi.Ref, "takeover.state", takeover.State); err != nil {
+				return nil, err
+			}
+		}
 		if bi.PredictedTier != nil && (*bi.PredictedTier < 0 || *bi.PredictedTier > 3) {
 			return nil, fail(CodeInvalid, "backlog item %q has tier %d, want 0 to 3", bi.Ref, *bi.PredictedTier)
 		}
@@ -204,6 +225,13 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	return items, nil
 }
 
+func checkSourceField(ref, name, value string) error {
+	if utf8.RuneCountInString(value) > 200 || strings.ContainsFunc(value, unicode.IsControl) {
+		return fail(CodeInvalid, "backlog item %q %s must be at most 200 characters without control characters", ref, name)
+	}
+	return nil
+}
+
 func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank int) {
 	tier := 1
 	if bi.PredictedTier != nil {
@@ -219,6 +247,8 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
+		Started:        bi.Started,
+		Takeover:       bi.Takeover,
 		Value:          bi.Value, PredictedTier: tier, Rank: rank,
 		Slices: bi.Slices, TierDefaulted: bi.PredictedTier == nil,
 	})
@@ -306,8 +336,12 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					d.note("%s (%s) is claimed by %s in the source; shelved", it.Ref, it.ID, bi.ClaimedBy)
 					ready--
 				default:
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
+					var takeover *Takeover
+					if it.Takeover == nil {
+						takeover = bi.Takeover
+					}
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After, Started: bi.Started, Takeover: takeover})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -473,7 +507,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
-		if len(it.PlannedSlices) > 0 {
+		if len(it.PlannedSlices) > 0 && it.Started == "" {
 			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
 		}
 		return nil
@@ -556,6 +590,9 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, ru
 	}
 	if runID != "" {
 		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
+	}
+	if source != proposalBacklog && len(it.PlannedSlices) == 0 {
+		question += fmt.Sprintf(" Approve with: metronome plan approve %s. Decline with: metronome plan send-back %s --reason TEXT.", it.ID, it.ID)
 	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)
 }
