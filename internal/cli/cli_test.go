@@ -1586,6 +1586,35 @@ func TestInboxEscapedActor(t *testing.T) {
 	}
 }
 
+func TestBoardShowsReviewReadNote(t *testing.T) {
+	e := newEnv(t)
+	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
+		[]flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
+	e.ok("runner", "next", "--runner", "runner")
+	e.ok("runner", "submit", "R1", "--branch", "export")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "abc")
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc", "--success")
+	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+	if out := e.ok("pat", "board"); strings.Contains(out, "review data incomplete") {
+		t.Fatal(out)
+	}
+	sl := e.board().Slices[0]
+	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "github"}
+	if err := client.Post(t.Context(), "/v1/github/review-read", "gap", api.ReviewReadRequest{
+		SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, HeadSeenAt: sl.PR.HeadSeenAt,
+		Parts: []api.ReviewReadPart{
+			{Part: "activity.review_threads", Read: 100, Total: 250, Reason: "not reached", ObservedAt: sl.PR.HeadSeenAt},
+			{Part: "activity.thread_comments", Read: 200, Total: -1, Threads: 2, Reason: "error:\nunavailable", ObservedAt: sl.PR.HeadSeenAt},
+		},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.ok("pat", "board"); !strings.Contains(out, "in_review (review data incomplete)") ||
+		strings.Count(out, "review data incomplete: I1.1 acme/app#7: activity.review_threads 100/250 (not reached); activity.thread_comments 2 threads 200/? (error: unavailable)\n") != 1 {
+		t.Fatal(out)
+	}
+}
+
 func TestBoardAndInboxShowMergeAsk(t *testing.T) {
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
@@ -1612,6 +1641,17 @@ func TestBoardAndInboxShowMergeAsk(t *testing.T) {
 				t.Fatalf("missing %q in:\n%s", want, out)
 			}
 		}
+	}
+	sl := e.board().Slices[0]
+	if err := client.Post(t.Context(), "/v1/github/review-read", "gap", api.ReviewReadRequest{
+		SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, HeadSeenAt: sl.PR.HeadSeenAt,
+		Parts: []api.ReviewReadPart{{Part: "activity.reviews", Read: 100, Total: 250, Reason: "not reached", ObservedAt: sl.PR.HeadSeenAt}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.ok("pat", "board"); !strings.Contains(out, "approved (ready to merge; review data incomplete)") ||
+		!strings.Contains(out, "review data incomplete: I1.1 acme/app#7: activity.reviews 100/250 (not reached)") {
+		t.Fatal(out)
 	}
 }
 

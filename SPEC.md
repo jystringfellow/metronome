@@ -283,6 +283,13 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   still be captured from partial activity. A merged or closed PR gets no verdicts or snapshot review-list
   completion. Pending replies still use bounded activity to find existing markers, post replies and resolve
   addressed threads.
+  The board shows one "review data incomplete" note per affected slice, with counts and reasons for the
+  incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
+  current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
+  own observation time: a complete read clears that part, and a part not attempted leaves its previous
+  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
+  data again.
 
 ## 5. Humans in the loop
 

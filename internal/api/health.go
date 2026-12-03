@@ -17,10 +17,11 @@ type Pinger interface {
 }
 
 type Service struct {
-	auth   AuthOptions
-	ready  atomic.Pointer[readyService]
-	health atomic.Pointer[supervise.Health]
-	brand  atomic.Pointer[brand.Assets]
+	auth        AuthOptions
+	ready       atomic.Pointer[readyService]
+	health      atomic.Pointer[supervise.Health]
+	brand       atomic.Pointer[brand.Assets]
+	reviewReads *reviewReadStore
 	boardSessions
 }
 
@@ -32,7 +33,7 @@ type readyService struct {
 }
 
 func NewService(options ...AuthOptions) *Service {
-	s := &Service{}
+	s := &Service{reviewReads: newReviewReadStore()}
 	if len(options) != 0 {
 		s.auth = options[0]
 		s.auth.Config.BrowserSessions = s.auth.BoardOrigin != ""
@@ -41,11 +42,11 @@ func NewService(options ...AuthOptions) *Service {
 }
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load())})
+	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReads)})
 }
 
 func (s *Service) Bootstrap(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load())})
+	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReads)})
 }
 
 func (s *Service) Brand(assets *brand.Assets) {

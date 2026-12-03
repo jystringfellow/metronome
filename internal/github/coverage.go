@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 )
@@ -21,6 +24,7 @@ type Coverage struct {
 type reviewCoverage struct {
 	activity, snapshot       []Gap
 	activityErr, snapshotErr error
+	activityAt, snapshotAt   time.Time
 }
 
 func (coverage *reviewCoverage) report(sliceID string, snap *Snapshot, res *PollResult) {
@@ -64,6 +68,112 @@ func sameHeadRecovery(sl flow.Slice, snap *Snapshot) bool {
 		snap.HeadSHA == sl.FailedHead && !snap.Draft && snap.HeadChecks == ChecksSuccess
 }
 
+func (coverage *reviewCoverage) parts() []api.ReviewReadPart {
+	var parts []api.ReviewReadPart
+	if !coverage.snapshotAt.IsZero() {
+		parts = append(parts, reviewReadPart("snapshot.reviews", coverage.snapshotAt, coverage.snapshot, 0))
+	}
+	if coverage.activityAt.IsZero() {
+		return parts
+	}
+	var fallback, reviewThreads, threadComments, comments, reviews []Gap
+	var threads int
+	for _, gap := range coverage.activity {
+		switch gap.Part {
+		case "activity":
+			fallback = append(fallback, gap)
+		case "reviewThreads":
+			reviewThreads = append(reviewThreads, gap)
+		case "comments":
+			comments = append(comments, gap)
+		case "reviews":
+			reviews = append(reviews, gap)
+		case "thread comments":
+			threadComments = append(threadComments, gap)
+		default:
+			if strings.HasPrefix(gap.Part, "thread ") && strings.HasSuffix(gap.Part, " comments") {
+				threadComments = append(threadComments, gap)
+				threads++
+			}
+		}
+	}
+	for _, part := range []struct {
+		name    string
+		gaps    []Gap
+		threads int
+	}{
+		{"activity.review_threads", reviewThreads, 0},
+		{"activity.thread_comments", threadComments, threads},
+		{"activity.comments", comments, 0},
+		{"activity.reviews", reviews, 0},
+	} {
+		if len(part.gaps) == 0 {
+			part.gaps = fallback
+		}
+		parts = append(parts, reviewReadPart(part.name, coverage.activityAt, part.gaps, part.threads))
+	}
+	return parts
+}
+
+func reviewReadPart(name string, at time.Time, gaps []Gap, threads int) api.ReviewReadPart {
+	part := api.ReviewReadPart{Part: name, ObservedAt: at, Complete: len(gaps) == 0, Threads: threads}
+	var reasons []string
+	for _, gap := range gaps {
+		part.Read += gap.Read
+		if gap.Total < 0 {
+			part.Total = -1
+		} else if part.Total >= 0 {
+			part.Total += gap.Total
+		}
+		reason := flow.RedactRunTokens(githubapp.Redact(gap.Reason))
+		if !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
+	reason := []rune(strings.Join(reasons, "; "))
+	part.Reason = string(reason[:min(len(reason), 300)])
+	return part
+}
+
+func (p Poller) reportCoverage(ctx context.Context, observed flow.Slice, snap *Snapshot, coverage *reviewCoverage, res *PollResult) {
+	sliceID := observed.ID
+	coverage.report(sliceID, snap, res)
+	if errors.Is(coverage.activityErr, githubapp.ErrNotInstalled) || errors.Is(coverage.snapshotErr, githubapp.ErrNotInstalled) {
+		return
+	}
+	parts := coverage.parts()
+	if len(parts) == 0 {
+		return
+	}
+	sl, board, err := p.currentSliceBoard(ctx, sliceID)
+	if err != nil {
+		res.Errors = append(res.Errors, fmt.Sprintf("%s: review-read: %s", sliceID, err))
+		return
+	}
+	matches := func(pr *flow.PR) bool {
+		return pr != nil && pr.Repo == snap.Repo && pr.Number == snap.Number && pr.HeadSHA == snap.HeadSHA
+	}
+	if board.ReviewReads == nil || sl.Status == flow.SliceMerged || !matches(sl.PR) ||
+		(matches(observed.PR) && !observed.PR.HeadSeenAt.Equal(sl.PR.HeadSeenAt)) {
+		return
+	}
+	if slices.ContainsFunc(board.Items, func(item flow.Item) bool {
+		return item.ID == sl.ItemID && item.Status == flow.ItemDone
+	}) {
+		return
+	}
+	req := api.ReviewReadRequest{SliceID: sliceID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, HeadSeenAt: sl.PR.HeadSeenAt, Parts: parts}
+	id := fmt.Sprintf("github:%s:%s:review-read:%s:%s", sliceID, FormatPRRef(snap.Repo, snap.Number), snap.HeadSHA, res.pollID)
+	if err := p.Client.Post(ctx, "/v1/github/review-read", id, req, nil); err != nil {
+		var status *api.StatusError
+		if errors.As(err, &status) && status.Code == http.StatusConflict {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s: review-read note not recorded: %s", sliceID, err))
+		} else {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: review-read: %s", sliceID, err))
+		}
+	}
+}
+
 func (p Poller) completeReviews(ctx context.Context, snap *Snapshot, read *ActivityRead, coverage *reviewCoverage) {
 	if !snap.ReviewsIncomplete {
 		return
@@ -74,6 +184,7 @@ func (p Poller) completeReviews(ctx context.Context, snap *Snapshot, read *Activ
 			snap.Reviews = append(snap.Reviews, body.verdict())
 		}
 		snap.ReviewsIncomplete, snap.ReviewsGap = false, Gap{}
+		coverage.snapshotAt = p.now()
 		return
 	}
 	gap := snap.ReviewsGap
@@ -89,6 +200,7 @@ func (p Poller) completeReviews(ctx context.Context, snap *Snapshot, read *Activ
 		return
 	}
 	reviews, gaps, err := lister.Reviews(ctx, snap.Repo, snap.Number, snap.HeadSHA)
+	coverage.snapshotAt = p.now()
 	coverage.snapshotErr = err
 	switch {
 	case err == nil && len(gaps) == 0:

@@ -40,9 +40,14 @@ export type Run = { id: string; runner_id: string; lease_until: string; item_id?
 export type Subject = { kind: string; id: string };
 export type Ask = { id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
 export type Proposal = { source: string; hand_proposer?: string; revision: number };
+export type ReviewReadPart = {
+  part: string; complete: boolean; read?: number; total?: number; threads?: number; reason?: string; observed_at: string;
+};
+export type ReviewRead = { repo: string; number: number; head_sha: string; parts: ReviewReadPart[] };
 export type Board = {
   workstreams: Workstream[]; items: Item[]; slices: Slice[]; flags: Ask[]; runs: Run[];
   proposals?: Record<string, Proposal>;
+  review_reads?: Record<string, ReviewRead>;
   plan_runs?: Run[]; release_runs?: Run[];
   loops?: Loop[]; loops_since?: string; lease_seconds?: number;
   limits?: { per_approver: number }; usage?: { per_approver: Record<string, number> };

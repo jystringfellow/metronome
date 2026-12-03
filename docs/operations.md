@@ -64,6 +64,9 @@ Upgrade the server before upgrading `metronome github poll` clients. Newer polle
 Newer pollers also send `ready` to `/v1/github/checks` and `held` to `/v1/github/review-commands-tracked`,
 which older servers also reject as unknown fields.
 
+If `GET /v1/board` has no `review_reads` field, the poller skips posting incomplete-review notes and keeps
+reporting review-read errors as before. An older poller never sends these notes, even to an upgraded server.
+
 ## PostgreSQL
 
 This version upgrades PostgreSQL event schemas from v1 to v2 under the writer lock. The new column

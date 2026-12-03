@@ -26,19 +26,20 @@ const (
 )
 
 type Board struct {
-	ReleaseRuns  []flow.Run               `json:"release_runs,omitempty"`
-	PlanRuns     []flow.Run               `json:"plan_runs,omitempty"`
-	LeaseSeconds int64                    `json:"lease_seconds"`
-	Workstreams  []flow.WorkstreamView    `json:"workstreams"`
-	Limits       flow.Limits              `json:"limits"`
-	Usage        flow.Usage               `json:"usage"`
-	Items        []flow.Item              `json:"items"`
-	Slices       []flow.Slice             `json:"slices"`
-	Runs         []flow.Run               `json:"runs"`
-	Flags        []flow.Flag              `json:"flags"`
-	Loops        []supervise.LoopStatus   `json:"loops"`
-	LoopsSince   *time.Time               `json:"loops_since,omitempty"`
-	Proposals    map[string]BoardProposal `json:"proposals,omitempty"`
+	ReleaseRuns  []flow.Run                 `json:"release_runs,omitempty"`
+	PlanRuns     []flow.Run                 `json:"plan_runs,omitempty"`
+	LeaseSeconds int64                      `json:"lease_seconds"`
+	Workstreams  []flow.WorkstreamView      `json:"workstreams"`
+	Limits       flow.Limits                `json:"limits"`
+	Usage        flow.Usage                 `json:"usage"`
+	Items        []flow.Item                `json:"items"`
+	Slices       []flow.Slice               `json:"slices"`
+	Runs         []flow.Run                 `json:"runs"`
+	Flags        []flow.Flag                `json:"flags"`
+	Loops        []supervise.LoopStatus     `json:"loops"`
+	LoopsSince   *time.Time                 `json:"loops_since,omitempty"`
+	Proposals    map[string]BoardProposal   `json:"proposals,omitempty"`
+	ReviewReads  map[string]BoardReviewRead `json:"review_reads"`
 }
 
 type BoardProposal struct {
@@ -260,16 +261,17 @@ type RunAsRequest struct {
 }
 
 type server struct {
-	eng    *flow.Engine
-	health *supervise.Health
+	eng         *flow.Engine
+	health      *supervise.Health
+	reviewReads *reviewReadStore
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	return handler(eng, nil, nil)
+	return handler(eng, nil, nil, newReviewReadStore())
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets) http.Handler {
-	s := &server{eng: eng, health: health}
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviewReads *reviewReadStore) http.Handler {
+	s := &server{eng: eng, health: health, reviewReads: reviewReads}
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
@@ -471,6 +473,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)
 	}))
+	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
 		switch r.PathValue("event") {
@@ -636,6 +639,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	}
 	found := false
 	b := Board{LeaseSeconds: int64(s.eng.Config().Lease / time.Second), Limits: s.eng.Config().Limits, Items: []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}}
+	b.ReviewReads = make(map[string]BoardReviewRead)
 	s.eng.View(func(st *flow.State) {
 		if ws != "" && st.Workstreams[ws] == nil {
 			return
@@ -667,6 +671,9 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 			}
 			keptSlices[sl.ID] = true
 			b.Slices = append(b.Slices, st.SliceView(sl.ID))
+			if note, ok := s.reviewReads.view(sl, st.Items[sl.ItemID]); ok {
+				b.ReviewReads[sl.ID] = note
+			}
 		}
 		for _, r := range st.Runs {
 			if r.Stage == "release" {

@@ -638,6 +638,33 @@ func TestBoardPageHeld(t *testing.T) {
 	page.waitFor(`(` + nextStep + `)?.querySelector('pre code')?.textContent === 'metronome next --runner NAME --slice I1.1'`)
 }
 
+func TestBoardPageReviewRead(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := humanReviewFixture(t)
+	handler := api.Handler(eng)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
+	req := reviewReadRequest(getReviewReadBoard(t, client).Slices[0])
+	const part = "activity.review_threads"
+	req.Parts = []api.ReviewReadPart{{Part: part, Read: 100, Total: 250, Reason: "not reached", ObservedAt: req.HeadSeenAt}}
+	if err := client.Post(t.Context(), reviewReadPath, "gap", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	page := openBoardBrowser(t, handler)
+	page.open("/?workstream=default")
+	const card = `[data-kind="slice"][data-id="I1.1"] [data-review-read]`
+	const dialog = `[role="dialog"] [data-review-read]`
+	const note = "review data incomplete: acme/app#7 · activity.review_threads 100/250 (not reached)"
+	page.waitFor(fmt.Sprintf(`document.querySelector(%q)?.textContent === %q`, card, note))
+	page.open("/items/I1")
+	page.waitFor(fmt.Sprintf(`document.querySelector(%q)?.textContent === %q`, dialog, note))
+	req.Parts = []api.ReviewReadPart{{Part: part, Complete: true, ObservedAt: req.HeadSeenAt.Add(time.Second)}}
+	if err := client.Post(t.Context(), reviewReadPath, "clear", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	page.open("/items/I1")
+	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"]') && !document.querySelector(%q)`, dialog))
+}
+
 func TestBoardPageDialogFitsLongContent(t *testing.T) {
 	boardBrowserPath(t)
 	eng, storage := boardEngine(t)
