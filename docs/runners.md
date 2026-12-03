@@ -1036,6 +1036,8 @@ line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waitin
 open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
 fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
 unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
+The board's Release card shows this line, and the drawer lists `release-done` as the next step while
+a release run is open, even if an unrelated ask is also open.
 
 ## Rules for agents
 

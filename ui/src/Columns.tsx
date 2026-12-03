@@ -140,6 +140,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
               dependency.reason !== dependency.status && dependency.reason, !dependency.waiting && dependency.reason && 'not waited on'].filter(Boolean).join(', ')})`).join(', ')}
           </Typography>}
           {runs.map(({ run, state }) => <RunView key={run.id} {...{ run, state, now }} leaseSeconds={lookup.leaseSeconds} />)}
+          {!slice && item.release_wait && <Typography variant="body2" className="release-wait">{item.release_wait.text}</Typography>}
           {slice?.merge_ask && <Typography variant="body2">for @{slice.merge_ask.owner}</Typography>}
           {chips.length > 0 && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>
             {chips.map(({ label, tone }) => <Chip key={label} data-tone={tone} label={label} size="small" />)}
