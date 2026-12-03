@@ -87,10 +87,15 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   paths resolve against the instance file's directory. Files are read and validated once before
   startup; invalid files prevent the instance from starting. See [theming](theming.md).
 - `auth`: optional OIDC authentication. Set `issuer` (HTTPS, or loopback HTTP), `audience`, and `actor_claim`.
-  Optional fields are `actor_domain`, `client_id` (required for CLI sign-in), `cli_token` (`access_token`
+  Optional fields are `actor_domain`, `client_id` (required for CLI and board sign-in), `cli_token` (`access_token`
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
-  fields; `--auth-scopes` accepts comma-separated values. See [authentication](authentication.md).
+  fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
+  requires `client_id`. It must be the external HTTPS origin (HTTP only on loopback), with no path,
+  even `/`, query, fragment or user info. It is instance-file only; there is no `--auth-board-origin`
+  serve flag. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
+  in again after a restart. See [authentication](authentication.md#board-sign-in).
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,

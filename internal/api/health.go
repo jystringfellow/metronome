@@ -21,6 +21,7 @@ type Service struct {
 	ready  atomic.Pointer[readyService]
 	health atomic.Pointer[supervise.Health]
 	brand  atomic.Pointer[brand.Assets]
+	boardSessions
 }
 
 type readyService struct {
@@ -34,6 +35,7 @@ func NewService(options ...AuthOptions) *Service {
 	s := &Service{}
 	if len(options) != 0 {
 		s.auth = options[0]
+		s.auth.Config.BrowserSessions = s.auth.BoardOrigin != ""
 	}
 	return s
 }
@@ -107,9 +109,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ready == nil {
-		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable, flow.Error{Code: "unavailable", Message: "metronome is starting"})
+		writeStarting(w)
 		return
 	}
 	ready.handler.ServeHTTP(w, r)
+}
+
+func writeStarting(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, &flow.Error{Code: "unavailable", Message: "metronome is starting"})
 }

@@ -75,14 +75,19 @@ func TestAuthRouteTable(t *testing.T) {
 			svc.Ready(eng, storage)
 			check := func(method, target, auth string, want int) {
 				t.Helper()
-				req := httptest.NewRequest(method, target, nil)
-				if auth != "" {
-					req.Header.Set("Authorization", auth)
-				}
-				rec := httptest.NewRecorder()
-				svc.ServeHTTP(rec, req)
-				if rec.Code != want {
-					t.Errorf("%s %s (Authorization %q): %d, want %d", method, target, auth, rec.Code, want)
+				for _, cookie := range []bool{false, true} {
+					req := httptest.NewRequest(method, target, nil)
+					if auth != "" {
+						req.Header.Set("Authorization", auth)
+					}
+					if cookie {
+						req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "stale"})
+					}
+					rec := httptest.NewRecorder()
+					svc.ServeHTTP(rec, req)
+					if rec.Code != want || len(rec.Result().Cookies()) != 0 {
+						t.Errorf("%s %s (Authorization %q, cookie=%v): %d, want %d and no Set-Cookie", method, target, auth, cookie, rec.Code, want)
+					}
 				}
 			}
 			paths := map[string]bool{}
@@ -124,6 +129,13 @@ func TestAuthRouteTable(t *testing.T) {
 					check(method, target, "", 401)
 				}
 			}
+			for _, target := range []string{sessionStart, sessionPoll, sessionSignOut} {
+				for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect} {
+					check(method, target, "", 404)
+				}
+			}
+			svc.Bootstrap(eng, storage)
+			check(http.MethodGet, "/readyz", "", 503)
 		})
 	}
 }
