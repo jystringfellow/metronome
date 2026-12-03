@@ -833,14 +833,21 @@ func sliceStatus(sl flow.Slice) string {
 		return string(sl.Status) + " (ready to merge)"
 	}
 	waits := append([]string{}, sl.WaitsOn...)
+	var parts []string
 	for _, ref := range sl.WaitsOnItems {
 		waits = append(waits, "item "+ref)
 	}
 	if len(waits) > 0 {
-		return string(sl.Status) + " (waits on " + strings.Join(waits, ", ") + ")"
+		parts = append(parts, "waits on "+strings.Join(waits, ", "))
 	}
 	if sl.Rework {
-		return string(sl.Status) + " (rework)"
+		parts = append(parts, "rework")
+	}
+	if hold := flow.HoldMessage(sl.HoldAsks); hold != "" {
+		parts = append(parts, hold)
+	}
+	if len(parts) > 0 {
+		return string(sl.Status) + " (" + strings.Join(parts, "; ") + ")"
 	}
 	return string(sl.Status)
 }

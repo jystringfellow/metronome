@@ -51,7 +51,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   const blockedStages = new Set<Stage>();
   const claimable = slices.find(slice => {
     if (!['queued', 'stalled'].includes(slice.status) || slice.waits_on?.length ||
-        slice.waits_on_items?.length || lookup.openRuns.has(slice.id)) return false;
+        slice.waits_on_items?.length || slice.hold_asks?.length || lookup.openRuns.has(slice.id)) return false;
     const executeFull = !slice.holds_execute && stageFull(workstream, 'Execute');
     const reviewFull = !slice.holds_review && stageFull(workstream, 'Review');
     if (executeFull) blockedStages.add('Execute');

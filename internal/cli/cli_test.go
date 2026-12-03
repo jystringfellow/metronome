@@ -1232,6 +1232,90 @@ func TestBoardLabels(t *testing.T) {
 	}
 }
 
+func raiseCLIHold(e *env, sliceID, owner string) string {
+	e.t.Helper()
+	out := e.ok("pat", "ask", "--slice", sliceID, "--type", "decide", "--question", "Wait for ACME-7?", "--owner", owner)
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) == 3 && fields[1] == flow.EvFlagRaised {
+			var payload struct {
+				FlagID string `json:"flag_id"`
+			}
+			if err := json.Unmarshal([]byte(fields[2]), &payload); err != nil || payload.FlagID == "" {
+				e.t.Fatal(line, err)
+			}
+			return payload.FlagID
+		}
+	}
+	e.t.Fatalf("missing flag_raised: %s", out)
+	return ""
+}
+
+func newHeldSliceEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat", Slices: []flow.SliceSpec{
+		{Title: "First slice", Repo: "acme/app"}, {Title: "Second slice", Repo: "acme/app"},
+	}}}
+	e.ok("pat", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: items}))
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("pat", "plan", "approve", "I1")
+	return e
+}
+
+func TestBoardHeldSlice(t *testing.T) {
+	e := newHeldSliceEnv(t)
+	hold := raiseCLIHold(e, "I1.2", "pat")
+	if out := e.ok("r1", "next", "--runner", "r1"); !strings.Contains(out, "claimed slice I1.1;") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"next", "--runner", "r2"}, {"next", "--runner", "r2", "--slice", "I1.2"}} {
+		if out, code := e.run("r2", args...); code == 0 || !strings.Contains(out, "I1.2 held: "+hold+" waiting on pat") {
+			t.Fatal(code, out)
+		}
+	}
+	if out := e.ok("pat", "board"); !strings.Contains(out, "queued (held: "+hold+" waiting on pat)") {
+		t.Fatal(out)
+	}
+	checkView := func(view api.Board) {
+		t.Helper()
+		if len(view.Slices) != 2 || view.Slices[1].ID != "I1.2" || len(view.Slices[1].HoldAsks) != 1 {
+			t.Fatalf("unexpected slices: %+v", view.Slices)
+		}
+		ask := view.Slices[1].HoldAsks[0]
+		if ask.ID != hold || ask.Ask != flow.AskDecide || ask.Owner != "pat" || ask.Question != "Wait for ACME-7?" {
+			t.Fatal(ask)
+		}
+	}
+	var board api.Board
+	if out := e.ok("pat", "board", "--json"); json.Unmarshal([]byte(out), &board) != nil {
+		t.Fatal(out)
+	}
+	checkView(board)
+	p := startMCP(t, e.deps(), mcpArgs("pat", "--runner", "r2")...)
+	var work api.Board
+	p.ok("list_work", map[string]any{"workstream": "default"}, &work)
+	checkView(work)
+	e.ok("pat", "answer", hold, "go ahead")
+	out := e.ok("r2", "next", "--runner", "r2", "--slice", "I1.2", "--json")
+	var brief api.Brief
+	if err := json.Unmarshal([]byte(out), &brief); err != nil || brief.Claim.SliceID != "I1.2" || len(brief.History.Asks) != 1 {
+		t.Fatal(out, err)
+	}
+	if ask := brief.History.Asks[0]; ask.ID != hold || ask.Type != flow.AskDecide || ask.Answer != "go ahead" {
+		t.Fatal(out)
+	}
+}
+
+func TestBoardHeldSliceWithTwoOwners(t *testing.T) {
+	e := newHeldSliceEnv(t)
+	first := raiseCLIHold(e, "I1.2", "pat")
+	second := raiseCLIHold(e, "I1.2", "sam")
+	if out := e.ok("pat", "board"); !strings.Contains(out, "queued (held: "+first+" waiting on pat, "+second+" waiting on sam)") {
+		t.Fatal(out)
+	}
+}
+
 func TestNextIncludesLabels(t *testing.T) {
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Labelled item", Owner: "pat", Labels: []string{"Slow", "business", "slow"}}, []flow.SliceSpec{{Title: "example", Repo: "acme/app"}})

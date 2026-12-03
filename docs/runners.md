@@ -49,6 +49,11 @@ metronome next --runner laptop
 Slices whose slice dependencies have not merged or whose item dependencies are not done are not offered.
 A predecessor still in release blocks a claim even after its source issue closes.
 An explicit `--slice` request conflicts and names the blockers. A `no_work` result lists waiting slices.
+To hold a queued or stalled slice, use `metronome ask --slice I1.2 --type decide --question 'Ready to start?'`.
+Open decide, answer, approve and verify asks prevent execution claims until answered with
+`metronome answer FLAG 'go ahead'`. An answer ask also lifts its hold when it times out; a decide ask
+does not time out. An explicit `--slice` claim conflicts and names each hold and its owner; `no_work`
+lists held slices as `I1.2 held: F4 waiting on pat`.
 If a previously missing prerequisite returns after a successful claim, an active slice does not become
 queued again; dependency gating applies to subsequent claims of queued or stalled slices.
 The tracker claims rework first, then slices already holding slots, then parked slices returned to the front,
@@ -194,8 +199,8 @@ Runner IDs and pool names match exactly, including case. `--assigned` on `next`,
 restricts claims to items assigned to that runner, including explicit `--slice` or `--item` requests.
 Without the flag, a runner can claim unassigned items and its own assignments, but skips other runners'
 assignments. A `no_work` response in assigned-only mode names the runner and lists dependency waits
-for its assigned slices. Plain claims also report work skipped because of another runner's assignment,
-including Ready items that could otherwise be planned. Assignment does not bypass dependencies or slot limits.
+and holds for its assigned slices. Plain claims also report work skipped because of another runner's assignment,
+including Ready items that could otherwise be planned. Assignment does not bypass dependencies, holds or slot limits.
 
 Assign, reassign and unassign leave already-claimed runs alone: their lease, token and run identity do
 not change. A run's asks without a named owner go to its claim-time assigner, or to the item owner if

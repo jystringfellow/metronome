@@ -608,6 +608,36 @@ func TestBoardPageLiveUpdates(t *testing.T) {
 	}
 }
 
+func TestBoardPageHeld(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	ok := boardRequireResult(t)
+	ctx := t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat",
+		Slices: []flow.SliceSpec{{Title: "Example slice", Repo: "acme/app"}}}}))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	raised, err := eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, flow.AskAnswer, "Ready to start?", "pat")
+	ok(raised, err)
+	var hold struct {
+		ID string `json:"flag_id"`
+	}
+	if err := json.Unmarshal(raised.Events[0].Data, &hold); err != nil || hold.ID == "" {
+		t.Fatal(raised.Events, err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, svc)
+	page.open("/?workstream=default")
+	const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"]')`
+	page.waitFor(fmt.Sprintf(`%s?.textContent.includes(%q)`, card, "held: "+hold.ID+" waiting on pat"))
+	ok(eng.ResolveFlag(ctx, "pat", "", hold.ID, "go ahead"))
+	page.waitFor(card + ` && !` + card + `.textContent.includes('held:')`)
+	page.open("/items/I1")
+	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+	page.waitFor(`(` + nextStep + `)?.querySelector('pre code')?.textContent === 'metronome next --runner NAME --slice I1.1'`)
+}
+
 func TestBoardPageDialogFitsLongContent(t *testing.T) {
 	boardBrowserPath(t)
 	eng, storage := boardEngine(t)

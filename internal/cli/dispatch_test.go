@@ -92,6 +92,27 @@ func TestDispatchBacksOffWithJitter(t *testing.T) {
 	}
 }
 
+func TestDispatchTreatsHeldWorkAsIdle(t *testing.T) {
+	e := newEnv(t)
+	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat"}, []flow.SliceSpec{{Title: "Held slice", Repo: "acme/app"}})
+	hold := raiseCLIHold(e, "I1.1", "pat")
+	deps := e.deps()
+	waited := false
+	deps.Wait = func(context.Context, time.Duration) error {
+		waited = true
+		return context.Canceled
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	var output bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), as("pat", dispatchArgs("--idle", "1ms", "--max-idle", "10ms", "--", "sh", "-c", `touch "$1"`, "runner", marker)...), &output, &output, deps)
+	if code != 0 || !waited || !strings.Contains(output.String(), "no work (") || !strings.Contains(output.String(), hold+" waiting on pat") {
+		t.Fatal(code, output.String())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("runner marker: %v", err)
+	}
+}
+
 func TestDispatchConsecutiveFailures(t *testing.T) {
 	for _, script := range []string{"exit 1", "exit 0", `case "$METRONOME_RUN_ID" in R3) echo example > "$METRONOME_BRANCH_FILE";; *) exit 1;; esac`} {
 		e := newBriefEnv(t)

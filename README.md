@@ -136,6 +136,10 @@ Items may also list `after` refs, and slices `after_items` refs, of other items 
 that must be done first (including release when required). See [backlog](docs/backlog.md) and
 [intake](docs/intake.md) for the contract and source mappings.
 
+To hold a queued or stalled slice, use `metronome ask --slice I1.2 --type decide --question 'Ready to start?'`.
+Runners skip the slice while a decide, answer, approve or verify ask is open. Use `metronome answer FLAG 'go ahead'`
+to release the hold. An answer ask also lifts its hold when it times out; a decide ask does not time out.
+
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
 owner to approve, even in workstreams that opt in to automatic approval for run-backed plans. For items marked
 `started`, the planner gets those slices in its brief instead. If the backlog supplies no predicted tier,
