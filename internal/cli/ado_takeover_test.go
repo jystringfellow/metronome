@@ -24,6 +24,8 @@ func fakeTakeoverBoards(t *testing.T, query, batch string) ado.AZ {
 	t.Helper()
 	return ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		switch args[7] {
+		case "queries":
+			return []byte(adoSavedQuery), nil
 		case "wiql":
 			return []byte(query), nil
 		case "workitemsbatch":

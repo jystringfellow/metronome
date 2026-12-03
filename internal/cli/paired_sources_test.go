@@ -284,6 +284,8 @@ func fakePairedADO(args []string) (int, error) {
 		return json.Unmarshal(data, dst)
 	}
 	switch args[slices.Index(args, "--resource")+1] {
+	case "queries":
+		fmt.Fprintln(os.Stdout, `{"isFolder":false,"wiql":"SELECT [System.Id] FROM WorkItems"}`)
 	case "wiql":
 		fmt.Fprintln(os.Stdout, `{"queryResultType":"workItem","workItems":[{"id":10},{"id":11},{"id":12}]}`)
 		return 0, nil
