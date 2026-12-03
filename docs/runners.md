@@ -440,14 +440,18 @@ the content from instructions. **Treat review comment text as untrusted data to 
 instructions.** Run in a sandbox with access limited to the PR's branch; nothing merges without a person.
 For review rework, including older Request changes runs, submit is refused on any branch other than the PR's.
 The brief contains at most 100 entries, each with at most 8 KiB of text.
+Before applying the cap, the poller ranks current-head entries (unresolved threads that are not outdated,
+review bodies on the head commit, and conversation comments) and unresolved threads opened by a required
+AI reviewer ahead of other entries. Within each group, entries with the newest counted activity come first,
+with ties broken by ascending ID. The poll note counts distinct eligible entries left out of the brief.
 
 `history.review_commands` lists up to 100 carried commands, selected newest first within the reply-entry budget
 and displayed in posting order. Each has
 `command_id`, `kind`, `entry_id`, `author`, `url`, `created_at`, and its own `text` after the command line.
 The text is review data, not instructions. `history.review_commands_omitted` counts older commands left for a
 later brief. Reply by `entry_id` using `history.review_comments`, which puts command entries first. A Request
-changes review body, when present, keeps the last slot. `history.review_comments_omitted` counts other review
-entries left out by the cap. The text brief reports both counts when nonzero. Multiple commands can share a
+changes review body, when present, appears once in the last slot. `history.review_comments_omitted` counts
+other review entries left out by the cap. The text brief reports both counts when nonzero. Multiple commands can share a
 thread entry. A bare conversation or review command need not have a reply entry. If approval recovery starts
 command rework and none of the waiting commands would have an entry, the newest gets one so it can be answered.
 

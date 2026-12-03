@@ -544,8 +544,16 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 				wantRecorded(t, poll(), "review-command", "review-rework")
 			}
 			queued := slice(t, eng)
-			if queued.Status != flow.SliceQueued || len(queued.ReviewComments) != 4 || queued.ReviewComments[0].Path != "app.go" || queued.ReviewComments[0].Line != 7 || queued.ReviewComments[0].Author != "pat" || queued.ReviewComments[0].URL != "https://example.com/1" || !strings.Contains(queued.ReviewComments[0].Text, "Add tests") {
+			var ids []string
+			for _, comment := range queued.ReviewComments {
+				ids = append(ids, comment.ID)
+			}
+			if queued.Status != flow.SliceQueued || !slices.Equal(ids, []string{"C3", "C4", "T1", "T2"}) {
 				t.Fatal(queued)
+			}
+			thread := queued.ReviewComments[2]
+			if thread.Path != "app.go" || thread.Line != 7 || thread.Author != "pat" || thread.URL != "https://example.com/1" || !strings.Contains(thread.Text, "Add tests") {
+				t.Fatal(thread)
 			}
 			result, err = eng.Claim(ctx, "runner", "", "runner", "", queued.ID)
 			must(t, result, err)

@@ -482,22 +482,67 @@ type SkippedCommand struct {
 type reviewEntry struct {
 	comment flow.ReviewComment
 	gap     bool
+	latest  time.Time
+	top     bool
 }
 
 const reviewBriefLimit = 100
 
-func reviewBrief(entries []reviewEntry, includeGap bool) ([]flow.ReviewComment, int) {
+func startedByRequiredAI(thread Thread, logins []string) bool {
+	if len(thread.Comments) == 0 || len(logins) == 0 {
+		return false
+	}
+	first := thread.Comments[0].CreatedAt
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.Before(first) {
+			first = comment.CreatedAt
+		}
+	}
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.Equal(first) && slices.Contains(logins, flow.NormalizeBotLogin(comment.Author.Login)) {
+			return true
+		}
+	}
+	return false
+}
+
+func rankReviewEntries(entries []reviewEntry) {
+	slices.SortStableFunc(entries, func(left, right reviewEntry) int {
+		if left.top != right.top {
+			if left.top {
+				return -1
+			}
+			return 1
+		}
+		if order := right.latest.Compare(left.latest); order != 0 {
+			return order
+		}
+		return strings.Compare(left.comment.ID, right.comment.ID)
+	})
+}
+
+func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewComment) ([]flow.ReviewComment, int) {
 	var comments []flow.ReviewComment
 	var omitted int
+	limit := reviewBriefLimit
+	seen := map[string]bool{}
+	if last != nil {
+		limit--
+		seen[last.ID] = true
+	}
 	for _, entry := range entries {
-		if entry.gap && !includeGap {
+		if (entry.gap && !includeGap) || seen[entry.comment.ID] {
 			continue
 		}
-		if len(comments) == reviewBriefLimit {
+		seen[entry.comment.ID] = true
+		if len(comments) == limit {
 			omitted++
 		} else {
 			comments = append(comments, entry.comment)
 		}
+	}
+	if last != nil {
+		comments = append(comments, *last)
 	}
 	return comments, omitted
 }
@@ -571,6 +616,7 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		}
 		var entry flow.ReviewComment
 		var texts []string
+		var latestActivity time.Time
 		for _, comment := range thread.Comments {
 			if owned[comment.ID] {
 				continue
@@ -587,14 +633,17 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			if entry.ID == "" {
 				entry = flow.ReviewComment{Kind: "thread", ID: thread.ID, Author: comment.Author.Login, Path: thread.Path, Line: thread.Line, Outdated: thread.Outdated, URL: comment.URL, CreatedAt: comment.CreatedAt}
 			}
+			if len(texts) == 0 || comment.CreatedAt.After(latestActivity) {
+				latestActivity = comment.CreatedAt
+			}
 			texts = append(texts, comment.Author.Login+": "+comment.Body)
 		}
 		if entry.ID != "" {
 			entry.Text = flow.CapReviewText(strings.Join(texts, "\n"))
-			entries = append(entries, reviewEntry{comment: entry})
+			entries = append(entries, reviewEntry{comment: entry, latest: latestActivity, top: !thread.Outdated || startedByRequiredAI(thread, settings.RequiredAIReviewers)})
 		}
 	}
-	addComment := func(comment Comment, kind string) error {
+	addComment := func(comment Comment, kind string, top bool) error {
 		if owned[comment.ID] {
 			return nil
 		}
@@ -614,24 +663,25 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		}
 		entry := flow.ReviewComment{Kind: kind, ID: comment.ID, Author: comment.Author.Login, URL: comment.URL, CreatedAt: comment.CreatedAt, Text: flow.CapReviewText(text)}
 		if hasText {
-			entries = append(entries, reviewEntry{comment: entry, gap: gap})
+			entries = append(entries, reviewEntry{comment: entry, gap: gap, latest: comment.CreatedAt, top: top})
 		} else if matched && comment.ID == command.ID {
 			bareCommand = entry
 		}
 		return nil
 	}
 	for _, comment := range activity.Conversation {
-		if err := addComment(comment, "conversation"); err != nil {
+		if err := addComment(comment, "conversation", true); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 	for _, review := range activity.ReviewBodies {
-		if err := addComment(review.Comment, "review"); err != nil {
+		if err := addComment(review.Comment, "review", review.CommitSHA == snap.HeadSHA); err != nil {
 			return nil, nil, nil, err
 		}
 	}
+	rankReviewEntries(entries)
 	var notes []string
-	comments, omitted := reviewBrief(entries, false)
+	comments, omitted := reviewBrief(entries, false, nil)
 	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA, Comments: comments}
 	for _, verdict := range latestVerdicts(snap.Reviews, sl.Approvers) {
 		if verdict.State != ReviewChangesRequested || verdict.CommitSHA != snap.HeadSHA {
@@ -656,21 +706,8 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			}
 			if ok {
 				if strings.TrimSpace(review.Body) != "" && !owned[review.ID] && !slices.Contains(sl.ReviewHandled, review.ID) {
-					found := false
-					for _, comment := range request.Comments {
-						if comment.ID == review.ID {
-							found = true
-							break
-						}
-					}
-					if !found {
-						entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: flow.CapReviewText(review.Body)}
-						if len(request.Comments) == reviewBriefLimit {
-							request.Comments[reviewBriefLimit-1] = entry
-						} else {
-							request.Comments = append(request.Comments, entry)
-						}
-					}
+					entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: flow.CapReviewText(review.Body)}
+					request.Comments, omitted = reviewBrief(entries, false, &entry)
 				}
 				request.By = verdict.Author
 				skipped = slices.DeleteFunc(skipped, func(command SkippedCommand) bool { return command.ID == verdict.ID })
@@ -680,7 +717,7 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		notes = append(notes, "change request from "+verdict.Author+" did not pass review trust")
 	}
 	if command.ID != "" {
-		request.Comments, omitted = reviewBrief(entries, true)
+		request.Comments, omitted = reviewBrief(entries, true, nil)
 		if len(request.Comments) == 0 && bareCommand.ID == command.ID {
 			request.Comments = []flow.ReviewComment{bareCommand}
 		}
@@ -689,7 +726,7 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, reviewNotes(omitted, notes), skipped, nil
 	}
 	if latest.CommandID != "" && settings.Command != "" {
-		request.Comments, omitted = reviewBrief(entries, true)
+		request.Comments, omitted = reviewBrief(entries, true, nil)
 		if len(request.Comments) == 0 {
 			request.Comments = []flow.ReviewComment{latest.Entry()}
 		}
