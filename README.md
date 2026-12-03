@@ -289,7 +289,8 @@ and extending the generic image. Registry publication requires the maintainer-re
 With OIDC enabled, a signed-in agent can draft an answer or approval without acting as the person. The
 addressee reviews the draft and confirms it using their own sign-in; Metronome then records the action as
 that person. Use `metronome proposal answer` or `approve-plan` to propose, `list` or `show` to review, and
-`confirm`, `decline` or `withdraw` to act on a proposal. See [proposed actions](docs/proposals.md) for examples.
+`confirm`, `decline` or `withdraw` to act on a proposal. `confirm` shows the pinned plan or ask and prompts
+before posting; use `--yes` to skip the prompt. See [proposed actions](docs/proposals.md) for examples.
 
 ## Developing
 

@@ -20,8 +20,17 @@ metronome --server https://metronome.example.com proposal decline P2 --reason 'N
 metronome --server https://metronome.example.com proposal withdraw P3 --reason 'Superseded'
 ```
 
-`confirm` shows the proposer, target and arguments before posting. Review with `show` before choosing to
-run `confirm`. Operators can use `list --all` to see non-party records with private fields removed.
+For a pending proposal, `confirm` previews the proposer and arguments along with the pinned ask's question
+or the pinned plan's title, revision, tier and slices. On a terminal, the preview goes to stderr immediately
+before `Confirm proposal ID? [y/N] `. Only `y` or `yes` posts the confirmation; an empty reply, EOF or any
+other answer exits non-zero without posting. `--yes` prints the same preview to stdout and posts without
+prompting. Without a terminal, `confirm` refuses unless you pass `--yes`.
+
+`confirm` refuses redacted records before reading the board and refuses pending proposals whose pinned ask
+is not open on the board or whose pinned plan revision is not on the board, even with `--yes`. For a
+non-pending proposal it skips the board, reports that the pinned target is no longer available, and lets the
+server decide the request if you proceed (for example, on a same-key replay). Operators can still use
+`list --all` and `show` to read non-party records with private fields removed.
 
 ## API and permissions
 
@@ -37,6 +46,9 @@ run `confirm`. Operators can use `list --all` to see non-party records with priv
   and any note or close reason; for a plan the record also includes the pinned `plan_seq`. Operator
   `?all=1` lists every proposal. Non-party operator views omit `args`, `note` and `reason` and mark
   `redacted: true`. Anyone else gets 404 for a proposal they are not party to.
+  A proposal stale because its pinned answer ask timed out also carries `stale_reason: "timed_out"`,
+  including in redacted views. Stored statuses such as confirmed, declined and withdrawn do not carry
+  `stale_reason`. These GETs do not run housekeeping or append events.
 - `POST /v1/proposals/{id}/confirm` takes no body. `/decline` and `/withdraw` accept `{reason?}`.
   Once a proposal is confirmed, declined, withdrawn or stale (recorded or computed), new confirm, decline
   and withdraw requests from an authorized caller return 409.
@@ -62,10 +74,13 @@ the addressee if the domain rules allow it.
 ## Staleness and retries
 
 Proposals have no separate expiry. A pending proposal reads as stale if its pinned ask is closed or the plan
-is declined or superseded. Housekeeping runs before proposal commands, so a timed-out answer ask can close
-during a confirm request and cause 409. If an owner change moves the pinned ask, pending
-proposals against it close as stale without a reason. Changing ownership back cannot reopen them. Intake
-that updates only the recorded source owner, without moving the ask, does not close its proposals.
+is declined or superseded. At its pinned answer ask's `timeout_at`, a pending proposal reads as stale with
+`stale_reason: "timed_out"` even if housekeeping has not closed the ask yet. Status reads and housekeeping
+use the same timeout rule. The CLI displays `stale (timed out)` in `list` and `show`. Housekeeping runs
+before proposal commands, so a timed-out ask can close during a confirm request and cause 409. If an owner
+change moves the pinned ask, pending proposals against it close as stale without a reason. Changing
+ownership back cannot reopen them. Intake that updates only the recorded source owner, without moving the
+ask, does not close its proposals.
 
 `Idempotency-Key` retries of creation return the original proposal ID only to the same verified issuer and
 subject. A retry of confirm, decline or withdraw also requires the same operation, proposal ID and actor.
@@ -100,5 +115,23 @@ carry `redacted: true` and the following fields, even when the result is the onl
 This omits `args`, `note` and `reason` from proposal events, `answer` from a confirmation's `flag_resolved`,
 and `confirmed_tier` from its `plan_approved`. Parties get the stored payloads unchanged, without the injected
 fields; they link results to proposals through `action_confirmed.events`. `action_confirmed` has no private
-text and is unchanged for all readers. Direct-command events are unchanged, as are board and inbox projections:
-the resulting flag answer and confirmed item tier remain visible wherever those projections already show them.
+text and is unchanged for all readers. Direct-command events are unchanged. Board and inbox ask data list
+only open asks.
+
+Known places a confirmed answer stays visible as of this release:
+
+- The proposal record via `GET /v1/proposals`, `GET /v1/proposals/{id}` and `proposal list`/`show`
+  (`args.answer`, for parties only).
+- The confirm response, including same-key replay by the same verified caller (the `flag_resolved` event).
+- Slice run history and the execution brief, including its CLI text and `next --json` output
+  (`history.asks[].answer` in the brief is a claim-time snapshot).
+- Plan history and the plan brief.
+- Release history, the release brief and CLI output for a release-failure ask
+  (`attempts[].failure_resolution.answer`).
+- Publisher batch transition feeds (`ask.answer`, which the built-in GitHub and Azure Boards publishers
+  do not copy to the tracker).
+- `/v1/events` and the board UI event log (full for verified parties, redacted for others).
+
+The stored event log itself also holds the answer, as can consumers that replay or export it and tools
+that relay these projections, such as MCP tools returning briefs. This inventory is best-effort, not
+exhaustive; future projections may expose the answer in more places.

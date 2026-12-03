@@ -49,8 +49,12 @@ func proposeAnswer(h *harness, key, flag string) flow.Result {
 func proposalStatus(h *harness, id, want string) {
 	h.t.Helper()
 	h.eng.View(func(s *flow.State) {
-		if p := s.Proposal(id); p == nil || s.ProposalStatus(p) != want {
-			h.t.Fatalf("proposal %s: %+v, want %s", id, p, want)
+		p := s.Proposal(id)
+		if p == nil {
+			h.t.Fatalf("missing proposal %s", id)
+		}
+		if status, _ := s.ProposalStatus(p, h.clock.Now()); status != want {
+			h.t.Fatalf("proposal %s: %s, want %s", id, status, want)
 		}
 	})
 }
@@ -250,6 +254,42 @@ func TestProposalRefusals(t *testing.T) {
 			t.Fatal("refused answer appended events")
 		}
 	})
+}
+
+func TestProposalTimedOutAnswerIsStale(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	flagID := proposalFlag(h, proposalItem, flow.AskAnswer, "pat")
+	id := proposeAnswer(h, "create", flagID).ProposalID
+	check := func(closed bool, wantStatus, wantReason string) {
+		t.Helper()
+		before := h.eng.LastSeq()
+		h.eng.View(func(state *flow.State) {
+			if flag := state.Flags[flagID]; flag.Closed != closed || (closed && flag.Outcome != "timed_out") {
+				t.Fatalf("unexpected flag: %+v", flag)
+			}
+			proposal := state.Proposal(id)
+			if status, reason := state.ProposalStatus(proposal, h.clock.Now()); status != wantStatus || reason != wantReason {
+				t.Fatalf("status = (%q, %q), want (%q, %q)", status, reason, wantStatus, wantReason)
+			}
+			for _, stored := range []string{"confirmed", "declined", "withdrawn", "stale"} {
+				copy := *proposal
+				copy.Status = stored
+				if status, reason := state.ProposalStatus(&copy, h.clock.Now()); status != stored || reason != "" {
+					t.Fatalf("stored %q: status = (%q, %q)", stored, status, reason)
+				}
+			}
+		})
+		if h.eng.LastSeq() != before {
+			t.Fatal("status check appended events")
+		}
+	}
+	h.clock.advance(h.cfg.AskTimeout - time.Nanosecond)
+	check(false, "pending", "")
+	h.clock.advance(time.Nanosecond)
+	check(false, "stale", "timed_out")
+	h.ok(h.eng.Tick(ctx()))
+	check(true, "stale", "timed_out")
 }
 
 func TestProposalStaleness(t *testing.T) {

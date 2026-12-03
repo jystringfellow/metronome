@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -44,9 +45,9 @@ func (s *server) registerProposals(mux *routeMux) {
 	})))
 }
 
-func proposalView(st *flow.State, p *flow.Proposal, actor string) flow.Proposal {
+func proposalView(st *flow.State, p *flow.Proposal, actor string, now time.Time) flow.Proposal {
 	view := *p
-	view.Status = st.ProposalStatus(p)
+	view.Status, view.StaleReason = st.ProposalStatus(p, now)
 	if !p.IsParty(actor) {
 		view.Args, view.Note, view.Reason, view.Redacted = nil, "", "", true
 	}
@@ -61,6 +62,7 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	views := []flow.Proposal{}
+	now := s.eng.Now()
 	s.eng.View(func(st *flow.State) {
 		var proposals []*flow.Proposal
 		if all {
@@ -69,7 +71,7 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 			proposals = st.ProposalsFor(actor)
 		}
 		for _, proposal := range proposals {
-			views = append(views, proposalView(st, proposal, actor))
+			views = append(views, proposalView(st, proposal, actor, now))
 		}
 	})
 	writeJSON(w, http.StatusOK, views)
@@ -79,10 +81,11 @@ func (s *server) showProposal(w http.ResponseWriter, r *http.Request) {
 	id, actor := r.PathValue("id"), r.Header.Get(HeaderActor)
 	operator := slices.Contains(s.eng.Config().Operators, actor)
 	var view flow.Proposal
+	now := s.eng.Now()
 	s.eng.View(func(st *flow.State) {
 		p := st.Proposal(id)
 		if p != nil && (p.IsParty(actor) || operator) {
-			view = proposalView(st, p, actor)
+			view = proposalView(st, p, actor, now)
 		}
 	})
 	if view.ID == "" {

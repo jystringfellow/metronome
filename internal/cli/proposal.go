@@ -1,12 +1,17 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
+	"slices"
+	"strings"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
@@ -35,7 +40,7 @@ func (a *app) proposal(ctx context.Context, args []string) error {
 			return err
 		}
 		for _, p := range proposals {
-			a.printProposal(p)
+			printProposal(a.out, p)
 		}
 		return nil
 	case "show", "confirm", "decline", "withdraw":
@@ -83,6 +88,10 @@ func (a *app) createProposal(ctx context.Context, command string, args []string)
 func (a *app) proposalByID(ctx context.Context, command string, args []string) error {
 	fs := newFlags("proposal " + command)
 	var reason *string
+	var yes bool
+	if command == "confirm" {
+		fs.BoolVar(&yes, "yes", false, "confirm without prompting")
+	}
 	if command == "decline" || command == "withdraw" {
 		reason = fs.String("reason", "", "why the proposal was closed")
 	}
@@ -98,9 +107,12 @@ func (a *app) proposalByID(ctx context.Context, command string, args []string) e
 		if err := a.client.Get(ctx, path, &p); err != nil {
 			return err
 		}
-		a.printProposal(p)
 		if command == "show" {
+			printProposal(a.out, p)
 			return nil
+		}
+		if err := a.reviewProposal(ctx, p, yes); err != nil {
+			return err
 		}
 	}
 	var res flow.Result
@@ -116,12 +128,99 @@ func (a *app) proposalByID(ctx context.Context, command string, args []string) e
 	return nil
 }
 
-func (a *app) printProposal(p flow.Proposal) {
-	fmt.Fprintf(a.out, "%s\t%s\t%s\n", sourceMetadata(p.ID), sourceMetadata(p.Kind), sourceMetadata(p.Status))
-	fmt.Fprintf(a.out, "proposer: %s (%s %s)\n", sourceMetadata(p.Proposer.Actor), sourceMetadata(p.Proposer.Issuer), sourceMetadata(p.Proposer.Subject))
-	fmt.Fprintf(a.out, "addressee: %s; item: %s; flag: %s\n", sourceMetadata(p.Addressee), sourceMetadata(p.ItemID), sourceMetadata(p.FlagID))
+func (a *app) reviewProposal(ctx context.Context, p flow.Proposal, yes bool) error {
+	id := sourceMetadata(p.ID)
 	if p.Redacted {
-		fmt.Fprintln(a.out, "arguments redacted")
+		return fmt.Errorf("proposal %s is redacted; only the addressee can confirm it", id)
+	}
+	var ask *flow.Flag
+	var item *flow.Item
+	if p.Status == "pending" {
+		var board api.Board
+		if err := a.client.Get(ctx, "/v1/board", &board); err != nil {
+			return err
+		}
+		switch p.Kind {
+		case flow.ProposalAnswer:
+			index := slices.IndexFunc(board.Flags, func(flag flow.Flag) bool { return flag.ID == p.FlagID && !flag.Closed })
+			if index < 0 {
+				return fmt.Errorf("the pinned ask %s is not open on the board; nothing was confirmed", sourceMetadata(p.FlagID))
+			}
+			ask = &board.Flags[index]
+		case flow.ProposalPlanApprove:
+			item = inboxItem(board, p.ItemID)
+			if item == nil {
+				return fmt.Errorf("item %s is not on the board for pinned plan revision %d; nothing was confirmed", sourceMetadata(p.ItemID), p.PlanSeq)
+			}
+			if len(item.Proposal) == 0 || item.ProposalRevision != p.PlanSeq {
+				return fmt.Errorf("item %s does not show pinned plan revision %d (board revision %d); nothing was confirmed", sourceMetadata(p.ItemID), p.PlanSeq, item.ProposalRevision)
+			}
+		default:
+			return fmt.Errorf("cannot preview proposal kind %q", sourceMetadata(p.Kind))
+		}
+	}
+	if yes {
+		writeConfirmPreview(a.out, p, ask, item)
+		return nil
+	}
+	if !a.terminal() {
+		return usagef("no terminal to confirm on; review with show and rerun with --yes")
+	}
+	writeConfirmPreview(a.errOut, p, ask, item)
+	fmt.Fprintf(a.errOut, "Confirm proposal %s? [y/N] ", id)
+	line, err := bufio.NewReader(a.stdin).ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if err != nil || (answer != "y" && answer != "yes") {
+		return fmt.Errorf("proposal %s not confirmed", id)
+	}
+	return nil
+}
+
+func writeConfirmPreview(w io.Writer, p flow.Proposal, ask *flow.Flag, item *flow.Item) {
+	printProposal(w, p)
+	switch p.Kind {
+	case flow.ProposalAnswer:
+		if ask == nil {
+			fmt.Fprintln(w, "pinned ask no longer available")
+			return
+		}
+		fmt.Fprintln(w, "question:", sourceMetadata(ask.Question))
+	case flow.ProposalPlanApprove:
+		if item == nil {
+			fmt.Fprintln(w, "pinned plan no longer available")
+			return
+		}
+		fmt.Fprintf(w, "item: %s (%s)\n", sourceMetadata(item.Title), sourceMetadata(item.ID))
+		for index, spec := range item.Proposal {
+			fmt.Fprintf(w, "slice %d: %s\n  repo: %s\n  criteria:\n", index+1, sourceMetadata(spec.Title), sourceMetadata(spec.Repo))
+			for _, criterion := range spec.Criteria {
+				fmt.Fprintln(w, "  -", sourceMetadata(criterion))
+			}
+			fmt.Fprintln(w, "  notes:", sourceMetadata(spec.Notes))
+			fmt.Fprintln(w, "  approvers:", sourceMetadata(strings.Join(spec.Approvers, ", ")))
+			fmt.Fprintln(w, "  after:", spec.After)
+			fmt.Fprintln(w, "  after items:", sourceMetadata(strings.Join(spec.AfterItems, ", ")))
+		}
+	}
+}
+
+func printProposal(w io.Writer, p flow.Proposal) {
+	status := sourceMetadata(p.Status)
+	if p.Status == "stale" && p.StaleReason != "" {
+		reason := sourceMetadata(p.StaleReason)
+		if p.StaleReason == flow.ProposalStaleTimedOut {
+			reason = "timed out"
+		}
+		status += " (" + reason + ")"
+	}
+	fmt.Fprintf(w, "%s\t%s\t%s\n", sourceMetadata(p.ID), sourceMetadata(p.Kind), status)
+	fmt.Fprintf(w, "proposer: %s (%s %s)\n", sourceMetadata(p.Proposer.Actor), sourceMetadata(p.Proposer.Issuer), sourceMetadata(p.Proposer.Subject))
+	fmt.Fprintf(w, "addressee: %s; item: %s; flag: %s\n", sourceMetadata(p.Addressee), sourceMetadata(p.ItemID), sourceMetadata(p.FlagID))
+	if p.Kind == flow.ProposalPlanApprove && p.PlanSeq > 0 {
+		fmt.Fprintln(w, "revision:", p.PlanSeq)
+	}
+	if p.Redacted {
+		fmt.Fprintln(w, "arguments redacted")
 		return
 	}
 	var args struct {
@@ -130,15 +229,15 @@ func (a *app) printProposal(p flow.Proposal) {
 	}
 	if json.Unmarshal(p.Args, &args) == nil {
 		if p.Kind == flow.ProposalAnswer {
-			fmt.Fprintln(a.out, "answer:", sourceMetadata(args.Answer))
+			fmt.Fprintln(w, "answer:", sourceMetadata(args.Answer))
 		} else if args.Tier != nil {
-			fmt.Fprintln(a.out, "tier:", *args.Tier)
+			fmt.Fprintln(w, "tier:", *args.Tier)
 		}
 	}
 	if p.Note != "" {
-		fmt.Fprintln(a.out, "note:", sourceMetadata(p.Note))
+		fmt.Fprintln(w, "note:", sourceMetadata(p.Note))
 	}
 	if p.Reason != "" {
-		fmt.Fprintln(a.out, "reason:", sourceMetadata(p.Reason))
+		fmt.Fprintln(w, "reason:", sourceMetadata(p.Reason))
 	}
 }

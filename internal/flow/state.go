@@ -357,6 +357,10 @@ type Flag struct {
 	AnsweredAt time.Time `json:"answered_at,omitzero"`
 }
 
+func (f *Flag) answerTimedOut(now time.Time) bool {
+	return !f.Closed && f.Ask == AskAnswer && !now.Before(f.TimeoutAt)
+}
+
 type State struct {
 	defaults    *settingDefaults
 	byRef       map[string]string

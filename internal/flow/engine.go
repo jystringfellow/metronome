@@ -128,6 +128,8 @@ func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.T
 
 func (e *Engine) Config() Config { return e.cfg }
 
+func (e *Engine) Now() time.Time { return e.clock() }
+
 func (e *Engine) LastSeq() int64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()

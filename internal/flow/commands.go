@@ -1572,7 +1572,7 @@ func (d *decider) tick() {
 		parkItem(it)
 	}
 	for _, f := range sortedFlags(d.s) {
-		if f.Closed || d.closedFlags[f.ID] || d.now.Before(f.TimeoutAt) || f.Ask != AskAnswer {
+		if d.closedFlags[f.ID] || !f.answerTimedOut(d.now) {
 			continue
 		}
 		d.markClosed(f.ID)
