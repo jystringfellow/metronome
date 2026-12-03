@@ -35,15 +35,26 @@ func TestBrowserTestsRunInCI(t *testing.T) {
 			if !ok || test.Body == nil || !strings.HasPrefix(test.Name.Name, "Test") {
 				continue
 			}
-			usesBrowser := false
+			usesBrowser, usesMonkey := false, false
 			ast.Inspect(test.Body, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
-					if helper, ok := call.Fun.(*ast.Ident); ok && (helper.Name == "boardBrowserPath" || helper.Name == "openBoardBrowser") {
-						usesBrowser = true
+					if helper, ok := call.Fun.(*ast.Ident); ok {
+						switch helper.Name {
+						case "boardBrowserPath", "openBoardBrowser":
+							usesBrowser = true
+						case "monkeyBrowserPath", "openMonkeyBrowser":
+							usesMonkey = true
+						}
 					}
 				}
-				return !usesBrowser
+				return true
 			})
+			if strings.HasPrefix(test.Name.Name, "TestMonkey") || usesMonkey {
+				if !strings.HasPrefix(test.Name.Name, "TestMonkey") || !usesMonkey || usesBrowser || filter.MatchString(test.Name.Name) {
+					t.Errorf("%s: %s must be named TestMonkey*, directly use the monkey browser gate only, and stay out of the CI browser filter %s", filename, test.Name.Name, filter)
+				}
+				continue
+			}
 			if usesBrowser {
 				count++
 				if !filter.MatchString(test.Name.Name) {
