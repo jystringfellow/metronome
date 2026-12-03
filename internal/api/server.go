@@ -200,6 +200,7 @@ type GitHubRequest struct {
 	MergeCommit   string               `json:"merge_commit,omitempty"`
 	MergedAt      time.Time            `json:"merged_at,omitzero"`
 	Reason        string               `json:"reason,omitempty"`
+	ReworkEvent   string               `json:"rework_event,omitempty"`
 	Detail        string               `json:"detail,omitempty"`
 	FailedAt      time.Time            `json:"failed_at,omitzero"`
 	Trigger       string               `json:"trigger,omitempty"`
@@ -467,7 +468,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		case "review-rework":
 			return eng.ReviewRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments)
 		case "rework-fixed":
-			return eng.ReworkFixed(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By)
+			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
 		case "merged":
 			return eng.PRMergedWith(ctx, c.actor, c.requestID, req.SliceID, req.By,
 				flow.MergedPR{Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, PushedBy: req.PushedBy, ChecksGreen: req.ChecksGreen},

@@ -149,8 +149,14 @@ type PR struct {
 	Number         int       `json:"number"`
 	HeadSHA        string    `json:"head_sha"`
 	ApprovedSHA    string    `json:"approved_sha,omitempty"`
+	ApprovedBy     string    `json:"approved_by,omitempty"`
 	ChecksGreen    bool      `json:"checks_green"`
 	ChecksRecorded bool      `json:"checks_recorded"`
+}
+
+type keptApproval struct {
+	Head string
+	By   string
 }
 
 type Slice struct {
@@ -185,6 +191,7 @@ type Slice struct {
 	Rework             bool             `json:"rework"`
 	Resume             string           `json:"resume,omitempty"`
 	ReworkReason       string           `json:"rework_reason,omitempty"`
+	ReworkEvent        string           `json:"rework_event,omitempty"`
 	FailedHead         string           `json:"failed_head,omitempty"`
 	ChangesRequestedBy string           `json:"changes_requested_by,omitempty"`
 	LastRunID          string           `json:"last_run_id,omitempty"`
@@ -200,6 +207,12 @@ type Slice struct {
 	LastReviewAskID    string           `json:"last_review_ask_id,omitempty"`
 	ReviewAsks         []Flag           `json:"review_asks,omitempty"`
 	ReviewAskHead      string           `json:"review_ask_head,omitempty"`
+
+	keptApproval keptApproval
+}
+
+func (sl *Slice) clearKeptApproval() {
+	sl.keptApproval, sl.ReworkEvent = keptApproval{}, ""
 }
 
 func (s *Slice) claimable() bool {

@@ -912,6 +912,7 @@ func (s *State) apply(e Event) error {
 		case CloseFlagged:
 			sl.Status = SliceFlagged
 		case CloseSubmitted:
+			sl.clearKeptApproval()
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
 			sl.SubmittedAt = e.At
@@ -946,6 +947,9 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		first, head := e.At, e.At
+		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
+			sl.clearKeptApproval()
+		}
 		if sl.PR != nil && sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
 			first = sl.PR.FirstSeenAt
 			if sl.PR.HeadSHA == p.HeadSHA {
@@ -974,6 +978,7 @@ func (s *State) apply(e Event) error {
 		sl.PR.HeadSHA, sl.PR.ChecksGreen, sl.PR.ChecksRecorded = p.HeadSHA, p.Success, true
 		sl.Version++
 		if !p.Success && (sl.Status == SlicePROpen || sl.Status == SliceSubmitted || sl.Status == SliceInReview) {
+			sl.clearKeptApproval()
 			sl.ReworkAt = e.At
 			sl.Status, sl.Rework, sl.StalledAt = SliceStalled, true, e.At
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
@@ -988,6 +993,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
+		sl.clearKeptApproval()
 		s.startReviewWait(sl, e)
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
@@ -1011,7 +1017,8 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
-		sl.Status, sl.PR.ApprovedSHA, sl.HoldsReview = SliceApproved, p.HeadSHA, p.KeepsReview
+		sl.clearKeptApproval()
+		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
 		sl.Version++
 	case EvApprovalWithdrawn:
 		var p approvalWithdrawn
@@ -1051,7 +1058,12 @@ func (s *State) apply(e Event) error {
 			if sl.PR == nil {
 				return errUnknown("slice PR", p.SliceID)
 			}
-			sl.PR.ApprovedSHA = ""
+			sl.clearKeptApproval()
+			if p.Reason == ResumeChecksFailedAfterApproval && sl.PR.ApprovedSHA != "" {
+				sl.keptApproval = keptApproval{Head: sl.PR.ApprovedSHA, By: sl.PR.ApprovedBy}
+				sl.ReworkEvent = e.ID
+			}
+			sl.PR.ApprovedSHA, sl.PR.ApprovedBy = "", ""
 			sl.Status, sl.Rework = SliceQueued, true
 			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
@@ -1068,6 +1080,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
+		sl.clearKeptApproval()
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeChangesRequested, ResumeChangesRequested
 		sl.ChangesRequestedBy, sl.FailedHead = p.By, ""
@@ -1084,6 +1097,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
+		sl.clearKeptApproval()
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeReviewComments, ResumeReviewComments
 		if p.Trigger == "command" {

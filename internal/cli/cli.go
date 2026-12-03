@@ -157,9 +157,11 @@ GitHub:
   github changes-requested --slice S --by WHO
   github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green] [--merge-commit SHA] [--merged-at TIME]
                          WHO merged it; before approval or during rework of the recorded PR, WHO approves it
-  github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
+  github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO] [--rework-event ID]   a green head pushed outside a run returns rework to review; WHO pushed it
          when the failed head of a checks_failed slice turns green on a rerun, it returns to review with no pusher
          on that head, this command records a person's assertion that checks are green, fetches no checks, and refuses --by
+         when the failed head of a checks_failed_after_approval slice turns green on a rerun, it restores the recorded approval without a pusher
+         merge readiness returns only when its gates pass; --rework-event ID is only for this restore and binds it to one occurrence (default: the current one)
 
 Azure DevOps:
   ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]
@@ -1415,6 +1417,9 @@ func (a *app) github(ctx context.Context, args []string) error {
 	fs.IntVar(&req.Number, "number", 0, "")
 	fs.StringVar(&req.HeadSHA, "head", "", "")
 	fs.StringVar(&req.By, "by", "", "")
+	if event == "rework-fixed" {
+		fs.StringVar(&req.ReworkEvent, "rework-event", "", "")
+	}
 	if event == "merged" {
 		fs.StringVar(&req.PushedBy, "pushed-by", "", "")
 		fs.BoolVar(&req.ChecksGreen, "checks-green", false, "")

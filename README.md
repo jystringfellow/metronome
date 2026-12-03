@@ -70,7 +70,9 @@ It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
 On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
-does not fetch checks, and refuses `--by`. The poller also records a merge of the recorded
+does not fetch checks, and refuses `--by`. For `checks_failed_after_approval`, the same command restores the
+recorded approval instead. Use `--rework-event` only for that restore; omit it to target the current
+occurrence. Claimed rework still follows the run protocol. The poller also records a merge of the recorded
 PR by a named person while the slice is queued, stalled or running for rework. The same events can be
 entered by hand with `metronome github rework-fixed` or `metronome github merged` (for a rework merge,
 give `--repo`, `--number`, `--head` and `--by`).
@@ -98,7 +100,9 @@ private and internal repositories, and only people with write access on public r
 explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
-branches GitHub marks as behind are updated automatically. Failed checks after approval are rerun once before rework.
+branches GitHub marks as behind are updated automatically. Metronome reruns failed checks at most once per head.
+A green rerun after approval restores the recorded approval while rework is waiting, unless mergeability is
+unknown or an applicable conflict or behind policy is `rework`. The merge ask returns only when the usual gates pass.
 An update that moves the head withdraws approval. When a PR is ready, the poller puts a merge ask in the
 item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
 A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.

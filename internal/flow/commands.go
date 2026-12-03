@@ -1173,6 +1173,10 @@ func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID,
 }
 
 func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by string) (Result, error) {
+	return e.ReworkFixedWith(ctx, actor, requestID, sliceID, repo, number, headSHA, by, "")
+}
+
+func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1190,7 +1194,19 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 		if repo != sl.PR.Repo || number != sl.PR.Number {
 			return fail(CodeConflict, "only the recorded PR can return slice %s to review", sl.ID)
 		}
+		if reworkEvent != "" {
+			if sl.ReworkReason != ResumeChecksFailedAfterApproval {
+				return fail(CodeConflict, "a rework event ID can only restore approval withdrawn for failed checks on slice %s", sl.ID)
+			}
+			if headSHA != sl.PR.HeadSHA {
+				return fail(CodeConflict, "cannot restore approval at %s; the recorded PR head is %s", headSHA, sl.PR.HeadSHA)
+			}
+			return d.restoreApproval(sl, headSHA, by, reworkEvent)
+		}
 		if headSHA == sl.PR.HeadSHA {
+			if sl.ReworkReason == ResumeChecksFailedAfterApproval {
+				return d.restoreApproval(sl, headSHA, by, reworkEvent)
+			}
 			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
 				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
 			}
@@ -1206,6 +1222,25 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 		d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 		return nil
 	})
+}
+
+func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) error {
+	if sl.FailedHead != headSHA {
+		return fail(CodeConflict, "the head %s is not the one sent back for rework", headSHA)
+	}
+	if sl.keptApproval.Head != headSHA {
+		return fail(CodeConflict, "slice %s has no recorded approval at %s to restore", sl.ID, headSHA)
+	}
+	if by != "" {
+		return fail(CodeConflict, "nothing was pushed to %s; restoring the recorded approval takes no pusher, so leave out --by", headSHA)
+	}
+	if reworkEvent != "" && reworkEvent != sl.ReworkEvent {
+		return fail(CodeConflict, "rework event %s is not the current rework of slice %s", reworkEvent, sl.ID)
+	}
+	d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
+	d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+	d.approve(sl, headSHA, sl.keptApproval.By)
+	return nil
 }
 
 func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID string) (Result, error) {

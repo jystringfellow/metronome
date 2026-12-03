@@ -160,6 +160,43 @@ func TestGitHubReworkFixedOnAGreenRerun(t *testing.T) {
 	}
 }
 
+func TestGitHubReworkFixedRestoresRecordedApproval(t *testing.T) {
+	for _, bind := range []bool{true, false} {
+		name := "current occurrence"
+		if bind {
+			name = "explicit occurrence"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := stalledReworkEnv(t)
+			args := []string{"github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa"}
+			e.ok("github", args...)
+			e.ok("github", "github", "approved", "--slice", "I1.1", "--head", "aaa", "--by", "rev")
+			e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "aaa", "--failure")
+			client := api.Client{BaseURL: e.serverURL(), Actor: "github", HTTP: e.http}
+			req := api.GitHubRequest{SliceID: "I1.1", HeadSHA: "aaa", Reason: flow.ResumeChecksFailedAfterApproval}
+			var queued flow.Result
+			if err := client.Post(t.Context(), "/v1/github/pr-rework", "red", req, &queued); err != nil {
+				t.Fatal(err)
+			}
+			if out, code := e.run("github", append(args, "--rework-event", "stale")...); code == 0 || !strings.Contains(out, "not the current rework") {
+				t.Fatalf("stale restore exited %d: %s", code, out)
+			}
+			if bind {
+				args = append(args, "--rework-event", e.board().Slices[0].ReworkEvent)
+			}
+			if out := e.ok("github", args...); !strings.Contains(out, "pr_approved") || strings.Contains(out, "pr_opened") {
+				t.Fatal(out)
+			}
+			if sl := e.board().Slices[0]; sl.Status != flow.SliceApproved || sl.PR.ApprovedBy != "rev" {
+				t.Fatal(sl)
+			}
+			if out := e.ok("github", "help"); !strings.Contains(out, "checks_failed slice turns green on a rerun, it returns to review") || !strings.Contains(out, "checks_failed_after_approval slice turns green on a rerun, it restores the recorded approval") {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
 func TestGitHubPollRefusesANegativeInterval(t *testing.T) {
 	e := newEnv(t)
 	if out, code := e.poll(branchPRs{}, "--every", "-1m"); code != 2 || !strings.Contains(out, "--every") {

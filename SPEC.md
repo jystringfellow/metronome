@@ -115,6 +115,12 @@ when a merge ask is open.
   State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its tests are green and its PR moves into review, and it reserves a Review slot at claim.
 - PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
+  If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
+  approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
+  behind policy of `rework` that applies to the PR, defers restoration. Claimed rework still follows the run
+  protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
+  to restoring that occurrence at the recorded head; a manual restore without one targets the current
+  occurrence. Metronome reruns checks at most once per head.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
