@@ -68,6 +68,47 @@ func TestTeamPRRegistryReplay(t *testing.T) {
 	}
 }
 
+func TestTeamReposOrderAndCursor(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	for _, pr := range []RegisteredPR{
+		{Repo: "acme/second", Number: 1, FirstSeenAt: now.Add(time.Minute)},
+		{Repo: "acme/app", Number: 9, FirstSeenAt: now}, {Repo: "acme/app", Number: 2, FirstSeenAt: now},
+		{Repo: "acme/ended", Number: 1, FirstSeenAt: now, EndedAt: now},
+		{Repo: "acme/noticed", Number: 1, FirstSeenAt: now, NoticedAt: now},
+		{Repo: "acme/old", Number: 1, FirstSeenAt: now.Add(-time.Nanosecond)},
+	} {
+		state.prRegistry[prKey(pr.Repo, pr.Number)] = pr
+	}
+	for _, test := range []struct {
+		after string
+		limit int
+		want  []string
+		next  string
+	}{
+		{"", 200, []string{"acme/app", "acme/second"}, ""},
+		{"", 1, []string{"acme/app"}, "acme/app"},
+		{"acme/app", 1, []string{"acme/second"}, ""},
+		{"acme/second", 200, []string{}, ""},
+	} {
+		page := state.teamNotifyRepos(now, test.after, test.limit)
+		if page.Repos == nil || !slices.Equal(page.Repos, test.want) || page.Exhausted != (test.next == "") ||
+			(page.Next == nil) != (test.next == "") || (page.Next != nil && *page.Next != test.next) {
+			t.Fatalf("after %q limit %d: %+v", test.after, test.limit, page)
+		}
+	}
+	for _, test := range []struct {
+		since time.Time
+		after string
+		limit int
+	}{{time.Time{}, "", 200}, {now, "Acme/App", 200}, {now, "", 0}, {now, "", 201}} {
+		engine := &Engine{state: state}
+		if _, err := engine.TeamNotifyRepos(test.since, test.after, test.limit); CodeOf(err) != CodeInvalid {
+			t.Fatalf("accepted invalid repos request: %+v (%v)", test, err)
+		}
+	}
+}
+
 func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 	state := NewState()
 	now := time.Now().UTC()

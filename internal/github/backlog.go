@@ -54,6 +54,9 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		id := fmt.Sprintf("%s#%d", repo, issue.Number)
 		body := issue.Body
 		intent := filedFollowUpIntent(body)
+		if intent == "" {
+			intent = filedFlakeIntent(body)
+		}
 		if intent != "" {
 			// A filed bullet is prose, even if removing HTML comments would expose a directive.
 			body = ""

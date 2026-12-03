@@ -1,7 +1,8 @@
 # Tell a team about recorded pull requests
 
-Configure `teams` and `team_notify` together in the [instance file](configuration.md#file-contract).
-Each routed repo has one owning team, which supplies a channel, a mention, and a `since` timestamp.
+Configure `team_notify` with `teams`, a `route_command`, or both in the
+[instance file](configuration.md#file-contract). Each routed repo has one owning team, which supplies
+a channel, a mention, and a `since` timestamp.
 The instance loop works without `github_poll`; it only considers identities Metronome has already
 recorded in `pr_opened` or `pr_adopted`. It never reads unmapped repos or PRs first recorded before
 the team's `since`. The cutoff is inclusive and uses Metronome's first recording time, not GitHub's
@@ -13,6 +14,42 @@ them ready. A replaced PR can still be told if it remains open. A PR observed cl
 recorded as ended; a merge recorded by Metronome also ends the slice's current PR. Ended is final:
 an ended PR is never issued, even if it is later reopened. Missing or unreadable PRs are skipped
 without adding them to carry; a round in which every candidate read fails reports a failure.
+
+## Look up the owning team
+
+Set `team_notify.route_command` to the argv of an operator-provided lookup command and
+`team_notify.route_since` to a nonzero RFC 3339 timestamp. Both are required for command lookup.
+The command can supply all routes without a `teams` list. If it returns a route for a repo, that
+route overrides the file's team, channel and mention. Its cutoff is the later of `route_since`
+and the route's optional `since`. A repo omitted from a successful report uses its file team and
+that team's own cutoff, or is skipped if the file has no mapping.
+
+`METRONOME_REPOS` names a JSON file containing `{"repos":["acme/app"]}`. The repo list is sorted,
+deduplicated and lowercase. It includes the current page's repos and any carried PRs' repos.
+The file has mode `0600` in a private temporary directory removed after lookup. Metronome strips
+inherited credentials and discards stderr, as for the notice command.
+
+Exit successfully and write exactly one UTF-8 JSON object to stdout, under 1 MiB:
+
+```json
+{"routes":[{"repo":"acme/app","team":"example","channel":"#example","mention":"@example","since":"2026-12-03T07:00:00Z"}]}
+```
+
+`routes` must be an array, which may be empty. Each asked repo may appear at most once, regardless
+of case. `repo`, `team`, `channel` and `mention` are required and follow the instance file's repo,
+name and destination rules. `since`, if present, must be a nonzero RFC 3339 string. Unknown and
+duplicate fields are invalid; overflow kills the command's process group.
+
+Each round looks up at most 200 fresh repos, sorted by repo, with pending PRs first recorded at
+or after the earliest of `route_since` and any file team's `since`. The loop checks those PRs against
+their winning routes' cutoffs. It re-fetches the same repo page and resumes after its PR cursor
+until that page is consumed, then advances the repo cursor. An unmapped page costs one round;
+the scan wraps after the last page. Carry alone does not advance the PR cursor.
+
+A failed command or invalid report fails the round closed: no PRs are issued or recorded, no
+file fallback is used, and carry and both cursors stay unchanged. Route stdout is never logged
+or stored in events. Only repo and cutoff are sent for candidate filtering; the winning team name
+is recorded on successful delivery, but its channel and mention stay local.
 
 ## Command input and report
 

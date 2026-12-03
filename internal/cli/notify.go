@@ -178,6 +178,16 @@ func runDeliveryCommand(ctx context.Context, args []string, envName, fileName st
 }
 
 func runDeliveryWithStart(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors, start func(context.Context, *exec.Cmd) error) error {
+	return runReportWithStart(ctx, args, envName, fileName, payload, extraEnv, errs, func(body []byte) bool {
+		return validDeliveredReport(body, issued)
+	}, start)
+}
+
+func runReportCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool) error {
+	return runReportWithStart(ctx, args, envName, fileName, payload, extraEnv, errs, accept, nil)
+}
+
+func runReportWithStart(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool, start func(context.Context, *exec.Cmd) error) error {
 	dir, err := os.MkdirTemp("", "metronome-notify-*")
 	if err != nil {
 		return errs.input
@@ -214,7 +224,7 @@ func runDeliveryWithStart(ctx context.Context, args []string, envName, fileName 
 	if err != nil {
 		return errs.command
 	}
-	if !validDeliveredReport(report.buf.Bytes(), issued) {
+	if !accept(report.buf.Bytes()) {
 		return errs.report
 	}
 	return nil

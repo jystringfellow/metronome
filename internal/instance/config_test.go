@@ -99,6 +99,84 @@ func TestTeamNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyRouteConfig(t *testing.T) {
+	const team = `{"name":"example","repos":["acme/app"],"channel":"#example","mention":"@example","since":"2026-12-03T07:00:00Z"}`
+	const command = `,"route_command":["./route-team","lookup"]`
+	const since = `,"route_since":"2026-12-03T08:00:00Z"`
+	parse := func(teams, route string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,` + teams + `"team_notify":{"every":"1m","command":["./notify-team"]` + route + `}}`))
+	}
+	for _, test := range []struct{ teams, floor string }{
+		{`"teams":[` + team + `],`, "2026-12-03T07:00:00Z"},
+		{`"teams":[],`, "2026-12-03T08:00:00Z"},
+		{"", "2026-12-03T08:00:00Z"},
+	} {
+		cfg, err := parse(test.teams, command+since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cfg.TeamNotify.RouteCommand, []string{"./route-team", "lookup"}) ||
+			cfg.TeamNotify.RouteSince.Format(time.RFC3339) != "2026-12-03T08:00:00Z" || cfg.TeamRouteFloor().Format(time.RFC3339) != test.floor {
+			t.Fatalf("unexpected route config: %+v, floor %v", cfg.TeamNotify, cfg.TeamRouteFloor())
+		}
+	}
+	for label, route := range map[string]string{
+		"missing since": command, "missing command": since, "empty argv": `,"route_command":[]` + since,
+		"empty executable": `,"route_command":[""]` + since, "null argv": `,"route_command":null` + since,
+		"duplicate command": command + since + `,"Route_Command":["other"]`, "numeric since": command + `,"route_since":42`,
+		"null since": command + `,"route_since":null`, "empty since": command + `,"route_since":""`,
+		"zero since": command + `,"route_since":"0001-01-01T00:00:00Z"`, "malformed since": command + `,"route_since":"2026-12-03T8:00:00Z"`,
+	} {
+		t.Run(label, func(t *testing.T) {
+			if _, err := parse(`"teams":[`+team+`],`, route); err == nil {
+				t.Fatal("accepted invalid route config")
+			}
+		})
+	}
+}
+
+func TestParseRouteReport(t *testing.T) {
+	const entry = `{"repo":"Acme/App","team":"example","channel":"#example","mention":"@example"}`
+	report := func(entries string) string { return `{"routes":[` + entries + `]}` }
+	asked := map[string]bool{"acme/app": true}
+	if routes, err := ParseRouteReport([]byte(report("")), asked); err != nil || len(routes) != 0 {
+		t.Fatalf("empty routes: %+v (%v)", routes, err)
+	}
+	for _, value := range []string{"", `,"since":"2026-12-03T08:00:00Z"`} {
+		routes, err := ParseRouteReport([]byte(report(strings.TrimSuffix(entry, "}")+value+"}")), asked)
+		if err != nil || len(routes) != 1 || routes[0].Repo != "acme/app" || routes[0].Team != "example" ||
+			routes[0].Channel != "#example" || routes[0].Mention != "@example" || routes[0].Since.IsZero() != (value == "") {
+			t.Fatalf("valid routes: %+v (%v)", routes, err)
+		}
+	}
+	invalid := map[string]string{
+		"UTF-8": report(strings.Replace(entry, "#example", "#\xff", 1)), "trailing": report(entry) + `{}`,
+		"missing routes": `{}`, "null routes": `{"routes":null}`, "not an array": `{"routes":{}}`,
+		"unknown report field": `{"routes":[],"other":0}`, "duplicate routes": `{"routes":[],"Routes":[]}`,
+		"wrong case": `{"Routes":[]}`, "unasked": report(strings.Replace(entry, "Acme/App", "acme/other", 1)),
+		"duplicate repo": report(entry + "," + strings.ToLower(entry)), "invalid team": report(strings.Replace(entry, `"example"`, `"Example"`, 1)),
+	}
+	for label, suffix := range map[string]string{
+		"unknown entry field": `,"other":0`, "duplicate channel": `,"Channel":"#duplicate"`, "null since": `,"since":null`,
+		"invalid since": `,"since":"2026-12-03T08:00:00,5Z"`,
+	} {
+		invalid[label] = report(strings.TrimSuffix(entry, "}") + suffix + "}")
+	}
+	for _, field := range []string{`"repo":"Acme/App",`, `"team":"example",`, `"channel":"#example",`, `,"mention":"@example"`} {
+		invalid["missing "+field] = report(strings.Replace(entry, field, "", 1))
+	}
+	for _, channel := range []string{`#example\n`, " #example", strings.Repeat("x", 257)} {
+		invalid["channel "+channel] = report(strings.Replace(entry, "#example", channel, 1))
+	}
+	for label, data := range invalid {
+		t.Run(label, func(t *testing.T) {
+			if routes, err := ParseRouteReport([]byte(data), asked); routes != nil || err == nil || err.Error() != "invalid team route report" {
+				t.Fatalf("wanted fixed error, got %+v (%v)", routes, err)
+			}
+		})
+	}
+}
+
 func TestParseWorkstreamDefaults(t *testing.T) {
 	for _, trust := range []string{`["Team", "acme", "team"]`, `"Team,acme,team"`} {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{
@@ -257,6 +335,23 @@ func TestNotifyRulesConfig(t *testing.T) {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"default","notify":{"every":"` + every + `","command":["example"],"rules":true}}]}`))
 		if err != nil || !cfg.Workstreams[0].Notify.Rules || cfg.Workstreams[0].Notify.Interval().String() != every {
 			t.Fatal(cfg, err)
+		}
+	}
+}
+
+func TestNotifyRulesDecisionRecord(t *testing.T) {
+	data, err := os.ReadFile("../../SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(data), "- Personal notify rules (2026-12-03):")
+	if !found {
+		t.Fatal("SPEC.md is missing the dated personal notify rules decision")
+	}
+	decision, _, _ := strings.Cut(rest, "\n\n")
+	for _, required := range []string{"F159(7)", "Moderation remains Open", "proposed tier is 3"} {
+		if !strings.Contains(decision, required) {
+			t.Errorf("personal notify rules decision is missing %q", required)
 		}
 	}
 }

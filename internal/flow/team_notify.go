@@ -107,6 +107,39 @@ func validTeamRepo(repo string) bool {
 	return validTeamPRKey(repo + "#1")
 }
 
+type TeamRepos struct {
+	Repos     []string `json:"repos"`
+	Next      *string  `json:"next,omitempty"`
+	Exhausted bool     `json:"exhausted"`
+}
+
+func (e *Engine) TeamNotifyRepos(since time.Time, after string, limit int) (TeamRepos, error) {
+	if since.IsZero() || (after != "" && !validTeamRepo(after)) || limit < 1 || limit > 200 {
+		return TeamRepos{}, fail(CodeInvalid, "repos requires a since timestamp, a valid optional repo cursor and a limit of 1 to 200")
+	}
+	var result TeamRepos
+	e.View(func(s *State) { result = s.teamNotifyRepos(since, after, limit) })
+	return result, nil
+}
+
+func (s *State) teamNotifyRepos(since time.Time, after string, limit int) TeamRepos {
+	seen := map[string]bool{}
+	result := TeamRepos{Repos: []string{}, Exhausted: true}
+	for _, pr := range s.prRegistry {
+		if pr.Repo > after && !seen[pr.Repo] && pr.EndedAt.IsZero() && pr.NoticedAt.IsZero() && !pr.FirstSeenAt.Before(since) {
+			seen[pr.Repo] = true
+			result.Repos = append(result.Repos, pr.Repo)
+		}
+	}
+	slices.Sort(result.Repos)
+	if len(result.Repos) > limit {
+		result.Repos = result.Repos[:limit]
+		result.Next = &result.Repos[limit-1]
+		result.Exhausted = false
+	}
+	return result
+}
+
 func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry []string, limit int) (TeamCandidates, error) {
 	if len(routes) < 1 || len(routes) > 1000 || len(carry) > 100 || limit < 1 || limit > 100 {
 		return TeamCandidates{}, fail(CodeInvalid, "candidates requires 1 to 1000 routes, at most 100 carry keys and a limit of 1 to 100")

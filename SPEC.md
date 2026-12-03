@@ -91,6 +91,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /watch sets dashboards and alerts per release. /triage runs on a breach, ticket, or schedule. /learn turns findings into backlog items.
 - Context: metrics and logs, support tickets, hypotheses written at plan time.
 - Exit gate: findings logged to the backlog, and each hypothesis written at plan time marked proved or not.
+- The scheduled [GitHub flake manager](docs/manager.md#filing-suspected-flaky-actions-checks) files at most five
+  suspected Actions checks per round, prioritizing the most distinct head commits with a failure that passed on
+  a later attempt of the same run, then breaking ties by check key. Checks held back remain eligible in later
+  rounds while their evidence is in the configured window. Filing does not trigger retries or change Ready limits.
 
 ## 3. Orchestrator and WIP limits
 
@@ -219,22 +223,28 @@ Humans are a flag and an inbox, not a stage.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
-  at or after that team's `since`. The registry follows PR identities, so replaced-but-open PRs still
+  at or after that team's `since`. An optional `route_command` looks up owning teams in repo pages:
+  returned routes override the file and use the later of `route_since` and their own optional cutoff.
+  Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
+  The registry follows PR identities, so replaced-but-open PRs still
   qualify. Drafts are held; ended is final and ended PRs are never issued. Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
   `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add, copy, list and remove their own rules
-  in a workstream; live rules are shareable and only the rule owner may remove a rule. Rule data is
-  limited to a closed trigger and an optional approver filter. Matching happens at stored event
+  in a workstream; live rules are shareable and only the rule owner may remove a rule.
+  Moderation remains Open. Rule data is limited to a closed trigger and an optional approver filter.
+  Matching happens at stored event
   sequence and snapshots subject metadata for replay. At most 500 rules per workstream and 100
   pending matches per rule are kept; removal retains released matches for issued acknowledgements,
   bounded by the newest 20 removed rules per owner and 200 per workstream. Rule commands bind
-  request IDs to verified identity, actor, workstream and operation. Operators opt into a separate
+  request IDs to verified identity, actor, workstream and operation. This slice implements F159(7)
+  as an independent delivery loop rather than a second phase of the wait loop. Operators opt into a separate
   `notify-rules` loop; a rule child waits for an active wait round, but never holds up a later wait
   round. Rule events are forward-only. See [personal rules](docs/notify.md#personal-rules) for the
-  trigger mapping, retry and rollback contracts.
+  trigger mapping, retry and rollback contracts. The proposed tier is 3; the repository approver determines
+  the effective tier.
 
 With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
 specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,
