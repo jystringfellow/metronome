@@ -141,11 +141,14 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, criteria, labels, PR references and `after`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
+| Ready | Update rank, title, intent, criteria, labels, PR references, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
 | Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
 | Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
+
+Intake captures `takeover` on add or on the first Ready update that supplies it. Once captured, the assignee
+and state stay frozen until a restore, which replaces the snapshot or clears it if the source omits it.
 
 Rank is the item's 1-based position in the full source list, including skipped items. Previously parked
 items retain their front-of-queue priority. Shelving frees Ready room before refill. Adds and restores
@@ -375,6 +378,7 @@ same event; ask changes follow them.
 | `pr` | When known for a slice: `repo`, `number`, `head`. |
 | `runner`, `branch` | Runner on claim; branch on submission. |
 | `ask` | On ask transitions: `id`, `type`, `question`, `owner`, and `answer` when answered. |
+| `takeover` | When captured, the frozen source `assignee` and `state` for the item at the time of the transition. |
 
 | Transition | Meaning |
 | --- | --- |
@@ -424,6 +428,7 @@ It resolves issues by `OWNER/NAME#N` or by a unique `Metronome: REF` line in a p
 or ambiguous body refs are reported and skipped. An issue addressed directly outside the project can still
 receive claims, PR comments and closure, but its Status is skipped. Failed reads or writes and missing project
 fields or options fail the round. `--status-field` names the single-select field (default `Status`).
+The GitHub Project publisher ignores `takeover`.
 
 | Default Status | Transitions |
 | --- | --- |
