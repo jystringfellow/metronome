@@ -1,5 +1,7 @@
 # Notify people about waits
 
+To tell a repository's owning team about recorded PRs, see [team notices](team-notify.md).
+
 A workstream can run one operator-configured, supervised [notify command](configuration.md). An open
 ask addressed to a person has key `ask:<flagID>`. A slice waiting for review has key
 `review:<sliceID>@<event-seq>`, where the sequence identifies the entry into `in_review`. Review waits

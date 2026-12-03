@@ -70,6 +70,8 @@ const (
 	EvReworkFixed             = "rework_fixed"
 	EvReworkMerged            = "rework_merged"
 	EvWaitsNotified           = "waits_notified"
+	EvPREnded                 = "pr_ended"
+	EvPRNoticesRecorded       = "pr_notices_recorded"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
@@ -334,6 +336,7 @@ func (s *State) apply(e Event) error {
 		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
+		s.registerPR(s.Slices[p.SliceID], e.At)
 	case EvPublisherAdvanced:
 		var p publisherAdvanced
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1035,6 +1038,7 @@ func (s *State) apply(e Event) error {
 			}
 		}
 		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom}
+		s.registerPR(sl, e.At)
 		for index := range sl.PendingReplies {
 			if sl.PendingReplies[index].Head == "" && sl.PendingReplies[index].Repo == p.Repo && sl.PendingReplies[index].Number == p.Number {
 				sl.PendingReplies[index].Head = p.HeadSHA
@@ -1292,6 +1296,7 @@ func (s *State) apply(e Event) error {
 				pr.MergedAt = e.At
 			}
 			sl.PR = &pr
+			s.endRegisteredPR(prKey(pr.Repo, pr.Number), "merged", e.At)
 		}
 		for _, sibling := range s.itemSlices(sl.ItemID) {
 			if slices.Contains(sibling.WaitsOn, sl.ID) {
@@ -1323,6 +1328,10 @@ func (s *State) apply(e Event) error {
 		it.ReleaseVerified = false
 	case EvWaitsNotified:
 		return s.applyWaitsNotified(e)
+	case EvPREnded:
+		return s.applyPREnded(e)
+	case EvPRNoticesRecorded:
+		return s.applyPRNoticesRecorded(e)
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

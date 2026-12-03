@@ -49,9 +49,9 @@ func TestNotifyRoutes(t *testing.T) {
 	open := api.NewService()
 	open.Ready(eng, storage)
 	const path = "/v1/workstreams/default/notify"
-	check := func(service *api.Service, suffix, actor, token string, want int, guard bool) {
+	check := func(service *api.Service, route, actor, token string, want int, guard bool) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path+suffix, strings.NewReader(`not a JSON body`))
+		req := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`not a JSON body`))
 		if actor != "" {
 			req.Header.Set(api.HeaderActor, actor)
 		}
@@ -61,20 +61,20 @@ func TestNotifyRoutes(t *testing.T) {
 		response := httptest.NewRecorder()
 		service.ServeHTTP(response, req)
 		if response.Code != want || (guard && !strings.Contains(response.Body.String(), "notify requires an in-process loop")) {
-			t.Fatalf("%s as %q: got %d %s; want %d (guard: %t)", suffix, actor, response.Code, response.Body, want, guard)
+			t.Fatalf("%s as %q: got %d %s; want %d (guard: %t)", route, actor, response.Code, response.Body, want, guard)
 		}
 	}
-	for _, suffix := range []string{"/batch", "/record"} {
-		check(server, suffix, "", "", http.StatusUnauthorized, false)
-		check(server, suffix, "", runToken, http.StatusForbidden, false)
-		check(open, suffix, "", "", http.StatusForbidden, true)
-		check(open, suffix, "", runToken, http.StatusForbidden, false)
+	for _, route := range []string{path + "/batch", path + "/record", "/v1/team-notify/candidates", "/v1/team-notify/ended", "/v1/team-notify/record"} {
+		check(server, route, "", "", http.StatusUnauthorized, false)
+		check(server, route, "", runToken, http.StatusForbidden, false)
+		check(open, route, "", "", http.StatusForbidden, true)
+		check(open, route, "", runToken, http.StatusForbidden, false)
 		for _, actor := range []string{"pat", "operator", "instance"} {
 			token := oidctest.Sign(t, "RS256", "first", map[string]any{
 				"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": actor + "-id", "preferred_username": actor,
 			})
-			check(server, suffix, actor, token, http.StatusForbidden, true)
-			check(open, suffix, actor, token, http.StatusForbidden, true)
+			check(server, route, actor, token, http.StatusForbidden, true)
+			check(open, route, actor, token, http.StatusForbidden, true)
 		}
 	}
 	client := &api.Client{BaseURL: "http://127.0.0.1", Actor: "instance", HTTP: api.LocalHTTP(server)}
