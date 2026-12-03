@@ -223,8 +223,8 @@ func TestProposalRefusals(t *testing.T) {
 		h.backlog(1)
 		h.approvedItemAt("I1", 1, 1)
 		itemApprove := proposalFlag(h, proposalItem, flow.AskApprove, "pat")
-		sliceApprove := proposalFlag(h, flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, flow.AskApprove, "pat")
 		slice := h.claimAndApprove()
+		sliceApprove := proposalFlag(h, flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, flow.AskApprove, "pat")
 		h.ok(h.eng.MergeReadiness(ctx(), "github", "", slice, "acme/app", 10, "sha-"+slice, "", true, ""))
 		var merge string
 		h.eng.View(func(s *flow.State) { merge = s.SliceView(slice).MergeAsk.ID })

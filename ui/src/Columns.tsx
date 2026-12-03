@@ -70,6 +70,9 @@ export function SliceState({ slice, lookup, claimed }: { slice: Slice; lookup: L
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
       waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
     </Typography>}
+    {!!slice.hold_asks?.length && <Typography variant="body2" color="text.secondary">
+      held: {slice.hold_asks.map(ask => ask.owner ? `${ask.id} waiting on ${ask.owner}` : ask.id).join(', ')}
+    </Typography>}
     {slice.item_dependencies?.map(dependency => {
       const waiting = slice.waits_on_items?.includes(dependency.ref);
       return (waiting || !dependency.waiting && dependency.reason) && <Typography key={dependency.ref} variant="body2" color="text.secondary">

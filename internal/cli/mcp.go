@@ -440,8 +440,16 @@ type sliceWork struct {
 	Status       flow.SliceStatus `json:"status"`
 	WaitsOn      []string         `json:"waits_on"`
 	WaitsOnItems []string         `json:"waits_on_items"`
+	HoldAsks     []holdAskWork    `json:"hold_asks,omitempty"`
 	Rework       bool             `json:"rework"`
 	RunID        string           `json:"run_id,omitempty"`
+}
+
+type holdAskWork struct {
+	ID       string       `json:"id"`
+	Ask      flow.AskType `json:"ask"`
+	Owner    string       `json:"owner"`
+	Question string       `json:"question"`
 }
 
 type askWork struct {
@@ -480,8 +488,12 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 		if sl.Status == flow.SliceMerged {
 			continue
 		}
-		view.Slices = append(view.Slices, sliceWork{ID: sl.ID, ItemID: sl.ItemID, Title: sl.Title, Repo: sl.Repo, Status: sl.Status,
-			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID})
+		work := sliceWork{ID: sl.ID, ItemID: sl.ItemID, Title: sl.Title, Repo: sl.Repo, Status: sl.Status,
+			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID}
+		for _, ask := range sl.HoldAsks {
+			work.HoldAsks = append(work.HoldAsks, holdAskWork{ID: ask.ID, Ask: ask.Ask, Owner: ask.Owner, Question: ask.Question})
+		}
+		view.Slices = append(view.Slices, work)
 	}
 	for _, f := range board.Flags {
 		if !f.Closed {

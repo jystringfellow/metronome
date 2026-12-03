@@ -943,7 +943,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			if chosen.Status != SliceQueued && chosen.Status != SliceStalled {
 				return fail(CodeConflict, "slice %s is %s, not claimable", chosen.ID, chosen.Status)
 			}
-			if message := d.s.waitMessage(chosen, true); message != "" {
+			if message := d.s.blockMessage(chosen, true); message != "" {
 				return fail(CodeConflict, "slice %s %s", chosen.ID, message)
 			}
 			if err := fits(chosen); err != nil {
@@ -975,7 +975,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 								if !assigned {
 									waiting = append(waiting, fmt.Sprintf("%s is assigned to runner %s", sl.ID, it.Assignment.Runner))
 								}
-							} else if message := d.s.waitMessage(sl, false); message != "" {
+							} else if message := d.s.blockMessage(sl, false); message != "" {
 								waiting = append(waiting, sl.ID+" "+message)
 							}
 						}

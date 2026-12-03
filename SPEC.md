@@ -163,7 +163,11 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
-  - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it. A stall that lasts past the stall timeout (Open) parks it.
+  - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it unless it is held. A stall that lasts past the stall timeout (Open) parks it.
+  - Held: a queued or stalled slice with an open decide, answer, approve or verify ask (`metronome ask --slice`).
+    Claims skip it until the ask is answered (`metronome answer`). A timed-out answer ask lifts its hold;
+    a decide ask does not time out. Merge and review asks never hold a slice. A hold keeps any slots the
+    slice already has and does not stop a stall from parking it.
   - Parked: an ask or a stall timed out. Frees every slot it holds and returns to the front of its stage's queue with handoff notes.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
@@ -341,6 +345,8 @@ Both models run at the same time through one claim protocol.
 
 - Cloud runners are dispatched work when the orchestrator claims a free slot on their behalf. Local runners pull work from the engineer's own agent tool.
 - Claim protocol calls: claim (checks the stage WIP limit, grants a lease with a runner id, takes a slot), get_context (returns the context bundle), heartbeat (renews the lease and records progress), flag (sets needs-human with an ask type and question, the slot is kept), submit (links the branch or PR and evidence, moves the item toward Test), release (ends the run on abandon; the slice's slots are freed only when it parks).
+- Execution claims skip held slices. An explicit slice claim conflicts and names the open holds and their
+  owners. `no_work` lists held slices as `I1.2 held: F4 waiting on pat`.
 - Keeping the tracker current: state comes from runner reports (proposals only), from git and GitHub events (a branch name or a Work-Item commit trailer ties a PR to an item, and PR opened, CI results, and review events move the item), and from leases and timers (a missed heartbeat expires the lease and the slice becomes stalled, as defined in section 4).
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.

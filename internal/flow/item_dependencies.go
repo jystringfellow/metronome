@@ -78,6 +78,48 @@ func (s *State) waitsOnItems(sl *Slice) []string {
 	return refs
 }
 
+func (s *State) holdAsks(sl *Slice) []Flag {
+	if sl.Status != SliceQueued && sl.Status != SliceStalled {
+		return nil
+	}
+	subject := Subject{Kind: SubjectSlice, ID: sl.ID}
+	var asks []Flag
+	for _, flag := range s.Flags {
+		if flag.Closed || flag.withdrawn || flag.Subject != subject {
+			continue
+		}
+		switch flag.Ask {
+		case AskDecide, AskAnswer, AskApprove, AskVerify:
+			asks = append(asks, *flag)
+		}
+	}
+	sort.Slice(asks, func(left, right int) bool { return flagIDLess(asks[left].ID, asks[right].ID) })
+	return asks
+}
+
+func HoldMessage(asks []Flag) string {
+	if len(asks) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(asks))
+	for _, ask := range asks {
+		part := ask.ID
+		if ask.Owner != "" {
+			part += " waiting on " + ask.Owner
+		}
+		parts = append(parts, part)
+	}
+	return "held: " + strings.Join(parts, ", ")
+}
+
+func (s *State) blockMessage(sl *Slice, detailed bool) string {
+	wait, hold := s.waitMessage(sl, detailed), HoldMessage(s.holdAsks(sl))
+	if wait != "" && hold != "" {
+		return wait + ", " + hold
+	}
+	return wait + hold
+}
+
 func SourceTargetID(target string) string {
 	if target == "" {
 		return ""
@@ -128,6 +170,7 @@ func (s *State) SliceView(id string) Slice {
 	}
 	if sl.Status == SliceQueued || sl.Status == SliceStalled {
 		sl.WaitsOnItems = s.waitsOnItems(&sl)
+		sl.HoldAsks = s.holdAsks(&sl)
 	}
 	return sl
 }
