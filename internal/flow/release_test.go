@@ -14,6 +14,204 @@ import (
 var released = flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/42"}
 var releaseFailed = flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}
 
+func (h *harness) setReleasePolicy(policy string) flow.Result {
+	h.t.Helper()
+	return h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: policy}))
+}
+
+func releaseEventCount(result flow.Result, eventType string) int {
+	count := 0
+	for _, event := range result.Events {
+		if event.Type == eventType {
+			count++
+		}
+	}
+	return count
+}
+
+func wantReviewEvent(t *testing.T, result flow.Result, eventType, field string, want bool) {
+	t.Helper()
+	if releaseEventCount(result, eventType) != 1 {
+		t.Fatalf("want exactly one %s: %+v", eventType, result.Events)
+	}
+	for _, event := range result.Events {
+		if event.Type == eventType {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(event.Data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			var value bool
+			if raw, ok := fields[field]; ok {
+				if err := json.Unmarshal(raw, &value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if value != want {
+				t.Fatalf("%s want %s=%v: %s", eventType, field, want, event.Data)
+			}
+		}
+	}
+}
+
+func TestReleaseSettingsNoneReplay(t *testing.T) {
+	h := newHarness(t, nil)
+	result := h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "none"}))
+	if len(result.Events) != 1 || releaseEventCount(result, flow.EvWorkstreamReleaseSet) != 1 {
+		t.Fatal(result)
+	}
+	view := func(eng *flow.Engine) []flow.WorkstreamView {
+		var value []flow.WorkstreamView
+		eng.View(func(s *flow.State) {
+			if settings := s.Workstreams[flow.DefaultWorkstream].ReleaseSettings(); settings.ClaimTiers != "none" {
+				t.Fatal(settings)
+			}
+			value = s.WorkstreamViews()
+		})
+		return value
+	}
+	if !reflect.DeepEqual(view(h.eng), view(h.reload())) {
+		t.Fatal("replay changed workstream state")
+	}
+	_, err := h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: "bogus"})
+	wantCode(t, err, flow.CodeInvalid)
+	if !strings.Contains(err.Error(), "2_and_3, all or none") {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Append(ctx(), []flow.Event{{ID: "invalid-release", Type: flow.EvWorkstreamReleaseSet, Actor: "owner", At: h.clock.Now(),
+		Data: json.RawMessage(`{"workstream":"default","settings":{"claim_tiers":"bogus"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.NewEngine(ctx(), h.cfg, h.store, h.clock.Now); err == nil || !strings.Contains(err.Error(), "2_and_3, all or none") {
+		t.Fatalf("want invalid release policy replay error, got %v", err)
+	}
+}
+
+func TestReleasePolicyByTier(t *testing.T) {
+	for _, policy := range []string{"none", "2_and_3", "all"} {
+		for tier := range 4 {
+			t.Run(fmt.Sprintf("%s/tier_%d", policy, tier), func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.setReleasePolicy(policy)
+				h.backlog(1)
+				h.approvedItemAt("I1", 2, tier)
+				before := h.eng.LastSeq()
+				first, second := h.claim("runner").SliceID, h.claim("runner").SliceID
+				h.toReview(first)
+				h.toReview(second)
+				wantRelease := policy == "all" || (policy == "2_and_3" && tier >= 2)
+				wantSlots, wantDone := 0, 1
+				if wantRelease {
+					wantSlots, wantDone = 1, 0
+				}
+				for index, id := range []string{first, second} {
+					approval := h.ok(h.eng.PRApproved(ctx(), "github", "", id, "sha-"+id, "rev"))
+					wantReviewEvent(t, approval, flow.EvPRApproved, "keeps_review", index == 1)
+					if slots := index * wantSlots; releaseEventCount(approval, flow.EvReleaseSlotTaken) != slots ||
+						releaseEventCount(approval, flow.EvItemAwaitsRelease) != 0 || h.usage().Release != slots {
+						t.Fatal(approval, h.usage())
+					}
+				}
+				for index, id := range []string{first, second} {
+					merge := h.ok(h.eng.PRMerged(ctx(), "github", "", id, ""))
+					if releaseEventCount(merge, flow.EvItemDone) != index*wantDone || h.usage().Release != wantSlots {
+						t.Fatal(merge, h.usage())
+					}
+				}
+				if wantRelease {
+					if item := h.item("I1"); item.Status != flow.ItemReleasing || !item.HoldsRelease {
+						t.Fatal(item)
+					}
+				} else {
+					h.wantDone("I1")
+				}
+				if policy == "none" {
+					for _, event := range h.eng.EventsAfter(before, 0) {
+						if event.Type == flow.EvFlagRaised {
+							t.Fatalf("unexpected ask: %s", event.Data)
+						}
+					}
+					if tier == 2 {
+						req := flow.ReleaseClaimRequest{Runner: "runner", Workstream: flow.DefaultWorkstream}
+						_, err := h.eng.ClaimRelease(ctx(), "runner", "", req)
+						wantCode(t, err, flow.CodeNoWork)
+						req.Item = "I1"
+						_, err = h.eng.ClaimRelease(ctx(), "runner", "", req)
+						wantCode(t, err, flow.CodeConflict)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestReleaseMergeOrderAndReviewAccounting(t *testing.T) {
+	for _, test := range []struct {
+		name, policy string
+		early        bool
+	}{
+		{name: "reverse merge order", policy: "none"},
+		{name: "early merge", policy: "none", early: true},
+		{name: "early merge with release", policy: "2_and_3", early: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.setReleasePolicy(test.policy)
+			h.backlog(1)
+			h.approvedItem("I1", 2)
+			firstRun, second := h.claim("runner"), h.claim("runner").SliceID
+			first := firstRun.SliceID
+			h.toReview(second)
+			approve := func(id string) { h.ok(h.eng.PRApproved(ctx(), "github", "", id, "sha-"+id, "rev")) }
+			checkReview := func(result flow.Result, frees, firstHolds, secondHolds bool) {
+				t.Helper()
+				wantReviewEvent(t, result, flow.EvPRMerged, "frees_review", frees)
+				if h.slice(first).HoldsReview != firstHolds || h.slice(second).HoldsReview != secondHolds {
+					t.Fatalf("unexpected Review holds: first=%v second=%v", h.slice(first).HoldsReview, h.slice(second).HoldsReview)
+				}
+			}
+			var initial, final flow.Result
+			wantDone := 1
+			if test.early {
+				h.ok(h.eng.Submit(ctx(), "runner", "", firstRun.RunID, "feature"))
+				h.ok(h.eng.PROpened(ctx(), "github", "", first, "acme/app", 11, "sha-"+first))
+				if h.slice(first).Status != flow.SlicePROpen || !h.slice(first).HoldsReview || !h.slice(second).HoldsReview {
+					t.Fatal(h.slice(first), h.slice(second))
+				}
+				before := h.usage().Review
+				initial = h.ok(h.eng.PRMerged(ctx(), "github", "", first, "rev"))
+				wantReviewEvent(t, initial, flow.EvPRApproved, "keeps_review", false)
+				checkReview(initial, true, false, true)
+				if h.usage().Review != before-1 {
+					t.Fatal(h.usage())
+				}
+				approve(second)
+				final = h.ok(h.eng.PRMerged(ctx(), "github", "", second, ""))
+				checkReview(final, test.policy == "none", false, false)
+				if test.policy != "none" {
+					wantDone = 0
+					if item := h.item("I1"); item.Status != flow.ItemReleasing || !item.HoldsRelease {
+						t.Fatal(item)
+					}
+				}
+			} else {
+				h.toReview(first)
+				approve(first)
+				approve(second)
+				if h.slice(first).HoldsReview || !h.slice(second).HoldsReview {
+					t.Fatal(h.slice(first), h.slice(second))
+				}
+				initial = h.ok(h.eng.PRMerged(ctx(), "github", "", second, ""))
+				checkReview(initial, true, false, false)
+				final = h.ok(h.eng.PRMerged(ctx(), "github", "", first, ""))
+				checkReview(final, true, false, false)
+			}
+			if releaseEventCount(initial, flow.EvItemDone) != 0 || releaseEventCount(final, flow.EvItemDone) != wantDone {
+				t.Fatal(initial, final)
+			}
+		})
+	}
+}
+
 func TestReleaseOwnerSignoffRequiresVerifiedRunForSameActor(t *testing.T) {
 	for _, mode := range []string{"signed in", "no sign-in", "legacy", "unverified"} {
 		t.Run(mode, func(t *testing.T) {
@@ -356,6 +554,155 @@ func TestReleaseOptInEvaluatedAtFinalApproval(t *testing.T) {
 			h.wantDone("I1")
 		})
 	}
+	for _, test := range []struct {
+		before, after string
+		wantRelease   bool
+	}{
+		{before: "none", after: "2_and_3"},
+		{before: "2_and_3", after: "none", wantRelease: true},
+	} {
+		t.Run(test.before+" to "+test.after, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.setReleasePolicy(test.before)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			id := h.claimAndApprove()
+			if h.item("I1").HoldsRelease != test.wantRelease {
+				t.Fatal(h.item("I1"))
+			}
+			h.setReleasePolicy(test.after)
+			merge := h.ok(h.eng.PRMerged(ctx(), "github", "", id, ""))
+			if test.wantRelease {
+				if it := h.item("I1"); it.Status != flow.ItemReleasing || !it.HoldsRelease || releaseEventCount(merge, flow.EvItemDone) != 0 {
+					t.Fatal(it, merge)
+				}
+				done := h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+				if releaseEventCount(done, flow.EvReleaseDone) != 1 {
+					t.Fatal(done)
+				}
+			} else if releaseEventCount(merge, flow.EvItemDone) != 1 || h.usage().Release != 0 {
+				t.Fatal(merge, h.usage())
+			}
+			h.wantDone("I1")
+		})
+	}
+}
+
+func TestReleaseWaitPrecedence(t *testing.T) {
+	state := flow.NewState()
+	item := &flow.Item{ID: "I1", Workstream: flow.DefaultWorkstream, Status: flow.ItemReleasing, HoldsRelease: true,
+		Slices: []string{"I1.1"}, ReleaseRunID: "R1", ReleaseSignoff: "F4", ReleaseFailure: "F3"}
+	state.Items[item.ID] = item
+	state.Slices["I1.1"] = &flow.Slice{Status: flow.SliceMerged}
+	state.Runs["R1"] = &flow.Run{ID: "R1", RunnerID: "deploy"}
+	for _, id := range []string{"F4", "F3", "F2", "F1"} {
+		state.Flags[id] = &flow.Flag{ID: id, Owner: "owner", Subject: flow.Subject{Kind: flow.SubjectItem, ID: item.ID}}
+	}
+	stream := state.Workstreams[item.Workstream]
+	stream.Dispatchers = map[string]*flow.StoredDispatcher{}
+	for name, stage := range map[string]string{"build": "execute", "deploy-b": "release", "deploy-a": "release"} {
+		spec := flow.DefaultDispatcherSpec()
+		spec.Name, spec.Stage = name, stage
+		stream.Dispatchers[name] = &flow.StoredDispatcher{DispatcherSpec: spec}
+	}
+	want := func(expected *flow.ReleaseWait) {
+		t.Helper()
+		if got := state.ItemView(item.ID).ReleaseWait; !reflect.DeepEqual(got, expected) {
+			t.Fatalf("release wait = %+v, want %+v", got, expected)
+		}
+	}
+	want(&flow.ReleaseWait{Kind: "run", RunID: "R1", Runner: "deploy", Text: "Release run R1 by deploy"})
+	state.Runs["R1"].Closed = true
+	want(&flow.ReleaseWait{Kind: "verify", FlagID: "F4", Owner: "owner", Text: "Verify ask F4 waiting on owner"})
+	state.Flags["F4"].Closed = true
+	want(&flow.ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"})
+	item.Status, item.HoldsRelease = flow.ItemAwaitingRelease, false
+	want(nil)
+	item.Status, item.HoldsRelease = flow.ItemReleasing, true
+	state.Slices["I1.1"].Status = flow.SliceApproved
+	want(nil)
+}
+
+func TestReleasePolicyNoneKeepsWaitingItems(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.Limits.Release = 1
+	})
+	h.backlog(3)
+	h.approvedItem("I1", 1)
+	h.approvedItem("I2", 1)
+	h.approvedItem("I3", 1)
+	first, second := h.claimAndApprove(), h.claimAndApprove()
+	third := h.claimAndApprove()
+	h.setReleasePolicy("none")
+	wantWaiting := func(id string) {
+		t.Helper()
+		h.eng.View(func(state *flow.State) {
+			item := state.ItemView(id)
+			if item.Status != flow.ItemAwaitingRelease || item.HoldsRelease || item.ReleaseWait != nil {
+				t.Fatal(item)
+			}
+		})
+	}
+	wantWaiting("I2")
+	wantWaiting("I3")
+	for _, slice := range []string{second, third} {
+		if ready := h.ok(h.eng.MergeReadiness(ctx(), "github", "", slice, "acme/app", 10, "sha-"+slice, "", true, "")); len(ready.Events) != 0 {
+			t.Fatal(ready)
+		}
+	}
+	h.ok(h.eng.PRMerged(ctx(), "github", "", first, ""))
+	freed := h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	if item := h.item("I2"); releaseEventCount(freed, flow.EvReleaseSlotTaken) != 1 || item.Status != flow.ItemReleasing || !item.HoldsRelease {
+		t.Fatal(freed, item)
+	}
+	wantWaiting("I3")
+	merge := h.ok(h.eng.PRMerged(ctx(), "github", "", second, ""))
+	if releaseEventCount(merge, flow.EvItemDone) != 0 {
+		t.Fatal(merge)
+	}
+	claim, ok := flow.ReleaseClaimFrom(h.ok(h.eng.ClaimRelease(ctx(), "releaser", "", flow.ReleaseClaimRequest{Runner: "deploy", Workstream: flow.DefaultWorkstream})))
+	if !ok || claim.ItemID != "I2" {
+		t.Fatal(claim)
+	}
+	h.ok(h.eng.ReportRelease(ctx(), "releaser", "", claim.RunID, released))
+	if item := h.item("I2"); item.Status != flow.ItemReleasing || !item.HoldsRelease || item.ReleaseSignoff == "" {
+		t.Fatal(item)
+	}
+	finish := h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I2").ReleaseSignoff, flow.SignoffAnswer))
+	if releaseEventCount(finish, flow.EvReleaseDone) != 1 || releaseEventCount(finish, flow.EvReleaseSlotTaken) != 1 || h.usage().Release != 1 {
+		t.Fatal(finish, h.usage())
+	}
+	h.wantDone("I2")
+	if item := h.item("I3"); item.Status != flow.ItemReleasing || !item.HoldsRelease {
+		t.Fatal(item)
+	}
+}
+
+func TestReleasePolicyNoneOpenRunCompletes(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	slice := h.claimAndApprove()
+	h.ok(h.eng.PRMerged(ctx(), "github", "", slice, ""))
+	run := h.claimRelease("releaser", "I1")
+	h.setReleasePolicy("none")
+	report := h.ok(h.eng.ReportRelease(ctx(), "releaser", "", run.RunID, released))
+	if releaseEventCount(report, flow.EvReleaseDone) != 0 || releaseEventCount(report, flow.EvItemDone) != 0 {
+		t.Fatal(report)
+	}
+	h.eng.View(func(state *flow.State) {
+		item := state.ItemView("I1")
+		ask := state.Flags[item.ReleaseSignoff]
+		if item.Status != flow.ItemReleasing || !item.HoldsRelease || item.ReleaseWait == nil || item.ReleaseWait.Kind != "verify" ||
+			ask == nil || ask.Closed || ask.Ask != flow.AskVerify || ask.Owner != "pat" || item.ReleaseWait.FlagID != ask.ID {
+			t.Fatal(item, ask)
+		}
+	})
+	finish := h.ok(h.eng.ResolveFlag(ctx(), "pat", "", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
+	if releaseEventCount(finish, flow.EvReleaseDone) != 1 || h.usage().Release != 0 {
+		t.Fatal(finish, h.usage())
+	}
+	h.wantDone("I1")
 }
 
 func TestReleaseReportWrongStageAndManualSignoffOverride(t *testing.T) {

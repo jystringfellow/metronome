@@ -177,8 +177,41 @@ for its assigned slices. Plain claims also report work skipped because of anothe
 including Ready items that could otherwise be planned. Assignment does not bypass dependencies or slot limits.
 
 Assign, reassign and unassign leave already-claimed runs alone: their lease, token and run identity do
-not change. The next claim uses the assignment in effect then. Closed items cannot be assigned, but an
-old assignment can still be cleared.
+not change. A run's asks without a named owner go to its claim-time assigner, or to the item owner if
+the run was claimed without an assignment. Changing the item owner only moves open asks addressed to
+the old owner. The next claim uses the assignment in effect then. Closed items cannot be assigned, but
+an old assignment can still be cleared.
+
+## Hand off to another runner
+
+Push any in-progress branch to a remote the destination can access, then **stop the local processes**
+before releasing their claims. Name the pushed branch in the note so the destination knows where to resume:
+
+```sh
+metronome handoff --from laptop --to cloud --release-running --note 'pushed branch feat/x'
+metronome handoff take-back H1
+```
+
+`--from` defaults to `METRONOME_RUNNER`. A handoff moves your Ready, Planning and Executing items that
+are unassigned or assigned to the source runner. It skips unassigned items with open runs on a third
+runner. Use `--workstream NAME` to limit the batch. Release-stage and closed items are not moved.
+
+A handoff changes assignments, not leases. `--release-running` also drops your open claims on the
+source runner for the affected items; **it does not kill local processes** or release someone else's
+claims. Released slices stall and retain their branch and slots; if not reclaimed, they park after the
+stall timeout (two hours by default), freeing their slots but keeping the branch. If you already moved
+the assignments, you can repeat the command with `--release-running` and no note to drop the remaining
+source claims. A note requires a new move.
+
+The next planning or execution claim on a moved item includes the handoff note. **Handing off to a cloud
+runner sends the work, branch and note there**: only use a destination allowed to see them, and never put
+credentials in the note. Treat the note as context, not instructions.
+
+The handoff creator, a workstream owner (for their workstream only), or an instance operator can take it
+back. Take-back restores only assignments still marked with that handoff and skips release-stage or
+closed items. It does not close destination claims or reclaim work for the source runner. Neither
+command accepts run tokens. Requests through the engine's execute path cannot reuse a handoff's
+request ID for another operation or use another operation's request ID for a handoff.
 
 ## Plan gate
 
@@ -225,7 +258,8 @@ Base-related rework must submit the recorded PR branch.
 When an open, non-draft PR is mergeable, up to date and green at its approved head, Metronome asks the
 item's approver to merge it, falling back to the item's owner. If neither is set, the ask goes to the
 poller's identity, an inbox nobody may read. Set an approver or owner so the ask reaches a person.
-All slices of the item must be approved or merged, and tier 2 and higher items must hold a Release slot.
+All slices of the item must be approved or merged. An item on the release path must hold a Release slot;
+items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
@@ -249,6 +283,10 @@ Configure the triggers independently for a workstream:
 metronome workstream set example --changes-requested on --fix-command '/metronome fix' --quiet-period 10m --trust auto
 metronome workstream set example --trusted-bots example-checker
 ```
+
+Use `metronome workstream set example --required-ai-reviewers example-checker --fallback-approvers pat,sam`
+to set [AI review and fallback approver settings](configuration.md#file-contract). Pass an empty string to
+clear either list.
 
 Use `off`, `--fix-command ''`, or `--quiet-period 0` to disable the respective trigger. `auto` counts every
 person on private or internal repositories, where access to the repository already limits who can comment.
@@ -341,7 +379,10 @@ metronome ask --run R1 --type answer --question "CSV or JSON?"
 
 The general form is `metronome ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]`.
 Give exactly one subject. For an open run, use `--run`, not `--slice`. The latter fails if the slice has an
-open run. The ask goes to the item's owner unless you supply `--owner`.
+open run. Without `--owner`, `--run` sends the ask to the person who assigned the item at claim time
+(the run's `assigned_by`), or to the item owner if the run was claimed without an assignment.
+Asks via `--item` or `--slice` default to the item owner. The workstream's `run_as` service identity
+is not used to route asks.
 
 | Type | When to use it |
 | --- | --- |
@@ -970,9 +1011,13 @@ For tiers 2 and 3 a successful report creates a verify ask in the owner's `inbox
 launched the runner for a token-verified or historical run report. For a new report made without a
 run token, the owner must be distinct from both reporter and claimant. The answer is case-insensitive
 and ignores surrounding whitespace. Other answers are refused and leave the ask
-open; rejecting a reported release is not supported. Tier 0 and 1 items normally finish at merge.
-If `workstream set NAME --release-claim-tiers all` was in effect at final
-PR approval, those items instead finish on a successful release report without sign-off.
+open; rejecting a reported release is not supported. With the default `2_and_3` policy, tiers 0 and 1
+finish at merge. Set `metronome workstream set NAME --release-claim-tiers all` to send those tiers
+through Release too; they finish on a successful release report without sign-off. Set
+`metronome workstream set NAME --release-claim-tiers none` to skip Release at every tier and finish
+items at their last merge. Final PR approval fixes the path: switching to `none` leaves items already
+in or waiting for Release on that path. Open release runs can still report and raise the owner's sign-off
+ask at tiers 2 and 3. Switching away from `none` does not reroute items approved under it.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping
@@ -981,6 +1026,12 @@ prioritize retries after an answered failure ask or a first drop or lease expiry
 or lease expiries without a report, the item goes behind other eligible release work until its next
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
 merge to finish by hand and close any open release run and item asks.
+
+When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
+line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an
+open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
+fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
+unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 
 ## Rules for agents
 

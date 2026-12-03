@@ -8,6 +8,121 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func claimSliceAssignedBySam(h *harness) flow.Claim {
+	h.t.Helper()
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.Assign(ctx(), "sam", "", "I1", "laptop"))
+	return h.claim("laptop")
+}
+
+func TestAssignedSliceRunAsksGoToAssigner(t *testing.T) {
+	for _, ask := range []flow.AskType{flow.AskAnswer, flow.AskDecide, flow.AskVerify, flow.AskApprove} {
+		t.Run(string(ask), func(t *testing.T) {
+			h := newHarness(t, nil)
+			claim := claimSliceAssignedBySam(h)
+			h.ok(h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, ask, "Which format?", ""))
+			want := flow.Subject{Kind: flow.SubjectSlice, ID: claim.SliceID}
+			if flags := h.inbox("sam"); len(flags) != 1 || flags[0].Ask != ask || flags[0].Subject != want {
+				t.Fatalf("assigner inbox: %v; want one %s ask on %v", flags, ask, want)
+			}
+			if flags := h.inbox("pat"); len(flags) != 0 {
+				t.Fatalf("item owner's inbox: %v; want no asks", flags)
+			}
+		})
+	}
+}
+
+func TestAssignedPlanAndReleaseRunAsksGoToAssigner(t *testing.T) {
+	for _, tt := range []struct {
+		stage      string
+		approveErr string
+	}{
+		{stage: "plan", approveErr: "invalid: planning approval is requested by proposing a plan"},
+		{stage: "release", approveErr: "invalid: release sign-off is requested by reporting a release"},
+	} {
+		t.Run(tt.stage, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			if tt.stage == "release" {
+				h.approvedItem("I1", 1)
+				sliceID := h.claimAndApprove()
+				h.ok(h.eng.PRMerged(ctx(), "github", "", sliceID, ""))
+			}
+			h.ok(h.eng.Assign(ctx(), "sam", "", "I1", "laptop"))
+			var claim flow.ItemClaim
+			if tt.stage == "plan" {
+				claim, _ = flow.PlanClaimFrom(h.ok(h.eng.ClaimPlanAssigned(ctx(), "laptop", "", "laptop", "", "")))
+			} else {
+				claim, _ = flow.ReleaseClaimFrom(h.ok(h.eng.ClaimRelease(ctx(), "laptop", "", flow.ReleaseClaimRequest{Runner: "laptop", Assigned: true})))
+			}
+			_, err := h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, flow.AskApprove, "Ready?", "")
+			wantCode(t, err, flow.CodeInvalid)
+			if err.Error() != tt.approveErr {
+				t.Fatalf("approve error: %v; want %q", err, tt.approveErr)
+			}
+			h.ok(h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, flow.AskAnswer, "Which target?", ""))
+			want := flow.Subject{Kind: flow.SubjectItem, ID: claim.ItemID}
+			if flags := h.inbox("sam"); len(flags) != 1 || flags[0].Owner != "sam" || flags[0].Subject != want {
+				t.Fatalf("assigner inbox: %v; want one ask owned by sam on %v", flags, want)
+			}
+		})
+	}
+}
+
+func TestExplicitAskOwnerBeatsAssigner(t *testing.T) {
+	h := newHarness(t, nil)
+	claim := claimSliceAssignedBySam(h)
+	h.ok(h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, flow.AskAnswer, "Which format?", "lead"))
+	if len(h.inbox("lead")) != 1 || len(h.inbox("sam")) != 0 {
+		t.Fatal("expected the ask in the named owner's inbox only")
+	}
+}
+
+func TestUnassignedRunAskIgnoresRunAs(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.SetRunAs(ctx(), "operator", "", "default", "svc-example"))
+	claim := h.claim("laptop")
+	if claim.RunAs != "svc-example" {
+		t.Fatalf("claim run-as identity: %q; want svc-example", claim.RunAs)
+	}
+	h.ok(h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
+	if len(h.inbox("pat")) != 1 || len(h.inbox("svc-example")) != 0 {
+		t.Fatal("expected the ask in the item owner's inbox, not the service identity's")
+	}
+}
+
+func TestAskUsesClaimTimeAssigner(t *testing.T) {
+	for _, change := range []string{"reassign", "unassign"} {
+		t.Run(change, func(t *testing.T) {
+			h := newHarness(t, nil)
+			claim := claimSliceAssignedBySam(h)
+			if change == "reassign" {
+				h.ok(h.eng.Assign(ctx(), "kim", "", "I1", "other"))
+			} else {
+				h.ok(h.eng.Unassign(ctx(), "sam", "", "I1"))
+			}
+			h.ok(h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
+			if flags := h.inbox("sam"); len(flags) != 1 {
+				t.Fatalf("claim-time assigner inbox: %v; want one ask", flags)
+			}
+		})
+	}
+}
+
+func TestOwnerChangeKeepsAskRoutedToAssigner(t *testing.T) {
+	h := newHarness(t, nil)
+	claim := claimSliceAssignedBySam(h)
+	h.ok(h.eng.FlagRun(ctx(), "laptop", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
+	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "lead"))
+	h.eng = h.reload()
+	if h.item("I1").Owner != "lead" || len(h.inbox("sam")) != 1 || len(h.inbox("lead")) != 0 {
+		t.Fatal("expected the item owner to change and the open ask to stay with the assigner after replay")
+	}
+}
+
 func TestAssignmentEventsAndReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)

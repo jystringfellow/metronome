@@ -929,21 +929,27 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 				}
 				return fail(CodeInvalid, "planning approval is requested by proposing a plan")
 			}
-			if owner == "" {
-				owner = d.s.Items[r.ItemID].Owner
-			}
+			owner := d.s.runAskOwner(r, r.ItemID, owner)
 			d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
 			d.raiseFlag(Subject{Kind: SubjectItem, ID: r.ItemID}, ask, owner, question)
 			return nil
 		}
 		sl := d.s.Slices[r.SliceID]
-		if owner == "" {
-			owner = d.s.Items[sl.ItemID].Owner
-		}
+		owner := d.s.runAskOwner(r, sl.ItemID, owner)
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, ask, owner, question)
 		return nil
 	})
+}
+
+func (s *State) runAskOwner(run *Run, itemID, owner string) string {
+	if owner != "" {
+		return owner
+	}
+	if run.AssignedBy != "" {
+		return run.AssignedBy
+	}
+	return s.Items[itemID].Owner
 }
 
 func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch string, replyLists ...[]ReviewReply) (Result, error) {
@@ -1015,9 +1021,13 @@ func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string)
 		if err != nil {
 			return err
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReleased})
+		d.releaseRun(r, "", "", "")
 		return nil
 	})
+}
+
+func (d *decider) releaseRun(run *Run, via, itemID, handoffID string) {
+	d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseReleased, Via: via, ItemID: itemID, HandoffID: handoffID})
 }
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {
@@ -1117,6 +1127,13 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 		}
 		if headSHA != sl.PR.HeadSHA {
 			return fail(CodeConflict, "approval is for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
+		}
+		settings := DefaultReviewSettings()
+		if ws := d.s.Workstreams[sl.Workstream]; ws != nil {
+			settings = ws.ReviewSettings()
+		}
+		if !settings.CanApprove(by) {
+			return fail(CodeConflict, "%s is a required AI reviewer or trusted bot; only a person's review approves slice %s", by, sl.ID)
 		}
 		d.approve(sl, headSHA, by)
 		return nil
@@ -1228,7 +1245,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 			return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
 		}
 		it := d.s.Items[sl.ItemID]
-		finishesWithoutRelease := !entersRelease && !it.needsRelease() && it.Status == ItemExecuting
+		finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
 		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {

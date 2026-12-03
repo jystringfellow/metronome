@@ -206,6 +206,22 @@ func seedRelease(e *env) {
 	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat", "--merge-commit", releaseTestCommit, "--merged-at", releaseTestMergeTime)
 }
 
+func TestWorkstreamReleasePolicyNone(t *testing.T) {
+	e := newEnv(t)
+	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "none")
+	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "owner"}
+	var streams []flow.WorkstreamView
+	if err := client.Get(t.Context(), "/v1/workstreams", &streams); err != nil || len(streams) != 1 || streams[0].Release.ClaimTiers != "none" {
+		t.Fatal(streams, err)
+	}
+	if text, code := e.run("operator", "workstream", "set", "default", "--release-claim-tiers", "bogus"); code == 0 || !strings.Contains(text, "2_and_3, all or none") {
+		t.Fatal(code, text)
+	}
+	if text := e.ok("owner", "help"); !strings.Contains(text, "--release-claim-tiers 2_and_3|all|none") {
+		t.Fatal(text)
+	}
+}
+
 func TestNextReleaseBriefAndBoard(t *testing.T) {
 	e := newReleaseServiceEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "all")
@@ -594,6 +610,85 @@ func TestAssignmentCommandsAndBoard(t *testing.T) {
 	}
 }
 
+func TestHandoffCommands(t *testing.T) {
+	t.Setenv("METRONOME_RUNNER", "")
+	e := newBriefEnv(t)
+	e.ok("pat", "next", "--runner", "laptop")
+	e.ok("pat", "backlog", "sync", e.file("other.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-2", Title: "Third runner's work", Owner: "pat"}}}))
+	e.ok("pat", "assign", "I2", "--runner", "third")
+	var paths []string
+	inner := e.http.Transport.(handlerTransport).h
+	e.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		inner.ServeHTTP(w, r)
+	})}
+	if out, code := e.run("pat", "handoff", "--to", "cloud"); code != 2 || !strings.Contains(out, "METRONOME_RUNNER") || len(paths) != 0 {
+		t.Fatal(code, out, paths)
+	}
+	move := e.ok("pat", "handoff", "--from", "laptop", "--to", "cloud", "--workstream", "default", "--note", "pushed branch feat/x")
+	for _, text := range []string{"handoff H1", "moved I1 to cloud", "skipped ACME-2 (I2): other_runner"} {
+		if !strings.Contains(move, text) {
+			t.Fatal(move)
+		}
+	}
+	t.Setenv("METRONOME_RUNNER", "laptop")
+	args := []string{"--request-id", "release", "handoff", "--to", "cloud", "--release-running"}
+	first := e.ok("pat", args...)
+	retry := e.ok("pat", args...)
+	for _, out := range []string{first, retry} {
+		if !strings.Contains(out, "released run R1 (item I1, handoff H1)") || !strings.Contains(out, "local processes for released runs keep running") || strings.Contains(out, "moved ") {
+			t.Fatal(out)
+		}
+	}
+	if !strings.Contains(retry, "already recorded; nothing changed") {
+		t.Fatal(retry)
+	}
+	if out := e.ok("pat", "handoff", "take-back", "H1"); !strings.Contains(out, "handoff H1") || !strings.Contains(out, "restored I1: unassigned") {
+		t.Fatal(out)
+	}
+	if !reflect.DeepEqual(paths, []string{"POST /v1/handoffs", "POST /v1/handoffs", "POST /v1/handoffs", "POST /v1/handoffs/H1/take-back"}) {
+		t.Fatal(paths)
+	}
+}
+
+func TestHandoffResumeBriefs(t *testing.T) {
+	e := newBriefEnv(t)
+	e.ok("pat", "next", "--runner", "laptop")
+	e.ok("pat", "submit", "R1", "--branch", "feat/recorded")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "abc123")
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--failure")
+	e.ok("pat", "next", "--runner", "laptop", "--slice", "I1.1")
+	e.ok("pat", "backlog", "sync", e.file("planning.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-2", Title: "Plan work", Owner: "pat"}}}))
+	e.ok("pat", "next", "--stage", "plan", "--runner", "laptop")
+	e.ok("pat", "handoff", "--from", "laptop", "--to", "cloud", "--release-running", "--note", "pushed branch feat/x")
+	for _, stage := range []string{"plan", "execute"} {
+		t.Run(stage, func(t *testing.T) {
+			if out, code := e.run("pat", "next", "--stage", stage, "--runner", "laptop"); code != 1 || !strings.Contains(out, "no_work") {
+				t.Fatal(code, out)
+			}
+			args := []string{"--request-id", "resume-" + stage, "next", "--stage", stage, "--runner", "cloud"}
+			wantClaim := "claimed slice I1.1"
+			if stage == "plan" {
+				wantClaim = "claimed item I2 for planning"
+			}
+			text := e.ok("pat", args...)
+			if !strings.Contains(text, wantClaim) || !strings.Contains(text, `handoff:   H1 by pat: "pushed branch feat/x"`) {
+				t.Fatal(text)
+			}
+			history := decodeBrief(t, e.ok("pat", append(args, "--json")...))["history"]
+			if !reflect.DeepEqual(history["handoff"], map[string]any{"id": "H1", "by": "pat", "note": "pushed branch feat/x"}) ||
+				(stage == "execute" && history["branch"] != "feat/recorded") {
+				t.Fatal(history)
+			}
+		})
+	}
+	e.ok("lee", "backlog", "sync", e.file("unrelated.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-3", Title: "Other work", Owner: "lee"}}}))
+	history := decodeBrief(t, e.ok("pat", "next", "--stage", "plan", "--runner", "laptop", "--json"))["history"]
+	if value, present := history["handoff"]; !present || value != nil {
+		t.Fatal(history)
+	}
+}
+
 func TestOwnerCommandAndBoard(t *testing.T) {
 	e := newBriefEnv(t)
 	for _, args := range [][]string{{"owner", "I1"}, {"owner", "I1", "sam", "lee"}, {"owner", "I1", "\xff"}} {
@@ -924,6 +1019,36 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 	}
 }
 
+func TestWorkstreamAIReviewFlags(t *testing.T) {
+	e := newEnv(t)
+	e.ok("operator", "workstream", "set", "default", "--required-ai-reviewers", "Acme-Reviewer[bot],acme-reviewer", "--fallback-approvers", "sam,pat")
+	checkJSON := func(wantReviewers, wantApprovers []string) {
+		t.Helper()
+		out := e.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 {
+			t.Fatal(out, err)
+		}
+		review := views[0].Review
+		if !reflect.DeepEqual(review.RequiredAIReviewers, wantReviewers) || !reflect.DeepEqual(review.FallbackApprovers, wantApprovers) {
+			t.Fatal(out)
+		}
+	}
+	checkJSON([]string{"acme-reviewer"}, []string{"pat", "sam"})
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ai:acme-reviewer,fallback:pat/sam") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--required-ai-reviewers", "!bad"}, {"--fallback-approvers", " pat"}, {"--fallback-approvers", "pat", "--run-as", "example"}} {
+		if out, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(args, out)
+		}
+	}
+	e.ok("operator", "workstream", "set", "default", "--fallback-approvers", "")
+	checkJSON([]string{"acme-reviewer"}, []string{})
+	e.ok("operator", "workstream", "set", "default", "--required-ai-reviewers", "")
+	checkJSON([]string{}, []string{})
+}
+
 func TestWorkstreamPRFooterFlag(t *testing.T) {
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--pr-footer", "For example")
@@ -1014,7 +1139,7 @@ func TestNextIncludesLabels(t *testing.T) {
 }
 
 func emptyHistory() map[string]any {
-	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "review_comments_notice": ""}
+	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "review_comments_notice": "", "handoff": nil}
 }
 
 func (e *env) resumedBrief(requestID string, wantText ...string) map[string]any {

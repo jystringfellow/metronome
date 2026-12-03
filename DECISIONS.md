@@ -49,6 +49,33 @@ Report trusted, unhandled commands skipped at the cutoff once per slice and comm
 excluding commands at or before the last rework and reviews acted on through Request changes. The note
 omits the body, records no event, and can appear again after a restart.
 
+## Agent decision (2026-12-02): required AI reviewers and fallback approvers (I64.1)
+
+- Store `required_ai_reviewers` as normalized GitHub bot logins and `fallback_approvers` as sorted,
+  deduplicated, exact Metronome identities validated as both actors and identities. Both default to empty,
+  including when replaying older review settings events. Fallback approvers are stored for ownerless items;
+  a later slice uses them for notices.
+- `required_ai_reviewers` grants no rework trust. `CanApprove` excludes those logins and `trusted_bots`,
+  regardless of case or `[bot]` suffix. `PRApproved` rejects them with a conflict, and the poller filters
+  them before choosing an approval in both `follow` and the review-source `reviewActions` path, including
+  recovered rework. Standalone `Reconcile` and `ReconcileWith` use default review settings.
+- No legacy recovery is promised for slices already approved by a bot. Merge before approval remains
+  unchanged: the merger is recorded as approver. For a merge ask, `mergeReadinessBlocker` requires an
+  approved slice, a non-empty head matching both the recorded PR head and approved SHA, recorded green
+  checks, and every item slice approved or merged. The item must not be awaiting release and, if it needs a
+  release slot, must be releasing and hold that slot.
+- 2026-12-02: merged main (I71.1 wait notifications) into I64.1; notify does not yet read
+  `fallback_approvers` — wiring it is left to I64.2.
+- 2026-12-02: merged main (workstream settings need an owner or operator) into I64.1;
+  required AI reviewers and fallback approvers are review settings, so changing them needs workstream
+  management permissions like the rest.
+
+## Open (2026-12-02): review-ready notices (I64.2)
+
+- The production approval selector is covered in I64.1. The read optimization must preserve existing rework
+  behavior; positive proof of readiness and suppression of repeat notices on unchanged polls carry forward
+  to I64.2.
+
 ## Agent decision (2026-12-02): workstream settings use management permissions
 
 - Changing workstream limits, adopt label, run-as identity, merge, planning repositories, release and review
@@ -819,8 +846,8 @@ the close diagnostic. No event or replay changes.
 - **No directory groups.** A workstream's settings list its members and their roles (owner or member). Owners
   change its limits and settings.
 - **Who is accountable for automatic cloud dispatch is a workstream setting:** a named service identity or the
-  item's owner. A slice can be moved from cloud to local and back by command. A move hands over the lease and
-  keeps the slice's slots, so it never frees or takes capacity.
+  item's owner. A runner handoff only changes assignments and, with `--release-running`, releases the
+  person's running claims through the existing release path, leaving their branches.
 - **Execution starts local only.** Runners on people's machines claim work through the CLI, the MCP server or
   the API, from one shared, hosted record. Authentication for cloud runners is deferred. The preferred design is
   a cloud runner platform that issues tokens with Metronome as their audience, bound to the run.
@@ -2173,3 +2200,67 @@ not match, the poller reports the mismatch rather than retrying silently.
   at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
   same threshold in wait notes. No new setting, event or API field is needed.
 - Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
+
+## Agent decision (2026-12-02): none release policy and release_wait (I66.1)
+
+- Keep `2_and_3` as the default and `all` as the opt-in for every tier. With `none`, every tier finishes
+  on its last merge without Release capacity, a release run or sign-off. Final approval fixes the path:
+  items already in or waiting for Release keep that path, and items approved under `none` still finish
+  at merge if the policy switches to `2_and_3`.
+- Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
+  Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
+  even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
+- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
+  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
+  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
+- Release settings follow the 2026-12-02 decision "workstream settings use management permissions"
+  (PR #147): a workstream owner or instance operator can change them, but a run token cannot.
+  `serve --config` applies the file's release policy at startup through the in-process instance-config marker.
+  Validate `workstream_release_set` on replay as well as on write.
+- Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
+  sign-off as before.
+
+## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
+
+PR #143 raised three questions. PR #147 answered the first:
+
+- Answered: Workstream owners and instance operators can set the release policy. `serve --config`
+  uses the in-process instance-config marker, not a seed path or an owner requirement for its actor.
+- Should `release_wait` name configured release dispatchers (stored or from `serve --config`) and
+  blocking failure or item asks before falling back to the unclaimed text?
+- Should items in `awaiting_release` without a Release slot get a line explaining that they are waiting
+  for a slot?
+
+The remaining questions would change I66.1's board acceptance criterion (12). Amend that criterion
+before changing the board behavior, or specify the new contracts in a follow-up slice.
+
+**2026-12-02, I66.1 rework:** CI tests the PR merged with `main`. Since PR #147 restricts release
+settings to owners and operators, these tests now set the policy as an operator. PR #147 supersedes
+criterion 11's requirement to keep `SetReleaseSettings` on `e.execute` and out of `managementWorkstream`;
+the valid run-token refusal still applies.
+
+## Agent decision (2026-12-02): nightly seeded monkey test (I25.1)
+
+- F106, F108, F112 and F117 are final. This slice uses an opt-in seeded schedule with trusted input witnesses and
+  a periodic interaction probe, reconciles armed and delivered faults against Chromium's completed requests,
+  and verifies both replay signatures and shutdown draining. The lossless CDP transport and raw observer are
+  monkey-only for now; PR browser CI keeps the existing filter and transport.
+- A restart means service recovery in one test server: swap to a new engine and service over the same event
+  store, and require the first completed post-swap board request to return 200 before checking the renamed card.
+  Persist the rename through an unserved engine, so even an overrun of the bounded 503 window cannot expose
+  the renamed card from the old service. Intake and replay do not hold the request routing lock.
+- In a Chromium 158 run, the shutdown sentinel happened to arrive before its evaluate response. HTTP error logs carried
+  `networkRequestId` without a separate app `console.error`. An explicit fetch abort reported `canceled=true` and
+  `net::ERR_ABORTED`; a reload with a deliberately held response did not emit a terminal event for that old request.
+  Scheduled document changes wait for outstanding API requests first; the oracle still treats any missing terminal
+  event as a finding.
+- Merged main (dialog fit #145, I73.1 #148) without changing the monkey test design.
+- Updated after review (2026-12-02): Clear inputs with the `selectAll` editing command and a trusted Backspace,
+  not platform modifiers. Identify the first post-swap board request by the serving handler's ticket sequence,
+  not Chromium's `wallTime`. Wait for the shutdown sentinel and evaluate response in either order. Include seed
+  and action overrides in the replay command only for `TestMonkeyBoard`.
+
+## Open (2026-12-02): Schedule and file monkey findings
+
+- Add the nightly workflow in a slice allowed to edit `.github/`. Issue filing from actionable findings is also
+  follow-up work.

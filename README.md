@@ -47,6 +47,8 @@ runner it only lists work and reads briefs; it has no approval or merge tools. S
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
+Use `metronome handoff --from laptop --to cloud` to move your work in one step, and `metronome handoff take-back H1`
+to restore its previous assignments. See [runner handoff](docs/runners.md#hand-off-to-another-runner).
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
@@ -94,12 +96,16 @@ A person still merges the PR. See [merge readiness](docs/runners.md#merge-readin
 
 Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
 Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
-releases. Tiers 0 and 1 still finish at merge unless the workstream opts in. See [release work](docs/runners.md#release-work).
+releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all` sends every tier through
+Release and `none` lets every tier finish at its last merge. The policy is set for an item at final PR
+approval, so items already in Release keep their path. The `/v1/board` item's `release_wait` line shows
+the open release run, the open verify ask, or that no release runner is dispatching for the workstream.
+See [release work](docs/runners.md#release-work).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.
 Items may also list `after` refs, and slices `after_items` refs, of other items in the same workstream
-that must be done first (including release at tiers 2 and 3). See [backlog](docs/backlog.md) and
+that must be done first (including release when required). See [backlog](docs/backlog.md) and
 [intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
@@ -265,6 +271,17 @@ METRONOME_BROWSER=/path/to/chromium go test -count=1 -run '^TestBoardPage' ./int
 ```
 
 The `browser` CI job runs both checks.
+
+The seeded board monkey tests are for nightly or on-demand runs, not PR CI. Run them with Chromium:
+
+```sh
+METRONOME_MONKEY=1 METRONOME_BROWSER=/path/to/chromium go test -count=1 -v -run '^TestMonkey' ./internal/api
+METRONOME_MONKEY=1 METRONOME_BROWSER=/path/to/chromium METRONOME_MONKEY_SEED=42 METRONOME_MONKEY_ACTIONS=120 go test -count=1 -v -run '^TestMonkeyBoard$' ./internal/api
+```
+
+`TestMonkeyBoard` logs its seed before opening Chromium and runs 300 actions by default. Set
+`METRONOME_MONKEY_SEED` to replay a seed and `METRONOME_MONKEY_ACTIONS` to run at least 100 actions.
+This slice does not add a scheduled workflow or file issues automatically.
 
 ## License
 

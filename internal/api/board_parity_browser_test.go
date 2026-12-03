@@ -469,6 +469,35 @@ func TestBoardPagePlanGate(t *testing.T) {
 	page.waitFor(`document.querySelector('.overview-card[data-workstream="example"]')?.innerText.includes('Plan gate: a person approves tier 2 and above')`)
 }
 
+func TestBoardPageRunnerHandoff(t *testing.T) {
+	boardBrowserPath(t)
+	eng, events := boardEngine(t)
+	ctx := t.Context()
+	ok := boardRequireResult(t)
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "pat"},
+		{Ref: "ACME-2", Title: "Import", Owner: "pat"},
+	}))
+	ok(eng.HandOff(ctx, "pat", "", "laptop", "cloud", "", "pushed branch feat/x", false))
+	ok(eng.TakeBack(ctx, "pat", "", "H1"))
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Ready(eng, events)
+	page := openBoardBrowser(t, svc)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	assertHistory := func(item string) {
+		t.Helper()
+		page.waitFor(`(() => {
+			const history = document.querySelector('[data-history]')?.textContent;
+			return history?.includes(` + strconv.Quote("pat handed off "+item+" to runner cloud as H1") + `) &&
+				history?.includes(` + strconv.Quote("pat took back handoff H1 for "+item) + `);
+		})()`)
+	}
+	page.open("/items/I1?workstream=default")
+	assertHistory("ACME-1 “Export”")
+	boardSetView(page, "/items/I2?workstream=default")
+	assertHistory("ACME-2 “Import”")
+}
+
 func TestBoardPageMergeHandoff(t *testing.T) {
 	boardBrowserPath(t)
 	eng := mergeHandoffFixture(t)

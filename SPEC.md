@@ -60,11 +60,16 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
-- Current implementation: final PR approval reserves Release capacity for tiers 2 and 3 (or all tiers
-  for opted-in workstreams). Once all PRs merge, a local runner can claim the item with a renewable lease
+- Current implementation: final PR approval decides the release path. The default `2_and_3` policy
+  reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
+  tier finishes at its last merge. Switching to `none` leaves items in or waiting for Release on their
+  existing path. An open release run can still report and raise its sign-off ask.
+  Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. A person can still record completion with `release-done`.
+  For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
+  the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
 
 ### 2.7 Monitor
 
@@ -119,6 +124,7 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
 Humans are a flag and an inbox, not a stage.
 
 - Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
+- A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
 - Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
@@ -278,7 +284,10 @@ Rules:
 
 - The orchestrator suggests a route at plan approval. The engineer can override it and the choice is logged.
 - Hard limits beat preferences. Local-only data never goes to cloud. Tier policy can require a human nearby, which forces local.
-- Work can move either way. A stalled cloud run can be taken over locally and a local run can be handed to cloud. Handoff notes and the bundle hash carry the state.
+- Work can move either way. [`metronome handoff`](docs/runners.md#hand-off-to-another-runner) moves a person's
+  Ready, Planning and Executing items by changing assignments, and take-back restores the earlier assignments.
+  With `--release-running`, the person's source claims go through the normal release path: released execution
+  slices stall and, if not reclaimed, park while keeping their branches.
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items

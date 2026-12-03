@@ -97,6 +97,7 @@ func makeBriefItem(it flow.Item) BriefItem {
 }
 
 type BriefHistory struct {
+	Handoff              *flow.HistoryHandoff `json:"handoff"`
 	ReviewTrigger        string               `json:"review_trigger"`
 	ReworkBy             string               `json:"rework_by"`
 	ReviewComments       []flow.ReviewComment `json:"review_comments"`
@@ -130,7 +131,7 @@ type BriefAsk struct {
 func newBriefHistory(snapshot flow.SliceHistory) BriefHistory {
 	history := BriefHistory{Reason: snapshot.Reason, Rework: snapshot.Rework, ReworkReason: snapshot.ReworkReason,
 		FailedHead: snapshot.FailedHead, ChangesRequestedBy: snapshot.ChangesRequestedBy,
-		PreviousRun: snapshot.PreviousRun, Branch: snapshot.Branch, Asks: []BriefAsk{}}
+		PreviousRun: snapshot.PreviousRun, Branch: snapshot.Branch, Asks: []BriefAsk{}, Handoff: snapshot.Handoff}
 	history.ReviewTrigger, history.ReworkBy = snapshot.ReviewTrigger, snapshot.ReworkBy
 	history.ReviewComments = append([]flow.ReviewComment{}, snapshot.ReviewComments...)
 	if len(history.ReviewComments) > 0 {
