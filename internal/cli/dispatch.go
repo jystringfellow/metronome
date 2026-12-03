@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -57,7 +58,7 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 	signals := make(chan os.Signal, 3)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	return a.dispatchRuns(ctx, config, options, signals)
+	return a.dispatchRuns(ctx, config, options, signals, nil)
 }
 
 func dispatcherOptions(d instance.Dispatcher, workstream string) runOptions {
@@ -97,12 +98,15 @@ func (a *app) dispatchProfile(ctx context.Context, args []string) error {
 	if err := a.resolveRunnerActor(ctx); err != nil {
 		return err
 	}
+	dispatchers := profile.Dispatchers()
+	if err := a.checkProfileWorkstreams(ctx, profile, dispatchers); err != nil {
+		return err
+	}
 
 	a.out, a.errOut = synchronizedOutputs(a.out, a.errOut)
 	if a.auth.source != nil {
 		a.auth.source.Log = a.errOut
 	}
-	dispatchers := profile.Dispatchers()
 	signals := make(chan os.Signal, 3)
 	stageSignals := make([]chan os.Signal, len(dispatchers))
 	for i := range stageSignals {
@@ -133,6 +137,8 @@ func (a *app) dispatchProfile(ctx context.Context, args []string) error {
 	}()
 
 	var stages sync.WaitGroup
+	gate := profileGate{ch: make(chan struct{})}
+	triggers := make([]stopTrigger, len(dispatchers))
 	results := make([]error, len(dispatchers))
 	for i, d := range dispatchers {
 		stages.Go(func() {
@@ -140,7 +146,13 @@ func (a *app) dispatchProfile(ctx context.Context, args []string) error {
 			out := &prefixedOutput{writer: a.out, prefix: d.Stage}
 			errOut := &prefixedOutput{writer: a.errOut, prefix: d.Stage}
 			local.out, local.errOut = out, errOut
-			err := local.dispatchRuns(ctx, d, dispatcherOptions(d, profile.Workstream(d.Stage)), stageSignals[i])
+			hooks := stageHooks{drain: gate.ch, admit: gate.admit, stopped: func(trigger stopTrigger) {
+				triggers[i] = trigger
+				if trigger.self() && profile.ExitOnStageStop() {
+					gate.broadcast()
+				}
+			}}
+			err := local.dispatchRuns(ctx, d, dispatcherOptions(d, profile.Workstream(d.Stage)), stageSignals[i], &hooks)
 			var status exitStatus
 			if err != nil && !errors.As(err, &status) {
 				fmt.Fprintf(errOut, "metronome dispatch: %s\n", a.redact(err.Error()))
@@ -151,12 +163,129 @@ func (a *app) dispatchProfile(ctx context.Context, args []string) error {
 		})
 	}
 	stages.Wait()
-	for _, err := range results {
-		if err != nil {
-			return exitStatus(1)
+	code := 0
+	summary := make([]string, len(dispatchers))
+	for i, d := range dispatchers {
+		failed := results[i] != nil
+		if failed {
+			code = 1
+		}
+		summary[i] = d.Stage + " " + triggers[i].status(failed)
+	}
+	fmt.Fprintf(a.errOut, "metronome dispatch: profile exiting %d: %s\n", code, strings.Join(summary, "; "))
+	if code != 0 {
+		return exitStatus(code)
+	}
+	return nil
+}
+
+func (a *app) checkProfileWorkstreams(ctx context.Context, profile instance.Profile, dispatchers []instance.Dispatcher) error {
+	var streams []flow.WorkstreamView
+	listed := false
+	for _, dispatcher := range dispatchers {
+		name := profile.Workstream(dispatcher.Stage)
+		if name == "" {
+			continue
+		}
+		if !listed {
+			lookup, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := a.client.Get(lookup, "/v1/workstreams", &streams)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("list workstreams: %w", err)
+			}
+			listed = true
+		}
+		if !slices.ContainsFunc(streams, func(stream flow.WorkstreamView) bool { return stream.Name == name }) {
+			return usagef("stage %s: unknown workstream %q", dispatcher.Stage, name)
 		}
 	}
 	return nil
+}
+
+type profileGate struct {
+	mu     sync.Mutex
+	closed bool
+	ch     chan struct{}
+}
+
+func (g *profileGate) admit() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.closed
+}
+
+func (g *profileGate) broadcast() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed {
+		g.closed = true
+		close(g.ch)
+	}
+}
+
+type stopKind int
+
+const (
+	stopSignal stopKind = iota + 1
+	stopCaller
+	stopFailureLimit
+	stopFatalClaim
+	stopDrained
+)
+
+type stopTrigger struct {
+	kind   stopKind
+	detail string
+}
+
+func (t stopTrigger) self() bool {
+	return t.kind == stopFailureLimit || t.kind == stopFatalClaim
+}
+
+func (t stopTrigger) status(failed bool) string {
+	var status string
+	switch t.kind {
+	case stopFailureLimit, stopFatalClaim:
+		return "stopped itself (" + t.detail + ")"
+	case stopDrained:
+		status = "drained (on_stage_stop exit)"
+	case stopSignal:
+		status = "stopped on signal"
+	default:
+		status = "stopped (" + t.detail + ")"
+	}
+	if failed {
+		status += " with failures while draining"
+	}
+	return status
+}
+
+type stageHooks struct {
+	drain   <-chan struct{}
+	admit   func() bool
+	stopped func(stopTrigger)
+}
+
+func oneLine(text string) string {
+	var line strings.Builder
+	separator := false
+	for _, char := range text {
+		switch char {
+		case '\r', '\n', '\v', '\f', '\u0085', '\u2028', '\u2029':
+			if !separator {
+				line.WriteString("; ")
+			}
+			separator = true
+			continue
+		}
+		separator = false
+		if unicode.IsControl(char) {
+			char = ' '
+		}
+		line.WriteRune(char)
+	}
+	return strings.TrimRight(line.String(), "; ")
 }
 
 type finishedRun struct {
@@ -219,7 +348,7 @@ func (a app) dispatchChild(ctx context.Context, b brief, options runOptions) fin
 		stderr: result.stderr, remoteState: result.remoteState, remoteReason: result.remoteReason}
 }
 
-func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, options runOptions, signals <-chan os.Signal) error {
+func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, options runOptions, signals <-chan os.Signal, hooks *stageHooks) error {
 	a.out, a.errOut = synchronizedOutputs(a.out, a.errOut)
 	children, stopChildren := context.WithCancel(ctx)
 	defer stopChildren()
@@ -247,7 +376,36 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	stopping := false
 	var stopErr error
 	var delay time.Duration
+	var trigger stopTrigger
+	var drain <-chan struct{}
+	if hooks != nil {
+		drain = hooks.drain
+	}
+	stop := func(kind stopKind, detail, record string) {
+		stopping = true
+		if trigger.kind != 0 {
+			return
+		}
+		trigger = stopTrigger{kind: kind}
+		if hooks == nil {
+			return
+		}
+		trigger.detail = oneLine(a.redact(detail))
+		if trigger.self() {
+			fmt.Fprintf(a.errOut, "metronome dispatch: stage %s stopped itself: %s\n", options.stage, oneLine(a.redact(record)))
+		}
+		hooks.stopped(trigger)
+	}
+	drainStage := func() {
+		stop(stopDrained, "", "")
+		drain = nil
+	}
 	complete := func(result finishedRun) {
+		select {
+		case <-drain:
+			drainStage()
+		default:
+		}
 		running--
 		if !result.closed {
 			unconfirmed[result.id] = true
@@ -275,7 +433,8 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 			return
 		}
 		if failures >= config.MaxFailures {
-			stopping = true
+			reason := "failure limit reached by run " + result.id
+			stop(stopFailureLimit, reason, fmt.Sprintf("%s (%d/%d consecutive failures; last: %s); %d runs still running", reason, failures, config.MaxFailures, detail, running))
 			reporter.Stopped(errors.New(stopped))
 			fmt.Fprintf(a.errOut, "metronome dispatch: stopped dispatching for runner %s (%s) after %d consecutive failed runs; last: %s (%s); fix the command and start dispatch again\n", options.runner, options.stage, failures, result.id, detail)
 			stopErr = errors.Join(errDispatchStopped, exitStatus(1))
@@ -285,7 +444,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	}
 	interrupt := func() {
 		interrupts++
-		stopping = true
+		stop(stopSignal, "", "")
 		switch interrupts {
 		case 1:
 			fmt.Fprintf(a.errOut, "metronome dispatch: stopping; waiting for %d running runs; interrupt again to stop them\n", running)
@@ -298,11 +457,14 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	callerDone := ctx.Done()
 	requestID := ""
 	for {
-		if ctx.Err() != nil {
-			stopping = true
+		if err := ctx.Err(); err != nil {
+			stop(stopCaller, err.Error(), "")
 			callerDone = nil
 		}
 		select {
+		case <-drain:
+			drainStage()
+			continue
 		case <-signals:
 			interrupt()
 			continue
@@ -325,8 +487,10 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				delay = 0
 			}
 			select {
+			case <-drain:
+				drainStage()
 			case <-callerDone:
-				stopping = true
+				stop(stopCaller, ctx.Err().Error(), "")
 				callerDone = nil
 			case <-signals:
 				interrupt()
@@ -334,7 +498,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				complete(result)
 			case err := <-waited:
 				if err != nil {
-					stopping = true
+					stop(stopCaller, err.Error(), "")
 				}
 				waited = nil
 			}
@@ -366,6 +530,10 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 			}
 			requestID = "metronome-dispatch-" + rand.Text()
 		}
+		if hooks != nil && !hooks.admit() {
+			drainStage()
+			continue
+		}
 		a.requestID = requestID
 		claimCtx, end := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "", options.assigned)
@@ -389,7 +557,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				default:
 					if errors.As(err, &status) && status.Code < 500 {
 						reporter.Failed(err)
-						stopping = true
+						stop(stopFatalClaim, "claim refused: "+err.Error(), fmt.Sprintf("claim refused (%s); this claim returned no run; %d runs still running", err, running))
 						stopErr = err
 						continue
 					}

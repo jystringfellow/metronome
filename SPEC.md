@@ -313,6 +313,9 @@ Both models run at the same time through one claim protocol.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
+- A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup
+  snapshot and reports stage self-stops and a final exit summary. By default peers continue after a self-stop;
+  with `on_stage_stop: "exit"`, peers stop admitting claims and drain without killing their runs.
 
 Local vs cloud:
 
