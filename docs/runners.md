@@ -262,11 +262,19 @@ if none are named), or a comma-separated list of logins. Bots never count unless
 `--trusted-bots`, even in private repositories: a bot may quote text it did not write. An allowlisted bot
 counts regardless of the other trust setting. The poller's own replies never count.
 
-Only new comments since the last recorded push or rework can trigger a command or quiet-period rework.
-Unresolved threads from earlier work can still appear in the next brief. Conversation comments and review
-bodies count once after the PR is recorded; they are marked handled once the poller has replied. If GitHub
-returns partial review data, or a required activity or permission read fails, the poller reports the
-error and records neither approval nor review rework for that slice. It retries on the next poll.
+Quiet-period rework only counts comments after the last recorded head or rework, whichever is later.
+When the poller records a PR for a submitted slice, the fix command cutoff is the later of submit and
+last rework, but never later than the usual head-or-rework cutoff. Commands must be newer than the cutoff.
+This earlier window applies only to commands, not plain comments or the quiet period. Request changes
+behaviour is unchanged. Old PR records keep their original cutoff when replayed. Trusted, unhandled commands
+at or before the cutoff but after the last rework are noted once per poller process if not acted on through
+Request changes. A note does not create an event, and a restart can report the command again.
+
+Unresolved threads from earlier work can still appear in the next brief. Plain conversation comments and
+review bodies still need to be newer than the first PR recording to count towards quiet-period rework;
+comments are marked handled once the poller has replied. If GitHub returns partial review data, or a
+required activity or permission read fails, the poller reports the error and records neither approval
+nor review rework for that slice. It retries on the next poll.
 
 `history.review_trigger` is `changes_requested`, `command`, `comments`, or empty. `history.rework_by` names
 the reviewer when known. `history.review_comments` is a list of entries with `kind`, `id`, `author`, `path`,
@@ -406,9 +414,11 @@ The runner must not enter GitHub events by hand.
 
 A slice waiting for rework (queued or stalled) whose recorded PR gets a new green head, for example when a
 person pushes a fix, returns to review without a runner and is no longer claimable. The poller records the
-head commit's author as the pusher when available. Running rework is unaffected: the runner must still push
-and submit. If a run closes by drop or lease expiry after pushing a green head, the poller may return the
-slice to review.
+head commit's author as the pusher when available. An open PR still needs the runner to push and submit
+while a rework run is active. If a run closes by drop or lease expiry after pushing a green head, the
+poller may return the slice to review. If a named person merges the recorded PR while the slice is queued,
+stalled or running for rework, the poller records approval by the merger at the merged head, then the merge.
+An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
