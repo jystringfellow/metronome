@@ -57,6 +57,7 @@ type ReviewBody struct {
 type Activity struct {
 	Visibility, Viewer string
 	HeadSHA            string
+	Author             Author
 	Threads            []Thread
 	Conversation       []Comment
 	ReviewBodies       []ReviewBody
@@ -74,7 +75,7 @@ func (c connection[T]) truncated() bool {
 
 const commentFields = `id url body createdAt author { login __typename }`
 const pageFields = `totalCount pageInfo { hasNextPage hasPreviousPage }`
-const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}}}}}`
+const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 
 func ParseActivity(data []byte) (*Activity, error) {
 	var wire struct {
@@ -84,6 +85,7 @@ func ParseActivity(data []byte) (*Activity, error) {
 				Visibility  string
 				PullRequest *struct {
 					HeadRefOid    string
+					Author        Author
 					ReviewThreads connection[struct {
 						ID, Path               string
 						Line, OriginalLine     int
@@ -110,7 +112,7 @@ func ParseActivity(data []byte) (*Activity, error) {
 	if len(wire.Errors) > 0 || pr == nil {
 		return nil, fmt.Errorf("incomplete GitHub review activity")
 	}
-	activity := &Activity{HeadSHA: pr.HeadRefOid, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pr.Comments.Nodes, Truncated: pr.Comments.truncated() || pr.ReviewThreads.truncated() || pr.Reviews.truncated()}
+	activity := &Activity{HeadSHA: pr.HeadRefOid, Author: pr.Author, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pr.Comments.Nodes, Truncated: pr.Comments.truncated() || pr.ReviewThreads.truncated() || pr.Reviews.truncated()}
 	for _, thread := range pr.ReviewThreads.Nodes {
 		line := thread.Line
 		if line == 0 {
@@ -417,7 +419,7 @@ func commandBody(body, command string) (bool, string) {
 	}
 	return false, body
 }
-func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, canWrite func(string) (bool, error)) ([]flow.RecordedCommand, error) {
+func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, includeResolved bool, canWrite func(string) (bool, error)) ([]flow.RecordedCommand, error) {
 	tracking := sl.CommandTracking
 	if tracking == nil || tracking.Since.IsZero() || activity == nil {
 		return nil, nil
@@ -446,7 +448,7 @@ func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Act
 		return nil
 	}
 	for _, thread := range activity.Threads {
-		if thread.Resolved {
+		if thread.Resolved && !includeResolved {
 			continue
 		}
 		for _, comment := range thread.Comments {

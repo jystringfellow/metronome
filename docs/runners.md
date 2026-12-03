@@ -385,11 +385,26 @@ behaviour is unchanged. Old PR records keep their original cutoff when replayed.
 at or before the cutoff but after the last rework are noted once per poller process if not acted on through
 Request changes. A note does not create an event, and a restart can report the command again.
 
-On the slice's recorded, open PR, Metronome records trusted commands it sees that were posted while the slice
-was in review or back in rework, including while queued, running, submitted, or waiting for checks on the rework
-head. Commands posted while approved, before the first review, or while waiting to re-enter review after approval
-withdrawal are not recorded this way; the existing trigger cutoffs still apply. Commands on another PR are not
-recorded. A command recorded before the claim is eligible for that brief, not added retroactively to an open run.
+The poller waits to record `ready-for-review` until activity is complete for the recorded PR head, the viewer
+is known, and pending replies on that PR are posted. An unresolved thread opened by a trusted commenter other
+than the PR author or poller viewer is answered only when the author or viewer comments in that thread strictly
+later. An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not
+hold review entry: the rework can answer it. Required AI reviewer status alone does not make a bot trusted.
+Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
+`pr_open`; the poll reports
+`ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
+
+On the slice's recorded, open PR, Metronome captures trusted commands during the hold, in review, or back in
+rework, including while queued, running, submitted, or waiting for checks on the rework head. The held window
+starts at `ReadySince`, the recorded time checks are green on a non-draft PR; if checks were already green
+without that timestamp, the poller records it when first observing the PR ready. The window does not cover
+commands posted while a green PR was still a draft before it was first marked ready. Approval ends tracking;
+changing back to draft does not pause it. The held pass scans resolved threads too, so commands posted after
+the floor are not lost if the thread is resolved before the poll. Ordinary capture skips resolved threads.
+After writing replies during the hold, the poller reads and captures again before entering review.
+
+Commands on another PR are not recorded. A command recorded before the claim is eligible for that brief,
+not added retroactively to an open run. The existing trigger cutoffs still apply.
 Once the slice returns to review, an uncarried recorded command can start another `command` rework.
 A fix outside a run clears only the uncarried commands already recorded when a command-triggered rework
 began. For other rework, a fix or green rerun preserves recorded commands so they can trigger rework in review.
