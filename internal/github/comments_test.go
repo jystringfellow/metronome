@@ -404,6 +404,19 @@ func TestParseActivity(t *testing.T) {
 	}
 }
 
+func TestGHActivityIncludesHead(t *testing.T) {
+	source := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if !strings.Contains(strings.Join(args, " "), "headRefOid reviewThreads") {
+			t.Fatal(args)
+		}
+		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"head","reviewThreads":{"totalCount":1}}}}}`), nil
+	}}
+	activity, err := source.Activity(t.Context(), "acme/app", 7)
+	if err != nil || activity.HeadSHA != "head" || !activity.Truncated {
+		t.Fatal(activity, err)
+	}
+}
+
 func TestCanWritePermission(t *testing.T) {
 	for _, test := range []struct {
 		body string

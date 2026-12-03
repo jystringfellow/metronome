@@ -168,6 +168,7 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 		if sl.Status == SliceApproved {
 			d.withdrawApproval(sl, headSHA)
 		}
+		d.closeReviewAsks(sl.ID, reason)
 		d.emit(EvPRReworkRequested, mergeRequest{SliceID: sliceID, HeadSHA: headSHA, Reason: reason, Detail: detail})
 		return nil
 	})
@@ -196,7 +197,7 @@ func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		if sl.PR == nil || sl.PR.Repo != repo || sl.PR.Number != number {
 			return fail(CodeConflict, "PR %s#%d is not the recorded PR for slice %s", repo, number, sliceID)
 		}
-		open := d.s.lastMergeAsk(sl.ID)
+		open := d.s.lastAsk(sl.ID, AskMerge)
 		if ready {
 			reason = d.mergeReadinessBlocker(sl, it, headSHA)
 			if reason == "" {

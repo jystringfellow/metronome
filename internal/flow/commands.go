@@ -804,6 +804,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 		if f.Ask == AskMerge {
 			return fail(CodeConflict, "merge asks close themselves when the PR merges, closes or stops being ready")
 		}
+		if f.Ask == AskReview {
+			return fail(CodeConflict, "review asks close themselves when human review is no longer needed")
+		}
 		if f.Subject.Kind == SubjectItem {
 			if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
 				if actor != it.Owner {
@@ -1116,6 +1119,13 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		if sl.Status == SliceSubmitted && !sl.SubmittedAt.IsZero() {
 			opened.CommandsFrom = sl.SubmittedAt
 		}
+		reason := "PR checks reset"
+		if sl.PR != nil && (sl.PR.Repo != repo || sl.PR.Number != number) {
+			reason = "PR replaced"
+		} else if sl.PR != nil && sl.PR.HeadSHA != headSHA {
+			reason = "PR head changed"
+		}
+		d.closeReviewAsks(sl.ID, reason)
 		d.emit(EvPROpened, opened)
 		if sl.Status == SliceApproved {
 			d.withdrawApproval(sl, headSHA)
@@ -1132,6 +1142,9 @@ func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID,
 		}
 		if headSHA != sl.PR.HeadSHA {
 			return fail(CodeConflict, "checks are for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
+		}
+		if !success {
+			d.closeReviewAsks(sl.ID, "PR checks failed")
 		}
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success})
 		return nil
@@ -1231,6 +1244,7 @@ func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, slice
 		if err := validateComments(comments); err != nil {
 			return err
 		}
+		d.closeReviewAsks(sl.ID, "PR changes requested")
 		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments})
 		return nil
 	})
@@ -1275,6 +1289,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 			return fail(CodeConflict, "merged PR %s#%d is not slice %s's recorded PR %s#%d", pr.Repo, pr.Number, sl.ID, sl.PR.Repo, sl.PR.Number)
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
+		d.closeReviewAsks(sl.ID, "PR merged")
 		switch sl.Status {
 		case SlicePROpen, SliceInReview, SliceApproved:
 			if pr.HeadSHA != "" && pr.HeadSHA != sl.PR.HeadSHA {
@@ -1388,6 +1403,7 @@ func (d *decider) fillReleaseSlots(ws string, free int) {
 }
 
 func (d *decider) approve(sl *Slice, headSHA, by string) bool {
+	d.closeReviewAsks(sl.ID, "PR approved")
 	allApproved := true
 	for _, sib := range d.s.itemSlices(sl.ItemID) {
 		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged {
@@ -1423,6 +1439,7 @@ func (d *decider) tick() {
 	park := func(sl *Slice) {
 		if !parked[sl.ID] {
 			parked[sl.ID] = true
+			d.closeReviewAsks(sl.ID, "slice parked")
 			d.emit(EvSliceParked, sliceRef{SliceID: sl.ID})
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "slice parked")
 		}
@@ -1483,9 +1500,13 @@ func (d *decider) tick() {
 }
 
 func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string) {
+	var timeout time.Time
+	if ask != AskReview {
+		timeout = d.now.Add(d.cfg.AskTimeout)
+	}
 	d.emit(EvFlagRaised, flagRaised{
 		FlagID: d.nextFlagID(), Subject: subject, Ask: ask, Question: question,
-		Owner: owner, TimeoutAt: d.now.Add(d.cfg.AskTimeout),
+		Owner: owner, TimeoutAt: timeout,
 	})
 }
 

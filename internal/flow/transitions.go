@@ -203,6 +203,10 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		if t.Transition != "" {
 			t.Ask = &TransitionAsk{ID: f.ID, Type: f.Ask, Question: f.Question, Owner: f.Owner, Answer: f.Answer}
 			out = append(out, t)
+			if e.Type == EvFlagRaised && f.Ask == AskReview {
+				t.Transition = TransitionHumanReviewNeeded
+				out = append(out, t)
+			}
 		}
 	}
 	return out, nil
