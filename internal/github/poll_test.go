@@ -1485,6 +1485,29 @@ func TestASliceInReviewWhoseHeadTurnsRedGoesBackForReworkAndReturnsWhenGreen(t *
 	if sl := slice(t, eng); sl.Status != flow.SliceInReview {
 		t.Fatalf("slice before red checks = %+v", sl)
 	}
+	gh[key].HeadChecks = github.ChecksFailure
+	wantRecorded(t, poll(), "checks")
+	if sl := slice(t, eng); sl.Status != flow.SliceStalled || sl.ReworkReason != flow.ResumeChecksFailed || sl.FailedHead != "aaa" {
+		t.Fatalf("slice before rerun = %+v", sl)
+	}
+	gh[key].HeadChecks, gh[key].HeadAuthor = github.ChecksSuccess, "sam"
+	count := len(eng.EventsAfter(0, 0))
+	res := poll()
+	wantRecorded(t, res, "rework-fixed")
+	if res.Recorded[0].Request.By != "" || strings.Contains(strings.Join(res.Notes, "\n"), "who pushed") {
+		t.Fatalf("same-head rerun recorded a push: %+v", res)
+	}
+	if sl := slice(t, eng); sl.Status != flow.SliceInReview || sl.PR.HeadSHA != "aaa" || sl.ReworkBy != "" {
+		t.Fatalf("slice after rerun = %+v", sl)
+	}
+	events := eng.EventsAfter(0, 0)[count:]
+	if len(events) != 2 || events[0].Type != flow.EvChecksCompleted || events[1].Type != flow.EvReworkFixed || strings.Contains(string(events[1].Data), `"by"`) {
+		t.Fatalf("rerun events = %+v", events)
+	}
+	wantRecorded(t, poll())
+	if len(eng.EventsAfter(0, 0)) != count+2 {
+		t.Fatal("repeated poll recorded events")
+	}
 	gh[key].HeadSHA, gh[key].HeadChecks = "bbb", github.ChecksFailure
 	poll()
 	if sl := slice(t, eng); sl.Status != flow.SliceStalled || !sl.Rework || !sl.HoldsReview || sl.HoldsExecute || sl.PR.HeadSHA != "bbb" {

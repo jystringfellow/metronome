@@ -238,6 +238,64 @@ func TestPollMergeAskLifecycle(t *testing.T) {
 	})
 }
 
+func TestPollMergeAskLifecycleAfterSameHeadRerun(t *testing.T) {
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submittedSliceWithApprovers(t, eng, "rev")
+	const head = "aaa"
+	snap := &github.Snapshot{
+		Repo: "acme/app", Number: 7, HeadSHA: head, State: github.PROpen, HeadChecks: github.ChecksSuccess,
+		HeadAuthor: "sam", Mergeable: "MERGEABLE", MergeState: "CLEAN",
+	}
+	merges := &fakeMerges{}
+	poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges}
+	poll := func() github.PollResult {
+		t.Helper()
+		res := pollMerge(t, poller)
+		if sl := slice(t, eng); snap.HeadSHA != head || sl.PR.HeadSHA != head {
+			t.Fatalf("snapshot head = %s, recorded head = %s", snap.HeadSHA, sl.PR.HeadSHA)
+		}
+		return res
+	}
+	wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review")
+	snap.HeadChecks = github.ChecksFailure
+	wantRecorded(t, poll(), "checks")
+	if sl := slice(t, eng); sl.Status != flow.SliceStalled || sl.ReworkReason != flow.ResumeChecksFailed {
+		t.Fatal(sl)
+	}
+	snap.HeadChecks = github.ChecksSuccess
+	res := poll()
+	wantRecorded(t, res, "rework-fixed")
+	if sl := slice(t, eng); sl.Status != flow.SliceInReview || res.Recorded[0].Request.By != "" {
+		t.Fatalf("slice after rerun = %+v, recorded = %+v", sl, res.Recorded)
+	}
+	wantRecorded(t, poll())
+	eng.View(func(s *flow.State) {
+		if ask := s.SliceView("I1.1").MergeAsk; ask != nil {
+			t.Fatalf("merge ask before approval = %+v", ask)
+		}
+	})
+	snap.Reviews = []github.Review{{ID: "PRR_1", Author: "rev", State: github.ReviewApproved, CommitSHA: head, SubmittedAt: time.Now()}}
+	wantRecorded(t, poll(), "approved", "merge-ready")
+	wantRecorded(t, poll())
+	eng.View(func(s *flow.State) {
+		count := 0
+		for _, flag := range s.Flags {
+			if flag.Ask == flow.AskMerge {
+				count++
+			}
+		}
+		if ask := s.SliceView("I1.1").MergeAsk; count != 1 || ask == nil || ask.Closed || ask.Ask != flow.AskMerge {
+			t.Fatalf("merge asks = %d, open ask = %+v", count, ask)
+		}
+	})
+	if len(merges.calls) != 0 {
+		t.Fatal(merges.calls)
+	}
+}
+
 func TestPollClosesMergeAskWhenPRStopsBeingReady(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

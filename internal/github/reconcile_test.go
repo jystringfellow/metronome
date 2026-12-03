@@ -279,6 +279,79 @@ func TestReworkFixedAction(t *testing.T) {
 	}
 }
 
+func checksFailed(status flow.SliceStatus) flow.Slice {
+	sl := reworked(status)
+	sl.Resume, sl.ReworkReason, sl.FailedHead = flow.ResumeChecksFailed, flow.ResumeChecksFailed, sl.PR.HeadSHA
+	return sl
+}
+
+func TestSameHeadGreenRerunReturnsToReview(t *testing.T) {
+	for _, status := range []flow.SliceStatus{flow.SliceStalled, flow.SliceQueued} {
+		t.Run(string(status), func(t *testing.T) {
+			sl := checksFailed(status)
+			if status == flow.SliceQueued {
+				sl.Resume = flow.ResumeAskTimedOut
+			}
+			snap := open("aaa", ChecksSuccess)
+			snap.HeadAuthor = "sam"
+			actions, notes := Reconcile(sl, snap)
+			if !slices.Equal(events(actions), []string{"rework-fixed"}) || len(notes) != 0 ||
+				actions[0].RequestID != "github:I1.1:acme/app#7:fixed:aaa:v3" || actions[0].Request.By != "" {
+				t.Fatalf("actions = %+v, notes = %v", actions, notes)
+			}
+		})
+	}
+}
+
+func TestSameHeadRerunDoesNotReturnOtherSlicesToReview(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*flow.Slice, *Snapshot)
+	}{
+		{"changes requested", func(sl *flow.Slice, _ *Snapshot) { sl.ReworkReason = flow.ResumeChangesRequested }},
+		{"review comments", func(sl *flow.Slice, _ *Snapshot) { sl.ReworkReason = flow.ResumeReviewComments }},
+		{"conflicts", func(sl *flow.Slice, _ *Snapshot) { sl.ReworkReason = flow.ResumeConflictsWithBase }},
+		{"failed after approval", func(sl *flow.Slice, _ *Snapshot) { sl.ReworkReason = flow.ResumeChecksFailedAfterApproval }},
+		{"running", func(sl *flow.Slice, _ *Snapshot) { sl.Status = flow.SliceRunning }},
+		{"flagged", func(sl *flow.Slice, _ *Snapshot) { sl.Status = flow.SliceFlagged }},
+		{"different failed head", func(sl *flow.Slice, _ *Snapshot) { sl.FailedHead = "bbb" }},
+		{"draft", func(_ *flow.Slice, snap *Snapshot) { snap.Draft = true }},
+		{"pending", func(_ *flow.Slice, snap *Snapshot) { snap.HeadChecks = ChecksPending }},
+		{"no checks", func(_ *flow.Slice, snap *Snapshot) { snap.HeadChecks = ChecksNone }},
+		{"failure", func(_ *flow.Slice, snap *Snapshot) { snap.HeadChecks = ChecksFailure }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sl, snap := checksFailed(flow.SliceStalled), open("aaa", ChecksSuccess)
+			snap.HeadAuthor = "sam"
+			tc.edit(&sl, snap)
+			if actions, notes := Reconcile(sl, snap); len(actions) != 0 {
+				t.Fatalf("actions = %+v, notes = %v", actions, notes)
+			}
+		})
+	}
+}
+
+func TestSameHeadGreenRerunRecordsReviews(t *testing.T) {
+	for _, tc := range []struct {
+		verdict ReviewState
+		event   string
+		fact    string
+	}{
+		{ReviewChangesRequested, "changes-requested", "review:r1"},
+		{ReviewApproved, "approved", "review:r1:v3"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			sl := reviewers(checksFailed(flow.SliceStalled), "rev")
+			snap := open("aaa", ChecksSuccess, review("r1", "rev", tc.verdict, "aaa", 1))
+			actions, notes := Reconcile(sl, snap)
+			if !slices.Equal(events(actions), []string{"rework-fixed", tc.event}) || len(notes) != 0 ||
+				actions[1].RequestID != "github:I1.1:acme/app#7:"+tc.fact || actions[1].Request.By != "rev" {
+				t.Fatalf("actions = %+v, notes = %v", actions, notes)
+			}
+		})
+	}
+}
+
 func TestAnyReviewerCountsWhenTheSliceNamesNoApprovers(t *testing.T) {
 	sl := inReview("aaa")
 	sl.Approvers = nil

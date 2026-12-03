@@ -139,6 +139,9 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 	if reworking(sl.Status) {
 		newReworkHead := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known && snap.HeadSHA != sl.PR.HeadSHA
 		fixable := newReworkHead && snap.HeadChecks == ChecksSuccess
+		sameHeadGreen := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known &&
+			sl.ReworkReason == flow.ResumeChecksFailed && sl.FailedHead == sl.PR.HeadSHA && snap.HeadSHA == sl.PR.HeadSHA &&
+			snap.State == PROpen && !snap.Draft && snap.HeadChecks == ChecksSuccess
 		if canMergeRework(sl) && known && snap.State == PRMerged && snap.MergedBy != "" {
 			req := base
 			req.By, req.PushedBy, req.ChecksGreen = snap.MergedBy, snap.HeadAuthor, snap.HeadChecks == ChecksSuccess
@@ -156,6 +159,11 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 			if snap.HeadAuthor == "" {
 				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
 			}
+			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
+			return actions, notes
+		}
+		if sameHeadGreen {
+			add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), base)
 			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
 			return actions, notes
 		}

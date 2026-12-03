@@ -115,7 +115,8 @@ func TestGitHubPollMovesASliceThroughReviewFromTheCommandLine(t *testing.T) {
 	}
 }
 
-func TestGitHubReworkFixedCommand(t *testing.T) {
+func stalledReworkEnv(t *testing.T) *env {
+	t.Helper()
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Add export", Owner: "pat", Slices: []flow.SliceSpec{{Title: "API endpoint", Repo: "acme/app"}}}}})
 	e.ok("pat", "backlog", "sync", backlog)
@@ -125,6 +126,11 @@ func TestGitHubReworkFixedCommand(t *testing.T) {
 	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
 	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa")
 	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "aaa", "--failure")
+	return e
+}
+
+func TestGitHubReworkFixedCommand(t *testing.T) {
+	e := stalledReworkEnv(t)
 	out := e.ok("github", "github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "ccc", "--by", "sam")
 	for _, want := range []string{"pr_opened", "checks_completed", "rework_fixed"} {
 		if !strings.Contains(out, want) {
@@ -133,6 +139,24 @@ func TestGitHubReworkFixedCommand(t *testing.T) {
 	}
 	if out := e.ok("github", "help"); !strings.Contains(out, "github rework-fixed") {
 		t.Fatal(out)
+	}
+}
+
+func TestGitHubReworkFixedOnAGreenRerun(t *testing.T) {
+	e := stalledReworkEnv(t)
+	args := []string{"github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa"}
+	if out, code := e.run("github", append(args, "--by", "sam")...); code == 0 || !strings.Contains(out, "nothing was pushed") {
+		t.Fatalf("rework-fixed with --by exited %d: %s", code, out)
+	}
+	if sl := e.board().Slices[0]; sl.Status != flow.SliceStalled || sl.ReworkReason != flow.ResumeChecksFailed {
+		t.Fatal(sl)
+	}
+	out := e.ok("github", args...)
+	if !strings.Contains(out, "checks_completed") || !strings.Contains(out, "rework_fixed") || strings.Contains(out, "pr_opened") {
+		t.Fatal(out)
+	}
+	if sl := e.board().Slices[0]; sl.Status != flow.SliceInReview || sl.PR.HeadSHA != "aaa" {
+		t.Fatal(sl)
 	}
 }
 
