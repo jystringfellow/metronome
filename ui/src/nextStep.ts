@@ -35,9 +35,10 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
       '', ready.pr, ask];
   }
   if (item.status === 'ready') {
-    if (item.prs?.length) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];
+    if (item.prs?.length && !item.earlier_work) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];
     if (stageFull(workstream, 'Plan')) return ['', `Waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];
-    return [`metronome plan start --workstream ${ws} ${id}`, 'Start planning this item.',
+    return [`metronome plan start --workstream ${ws} ${id}`, item.earlier_work
+      ? 'Start planning this item; its PRs are merged or closed (earlier work).' : 'Start planning this item.',
       !item.assignment && `metronome assign ${id} --runner NAME`];
   }
   if (item.status === 'planning' && item.proposal?.length) return [`metronome plan approve ${id}`, `Plan awaiting ${item.approver || 'its approver'}.`];

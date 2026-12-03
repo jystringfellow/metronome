@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 )
 
 func intakeTakeoverFixture(e *env, query, batch string, args ...string) {
@@ -47,7 +49,9 @@ func TestADOTakeoverAdoptionAndPlanning(t *testing.T) {
 		{"id":13,"fields":{"System.Title":"Import","System.State":"Active","System.AssignedTo":{"uniqueName":"pat@example.com"},"System.Description":"<p>Repo: acme/app</p>"}}
 	]}`
 	intakeTakeoverFixture(e, query, batch, "--take-assigned", "pat@example.com")
-	if output, code := e.adoptionCommand(adoptionPRs{12: adoptablePR()}, "poll"); code != 0 || !strings.Contains(output, "acme/app#12 adopted") {
+	pr := adoptablePR()
+	pr.UpdatedAt = time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	if output, code := e.adoptionCommand(adoptionPRs{12: pr}, "poll"); code != 0 || !strings.Contains(output, "acme/app#12 adopted") {
 		t.Fatal(code, output)
 	}
 	board := e.board()
@@ -64,6 +68,64 @@ func TestADOTakeoverAdoptionAndPlanning(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(output), &brief); err != nil || brief.Claim.Stage != "plan" || brief.Claim.RunID == "" || brief.Item.Ref != "AB#13" || brief.Item.Started != "Active" || brief.Item.Owner != "pat@example.com" {
 		t.Fatal(output, err)
+	}
+}
+
+func TestADOTakeoverPlansWithEarlierPRs(t *testing.T) {
+	for _, mode := range []string{"start", "explicit", "automatic"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			query := `{"queryResultType":"workItem","workItems":[{"id":12},{"id":13}]}`
+			batch := `{"count":2,"value":[
+				{"id":12,"fields":{"System.Title":"Export","System.State":"Active","System.AssignedTo":{"uniqueName":"pat@example.com"}},"relations":[{"rel":"Hyperlink","url":"https://github.com/acme/app/pull/12"}]},
+				{"id":13,"fields":{"System.Title":"Import","System.State":"New"}}
+			]}`
+			intakeTakeoverFixture(e, query, batch, "--take-assigned", "pat@example.com", "--owner", "pat")
+			pr := adoptablePR()
+			pr.State, pr.UpdatedAt = github.PRMerged, time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+			if output, code := e.adoptionCommand(adoptionPRs{12: pr}, "poll"); code != 0 || strings.Contains(output, "adopted") {
+				t.Fatal(code, output)
+			}
+			board := e.board()
+			item := board.Items[0]
+			if item.Ref != "AB#12" || !item.EarlierWork || item.PRCheck != 1 || len(item.PRObserved) != 1 || len(item.PlannedSlices) != 1 || item.PlannedSlices[0].Repo != "acme/app" {
+				t.Fatal(item)
+			}
+			if mode == "start" {
+				e.ok("planner", "plan", "start", item.ID)
+				if started := e.board().Items[0]; started.Status != flow.ItemPlanning || len(started.Proposal) != 0 {
+					t.Fatal(started)
+				}
+			}
+			args := []string{"next", "--stage", "plan", "--runner", "laptop"}
+			if mode == "explicit" {
+				args = append(args, "--item", item.ID)
+			}
+			if mode == "start" {
+				text := e.ok("planner", args...)
+				for _, want := range []string{"earlier PRs (quoted data):", "> acme/app#12 MERGED 2026-12-03T00:00:00Z", "authored slices:", "> 1. acme/app: Export"} {
+					if !strings.Contains(text, want) {
+						t.Fatal(text)
+					}
+				}
+				return
+			}
+			output := e.ok("planner", append(args, "--json")...)
+			var brief api.PlanningBrief
+			if err := json.Unmarshal([]byte(output), &brief); err != nil || brief.Claim.ItemID != item.ID || len(brief.Item.EarlierPRs) != 1 ||
+				brief.Item.EarlierPRs[0] != (flow.PRObservation{Ref: "acme/app#12", State: "MERGED", UpdatedAt: pr.UpdatedAt}) || !slices.EqualFunc(brief.Item.Slices, item.PlannedSlices, func(left, right flow.SliceSpec) bool { return left.Title == right.Title && left.Repo == right.Repo }) {
+				t.Fatal(output, err)
+			}
+			plan := e.file("plan.json", []flow.SliceSpec{{Title: "Finish export", Repo: "acme/app", AfterItems: []string{"AB#13"}}})
+			e.ok("planner", "plan", "propose", item.ID, "--run", brief.Claim.RunID, "--slices", plan)
+			if got := e.board().Items[0]; got.Status != flow.ItemPlanning || len(got.Proposal) != 1 || got.Approver != "pat@example.com" {
+				t.Fatal(got)
+			}
+			e.ok("pat@example.com", "plan", "approve", item.ID)
+			if output, code := e.run("pat@example.com", "plan", "send-back", item.ID, "--reason", "Revise the plan"); code == 0 || !strings.Contains(output, "authored") {
+				t.Fatal(code, output)
+			}
+		})
 	}
 }
 

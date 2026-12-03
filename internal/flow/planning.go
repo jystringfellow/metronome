@@ -113,7 +113,7 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			if it.Status != ItemReady && it.Status != ItemPlanning {
 				return fail(CodeConflict, "item %s is %s", it.ID, it.Status)
 			}
-			if len(it.Proposal) > 0 || (len(it.PlannedSlices) > 0 && it.Started == "") || len(it.PRs) > 0 {
+			if len(it.Proposal) > 0 || (!it.hasEarlierWork() && ((len(it.PlannedSlices) > 0 && it.Started == "") || len(it.PRs) > 0)) {
 				return fail(CodeConflict, "item %s already has a plan or PR", it.ID)
 			}
 			if it.PlanRunID != "" {

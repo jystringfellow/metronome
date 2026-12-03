@@ -95,6 +95,7 @@ func (s *State) ItemView(id string) Item {
 	}
 	it.Dependencies = s.ItemDependenciesOf(id)
 	it.ReleaseWait = s.releaseWait(&it)
+	it.EarlierWork = it.hasEarlierWork()
 	return it
 }
 func (s *State) SliceView(id string) Slice {
@@ -380,7 +381,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 				continue
 			}
 			if it := d.s.itemByRef(bi.Ref); it != nil {
-				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After, Started: bi.Started, Takeover: bi.Takeover})
+				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: bi.Takeover})
 				d.noteBacklogDifferences(it, bi)
 			} else {
 				d.addBacklogItem(ws, source, bi, index+1)

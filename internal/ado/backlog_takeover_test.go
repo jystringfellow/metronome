@@ -67,7 +67,7 @@ func TestTakeAssignedPRDiscovery(t *testing.T) {
 			t.Fatal(result, err)
 		}
 		item := result.Items[0]
-		if !slices.Equal(item.PRs, prs) || item.ClaimedBy != claim || item.Started != "" || !strings.Contains(strings.Join(result.Notes, "\n"), note) {
+		if !slices.Equal(item.PRs, prs) || item.ClaimedBy != claim || item.Started != "" || item.PRsComplete != (len(prs) > 0 && claim == "") || !strings.Contains(strings.Join(result.Notes, "\n"), note) {
 			t.Fatal(item, result.Notes)
 		}
 	}
@@ -80,4 +80,36 @@ func TestTakeAssignedPRDiscovery(t *testing.T) {
 	check([]string{"acme/app#12"}, "too many linked pull requests", "more than 10 linked pull requests", work.AssignedTo)
 	work.Hyperlinks, work.Description, work.LinkedPRs = nil, "", 1
 	check(nil, "linked pull request", "add a PR: OWNER/NAME#N line or a Hyperlink", work.AssignedTo)
+}
+
+func TestTakenPRCoverage(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		extra      []Hyperlink
+		artifacts  int
+		complete   bool
+		unreadable bool
+	}{
+		{name: "canonical", complete: true},
+		{name: "query", extra: []Hyperlink{{URL: "https://github.com/acme/app/pull/13?x=1"}}, unreadable: true},
+		{name: "enterprise", extra: []Hyperlink{{URL: "https://git.example.com/acme/app/Pulls/13"}}, unreadable: true},
+		{name: "malformed", extra: []Hyperlink{{URL: "https://%invalid.example.com"}}, unreadable: true},
+		{name: "artifact", artifacts: 1},
+		{name: "ignored", extra: []Hyperlink{{URL: "https://example.com/doc"}, {URL: "https://example.com/pull/14", Comment: "Metronome slice I1.1"}}, complete: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := WorkItem{ID: 12, Title: "Export", State: "Active", AssignedTo: "pat@example.com", LinkedPRs: test.artifacts,
+				Hyperlinks: append([]Hyperlink{{URL: prURL}}, test.extra...)}
+			result, err := Backlog([]WorkItem{item}, "", nil, "", "", item.AssignedTo)
+			if err != nil || len(result.Items) != 1 || result.Items[0].PRsComplete != test.complete ||
+				strings.Contains(strings.Join(result.Notes, "\n"), "has a Hyperlink that looks like a pull request but Metronome cannot read it") != test.unreadable {
+				t.Fatal(result, err)
+			}
+		})
+	}
+	item := WorkItem{ID: 12, Title: "Export", State: "New", Description: "<p>PR: acme/app#12</p>"}
+	result, err := Backlog([]WorkItem{item}, "pat", nil, "", "")
+	if err != nil || len(result.Items) != 1 || result.Items[0].PRsComplete {
+		t.Fatal(result, err)
+	}
 }

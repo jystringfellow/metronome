@@ -205,6 +205,7 @@ type GitHubRequest struct {
 }
 
 type AdoptRequest = flow.Adoption
+type PRObservationRequest = flow.PRObservationRequest
 type ReviewSettingsRequest = flow.PartialReviewSettings
 type ReviewReworkRequest = flow.ReviewReworkRequest
 type ReviewRepliesRequest = flow.ReviewRepliesRequest
@@ -409,6 +410,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/github/observe-prs", command(func(r *http.Request, c call, req PRObservationRequest) (flow.Result, error) {
+		return eng.ObservePRs(r.Context(), c.actor, c.requestID, req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)

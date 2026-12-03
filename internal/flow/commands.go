@@ -17,6 +17,7 @@ type BacklogItem struct {
 	Criteria       []string    `json:"criteria,omitempty"`
 	After          []string    `json:"after,omitempty"`
 	PRs            []string    `json:"prs,omitempty"`
+	PRsComplete    bool        `json:"prs_complete,omitempty"`
 	Ref            string      `json:"ref"`
 	Title          string      `json:"title"`
 	Intent         string      `json:"intent"`
@@ -221,6 +222,9 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 			return nil, fail(CodeInvalid, "backlog item %q names PRs and must have at most one slice without dependencies", bi.Ref)
 		}
 		items[i].PRs = prs
+		if bi.PRsComplete && (bi.Takeover == nil || len(prs) == 0) {
+			return nil, fail(CodeInvalid, "backlog item %q prs_complete needs takeover and prs", bi.Ref)
+		}
 	}
 	return items, nil
 }
@@ -247,6 +251,7 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
+		PRsComplete:    bi.PRsComplete,
 		Started:        bi.Started,
 		Takeover:       bi.Takeover,
 		Value:          bi.Value, PredictedTier: tier, Rank: rank,
@@ -340,8 +345,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					if it.Takeover == nil {
 						takeover = bi.Takeover
 					}
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After, Started: bi.Started, Takeover: takeover})
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -467,7 +472,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 		if itemID == "" {
 			var firstErr error
 			for _, candidate := range d.s.readyItemsByPriority() {
-				if len(candidate.PRs) > 0 {
+				if len(candidate.PRs) > 0 && !candidate.hasEarlierWork() {
 					continue
 				}
 				if workstream != "" && candidate.Workstream != workstream {
@@ -499,7 +504,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			if it.Status != ItemReady {
 				return fail(CodeConflict, "item %s is %s, not ready", it.ID, it.Status)
 			}
-			if len(it.PRs) > 0 {
+			if len(it.PRs) > 0 && !it.hasEarlierWork() {
 				return fail(CodeConflict, "item %s names PR %s; github poll adopts it rather than planning fresh work", it.ID, strings.Join(it.PRs, ", "))
 			}
 			if err := fits(it); err != nil {
@@ -507,7 +512,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
-		if len(it.PlannedSlices) > 0 && it.Started == "" {
+		if len(it.PlannedSlices) > 0 && it.Started == "" && !it.hasEarlierWork() {
 			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
 		}
 		return nil
@@ -548,7 +553,7 @@ func (d *decider) validateProposal(it *Item, slices []SliceSpec) error {
 				return fail(CodeInvalid, "item %s lists after %s, which is not in this workstream", it.Ref, ref)
 			}
 		}
-		if len(it.PRs) > 0 && len(spec.AfterItems) > 0 {
+		if len(it.PRs) > 0 && len(spec.AfterItems) > 0 && !it.hasEarlierWork() {
 			return fail(CodeInvalid, "item %s names PRs and dependencies", it.Ref)
 		}
 	}

@@ -1,10 +1,12 @@
 package github_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -910,11 +912,12 @@ func TestPollReportsMissingInstallationOnce(t *testing.T) {
 type adoptionSource struct {
 	prs   map[int]*github.PullRequest
 	reads map[int]int
+	errs  map[int]error
 }
 
 func (source *adoptionSource) PR(_ context.Context, repo string, number int) (*github.PullRequest, error) {
 	source.reads[number]++
-	return source.prs[number], nil
+	return source.prs[number], source.errs[number]
 }
 
 func (source *adoptionSource) LabelledPRs(_ context.Context, repo, label string) ([]github.LabelledPR, error) {
@@ -1062,7 +1065,11 @@ func TestSourceAdoptionRefusesFollowedForkAndAmbiguity(t *testing.T) {
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Known", Owner: "sam", PRs: []string{"acme/app#12"}}, {Ref: "ACME-2", Title: "Fork", Owner: "sam", PRs: []string{"acme/app#13"}}, {Ref: "ACME-3", Title: "Ambiguous", Owner: "sam", PRs: []string{"acme/app#14", "acme/app#15"}}}
 	result, err = eng.IntakeBacklog(t.Context(), "sam", "", "default", items)
 	must(t, result, err)
+	clear(source.reads)
 	res := pollWithoutWrites(t, eng, transport, poll)
+	if !reflect.DeepEqual(source.reads, map[int]int{12: 1, 13: 1, 14: 1, 15: 1}) {
+		t.Fatal(source.reads)
+	}
 	notes := strings.Join(res.Notes, "\n")
 	for _, want := range []string{"acme/app#12, which slice I1.1 already follows", "acme/app#13 comes from a fork", "names 2 open PRs"} {
 		if !strings.Contains(notes, want) {
@@ -1074,6 +1081,134 @@ func TestSourceAdoptionRefusesFollowedForkAndAmbiguity(t *testing.T) {
 			t.Fatal(s.Usage())
 		}
 	})
+}
+
+func TestPollObservesCompleteTakenItems(t *testing.T) {
+	for _, state := range []github.PRState{github.PRClosed, github.PROpen} {
+		t.Run(string(state), func(t *testing.T) {
+			known, other := openAdoptionPR(12, "adopt"), openAdoptionPR(13)
+			source := &adoptionSource{prs: map[int]*github.PullRequest{12: known, 13: other}, reads: map[int]int{}}
+			eng, transport, poll := adoptionPoller(t, source)
+			result, err := eng.SetAdoptLabel(t.Context(), "operator", "", "default", "adopt")
+			must(t, result, err)
+			wantRecorded(t, poll(), "adopted", "checks", "ready-for-review")
+			known.State, known.MergedBy, known.UpdatedAt = github.PRMerged, "pat", time.Now()
+			wantRecorded(t, poll(), "merged")
+			other.State, other.UpdatedAt = state, known.UpdatedAt
+			item := flow.BacklogItem{Ref: "AB#12", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12", "acme/app#13"}, PRsComplete: true, Takeover: &flow.Takeover{Assignee: "pat", State: "Active"}}
+			result, err = eng.IntakeBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{item})
+			must(t, result, err)
+			clear(source.reads)
+			transport.posts = 0
+			res := poll()
+			wantRecorded(t, res)
+			if transport.posts != 1 || !reflect.DeepEqual(source.reads, map[int]int{12: 1, 13: 1}) ||
+				strings.Contains(strings.Join(res.Notes, "\n"), "already follows; a person must decide") != (state == github.PROpen) {
+				t.Fatal(res, source.reads, transport.posts)
+			}
+			eng.View(func(s *flow.State) {
+				got := s.ItemView("I2")
+				if got.Status != flow.ItemReady || len(got.PRObserved) != 2 || got.PRObserved[1].State != string(state) || got.EarlierWork != (state == github.PRClosed) {
+					t.Fatal(got)
+				}
+			})
+		})
+	}
+}
+
+func TestPollObservationConflictAndMissing(t *testing.T) {
+	for _, scenario := range []string{"retry", "twice", "missing", "failed", "stale open", "concurrent close"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := flow.BacklogItem{Ref: "AB#12", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12"}, PRsComplete: true, Takeover: &flow.Takeover{Assignee: "pat", State: "Active"}}
+			result, err := eng.IntakeBacklog(ctx, "pat", "", "default", []flow.BacklogItem{item})
+			must(t, result, err)
+			pr := openAdoptionPR(12)
+			pr.UpdatedAt = time.Now()
+			source := &adoptionSource{prs: map[int]*github.PullRequest{12: pr}, reads: map[int]int{}}
+			if scenario == "missing" || scenario == "failed" || scenario == "stale open" {
+				result, err := eng.ObservePRs(ctx, "github", "", flow.PRObservationRequest{ItemID: "I1", Check: 1,
+					Observations: []flow.PRObservation{{Ref: "acme/app#12", State: "MERGED", UpdatedAt: pr.UpdatedAt.Add(time.Minute)}}})
+				must(t, result, err)
+			}
+			if scenario == "missing" {
+				delete(source.prs, 12)
+			}
+			if scenario == "failed" {
+				source.errs = map[int]error{12: errors.New("lookup failed")}
+			}
+			handler := api.Handler(eng)
+			var checks []int64
+			var boards, adopts int
+			transport := handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/board":
+					boards++
+				case "/v1/github/observe-prs":
+					var req flow.PRObservationRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					checks = append(checks, req.Check)
+					if len(checks) == 1 && (scenario == "retry" || scenario == "twice") {
+						_, err := eng.ObservePRs(r.Context(), "other-poller", "", flow.PRObservationRequest{ItemID: "I1", Check: req.Check, Unknown: true})
+						if err != nil {
+							t.Error(err)
+						}
+					}
+					if len(checks) == 2 && scenario == "twice" {
+						w.WriteHeader(http.StatusConflict)
+						fmt.Fprint(w, `{"code":"conflict","message":"raced again"}`)
+						return
+					}
+					encoded, _ := json.Marshal(req)
+					r.Body = io.NopCloser(bytes.NewReader(encoded))
+				case "/v1/github/adopt":
+					adopts++
+					if scenario == "concurrent close" {
+						_, err := eng.ObservePRs(r.Context(), "other-poller", "", flow.PRObservationRequest{ItemID: "I1", Check: 1,
+							Observations: []flow.PRObservation{{Ref: "acme/app#12", State: "CLOSED", UpdatedAt: pr.UpdatedAt.Add(time.Minute)}}})
+						if err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				handler.ServeHTTP(w, r)
+			})}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Adopt: source}
+			res, err := poller.Once(ctx)
+			if err != nil || (len(res.Errors) > 0) != (scenario == "failed") {
+				t.Fatal(res, err)
+			}
+			wantChecks := []int64{1}
+			wantBoards, wantAdopts := 1, 0
+			if scenario == "retry" || scenario == "twice" {
+				wantChecks, wantBoards = []int64{1, 2}, 2
+			}
+			if scenario == "retry" {
+				wantAdopts, wantBoards = 1, 3
+			} else if scenario == "stale open" || scenario == "concurrent close" {
+				wantAdopts = 1
+			}
+			if !slices.Equal(checks, wantChecks) || boards != wantBoards || adopts != wantAdopts ||
+				strings.Contains(strings.Join(res.Notes, "\n"), "PR observation conflicted twice; adoption skipped this round") != (scenario == "twice") {
+				t.Fatal(res, checks, boards, adopts)
+			}
+			eng.View(func(s *flow.State) {
+				got := s.ItemView("I1")
+				if (got.Status == flow.ItemExecuting) != (scenario == "retry") || got.EarlierWork != (scenario == "stale open" || scenario == "concurrent close") ||
+					got.PRUnknown != (scenario == "missing" || scenario == "failed" || scenario == "twice") {
+					t.Fatal(got)
+				}
+			})
+		})
+	}
 }
 
 func must(t *testing.T, _ flow.Result, err error) {

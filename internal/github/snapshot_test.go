@@ -28,7 +28,7 @@ func TestParsePRListPrefersTheOpenPRAndKeepsURLAndReviewCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Number != 7 || snap.HeadSHA != "aaa" || !snap.Draft || snap.State != PROpen || snap.HeadChecks != ChecksSuccess {
+	if snap.Number != 7 || snap.HeadSHA != "aaa" || !snap.Draft || snap.State != PROpen || snap.HeadChecks != ChecksSuccess || snap.UpdatedAt.Format(time.RFC3339) != "2026-11-26T09:00:00Z" {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	if snap.WebURL != "https://git.example.com/acme/app/pull/7" {

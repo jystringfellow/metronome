@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -213,6 +214,12 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	if p.Item.Started != "" {
 		fmt.Fprintln(&text, "started (source state):")
 		quote(p.Item.Started)
+	}
+	if len(p.Item.EarlierPRs) > 0 {
+		fmt.Fprintln(&text, "earlier PRs (quoted data):")
+		for _, pr := range p.Item.EarlierPRs {
+			quote(fmt.Sprintf("%s %s %s", pr.Ref, pr.State, pr.UpdatedAt.Format(time.RFC3339Nano)))
+		}
 	}
 	if len(p.Item.Slices) > 0 {
 		fmt.Fprintln(&text, "authored slices:")

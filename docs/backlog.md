@@ -29,15 +29,17 @@ an [intake command](intake.md).
 | `claimed_by` | string | No | `""` | Nonempty when the source reports a claim held by someone other than this Metronome instance. The source command recognises its own claims. |
 | `started` | string | No | `""` | Source state of work already in progress. Intake can update or clear it on Ready items. Plan includes any authored slices in the planner's brief instead of proposing them automatically. |
 | `takeover` | object | No | absent | Snapshot with nonblank `assignee` and `state` strings. Captured on add or the first Ready update that supplies it, and copied onto every transition. Only a restore can replace or clear it. |
-| `prs` | array of strings | No | empty | Existing GitHub PR references, `OWNER/NAME#N`, for adoption instead of planning. |
+| `prs` | array of strings | No | empty | Existing GitHub PR references, `OWNER/NAME#N`, normally for adoption. |
+| `prs_complete` | boolean | No | `false` | The source's PR link set is complete. `true` requires `takeover` and nonempty `prs`. |
 | `after` | array of strings | No | empty | Refs of items in the same workstream that must be done before any slice of this item is claimed. |
 
 **PR references:** repository names are lowercased; references are de-duplicated and sorted. At most ten
 distinct references are allowed. Invalid references refuse the whole sync or intake. Items naming PRs may
 have at most one pre-planned slice, with no dependencies. Its title, criteria and approvers are used, but
 the chosen PR determines the repository. `github poll` adopts a single open PR, preferring the only non-draft
-when several are open; otherwise it reports ambiguity. Such Ready items are not eligible for planning, even
-with `started` set.
+when several are open; otherwise it reports ambiguity. A Ready item with `prs_complete` is offered for
+planning instead if all its PRs are observed merged or closed. The brief includes them as `earlier_prs`.
+Without that evidence, `started` does not make a PR item eligible for planning.
 
 **Source metadata:** `started`, `takeover.assignee` and `takeover.state` are each limited to 200 Unicode
 characters and cannot contain control characters. Their values are not trimmed. Invalid values refuse the
