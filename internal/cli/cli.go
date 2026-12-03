@@ -114,8 +114,8 @@ Runners (the connector operations):
       --assigned: only items assigned to this runner; without it, items assigned to other runners are still skipped
       METRONOME_REPLIES_FILE: optional JSON review replies written by the command
   dispatch --profile FILE        run one dispatcher per stage in a runner profile (see docs/runners.md)
-  mcp [--runner ID | --write] [--every 5m]  serve lifecycle and inbox tools; --write enables confirmed inbox actions
-                         and propose_plan over stdio MCP; --runner (or METRONOME_RUNNER) enables claims; see docs/runners.md
+  mcp [--runner ID | --write] [--every 5m]  serve list_work, get_brief, my_inbox and the run lifecycle tools over stdio MCP;
+                         --runner (or METRONOME_RUNNER) enables claims; --write (no runner or run token) adds confirmed inbox actions; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies

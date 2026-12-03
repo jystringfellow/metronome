@@ -207,12 +207,10 @@ func (s *State) checkPlanSendBack(it *Item) error {
 	return nil
 }
 
-// SendBackPlan sends back an automatically approved plan without a revision precondition.
 func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, reason string) (Result, error) {
 	return e.SendBackPlanAtRevision(ctx, actor, requestID, itemID, reason, nil)
 }
 
-// SendBackPlanAtRevision checks a supplied revision and rejects replays that do not match the item and revision.
 func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, itemID, reason string, revision *int64) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		if d.runGrant.RunID != "" {

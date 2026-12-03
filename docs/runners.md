@@ -633,9 +633,14 @@ The person confirms in the MCP client's form, not in an agent message. Without f
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
 
+Confirmation protects against an agent acting through someone else's MCP client. It does not protect
+against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
+
 `merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
-link. Exported GitHub tokens and Metronome environment settings are not passed to `gh`. The tool rechecks
-green checks, review at the recorded head, mergeability and the base rules. It refuses merge queues,
+link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is
+an accepted gap under the cached-login rule. Exported GitHub tokens and Metronome environment settings
+are not passed to `gh`. The tool rechecks green checks, review at the recorded head, mergeability and the
+base rules. It refuses merge queues,
 classic branch protection or unknown queue status. From the repository's and branch rules' common
 methods it prefers merge, then squash, then rebase. If the response is lost, check the PR before trying
 again. The usual GitHub poll records successful merges and closes their asks.
