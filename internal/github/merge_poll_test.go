@@ -21,6 +21,7 @@ type fakeMerges struct {
 	updates, reruns int
 	err             error
 	calls           []string
+	scopes          []github.RerunScope
 }
 
 func (fake *fakeMerges) UpdateBranch(_ context.Context, repo string, number int, head string) error {
@@ -28,8 +29,9 @@ func (fake *fakeMerges) UpdateBranch(_ context.Context, repo string, number int,
 	fake.calls = append(fake.calls, fmt.Sprintf("update %s#%d %s", repo, number, head))
 	return fake.err
 }
-func (fake *fakeMerges) RerunFailedChecks(_ context.Context, repo, head string) error {
+func (fake *fakeMerges) RerunFailedChecks(_ context.Context, repo, head string, scope github.RerunScope) error {
 	fake.reruns++
+	fake.scopes = append(fake.scopes, scope)
 	fake.calls = append(fake.calls, "rerun "+repo+" "+head)
 	return fake.err
 }
@@ -186,6 +188,251 @@ func TestPollMergePolicies(t *testing.T) {
 
 func mergePollClient(eng *flow.Engine) *api.Client {
 	return &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
+}
+
+type checksPollFixture struct {
+	now           time.Time
+	rollup, nodes string
+	response      []byte
+	unavailable   bool
+	approved      bool
+	engine        *flow.Engine
+	merges        *fakeMerges
+	poller        github.Poller
+}
+
+const buildFailureAt = "2026-12-01T09:00:00Z"
+const lintFailureAt = "2026-12-01T09:01:00Z"
+
+func newChecksPollFixture(t *testing.T) *checksPollFixture {
+	t.Helper()
+	fixture := &checksPollFixture{now: time.Date(2026, 12, 1, 9, 2, 0, 0, time.UTC), merges: &fakeMerges{}}
+	now := func() time.Time { return fixture.now }
+	var err error
+	fixture.engine, err = flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submittedSlice(t, fixture.engine)
+	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		switch args[1] {
+		case "list":
+			var reviews string
+			if fixture.approved {
+				reviews = `{"id":"review-1","author":{"login":"rev"},"state":"APPROVED","commit":{"oid":"aaa"}}`
+			}
+			return fmt.Appendf(nil, `[{"number":7,"headRefOid":"aaa","state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","statusCheckRollup":[%s],"reviews":[%s]}]`, fixture.rollup, reviews), nil
+		case "graphql":
+			if fixture.unavailable {
+				return nil, fmt.Errorf("read failed: ghs_%s\n", strings.Repeat("x", 36))
+			}
+			if fixture.response != nil {
+				return fixture.response, nil
+			}
+			return requiredNodesPage("aaa", fixture.nodes), nil
+		default:
+			t.Fatalf("unexpected gh args %q", args)
+			return nil, nil
+		}
+	}}
+	source := struct {
+		branchOnlySource
+		github.RequiredCheckReader
+	}{branchOnlySource{gh}, gh}
+	fixture.poller = github.Poller{Client: mergePollClient(fixture.engine), Source: source, Merges: fixture.merges, Now: now,
+		Reviews: settledReviews(&github.Snapshot{HeadSHA: "aaa"})}
+	return fixture
+}
+
+func (fixture *checksPollFixture) checks(buildResult, buildTime string) {
+	check := func(name, result, started string, id int64, required bool) (string, string) {
+		fields := fmt.Sprintf(`"__typename":"CheckRun","name":%q,"status":"COMPLETED","conclusion":%q,"startedAt":%q`, name, result, started)
+		return `{` + fields + `,"workflowName":"CI"}`, fmt.Sprintf(`{%s,"isRequired":%t,"checkSuite":{"workflowRun":{"databaseId":%d,"workflow":{"name":"CI"}}}}`, fields, required, id)
+	}
+	build, buildNode := check("build", buildResult, buildTime, 47120291675, true)
+	lint, lintNode := check("lint", "FAILURE", lintFailureAt, 2, false)
+	fixture.rollup, fixture.nodes = build+","+lint, buildNode+","+lintNode
+}
+
+func (fixture *checksPollFixture) approve(t *testing.T) {
+	t.Helper()
+	result, err := fixture.engine.PRApproved(t.Context(), "github", "approve", "I1.1", "aaa", "rev")
+	must(t, result, err)
+	fixture.approved = true
+}
+
+func TestPollOptionalCheckDoesNotBlockReviewOrMerge(t *testing.T) {
+	fixture := newChecksPollFixture(t)
+	fixture.checks("SUCCESS", buildFailureAt)
+	open := pollMerge(t, fixture.poller)
+	wantRecorded(t, open, "pr-opened", "checks", "ready-for-review")
+	if !open.Recorded[1].Request.Success || !strings.Contains(strings.Join(open.Notes, "\n"), "lint") || fixture.merges.reruns != 0 {
+		t.Fatal(open, fixture.merges)
+	}
+	fixture.approve(t)
+	approved := pollMerge(t, fixture.poller)
+	wantRecorded(t, approved, "merge-ready")
+	var current flow.Slice
+	fixture.engine.View(func(state *flow.State) { current = state.SliceView("I1.1") })
+	if current.MergeAsk == nil || fixture.merges.reruns != 0 {
+		t.Fatal(current, fixture.merges)
+	}
+	wantRecorded(t, pollMerge(t, fixture.poller))
+}
+
+func TestPollRequiredCheckRerunModeSwitch(t *testing.T) {
+	for _, scopedFirst := range []bool{true, false} {
+		for _, fresh := range []bool{true, false} {
+			t.Run(fmt.Sprintf("scopedFirst=%t/fresh=%t", scopedFirst, fresh), func(t *testing.T) {
+				fixture := newChecksPollFixture(t)
+				fixture.checks("SUCCESS", buildFailureAt)
+				pollMerge(t, fixture.poller)
+				fixture.approve(t)
+				fixture.checks("FAILURE", buildFailureAt)
+				fixture.unavailable = !scopedFirst
+				first := pollMerge(t, fixture.poller)
+				wantRecorded(t, first, "checks", "checks-rerun")
+				current := slice(t, fixture.engine)
+				if current.ChecksRerun == nil || current.ChecksRerun.FailedAt.Format(time.RFC3339) != lintFailureAt || len(fixture.merges.scopes) != 1 || fixture.merges.scopes[0].Scoped != scopedFirst {
+					t.Fatal(current.ChecksRerun, fixture.merges.scopes)
+				}
+				fixture.unavailable = scopedFirst
+				fixture.now = fixture.now.Add(time.Second)
+				second := pollMerge(t, fixture.poller)
+				wantRecorded(t, second)
+				if !strings.Contains(strings.Join(second.Notes, "\n"), "waiting for re-run result") {
+					t.Fatal(second)
+				}
+				detail := "re-run reported no new result within 15m"
+				if fresh {
+					fixture.checks("FAILURE", fixture.now.Format(time.RFC3339))
+					detail = "failed again after re-run"
+				} else {
+					fixture.now = current.ChecksRerun.At.Add(github.AttemptGrace)
+				}
+				wantRecorded(t, pollMerge(t, fixture.poller), "pr-rework")
+				wantMergeRework(t, fixture.engine, flow.ResumeChecksFailedAfterApproval, detail)
+				if fixture.merges.reruns != 1 {
+					t.Fatal(fixture.merges)
+				}
+			})
+		}
+	}
+}
+
+func TestPollRecoversApprovalAfterOptionalFailureInFallback(t *testing.T) {
+	fixture := newChecksPollFixture(t)
+	fixture.checks("SUCCESS", buildFailureAt)
+	pollMerge(t, fixture.poller)
+	fixture.approve(t)
+	fixture.unavailable = true
+	first := pollMerge(t, fixture.poller)
+	wantRecorded(t, first, "checks", "checks-rerun")
+	if !slices.Equal(first.RequiredChecksUnavailable, []string{"acme/app#7"}) || len(first.Notes) != 1 ||
+		!strings.Contains(first.Notes[0], "required-check data unavailable") || strings.Contains(first.Notes[0], "ghs_") ||
+		len(fixture.merges.scopes) != 1 || fixture.merges.scopes[0].Scoped {
+		t.Fatal(first, fixture.merges)
+	}
+	fixture.now = fixture.now.Add(github.AttemptGrace)
+	wantRecorded(t, pollMerge(t, fixture.poller), "pr-rework")
+	if waiting := slice(t, fixture.engine); waiting.Resume != flow.ResumeChecksFailedAfterApproval || waiting.ReworkEvent == "" {
+		t.Fatal(waiting)
+	}
+	fixture.unavailable = false
+	recovered := pollMerge(t, fixture.poller)
+	wantRecorded(t, recovered, "rework-fixed", "merge-ready")
+	if !strings.Contains(recovered.Recorded[0].RequestID, "checks-recovered:aaa") {
+		t.Fatal(recovered)
+	}
+	if approved := slice(t, fixture.engine); approved.Status != flow.SliceApproved || approved.PR.ApprovedBy != "rev" || fixture.merges.reruns != 1 {
+		t.Fatal(approved, fixture.merges)
+	}
+}
+
+func TestPollNonActionsFailureCountsOnlyInFallback(t *testing.T) {
+	fixture := newChecksPollFixture(t)
+	fixture.checks("SUCCESS", buildFailureAt)
+	fixture.rollup += `,{"__typename":"StatusContext","context":"policy","state":"FAILURE"}`
+	fixture.nodes += `,{"__typename":"StatusContext","context":"policy","state":"FAILURE","isRequired":false}`
+	wantRecorded(t, pollMerge(t, fixture.poller), "pr-opened", "checks", "ready-for-review")
+	fixture.approve(t)
+	wantRecorded(t, pollMerge(t, fixture.poller), "merge-ready")
+	fixture.unavailable = true
+	wantRecorded(t, pollMerge(t, fixture.poller), "checks", "checks-rerun", "pr-rework")
+	wantMergeRework(t, fixture.engine, flow.ResumeChecksFailedAfterApproval, "re-run not possible: policy are not GitHub Actions runs")
+	if fixture.merges.reruns != 0 {
+		t.Fatal(fixture.merges)
+	}
+}
+
+func TestPollRerunsAllWhenNoneOfTheChecksAreRequired(t *testing.T) {
+	fixture := newChecksPollFixture(t)
+	fixture.checks("SUCCESS", buildFailureAt)
+	pollMerge(t, fixture.poller)
+	fixture.approve(t)
+	fixture.nodes = strings.ReplaceAll(fixture.nodes, `"isRequired":true`, `"isRequired":false`)
+	result := pollMerge(t, fixture.poller)
+	wantRecorded(t, result, "checks", "checks-rerun")
+	if len(fixture.merges.scopes) != 1 || fixture.merges.scopes[0].Scoped || len(result.RequiredChecksUnavailable) != 0 || len(result.Notes) != 0 {
+		t.Fatal(fixture.merges, result)
+	}
+}
+
+func TestPollRequiredChecksReadFailuresAreNonfatal(t *testing.T) {
+	for _, name := range []string{"gh error", "GraphQL errors", "null PR", "commit mismatch", "null flag", "malformed JSON", "no reader"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newChecksPollFixture(t)
+			fixture.checks("SUCCESS", buildFailureAt)
+			pollMerge(t, fixture.poller)
+			fixture.approve(t)
+			switch name {
+			case "gh error":
+				fixture.unavailable = true
+			case "GraphQL errors":
+				fixture.response = []byte(`{"errors":[{}]}`)
+			case "null PR":
+				fixture.response = []byte(`{"data":{"repository":{"pullRequest":null}}}`)
+			case "commit mismatch":
+				fixture.response = []byte(strings.Replace(string(requiredNodesPage("aaa", fixture.nodes)), `"oid":"aaa"`, `"oid":"bbb"`, 1))
+			case "null flag":
+				fixture.response = requiredNodesPage("aaa", strings.Replace(fixture.nodes, `"isRequired":true`, `"isRequired":null`, 1))
+			case "malformed JSON":
+				fixture.response = []byte(`{`)
+			case "no reader":
+				original := fixture.poller.Source
+				fixture.poller.Source = struct{ github.Source }{original}
+			}
+			result := pollMerge(t, fixture.poller)
+			wantRecorded(t, result, "checks", "checks-rerun")
+			if len(fixture.merges.scopes) != 1 || fixture.merges.scopes[0].Scoped {
+				t.Fatal(fixture.merges)
+			}
+			if name == "no reader" {
+				if len(result.Notes)+len(result.RequiredChecksUnavailable) != 0 {
+					t.Fatal(result)
+				}
+			} else if len(result.Notes) != 1 || !slices.Equal(result.RequiredChecksUnavailable, []string{"acme/app#7"}) ||
+				!strings.Contains(result.Notes[0], "required-check data unavailable") || strings.Contains(result.Notes[0], "ghs_") {
+				t.Fatal(result)
+			}
+		})
+	}
+}
+
+func TestPollUnmatchedRequiredRunQueuesReworkWithoutWidening(t *testing.T) {
+	fixture := newChecksPollFixture(t)
+	fixture.checks("SUCCESS", buildFailureAt)
+	pollMerge(t, fixture.poller)
+	fixture.approve(t)
+	fixture.checks("FAILURE", buildFailureAt)
+	fixture.poller.Merges = github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[2] != "GET" {
+			t.Fatalf("unexpected mutation: %q", args)
+		}
+		return []byte(`{"total_count":1,"workflow_runs":[{"id":2,"status":"completed","conclusion":"failure"}]}`), nil
+	}}
+	wantRecorded(t, pollMerge(t, fixture.poller), "checks", "checks-rerun", "pr-rework")
+	wantMergeRework(t, fixture.engine, flow.ResumeChecksFailedAfterApproval, "no failed GitHub Actions run of a required check on aaa to re-run")
 }
 
 func TestPollRestoresApprovalAcrossTwoSameHeadReruns(t *testing.T) {

@@ -69,7 +69,11 @@ func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview,
 	if pr.Base == "" || pr.Base == "." || pr.Base == ".." || pr.Title == "" {
 		return MergePreview{}, errors.New("the GitHub PR title or base is unavailable")
 	}
-	if readiness := snapshotOf(target.Repo, pr.ghPR).mergeReadiness(target.Approvers); readiness.Readiness != ReadinessReady {
+	snap := snapshotOf(target.Repo, pr.ghPR)
+	if snap.State == PROpen {
+		_ = g.requiredChecks(ctx, target.Host, snap)
+	}
+	if readiness := snap.mergeReadiness(target.Approvers); readiness.Readiness != ReadinessReady {
 		return MergePreview{}, errors.New(readiness.Reason)
 	}
 	method, err := g.mergeMethod(ctx, target, pr.Base)

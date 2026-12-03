@@ -10,7 +10,8 @@ user lookup, and status/select/rich-text PATCH responses. `incomplete.json` simu
 Tests also generate synthetic 499/500-row ties and HTTP 400/403/404 responses.
 
 - `blocks-first.json` and `blocks-last.json` model `blocks.ts` at SDK revision `047c67d659`.
-  `TestItemsBodyIntent` uses them to check paginated paragraphs and ignored headings and bullets.
+  `TestItemsBodyIntentAndDetails` uses them to check that paginated headings and bullets go into details but
+  not intent, while paragraphs go into both.
 - `relation-schema.json` models the same-source relation config from `data-sources.ts` at that revision.
   `relation-first.json` and `relation-last.json` model the paginated relation items from `pages.ts`.
   `TestItemsPageSize` uses all three; `TestItemsAfterRelation` also uses the schema.

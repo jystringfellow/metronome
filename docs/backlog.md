@@ -37,7 +37,8 @@ an [intake command](intake.md).
 **PR references:** repository names are lowercased; references are de-duplicated and sorted. At most ten
 distinct references are allowed. Invalid references refuse the whole sync or intake. Items naming PRs may
 have at most one pre-planned slice, with no dependencies. Its title, criteria and approvers are used, but
-the chosen PR determines the repository. `github poll` adopts a single open PR, preferring the only non-draft
+the chosen PR determines the repository. Without a pre-planned slice, the adopted slice takes the item's
+title and criteria, with no named approvers. `github poll` adopts a single open PR, preferring the only non-draft
 when several are open; otherwise it reports ambiguity. A Ready item with `prs_complete` is offered for
 planning instead if all its PRs are observed merged or closed. The brief includes them as `earlier_prs`.
 If GitHub cannot resolve a linked PR, the poller names it in a note and blocks the earlier-work offer,

@@ -57,11 +57,21 @@ func testItems() ItemsOptions {
 }
 
 func paragraph(parts ...string) object {
+	return textBlock("paragraph", parts...)
+}
+
+func textBlock(kind string, parts ...string) object {
 	text := make([]object, 0, len(parts))
 	for _, part := range parts {
 		text = append(text, object{"plain_text": part})
 	}
-	return object{"object": "block", "type": "paragraph", "paragraph": object{"rich_text": text}}
+	return object{"object": "block", "type": kind, kind: object{"rich_text": text}}
+}
+
+func todo(text string, checked bool) object {
+	block := textBlock("to_do", text)
+	block["to_do"].(object)["checked"] = checked
+	return block
 }
 
 func more(list object, cursor string) object {
@@ -69,20 +79,29 @@ func more(list object, cursor string) object {
 	return list
 }
 
-func TestItemsBodyIntent(t *testing.T) {
+func TestItemsBodyIntentAndDetails(t *testing.T) {
 	long := strings.Repeat("界", 499)
+	intent := github.CapIntent("one\n\n" + long)
+	heading := strings.Repeat("界", 4001)
+	atCap := strings.Repeat("界", 3497)
+	bounded := "one" + strings.Repeat("\n\nh", 199)
 	for _, tc := range []struct {
-		name, want     string
-		size, requests int
+		name, intent, details string
+		size, requests        int
 	}{
-		{"short", "one\n\ntwo", 100, 1},
-		{"rune-capped", github.CapIntent("one\n\n" + long), 100, 1},
-		{"rune-capped at size one", github.CapIntent("one\n\n" + long), 1, 2},
-		{"heading and bullet ignored", "first paragraph\n\nsecond paragraph", 100, 2},
-		{"block-bounded", "one…", 100, 2},
-		{"request-bounded at size one", "one…", 1, 2},
-		{"exactly 200 blocks", "one", 100, 2},
-		{"intent property set", "property text", 100, 0},
+		{"short", "one\n\ntwo", "one\n\ntwo", 100, 1},
+		{"rune-capped", intent, "one\n\n" + long + "\n\nlater", 100, 2},
+		{"rune-capped at size one", intent, "one\n\n" + long, 1, 2},
+		{"heading and bullet ignored for intent", "first paragraph\n\nsecond paragraph", "first paragraph\n\nignored heading\n\n- ignored bullet\n\nsecond paragraph", 100, 2},
+		{"formatted", "intro", "Problem\n\nintro\n\nProposal\n\n- step\n\n- [ ] open\n\n- [x] done", 100, 1},
+		{"block-bounded", "one…", bounded + "…", 100, 2},
+		{"short pages", "one…", bounded + "…", 70, 3},
+		{"exactly 200 blocks", "one", bounded, 100, 2},
+		{"both bounds met", intent, "one\n\n" + long + "\n\n" + heading, 100, 1},
+		{"bullets then intent later", "later intent", strings.Repeat("- bullet\n\n", 100) + "later intent", 100, 2},
+		{"details bound before intent", "later intent", heading, 100, 2},
+		{"normalized details bound", github.CapIntent(long + "xx"), long + "xx\n\n" + atCap + "\n\nz", 100, 2},
+		{"intent property set", "property text", "", 100, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := testItems()
@@ -110,7 +129,7 @@ func TestItemsBodyIntent(t *testing.T) {
 					cursor := ""
 					if requests > 1 {
 						cursor = strconv.Itoa(requests - 1)
-						if tc.name == "heading and bullet ignored" {
+						if tc.name == "heading and bullet ignored for intent" {
 							cursor = "blocks-next"
 						}
 					}
@@ -121,23 +140,55 @@ func TestItemsBodyIntent(t *testing.T) {
 					case "short":
 						testJSON(w, queryList(paragraph("o", "ne"), paragraph(), paragraph("two")))
 					case "rune-capped":
-						testJSON(w, more(queryList(paragraph("one"), paragraph(long)), "1"))
-					case "rune-capped at size one":
-						text := "one"
-						if requests == 2 {
-							text = long
+						if requests == 1 {
+							testJSON(w, more(queryList(paragraph("one"), paragraph(long)), "1"))
+						} else {
+							testJSON(w, queryList(paragraph("later")))
 						}
-						testJSON(w, more(queryList(paragraph(text)), strconv.Itoa(requests)))
-					case "heading and bullet ignored":
+					case "rune-capped at size one":
+						if requests == 1 {
+							testJSON(w, more(queryList(paragraph("one")), "1"))
+						} else {
+							testJSON(w, queryList(paragraph(long)))
+						}
+					case "heading and bullet ignored for intent":
 						if requests == 1 {
 							fixture(t, w, "blocks-first")
 						} else {
 							fixture(t, w, "blocks-last")
 						}
+					case "formatted":
+						testJSON(w, queryList(textBlock("heading_2", "Problem"), paragraph("intro"), textBlock("heading_3", "Proposal"),
+							textBlock("numbered_list_item", "ste", "p"), todo("open", false), todo("done", true), textBlock("bulleted_list_item", "\x1b \t"),
+							object{"object": "block", "type": "divider"}))
+					case "both bounds met":
+						testJSON(w, more(queryList(paragraph("one"), paragraph(long), paragraph(heading), paragraph("unused")), "1"))
+					case "bullets then intent later":
+						if requests == 1 {
+							blocks := make([]any, tc.size)
+							for index := range blocks {
+								blocks[index] = textBlock("bulleted_list_item", "bullet")
+							}
+							testJSON(w, more(queryList(blocks...), "1"))
+						} else {
+							testJSON(w, queryList(paragraph("later intent")))
+						}
+					case "details bound before intent":
+						if requests == 1 {
+							testJSON(w, more(queryList(textBlock("heading_1", heading)), "1"))
+						} else {
+							testJSON(w, queryList(paragraph("later intent")))
+						}
+					case "normalized details bound":
+						if requests == 1 {
+							testJSON(w, more(queryList(paragraph(long+"xx"), textBlock("heading_1", atCap+strings.Repeat("\x1b", 20))), "1"))
+						} else {
+							testJSON(w, more(queryList(textBlock("heading_2", "z"), paragraph("unused")), "2"))
+						}
 					default:
 						blocks := make([]any, tc.size)
 						for index := range blocks {
-							blocks[index] = object{"object": "block", "type": "heading_2"}
+							blocks[index] = textBlock("heading_2", "h")
 						}
 						if requests == 1 {
 							blocks[0] = paragraph("one")
@@ -153,15 +204,60 @@ func TestItemsBodyIntent(t *testing.T) {
 					w.WriteHeader(404)
 				}
 			})
-			if tc.size == 1 {
-				client.pageSize = 1
-			}
+			client.pageSize = tc.size
 			items, err := client.Items(t.Context(), options, io.Discard)
-			if err != nil || len(items) != 1 || items[0].Intent != tc.want || requests != tc.requests {
+			if err != nil || len(items) != 1 || items[0].Intent != tc.intent || items[0].Details != tc.details || requests != tc.requests {
 				t.Fatalf("items = %+v, requests = %d, error = %v", items, requests, err)
+			}
+			if tc.name == "both bounds met" && !strings.HasSuffix(github.CapDetails(items[0].Details), "…") {
+				t.Fatal("expected details ellipsis only after capping")
 			}
 			t.Logf("%d block requests at page size %d", requests, tc.size)
 		})
+	}
+}
+
+func TestItemsRejectsInvalidBodyBlocks(t *testing.T) {
+	for _, kind := range []string{"paragraph", "heading_1", "heading_2", "heading_3", "bulleted_list_item", "numbered_list_item", "to_do"} {
+		for _, tc := range []struct {
+			name string
+			data object
+			want string
+		}{
+			{"missing payload", nil, "block"},
+			{"null rich text", object{"rich_text": nil, "checked": false}, "block"},
+			{"missing plain text", object{"rich_text": []object{{}}, "checked": false}, "text item"},
+			{"missing checked", object{"rich_text": []object{{"plain_text": "task"}}}, "block"},
+		} {
+			if tc.name == "missing checked" && kind != "to_do" {
+				continue
+			}
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/data_sources/" + testSource:
+						fixture(t, w, "status-schema")
+					case "/data_sources/" + testSource + "/query":
+						testJSON(w, queryList(testRow(testPage, "status", nil)))
+					case "/pages/" + testPage + "/properties/title":
+						testJSON(w, queryList())
+					case "/blocks/" + testPage + "/children":
+						block := object{"object": "block", "type": kind}
+						if tc.data != nil {
+							block[kind] = tc.data
+						}
+						testJSON(w, queryList(paragraph(strings.Repeat("x", 501)), block))
+					default:
+						t.Errorf("unexpected path: %s", r.URL)
+						w.WriteHeader(404)
+					}
+				})
+				items, err := client.Items(t.Context(), testItems(), io.Discard)
+				if err == nil || !strings.Contains(err.Error(), "invalid Notion "+kind+" "+tc.want) || len(items) != 0 {
+					t.Fatal(items, err)
+				}
+			})
+		}
 	}
 }
 
@@ -238,7 +334,7 @@ func TestItemsPageSize(t *testing.T) {
 	var notes bytes.Buffer
 	items, err := client.Items(t.Context(), options, &notes)
 	wantNote := "notion:" + testPage + " waits on notion:" + testID(5) + ", which is outside the query result\n"
-	if err != nil || len(items) != 2 || items[0].Title != "12" || items[0].Intent != "1\n\n2" || !reflect.DeepEqual(items[0].After, []string{"notion:" + testID(3)}) || notes.String() != wantNote {
+	if err != nil || len(items) != 2 || items[0].Title != "12" || items[0].Intent != "1\n\n2" || items[0].Details != "1\n\n2" || !reflect.DeepEqual(items[0].After, []string{"notion:" + testID(3)}) || notes.String() != wantNote {
 		t.Fatal(items, notes.String(), err)
 	}
 	if queryCalls != 2 || titleCalls != 2 || blockCalls != 2 || relationCalls != 2 {

@@ -28,6 +28,7 @@ type reviewPages struct {
 	mergeable, mergeState      string
 	calls                      [][]string
 	activityCalls, reviewCalls int
+	requiredCalls              int
 	beforePage                 func(string)
 	editPage                   func(string, pageObject) error
 	threadComment              func(int, int) pageObject
@@ -119,6 +120,14 @@ func (pages *reviewPages) thread(index int) pageObject {
 }
 
 func (pages *reviewPages) run(_ context.Context, args ...string) ([]byte, error) {
+	if strings.Contains(strings.Join(args, " "), "isRequired") {
+		pages.requiredCalls++
+		head := pages.snapshotHead
+		if head == "" {
+			head = pages.head
+		}
+		return requiredNodesPage(head, `{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}`), nil
+	}
 	pages.calls = append(pages.calls, slices.Clone(args))
 	switch args[0] + " " + args[1] {
 	case "pr list", "pr view":
@@ -548,7 +557,7 @@ func TestPollOnePageCost(t *testing.T) {
 					result, err := engine.PRApproved(t.Context(), "github", "approved", "I1.1", "head-a", "rev")
 					must(t, result, err)
 				}
-				pages.calls, pages.activityCalls = nil, 0
+				pages.calls, pages.activityCalls, pages.requiredCalls = nil, 0, 0
 				pollMerge(t, poller)
 				want := [][]string{snapshot}
 				if !approved {
@@ -556,6 +565,9 @@ func TestPollOnePageCost(t *testing.T) {
 				}
 				if pages.reviewCalls != 0 || !slices.EqualFunc(pages.calls, want, slices.Equal[[]string]) {
 					t.Fatal(pages.calls, want)
+				}
+				if pages.requiredCalls != 1 {
+					t.Fatalf("got %d required-check reads, want 1", pages.requiredCalls)
 				}
 			})
 		}

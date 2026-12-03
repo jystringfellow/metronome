@@ -300,7 +300,14 @@ The poller continues checking approved PRs. Workstreams choose three independent
 
 - `--on-conflict rework|ignore` (default `rework`): queue work on conflicting PRs and withdraw approval.
 - `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base. The poller requests a branch update, falling back to rework on failure.
-- `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed GitHub Actions jobs once; if they fail again or cannot be rerun, withdraw approval and queue rework.
+- `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed jobs once in the Actions runs with failing required checks; if they fail again or cannot be rerun, withdraw approval and queue rework. A known scope never widens to other runs.
+
+Metronome reads GitHub's required-check flags for each open PR head. If any checks are required, only those
+checks set the head's check state. Failing optional checks are named in a poll note but do not block review or
+merge or cause a rerun or rework. If none are required, or the read is unavailable, every check counts and a
+rerun can target all failed Actions runs. An unavailable read adds a poll note and a health notice without
+itself failing the round. Merge confirmation uses the same check state and fallback. A slice enters review
+or records approval only if checks are green on the current snapshot head, even if it was previously green.
 
 Drafts are skipped by these policies, and unknown mergeability is retried next round. The poller records an attempt
 before requesting a branch update or rerun, at most once per head. If an accepted request has no new result after
@@ -335,8 +342,11 @@ closes or stops being ready. Metronome opens a new ask if the PR becomes ready a
 
 With a non-empty `required_ai_reviewers` list and a GitHub review activity source, the poller can raise a
 `review` ask without approving the slice or changing `in_review`. The PR must be open and not a draft, with
-all checks green on the snapshot head. It must be mergeable and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a
-`REVIEW_REQUIRED` decision. `BEHIND` is not ready even if mergeability is unknown.
+green checks on the snapshot head under the [merge readiness](#merge-readiness) rules. It must be mergeable
+and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a `REVIEW_REQUIRED` decision. `UNSTABLE` is allowed only when a
+complete read shows at least one required check, all required checks green, and at least one optional check
+failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is not ready even
+if mergeability is unknown.
 
 Every required AI reviewer must have submitted an approval, request for changes, or comment review on that head.
 Dismissed reviews do not count. An unresolved thread opened by a required reviewer blocks readiness, including
@@ -421,8 +431,9 @@ review entry and verdicts use a fresh full read.
 
 The first page counts against `github poll --review-page-budget N` (default 50, minimum 1). The same limit
 applies separately to a bounded snapshot review read when `gh pr list` returns at least 100 reviews and the
-poll does not read activity to fill the list. A failed `gh pr view` can be retried without
-reviews to record lifecycle facts without treating the missing reviews as an empty list. Incomplete reads
+poll does not read activity to fill the list. The per-round required-check read does not count against
+this budget. A failed `gh pr view` can be retried without reviews to record lifecycle facts without treating
+the missing reviews as an empty list. Incomplete reads
 report the parts, counts and reasons once per slice per round. The poller holds approval, review rework and
 same-head approval recovery while review data is incomplete, but still records visible trusted commands.
 Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.
@@ -880,6 +891,7 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
+It leaves recorded resumable remote execute runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
@@ -891,7 +903,8 @@ assignment, concurrency, lease interval, remote polling, backoff and PR flags as
 registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
 As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
 commands to exit; it does not force-kill them.
-Remote work may still need cancellation at its platform. Changing a stopped definition
+The tracker releases recorded runs of the replaced or removed stored revision in the same command,
+with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.
 
 ### Runner profiles
@@ -1063,11 +1076,30 @@ to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference i
 directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
 send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
 
+Hosted remote execute dispatchers can opt in to restart recovery with the JSON literal
+`"resumable":true`. Omitting it or using any other value, including `"true"`, keeps the usual drop
+on shutdown. Planning runs and standalone wrappers do not record recovery information. The service
+stores the task reference and status arguments before polling. The status command must be able to
+run from a fresh run directory with the rebuilt brief and current dispatcher environment. Use the
+new `$METRONOME_BRANCH_FILE` to hand back the branch; do not embed temporary run paths in the task
+reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
+event log and backups contain the private arguments, but API event views and command results omit them.
+If recovery is refused because the task reference contains a credential or run directory, wrapper
+diagnostics hide the reference instead of printing it.
+
 Every `--poll` interval (default `30s`) the wrapper starts the status command in the same directory and
 environment, with `METRONOME_TASK` set and stdin closed to input. Both submit and status receive
 `METRONOME_RUN_TOKEN` when the service URL permits it. The adapter may forward it to the remote task
 as a secret; never put it in a task reference, command arguments or status output. The token dies
-with the lease or when the run closes. Exit zero and write one line:
+with the lease or when the run closes.
+
+After service restart, matching dispatchers adopt recorded, open runs with a live lease before
+claiming more work. The actor, workstream, dispatcher name and origin (file or stored) must match,
+as must the revision for a stored dispatcher. The service renews the lease and polls the same task
+without another submit or a `METRONOME_RUN_TOKEN` in the polling environment. Unmatched runs are
+left for normal lease expiry; if the task was recorded, the close note names it.
+
+For each status call, exit zero and write one line:
 
 | Status | Action | Wrapper exit |
 | --- | --- | --- |
@@ -1083,6 +1115,9 @@ with the lease or when the run closes. Exit zero and write one line:
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
+| Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
+| Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
+| Stored dispatcher is replaced or removed | Release its recorded runs with a note; the remote task is not cancelled. An unchanged set does not release them. | — |
 
 Each status call has one minute to finish, then gets SIGTERM and five seconds before a forced kill.
 Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper

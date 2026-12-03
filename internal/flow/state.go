@@ -266,6 +266,9 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	Dispatcher     *DispatcherRef  `json:"-"`
+	RemoteTask     string          `json:"-"`
+	RemoteStatus   []string        `json:"-"`
 	ReleaseOutcome *ReleaseOutcome `json:"-"`
 	ReleaseFailure string          `json:"-"`
 	ClosedAt       time.Time       `json:"-"`

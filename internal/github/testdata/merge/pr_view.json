@@ -11,7 +11,7 @@
   "mergeCommit": null,
   "mergedAt": null,
   "mergeable": "MERGEABLE",
-  "mergeStateStatus": "CLEAN",
+  "mergeStateStatus": "UNSTABLE",
   "commits": [],
   "reviews": [{
     "id": "PRR_example",
@@ -26,6 +26,13 @@
     "conclusion": "SUCCESS",
     "detailsUrl": "https://github.com/acme/app/actions/runs/1/job/2",
     "name": "Build",
+    "startedAt": "2026-12-01T17:06:52Z",
+    "status": "COMPLETED",
+    "workflowName": "CI"
+  }, {
+    "__typename": "CheckRun",
+    "conclusion": "FAILURE",
+    "name": "lint",
     "startedAt": "2026-12-01T17:06:52Z",
     "status": "COMPLETED",
     "workflowName": "CI"

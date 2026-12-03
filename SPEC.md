@@ -134,11 +134,23 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
   and tab). Ready intake mirrors details like intent; the briefs and board show them as source data.
+  Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
+  `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
+  details with an ellipsis when capped.
+- GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
+  and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
+  Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
+  slices. When adopting a linked PR for a Ready item from any source, use the first pre-planned slice if
+  present; otherwise use the item's title and criteria with no named approvers.
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
-  500 rows. Without `--intent-property`, intake reads top-level paragraphs, stopping after more than 500 runes,
-  200 blocks, or two block pagination requests per row; intent is capped at 500 runes and ends with an ellipsis
-  if a bound cuts the scan short. `--after-property` reads a paginated
+  500 rows. Without `--intent-property`, top-level paragraphs supply intent (capped at 500 runes). Paragraphs,
+  headings, bulleted and numbered list items, and to-dos supply details (redacted before capping at 4000 runes).
+  The scan stops when both rune bounds are passed, at the end of the children, or after 200 returned blocks:
+  up to two block requests per row with full 100-block pages, and more requests to reach the block bound with
+  shorter returned pages. It can read further than before because it no longer stops at the intent bound or
+  after two requests. Intent and details end with an ellipsis when truncated by their cap or the block bound.
+  Setting `--intent-property` skips block reads and leaves details empty. `--after-property` reads a paginated
   same-data-source relation, carrying only refs in the query result and noting excluded refs on stderr.
   Publishing respects recorded human status edits, persists replay progress and pending writes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
@@ -171,6 +183,16 @@ The board turns off transitions and animations when the browser prefers reduced 
   protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
   to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
+  The poller reads GitHub's required-check flags for the current head. When at least one check is required,
+  only required checks set the head's check state; failing optional checks are named in a poll note but
+  don't trigger rework or reruns or block review or merge. When none are required, or when the read is
+  unavailable, every check counts. An unavailable read adds a poll note and a notice to the supervised
+  poll's health summary or error without itself failing the round. Merge confirmation uses the same fallback.
+  Reruns target only Actions runs with failing required checks when the required set is known and nonempty;
+  an unmatched scope never widens. Otherwise all failed Actions runs are eligible. The attempt records the
+  latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
+  Moving into review and recording approval both require green checks on the current snapshot head, even
+  when that head was previously recorded green.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
@@ -261,6 +283,9 @@ Humans are a flag and an inbox, not a stage.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
   green checks and complete current-head readiness evidence and exists only while that PR is in review.
+  A mergeable `UNSTABLE` PR is ready for human review only when a complete read proves that at least one
+  check is required, the required checks are green, and an optional check is failing or pending. Other
+  readiness gates still apply.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
@@ -398,6 +423,12 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
+- Hosted remote Execute dispatchers can record a resumable task and its private status command. On restart,
+  a matching dispatcher adopts live leases before claiming, without resubmitting work or issuing a new run
+  token. Unmatched runs expire normally. Replacing or removing a stored dispatcher releases its recorded
+  runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
+  A task reference that prevents recording because it contains a credential or run directory is omitted
+  from wrapper diagnostics.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
 - A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup

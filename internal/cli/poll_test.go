@@ -228,6 +228,7 @@ func TestGitHubPollRefusesANegativeInterval(t *testing.T) {
 }
 
 func TestGitHubPollReviewPageBudget(t *testing.T) {
+	const fallback = "required-check data unavailable"
 	e := newEnv(t)
 	submitBranchWithoutPR(e)
 	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa")
@@ -237,6 +238,9 @@ func TestGitHubPollReviewPageBudget(t *testing.T) {
 	var calls int
 	var fail bool
 	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "isRequired") {
+			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","commits":{"nodes":[{"commit":{"oid":"aaa","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+		}
 		if args[0] == "pr" && args[1] == "list" {
 			return []byte(`[{"number":7,"state":"OPEN","headRefOid":"aaa","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
 		}
@@ -249,16 +253,16 @@ func TestGitHubPollReviewPageBudget(t *testing.T) {
 		}
 		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}]},"comments":{},"reviews":{}}}}}`), nil
 	}}
-	if out, code := e.poll(gh, "--review-page-budget", "1"); code != 1 || calls != 1 || !strings.Contains(out, "reviewThreads 1/1 (budget exhausted)") {
+	if out, code := e.poll(gh, "--review-page-budget", "1"); code != 1 || calls != 1 || strings.Contains(out, fallback) || !strings.Contains(out, "reviewThreads 1/1 (budget exhausted)") {
 		t.Fatal(out, code, calls)
 	}
 	calls = 0
-	if out, code := e.poll(gh); code != 0 || calls != 2 {
+	if out, code := e.poll(gh); code != 0 || calls != 2 || strings.Contains(out, fallback) {
 		t.Fatal(out, code, calls)
 	}
 	calls, fail = 0, true
 	out, code := e.poll(gh)
-	if code != 1 || calls != 1 || strings.Count(out, "incomplete GitHub review data") != 1 {
+	if code != 1 || calls != 1 || strings.Contains(out, fallback) || strings.Count(out, "incomplete GitHub review data") != 1 {
 		t.Fatal(out, code, calls)
 	}
 	for _, part := range []string{"reviewThreads", "thread comments", "comments", "reviews"} {

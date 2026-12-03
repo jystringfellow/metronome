@@ -28,6 +28,7 @@ func setupFakeMergeGH(t *testing.T) *fakeMergeGH {
 env | awk '/^(GH_HOST|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|METRONOME_[A-Z0-9_]*|HOME|PATH)=/' >> "$GH_FIXTURE_DIR/child-env"
 case "$*" in
   'pr view '*) fixture=pr_view ;;
+  'api graphql '*isRequired*) fixture=graphql_required_checks ;;
   'api graphql '*) fixture=graphql_merge_flags ;;
   *'/rules/branches/'*) fixture=rules_branches ;;
   *'/branches/'*) fixture=branches ;;
@@ -39,7 +40,7 @@ cat "$GH_FIXTURE_DIR/$fixture.json"
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, fixture := range []string{"pr_view", "graphql_merge_flags", "rules_branches", "branches", "merge_put"} {
+	for _, fixture := range []string{"pr_view", "graphql_required_checks", "graphql_merge_flags", "rules_branches", "branches", "merge_put"} {
 		data, err := os.ReadFile(filepath.Join("..", "github", "testdata", "merge", fixture+".json"))
 		if err != nil {
 			t.Fatal(err)

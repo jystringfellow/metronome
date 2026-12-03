@@ -46,6 +46,9 @@ func TestInstanceGitHubPollPassesReviewPageBudget(t *testing.T) {
 		}
 		var calls int
 		gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), "isRequired") {
+				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+			}
 			if args[0] == "pr" {
 				return []byte(`[{"number":7,"state":"OPEN","headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
 			}
@@ -61,13 +64,16 @@ func TestInstanceGitHubPollPassesReviewPageBudget(t *testing.T) {
 		sl := flow.Slice{ID: "I1.1", Repo: "acme/app", Branch: "metronome/I1.1", Status: flow.SliceApproved,
 			PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "abc", ChecksRecorded: true, ChecksGreen: true}}
 		var output bytes.Buffer
-		local := app{out: io.Discard, errOut: &output, prs: gh, pullRequests: gh, reviews: gh,
+		local := app{out: &output, errOut: &output, prs: gh, pullRequests: gh, reviews: gh,
 			client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
 		loops := local.instanceLoops(cfg)
 		if len(loops) != 1 || loops[0].Kind != "github_poll" {
 			t.Fatal(loops)
 		}
 		err = loops[0].Round(t.Context())
+		if strings.Contains(output.String(), "required-check data unavailable") {
+			t.Fatalf("unexpected required-check fallback for config %q:\n%s", field, output.String())
+		}
 		if field == "" && (err != nil || calls != 2) {
 			t.Fatal(field, calls, err, output.String())
 		}

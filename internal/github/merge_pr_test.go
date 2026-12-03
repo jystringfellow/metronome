@@ -15,18 +15,19 @@ const mergeFixtureHead = "c93d9229bbee5cda699d19a474b5eaaef95f77d3"
 func TestMergePRLiveGate(t *testing.T) {
 	for _, test := range []struct {
 		name, fixture, from, to, method, refusal string
-		readError, noNamedApprovers              bool
+		readError, noNamedApprovers, fallback    bool
 	}{
-		{name: "ready", method: "merge"},
+		{name: "ready despite optional failure", method: "merge"},
+		{name: "optional failure counts in fallback", fallback: true, refusal: "no longer ready: checks failed"},
 		{name: "any approver at head", noNamedApprovers: true, method: "merge"},
 		{name: "no approval without named approvers", noNamedApprovers: true, fixture: "pr_view", from: `"APPROVED"`, to: `"COMMENTED"`, refusal: "no approving review"},
 		{name: "reviewer outside named approvers", fixture: "pr_view", from: `"login": "rev"`, to: `"login": "other"`, refusal: "no approving review"},
 		{name: "head changed", fixture: "pr_view", from: mergeFixtureHead, to: strings.Repeat("1", 40), refusal: "differs"},
-		{name: "failed checks", fixture: "pr_view", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
-		{name: "pending checks", fixture: "pr_view", from: `"COMPLETED"`, to: `"IN_PROGRESS"`, refusal: "not green"},
+		{name: "failed checks", fixture: "graphql_required_checks", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
+		{name: "pending checks", fixture: "graphql_required_checks", from: `"status": "COMPLETED", "conclusion": "SUCCESS"`, to: `"status": "IN_PROGRESS", "conclusion": null`, refusal: "not green"},
 		{name: "no review at head", fixture: "pr_view", from: `{"oid": "` + mergeFixtureHead, to: `{"oid": "` + strings.Repeat("1", 40), refusal: "no approving review"},
 		{name: "unknown mergeability", fixture: "pr_view", from: `"MERGEABLE"`, to: `"UNKNOWN"`, refusal: "still computing mergeability"},
-		{name: "blocked", fixture: "pr_view", from: `"CLEAN"`, to: `"BLOCKED"`, refusal: "blocks the merge"},
+		{name: "blocked", fixture: "pr_view", from: `"UNSTABLE"`, to: `"BLOCKED"`, refusal: "blocks the merge"},
 		{name: "queue", fixture: "rules_branches", from: "[[]]", to: `[[{"type":"creation"}],[{"type":"merge_queue"}]]`, refusal: "merge queue"},
 		{name: "classic protection", fixture: "branches", from: "false", to: "true", refusal: "classic branch protection"},
 		{name: "missing classic protection", fixture: "branches", from: `"enabled":false`, to: `"other":false`, refusal: "unknown merge queue status"},
@@ -45,6 +46,15 @@ func TestMergePRLiveGate(t *testing.T) {
 				switch {
 				case args[0] == "pr":
 					fixture = "pr_view"
+				case slices.Contains(args, "query="+requiredChecksQuery):
+					want := []string{"api", "graphql", "--hostname", "github.com", "--paginate", "-f", "query=" + requiredChecksQuery, "-f", "owner=acme", "-f", "name=app", "-F", "number=7"}
+					if !slices.Equal(args, want) {
+						t.Fatalf("required-check args: %q", args)
+					}
+					if test.fallback {
+						return []byte(`{"errors":[{"message":"unavailable"}]}`), nil
+					}
+					fixture = "graphql_required_checks"
 				case slices.Contains(args, "graphql"):
 					fixture = "graphql_merge_flags"
 				case slices.Contains(args, "repos/acme/app/rules/branches/trunk"):

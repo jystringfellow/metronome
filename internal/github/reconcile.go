@@ -335,7 +335,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		}
 		return actions, notes
 	}
-	green := recorded.ChecksRecorded && recorded.ChecksGreen
+	green := recorded.ChecksRecorded && recorded.ChecksGreen && snap.HeadChecks == ChecksSuccess
 
 	if status == flow.SlicePROpen && green && !snap.Draft {
 		add("ready-for-review", fmt.Sprintf("ready:%s:v%d", snap.HeadSHA, sl.Version), base)

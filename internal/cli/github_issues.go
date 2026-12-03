@@ -21,6 +21,7 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	owner := fs.String("owner", "", "")
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
+	plan := fs.Bool("plan", false, "")
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
@@ -85,7 +86,9 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, *instance, login, linked)
+	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, github.IssueOptions{
+		Instance: *instance, Assignee: login, Linked: linked, Plan: *plan,
+	})
 	if err != nil {
 		return err
 	}

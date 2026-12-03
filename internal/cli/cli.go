@@ -147,7 +147,7 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -640,13 +640,14 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		}
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
-	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
+	loopCtx := withServiceLifetime(ctx)
+	stored := &storedLoops{app: a, registry: registry, super: supervise.New(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
 	go func() {
 		defer close(loopsDone)
-		supervise.Run(ctx, loops, options)
+		supervise.Run(loopCtx, loops, options)
 	}()
 	storedDone := make(chan struct{})
 	go func() {
@@ -1579,14 +1580,18 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 	}
 	err = a.printPoll(res)
 	if reporter := supervise.ReporterFrom(ctx); reporter != nil {
+		var notice string
+		if len(res.RequiredChecksUnavailable) > 0 {
+			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
+		}
 		if err != nil {
-			return fmt.Errorf("%w; first: %s", err, res.Errors[0])
+			return fmt.Errorf("%w%s; first: %s", err, notice, res.Errors[0])
 		}
 		summary := "nothing new"
-		if len(res.Recorded)+len(res.Notes) > 0 {
+		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary)
+		reporter.Summarize(summary + notice)
 	}
 	return err
 }

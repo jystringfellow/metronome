@@ -111,15 +111,21 @@ private and internal repositories, and only people with write access on public r
 explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
-branches GitHub marks as behind are updated automatically. Metronome reruns failed checks at most once per head.
+branches GitHub marks as behind are updated automatically. Only required checks count when GitHub reports
+any; optional failures are poll notes, not review or merge blockers. If none are required or the read is
+unavailable, all checks count. An unavailable read is noted in poll health without itself failing the round.
+Metronome reruns failed jobs at most once per head, only in runs with failing required checks when any are
+required and the read succeeds, or in all failed runs otherwise. Review and approval need current-head green.
 A green rerun after approval restores the recorded approval while rework is waiting, unless mergeability is
 unknown or an applicable conflict or behind policy is `rework`. The merge ask returns only when the usual gates pass.
 An update that moves the head withdraws approval. When a PR is ready, the poller puts a merge ask in the
 item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
 A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
-With required AI reviewers configured, the poller asks the item owner to review on GitHub once all checks
-pass, all required AI reviewers have reviewed the current head, and no thread they opened remains unresolved.
+With required AI reviewers configured, the poller asks the item owner to review on GitHub once the current
+head is green under these rules, all required AI reviewers have reviewed it, and no thread they opened remains
+unresolved. A mergeable `UNSTABLE` PR qualifies only when a complete read proves that there are required
+checks, those checks are green, and at least one optional check is failing or pending.
 For ownerless items it asks each configured fallback approver. The ask closes when the PR or head changes,
 readiness is lost, review is acted on, the slice is parked, or the reviewer or fallback list changes.
 See [human review readiness](docs/runners.md#human-review-readiness).

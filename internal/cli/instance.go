@@ -223,9 +223,10 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 	return loop
 }
 
-func dispatcherRound(ws string, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
+func dispatcherRound(ref flow.DispatcherRef, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
 	return func(ctx context.Context, local *app) error {
-		options := dispatcherOptions(dispatcher, ws)
+		ctx = flow.WithDispatcher(ctx, ref)
+		options := dispatcherOptions(dispatcher, ref.Workstream)
 		options.env = env
 		err := local.dispatchRuns(ctx, dispatcher, options, nil, nil)
 		if errors.Is(err, errDispatchStopped) {
@@ -281,7 +282,8 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 			}
 		}
 		for _, dispatcher := range ws.Dispatch {
-			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ws.Name, dispatcher, nil))
+			ref := flow.DispatcherRef{Workstream: ws.Name, Name: dispatcher.Name, Origin: "config"}
+			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ref, dispatcher, nil))
 		}
 		for _, pub := range ws.Publish {
 			add(supervise.Loop{Name: "publish " + ws.Name + "/" + pub.Name, Kind: "publish", Workstream: ws.Name, Target: pub.Name}, pub.Schedule, func(ctx context.Context, local *app) error {

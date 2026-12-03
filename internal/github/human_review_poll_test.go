@@ -51,6 +51,9 @@ type reviewPollFixture struct {
 	number, rounds, reads        int
 	draft, truncated, missing    bool
 	snapshotError, activityError error
+	checksError                  error
+	rollup, requiredNodes        string
+	threads                      string
 	reviews                      string
 }
 
@@ -66,7 +69,9 @@ func newReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPol
 	ok(engine.ReadyForReview(t.Context(), "github", "in-review", "I1.1"))
 	transport := &reviewPollTransport{RoundTripper: handlerTransport{api.Handler(engine)}}
 	fixture := &reviewPollFixture{t: t, engine: engine, transport: transport, number: 7, prState: "OPEN",
-		mergeable: "MERGEABLE", state: "BLOCKED", decision: "REVIEW_REQUIRED", head: "head-a", activityHead: "head-a"}
+		mergeable: "MERGEABLE", state: "BLOCKED", decision: "REVIEW_REQUIRED", head: "head-a", activityHead: "head-a",
+		rollup:        `{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}`,
+		requiredNodes: `{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}`, threads: `[]`}
 	var reviews []string
 	for index, login := range reviewers {
 		reviews = append(reviews, fmt.Sprintf(`{"id":"review-%d","author":{"login":%q,"__typename":"Bot"},"state":"APPROVED","commit":{"oid":"head-a"}}`, index, login))
@@ -92,9 +97,12 @@ func (fixture *reviewPollFixture) run(_ context.Context, args ...string) ([]byte
 		}
 		return fmt.Appendf(nil, `[{"number":%d,"headRefOid":%q,"url":"https://example.com/acme/app/pull/%d","state":%q,"isDraft":%t,
 		"mergeable":%q,"mergeStateStatus":%q,"reviewDecision":%q,"reviews":%s,
-		"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`,
-			fixture.number, fixture.head, fixture.number, fixture.prState, fixture.draft, fixture.mergeable, fixture.state, fixture.decision, fixture.reviews), nil
+		"statusCheckRollup":[%s]}]`,
+			fixture.number, fixture.head, fixture.number, fixture.prState, fixture.draft, fixture.mergeable, fixture.state, fixture.decision, fixture.reviews, fixture.rollup), nil
 	case "api graphql":
+		if strings.Contains(strings.Join(args, " "), "isRequired") {
+			return requiredNodesPage(fixture.head, fixture.requiredNodes), fixture.checksError
+		}
 		if !strings.Contains(strings.Join(args, " "), "headRefOid reviewThreads") {
 			fixture.t.Fatal(args)
 		}
@@ -103,10 +111,71 @@ func (fixture *reviewPollFixture) run(_ context.Context, args ...string) ([]byte
 			return nil, fixture.activityError
 		}
 		return fmt.Appendf(nil, `{"data":{"viewer":{"login":"viewer"},"repository":{"visibility":"PUBLIC","pullRequest":{"headRefOid":%q,
-		"reviewThreads":{"pageInfo":{"hasNextPage":%t}},"comments":{"nodes":[]},"reviews":{"nodes":%s}}}}}`, fixture.activityHead, fixture.truncated, fixture.reviews), nil
+		"reviewThreads":{"pageInfo":{"hasNextPage":%t},"nodes":%s},"comments":{"nodes":[]},"reviews":{"nodes":%s}}}}}`, fixture.activityHead, fixture.truncated, fixture.threads, fixture.reviews), nil
 	default:
 		fixture.t.Fatalf("unexpected GitHub call: %v", args)
 		return nil, nil
+	}
+}
+
+func requiredNodesPage(head, nodes string) []byte {
+	return fmt.Appendf(nil, `{"data":{"repository":{"pullRequest":{"headRefOid":%q,"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, head, head, nodes)
+}
+
+type branchOnlySource struct{ branch github.GH }
+
+func (source branchOnlySource) PRForBranch(ctx context.Context, repo, branch string) (*github.Snapshot, error) {
+	return source.branch.PRForBranch(ctx, repo, branch)
+}
+
+func TestHumanReviewPollRequiredOnlyUnstable(t *testing.T) {
+	for _, test := range []struct {
+		name, reason string
+		change       func(*reviewPollFixture)
+	}{
+		{name: "proven"},
+		{name: "fallback", reason: "checks are not green", change: func(f *reviewPollFixture) { f.checksError = errors.New("unavailable") }},
+		{name: "no required", reason: "checks are not green", change: func(f *reviewPollFixture) {
+			f.requiredNodes = strings.ReplaceAll(f.requiredNodes, `"isRequired":true`, `"isRequired":false`)
+		}},
+		{name: "without reader", reason: "checks are not green", change: func(f *reviewPollFixture) {
+			f.poller.Source = branchOnlySource{github.GH{Run: f.run}}
+		}},
+		{name: "unproven UNSTABLE with all green", reason: "PR is not ready for review alone", change: func(f *reviewPollFixture) {
+			f.requiredNodes = strings.ReplaceAll(f.requiredNodes, `"state":"FAILURE"`, `"state":"SUCCESS"`)
+		}},
+		{name: "draft", reason: "PR is a draft", change: func(f *reviewPollFixture) { f.draft = true }},
+		{name: "conflict", reason: "PR conflicts with its base", change: func(f *reviewPollFixture) { f.mergeable = "CONFLICTING" }},
+		{name: "behind", reason: "PR is behind its base", change: func(f *reviewPollFixture) { f.state = "BEHIND" }},
+		{name: "blocked", reason: "PR is blocked for a reason other than required review", change: func(f *reviewPollFixture) { f.state, f.decision = "BLOCKED", "APPROVED" }},
+		{name: "unresolved thread", reason: "a required reviewer's thread is unresolved", change: func(f *reviewPollFixture) {
+			f.threads = `[{"id":"thread","isResolved":false,"comments":{"nodes":[{"id":"comment","author":{"login":"ai","__typename":"Bot"},"createdAt":"2026-12-01T09:00:00Z"}]}}]`
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newReviewPollFixture(t, []string{"ai"}, nil)
+			ignore := "ignore"
+			result, err := fixture.engine.SetMergeSettings(t.Context(), "operator", "merge-settings", "default", flow.PartialMergeSettings{OnConflict: &ignore, OnBehind: &ignore})
+			must(t, result, err)
+			_, _, initial := fixture.poll()
+			if len(initial.ReviewAsks) != 1 {
+				t.Fatal(initial.ReviewAsks)
+			}
+			fixture.state = "UNSTABLE"
+			fixture.rollup += `,{"__typename":"StatusContext","context":"lint","state":"FAILURE"}`
+			fixture.requiredNodes += `,{"__typename":"StatusContext","context":"lint","state":"FAILURE","isRequired":false}`
+			if test.change != nil {
+				test.change(fixture)
+			}
+			_, actions, after := fixture.poll()
+			if test.reason == "" {
+				if len(actions) != 0 || !reflect.DeepEqual(after.ReviewAsks, initial.ReviewAsks) {
+					t.Fatal(actions, after.ReviewAsks)
+				}
+			} else if len(after.ReviewAsks) != 0 || len(actions) != 1 || actions[0].Event != "human-review-unready" || actions[0].Request.Reason != test.reason {
+				t.Fatal(actions, after.ReviewAsks)
+			}
+		})
 	}
 }
 
