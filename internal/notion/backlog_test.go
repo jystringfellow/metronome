@@ -102,6 +102,39 @@ func TestItemsExactQueryAndPropertyPagination(t *testing.T) {
 	}
 }
 
+func TestItemsQueryEscapedPropertyIDs(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /data_sources/" + testSource:
+			testJSON(w, object{"object": "data_source", "id": testSource, "properties": object{
+				"Status": object{"id": "%3AabC", "type": "status", "status": object{"options": []object{testOption("ready", "Ready"), testOption("done", "Done")}}},
+				"Name":   object{"id": "title", "type": "title"},
+				"Rank":   object{"id": "a%3Fb", "type": "number"},
+				"Labels": object{"id": "l%2Fc", "type": "multi_select"},
+			}})
+		case "POST /data_sources/" + testSource + "/query":
+			const wantQuery = "filter_properties=%3AabC&filter_properties=a%3Fb&filter_properties=l%2Fc"
+			if r.URL.RawQuery != wantQuery {
+				t.Errorf("raw query = %q, want %q", r.URL.RawQuery, wantQuery)
+			}
+			const wantBody = `{"page_size":100,"sorts":[{"direction":"ascending","timestamp":"created_time"}],"filter":{"or":[{"property":"%3AabC","status":{"equals":"Ready"}},{"property":"%3AabC","status":{"is_empty":true}}]}}`
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != wantBody {
+				t.Errorf("query body = %s, want %s (read error: %v)", data, wantBody, err)
+			}
+			testJSON(w, queryList())
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	options := testItems()
+	options.Rank, options.Labels = "Rank", "Labels"
+	if items, err := client.Items(t.Context(), options, io.Discard); err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+}
+
 func TestItemsRejectsInvalidSchemaBeforeQuery(t *testing.T) {
 	for _, name := range []string{"missing property", "wrong property", "ready unknown", "done unknown", "overlap", "100 open"} {
 		t.Run(name, func(t *testing.T) {

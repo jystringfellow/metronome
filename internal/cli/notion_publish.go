@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -10,7 +11,15 @@ import (
 	"github.com/jystringfellow/metronome/internal/notion"
 )
 
+const notionPublishUsage = `  notion publish --database ID --token-env NAME [--map TRANSITION=STATUS] [--links-property NAME] [--skip-page ID]
+                         read transitions and update Notion status and PR links
+                         --skip-page ID: one-off retry after a halt; do not leave in scheduled commands`
+
 func (a *app) notionPublish(ctx context.Context, args []string) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(a.out, notionPublishUsage)
+		return nil
+	}
 	options := notion.PublishOptions{Mapping: notion.DefaultMapping(), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE")}
 	fs := newFlags("notion publish")
 	env := notionFlags(fs, &options.Database, &options.Status)

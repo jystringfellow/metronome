@@ -40,6 +40,33 @@ func transition(seq int64, kind string) flow.Transition {
 	return flow.Transition{Seq: seq, Ref: "notion:" + testPage, Transition: kind}
 }
 
+func TestPublisherNotesInvalidNotionRefAndAdvances(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/data_sources/"+testSource {
+			fixture(t, w, "status-schema")
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	options := publishOptions(t)
+	input := transitions(t,
+		flow.Transition{Seq: 1, Ref: "notion:not-an-id", Transition: "claimed"},
+		flow.Transition{Seq: 1, Ref: "acme-1", Transition: "claimed"},
+	)
+	var notes bytes.Buffer
+	if err := client.Publish(t.Context(), options, input, io.Discard, &notes); err != nil {
+		t.Fatal(err)
+	}
+	if want := "ignored transition 1: invalid Notion ref \"notion:not-an-id\"\n"; notes.String() != want {
+		t.Errorf("notes = %q, want %q", notes.String(), want)
+	}
+	state, err := loadState(options.StateFile, testSource)
+	if err != nil || state.Seq != 1 || state.Done != 2 {
+		t.Fatalf("saved progress = (%d, %d), want (1, 2): %v", state.Seq, state.Done, err)
+	}
+}
+
 func TestPublisherStatusAndSelectPatchBodies(t *testing.T) {
 	for _, kind := range []string{"status", "select"} {
 		t.Run(kind, func(t *testing.T) {

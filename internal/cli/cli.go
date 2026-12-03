@@ -173,8 +173,7 @@ Azure DevOps:
 Notion:
   notion items --database ID --token-env NAME --ready-statuses S,... [--owner WHO | --owner-property NAME]
                          print backlog JSON from a Notion data source; see docs/intake.md
-  notion publish --database ID --token-env NAME [--map TRANSITION=STATUS] [--links-property NAME] [--skip-page ID]
-                         read transitions and update Notion status and PR links
+` + notionPublishUsage + `
 
 HTTP:
   http items --url URL [--token-env NAME] --allow-prefix PREFIX ...

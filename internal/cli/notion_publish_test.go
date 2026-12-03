@@ -226,3 +226,18 @@ func TestNotionPublishCLIFlagsAndHelp(t *testing.T) {
 		t.Fatal(code, out.String())
 	}
 }
+
+func TestNotionPublishHelpWarnsAboutScheduledSkips(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"notion", "publish", "--help"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			code := cli.Run(t.Context(), args, &out, &stderr)
+			if code != 0 || stderr.Len() != 0 {
+				t.Fatalf("help exited %d: %s", code, stderr.String())
+			}
+			if !strings.Contains(out.String(), "--skip-page ID: one-off") || !strings.Contains(out.String(), "do not leave in scheduled commands") {
+				t.Fatal("help does not warn about scheduled skips")
+			}
+		})
+	}
+}

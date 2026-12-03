@@ -116,10 +116,10 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 	if len(open) > 99 {
 		return nil, fmt.Errorf("Notion data source has more than 99 open status options")
 	}
-	query := url.Values{"filter_properties": {status.ID}}
+	query := url.Values{"filter_properties": {propertyID(status.ID)}}
 	for _, key := range []string{"rank", "labels"} {
 		if prop, ok := props[key]; ok {
-			query.Add("filter_properties", prop.ID)
+			query.Add("filter_properties", propertyID(prop.ID))
 		}
 	}
 	body := struct {

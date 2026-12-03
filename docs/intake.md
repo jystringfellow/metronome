@@ -356,9 +356,11 @@ an environment variable such as `NOTION_TOKEN`. Both Notion commands pin API ver
 and refuse redirects. `--database` takes a data source ID or a database with exactly one data source.
 
 Start read-only by running `notion items` on its own and checking the output before wiring it to
-`metronome intake`. Set `--ready-statuses` to the comma-separated names the tracker may offer and
-`--done-statuses` to the names to exclude. `--status-property` defaults to `Status` (status or select)
-and `--title-property` to `Name`. Optional `--intent-property` and `--criteria-property` read rich
+`metronome intake`. Set `--ready-statuses` to the comma-separated names the tracker may offer.
+List all completed statuses in `--done-statuses` to exclude them. Without it, the query has no status
+filter, so Done pages count toward the 500-row cutoff and non-ready Done pages can appear as foreign claims.
+`--status-property` defaults to `Status` (status or select) and `--title-property` to `Name`.
+Optional `--intent-property` and `--criteria-property` read rich
 text; each nonblank criteria line is one criterion (maximum 50). An empty title becomes `Untitled`.
 `--rank-property` reads a number (unranked last, then creation time and page ID break ties), and
 `--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
@@ -377,9 +379,10 @@ last response says there is no next page and omits the completeness marker. Any 
 `request_status` marker must say `complete`, including the final response. Broken cursors, partial
 or trashed pages, invalid inline properties and incomplete property-item reads also fail with no
 backlog JSON. A complete empty result prints `{"items":[]}` and can shelf missing Ready items.
-The [pinned fixture checks](../internal/notion/testdata/2025-09-03/README.md) cover the 499/500
-boundary and incomplete markers separately; live captures or a maintainer waiver are required to
-close the wire verification.
+The [synthetic fixture checks](../internal/notion/testdata/2025-09-03/README.md) cover the 499/500
+boundary and incomplete markers separately. The query shape, PATCH property key and
+`filter_properties` encoding are checked against the pinned SDK, not a live workspace. Live captures
+and a live run are deferred until a test Notion integration exists.
 
 ## Example: writing another source command
 
@@ -612,8 +615,11 @@ never changes the people property.
 A full page belonging to another data source is noted and acknowledged without writes. Unexpected
 pages, invalid status properties or failed reads and writes halt the round. Inspect the named page
 or fix access before retrying; `--skip-page ID` explicitly acknowledges the page without requesting
-it, logs the skip and allows the cursor to advance. Repeat the flag for multiple pages. Pending
-writes for skipped pages are converted into a recorded target so later human edits remain protected.
+it, logs the skip and allows the cursor to advance. Use it only for the retry after a halt, then
+remove it. Left in a scheduled command, it skips every later transition for that page, preventing
+status and links writes. Repeat the flag for multiple pages. Pending writes for skipped pages are
+converted into a recorded target so later human edits remain protected. The publisher notes malformed
+`notion:` refs and advances past them without requesting a page.
 
 On replay of a committed pending write, a live value equal to the target is adopted without
 another write; a live value equal to the saved base retries the write. Any third value is treated

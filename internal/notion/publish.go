@@ -95,13 +95,19 @@ func (c Client) Publish(ctx context.Context, settings PublishOptions, input io.R
 		if seq < p.state.Seq || (seq == p.state.Seq && count <= p.state.Done) {
 			continue
 		}
-		if id, ok := RefID(record.Ref); ok && strings.HasPrefix(strings.ToLower(record.Ref), "notion:") {
-			if slices.Contains(settings.Skip, id) {
+		if strings.HasPrefix(strings.ToLower(record.Ref), "notion:") {
+			id, ok := RefID(record.Ref)
+			switch {
+			case !ok:
+				fmt.Fprintf(notes, "ignored transition %d: invalid Notion ref %.80q\n", seq, record.Ref)
+			case slices.Contains(settings.Skip, id):
 				matched[id] = true
 				p.state.acknowledge(seq, id, "skip")
 				fmt.Fprintf(out, "skipped notion:%s\n", id)
-			} else if err := p.publish(ctx, source, id, record); err != nil {
-				return err
+			default:
+				if err := p.publish(ctx, source, id, record); err != nil {
+					return err
+				}
 			}
 		}
 		p.state.Seq, p.state.Done = seq, count
