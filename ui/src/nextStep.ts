@@ -14,7 +14,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
-  const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && flag.ask !== 'merge' &&
+  const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && flag.ask !== 'merge' && flag.ask !== 'review' &&
     (flag.ask !== 'approve' || flag.subject.kind !== 'item'));
   if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
@@ -33,6 +33,11 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     const ask = ready.merge_ask;
     return ['', `Merge ${ready.pr.repo}#${ready.pr.number}; ready since ${new Date(ask.raised_at ?? 0).toLocaleString()}; ${ask.owner} is responsible.`,
       '', ready.pr, ask];
+  }
+  const reviewReady = slices.find(slice => slice.review_asks?.length && slice.pr);
+  if (reviewReady?.review_asks?.length && reviewReady.pr) {
+    const owners = [...new Set(reviewReady.review_asks.map(ask => ask.owner))];
+    return ['', `Review ${reviewReady.pr.repo}#${reviewReady.pr.number} on GitHub · ${owners.join(', ')}`, '', reviewReady.pr, reviewReady.review_asks[0]];
   }
   if (item.status === 'ready') {
     if (item.prs?.length) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];

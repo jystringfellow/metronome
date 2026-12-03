@@ -236,6 +236,20 @@ func TestProposalRefusals(t *testing.T) {
 		_, err := release.eng.ProposeAction(proposalAuth("bot"), "bot", "", answerRequest(release.item("I1").ReleaseSignoff))
 		wantCode(t, err, flow.CodeConflict)
 	})
+	t.Run("review ask", func(t *testing.T) {
+		h, req := reviewAskHarness(t)
+		h.raiseReview(req)
+		asks := h.inbox("pat")
+		if len(asks) != 1 || asks[0].Ask != flow.AskReview {
+			t.Fatalf("wanted one open review ask, got %v", asks)
+		}
+		before := h.eng.LastSeq()
+		_, err := h.eng.ProposeAction(proposalAuth("bot"), "bot", "", answerRequest(asks[0].ID))
+		wantCode(t, err, flow.CodeConflict)
+		if h.eng.LastSeq() != before {
+			t.Fatal("refused answer appended events")
+		}
+	})
 }
 
 func TestProposalStaleness(t *testing.T) {

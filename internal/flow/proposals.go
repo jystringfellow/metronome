@@ -295,7 +295,7 @@ func (d *decider) prepareAnswer(req ProposalRequest, data *actionProposed) error
 	if f == nil {
 		return errUnknown("flag", req.FlagID)
 	}
-	if f.Closed || f.Ask == AskApprove || f.Ask == AskMerge {
+	if f.Closed || f.Ask == AskApprove || f.Ask == AskMerge || f.Ask == AskReview {
 		return fail(CodeConflict, "flag %s cannot take an answer proposal", f.ID)
 	}
 	itemID := f.Subject.ID

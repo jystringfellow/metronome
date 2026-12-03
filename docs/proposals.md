@@ -27,7 +27,7 @@ run `confirm`. Operators can use `list --all` to see non-party records with priv
 
 - `POST /v1/proposals` accepts `{kind, flag_id?, item_id?, args, note?}` and returns `proposal_id` with the
   command's events. For `answer`, send `flag_id` and `args: {answer: "Use JSON"}`. Item and slice approval asks,
-  merge asks, and release sign-off asks reject answer proposals with 409.
+  merge asks, GitHub human review asks, and release sign-off asks reject answer proposals with 409.
 - For `plan_approve`, send `item_id` and `args: {tier: 2}`. An empty args object pins the predicted tier;
   an explicit tier must be an integer from 0 to 3. The item must be planning and the current revision's
   own approve ask must be open. The ask's owner must be eligible under the ordinary plan-approval rules.

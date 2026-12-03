@@ -649,6 +649,28 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 		!document.querySelector('[role="dialog"]').innerText.includes('merger is responsible')`)
 }
 
+func TestBoardPageHumanReviewAsk(t *testing.T) {
+	boardBrowserPath(t)
+	eng, req := humanReviewFixture(t)
+	ok := boardRequireResult(t)
+	ok(eng.HumanReviewNeeded(t.Context(), "github", humanReviewKey(req), flow.HumanReviewRaise{
+		SliceID: req.SliceID, Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, URL: req.URL, Reviewers: req.Reviewers,
+	}))
+	handler, _ := observeBoardRequests(t, api.Handler(eng))
+	page := openBoardBrowser(t, handler)
+	page.open("/?workstream=default")
+	page.waitFor(`document.querySelector('#attention')?.innerText.includes('pat · I1.1 ready for human review acme/app#7')`)
+	page.focus(`#card-slice-I1\.1`)
+	page.key("Enter")
+	page.waitFor(boardDialogOpen)
+	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').innerText.includes('Review acme/app#7 on GitHub · pat') &&
+		document.querySelector('[data-key="detail:next:pr"]').href === 'https://example.com/acme/app/pull/7' &&
+		!document.querySelector('[role="dialog"]').innerText.includes('metronome answer')`)
+	ok(eng.PROpened(t.Context(), "github", "new-head", req.SliceID, req.Repo, req.Number, "head-b"))
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('I1.1 review ask closed: PR head changed')`)
+}
+
 func TestBoardPageThemed(t *testing.T) {
 	boardBrowserPath(t)
 	assets := themedBoardFixture(t)
