@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,122 @@ func TestReviewReworkAndRepliesReplay(t *testing.T) {
 	h.eng = h.reload()
 	if !reflect.DeepEqual(before, h.slice(sl.ID)) {
 		t.Fatal("reply state changed on replay")
+	}
+}
+
+func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
+	h, sl, previous := reviewCommandHarness(t)
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number))
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, previous))
+	first := []flow.ReviewComment{{Kind: "conversation", ID: "stored", Text: "Stored feedback"}}
+	h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev", first))
+	prior := h.claim("example")
+	legacyHistory := h.history(prior.RunID)
+	if scope, ok := legacyHistory.ReviewScope(); ok || scope.Live {
+		t.Fatal("legacy rework enabled live reads")
+	}
+	branch := legacyHistory.Branch
+	h.ok(h.eng.Submit(ctx(), "example", "", prior.RunID, branch))
+	h.clock.advance(time.Minute)
+	head := "next-head"
+	h.newHead(sl.ID, head)
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sl.ID, head, true))
+	h.ok(h.eng.ReadyForReview(ctx(), "github", "", sl.ID))
+	h.clock.advance(time.Minute)
+	cutoff := h.clock.Now()
+	overflow := flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "conversation", ID: "overflow"}}, Omitted: 1}
+	h.ok(h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, head, "comments", "rev", first, overflow))
+	h.clock.advance(time.Minute)
+	current := flow.RecordedCommand{Repo: sl.PR.Repo, Number: sl.PR.Number, HistoryCommand: flow.HistoryCommand{
+		CommandID: "new-command", EntryID: "new-command", Kind: "conversation", Author: "rev", CreatedAt: h.clock.Now(), Text: "Follow up",
+	}}
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, current))
+	trusted := []string{"review-bot"}
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{TrustedBots: &trusted}))
+	run := h.claim("example")
+	history := h.history(run.RunID)
+	scope, ok := history.ReviewScope()
+	if !ok || !scope.Live || scope.Repo != sl.PR.Repo || scope.Number != sl.PR.Number || scope.HeadSHA != head ||
+		!scope.Cutoff.Equal(cutoff) || !scope.FirstSeenAt.Equal(sl.PR.FirstSeenAt) || len(history.ReviewCommands) != 1 ||
+		history.ReviewCommands[0].CommandID != current.CommandID || !slices.Equal(scope.Stored, []string{"new-command", "stored", "overflow"}) ||
+		!slices.Contains(scope.Owned, previous.CommandID) || slices.Contains(scope.Owned, current.CommandID) ||
+		!slices.Equal(scope.Settings.TrustedBots, trusted) || !slices.Equal(scope.Approvers, sl.Approvers) {
+		t.Fatalf("unexpected claim scope: %+v", scope)
+	}
+	copy, _ := history.ReviewScope()
+	copy.Settings.TrustedBots[0], copy.Stored[0] = "changed", "changed"
+	copy, _ = history.ReviewScope()
+	if !reflect.DeepEqual(copy, scope) {
+		t.Fatal("scope accessor mutated claim history")
+	}
+	entry := flow.ReviewComment{ID: "live", Kind: "thread", URL: "https://example.com/live", Path: "app.go", Line: 17, Text: "not stored", Author: "rev"}
+	h.ok(h.eng.SubmitWith(ctx(), "example", "", run.RunID, branch, []flow.ReviewReply{{Comment: entry.ID, Addressed: true}},
+		flow.LiveReplies{Repo: scope.Repo, Number: scope.Number, Entries: []flow.ReviewComment{entry}}))
+	pending := h.slice(sl.ID).PendingReplies
+	entry.Text, entry.Author = "", ""
+	if reply := pending[len(pending)-1]; reply.Comments[len(reply.Comments)-1] != entry {
+		t.Fatalf("live reply was not stored as metadata: %+v", reply.Comments)
+	}
+	legacyJSON, err := json.Marshal(legacyHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.eng = h.reload()
+	replayed, _ := h.history(run.RunID).ReviewScope()
+	replayedLegacy := h.history(prior.RunID)
+	replayedJSON, err := json.Marshal(replayedLegacy)
+	if err != nil || string(replayedJSON) != string(legacyJSON) || !reflect.DeepEqual(replayedLegacy, legacyHistory) ||
+		!reflect.DeepEqual(scope, replayed) || !reflect.DeepEqual(pending, h.slice(sl.ID).PendingReplies) {
+		t.Fatalf("review scope, legacy history or live replies changed on replay: %v", err)
+	}
+}
+
+func TestSubmitWithDeduplicatesLiveReplies(t *testing.T) {
+	h, sl, _ := reviewCommandHarness(t)
+	first := flow.ReviewComment{ID: "stored", Kind: "conversation", Text: "Stored feedback"}
+	overflow := flow.ReviewComment{ID: "overflow", Kind: "thread", URL: "https://example.com/overflow", Path: "app.go", Line: 7}
+	live := flow.ReviewComment{ID: "live", Kind: "thread", URL: "https://example.com/live", Path: "app.go", Line: 8}
+	h.ok(h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev", []flow.ReviewComment{first},
+		flow.ReviewOverflow{Entries: []flow.ReviewComment{overflow}, Omitted: 1}))
+	run := h.claim("example")
+	replies := []flow.ReviewReply{{Comment: first.ID, Addressed: true}, {Comment: overflow.ID, Addressed: true}, {Comment: live.ID, Addressed: true}}
+	result := h.ok(h.eng.SubmitWith(ctx(), "example", "", run.RunID, sl.Branch, replies, flow.LiveReplies{
+		Repo: sl.PR.Repo, Number: sl.PR.Number, Entries: []flow.ReviewComment{
+			{ID: first.ID, Kind: "review"}, {ID: overflow.ID, Kind: "review"}, live, {ID: live.ID, Kind: "review"},
+		},
+	}))
+	var pending flow.PendingReplies
+	if len(result.Events) != 2 || result.Events[1].Type != flow.EvReviewRepliesSubmitted {
+		t.Fatalf("missing reply event: %+v", result.Events)
+	}
+	if err := json.Unmarshal(result.Events[1].Data, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pending.Comments, []flow.ReviewComment{first, overflow, live}) || !slices.Equal(pending.Replies, replies) {
+		t.Fatalf("reply event did not preserve unique entries in page order: %+v", pending)
+	}
+}
+
+func TestSubmitWithRejectsStaleLiveReviewScope(t *testing.T) {
+	for _, state := range []string{"changed PR", "closed run"} {
+		t.Run(state, func(t *testing.T) {
+			h, sl, _ := reviewCommandHarness(t)
+			h.ok(h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev",
+				[]flow.ReviewComment{{Kind: "conversation", ID: "stored"}}, flow.ReviewOverflow{Omitted: 1}))
+			run := h.claim("example")
+			if state == "changed PR" {
+				h.ok(h.eng.PROpened(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number+1, "replacement"))
+			} else {
+				h.ok(h.eng.ReleaseRun(ctx(), "example", "", run.RunID))
+			}
+			seq := h.eng.LastSeq()
+			result, err := h.eng.SubmitWith(ctx(), "example", "", run.RunID, sl.Branch, []flow.ReviewReply{{Comment: "live"}},
+				flow.LiveReplies{Repo: sl.PR.Repo, Number: sl.PR.Number, Entries: []flow.ReviewComment{{Kind: "thread", ID: "live"}}})
+			wantCode(t, err, flow.CodeConflict)
+			if len(result.Events) != 0 || h.eng.LastSeq() != seq {
+				t.Fatal("stale live submit emitted an event")
+			}
+		})
 	}
 }
 

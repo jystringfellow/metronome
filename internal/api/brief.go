@@ -119,9 +119,10 @@ type BriefHistory struct {
 	ReviewCommandsOmitted int                   `json:"review_commands_omitted"`
 	ReviewCommentsOmitted int                   `json:"review_comments_omitted"`
 
-	ReviewCommentsUnstored int `json:"review_comments_unstored,omitempty"`
-	ReviewPages            int `json:"review_pages,omitempty"`
-	ReviewPage             int `json:"review_page,omitempty"`
+	ReviewCommentsUnstored int  `json:"review_comments_unstored,omitempty"`
+	ReviewPages            int  `json:"review_pages,omitempty"`
+	ReviewPagesLive        bool `json:"review_pages_live,omitempty"`
+	ReviewPage             int  `json:"review_page,omitempty"`
 }
 
 type BriefPR struct {
@@ -150,6 +151,9 @@ func newBriefHistory(snapshot flow.SliceHistory) BriefHistory {
 	history.ReviewCommentsOmitted = snapshot.ReviewCommentsOmitted
 	history.ReviewCommentsUnstored = snapshot.ReviewCommentsUnstored
 	history.ReviewPages = snapshot.ReviewPages
+	if scope, ok := snapshot.ReviewScope(); ok {
+		history.ReviewPagesLive = scope.Live
+	}
 	if len(history.ReviewComments) > 0 || len(history.ReviewCommands) > 0 {
 		history.ReviewCommentsNotice = ReviewCommentsNotice
 	}

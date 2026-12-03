@@ -300,6 +300,13 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	return e.commit(ctx, d)
 }
 
+func (e *Engine) Seen(requestID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, seen := e.requestStart(requestID)
+	return seen
+}
+
 func (e *Engine) requestStart(requestID string) (int, bool) {
 	if requestID == "" {
 		return 0, false
