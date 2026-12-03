@@ -307,6 +307,89 @@ func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *htt
 	return response.cookies[1]
 }
 
+func TestOwnerOnClaimBoardSessionAssignment(t *testing.T) {
+	f := newBoardFixture(t, false)
+	f.cfg.SignIn = true
+	var err error
+	f.eng, err = flow.NewEngine(t.Context(), f.cfg, f.storage, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.eng.SeedOwners(t.Context(), "operator", map[string][]string{"default": {"alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.eng.SetOwnerOnClaim(t.Context(), "operator", "", "default", "driver"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "acme-team"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.use(f.options, false)
+	cookie := f.signIn("alice", "alice-id", time.Hour)
+	assign := f.marked(boardAssign, cookie)
+	assign.body = `{"runner":"runner"}`
+	f.request(assign).check(t, 200)
+	f.eng.View(func(state *flow.State) {
+		if got := state.Items["I1"].Assignment; got == nil || got.By != "alice" || got.Issuer != f.issuer.URL || got.Subject != "alice-id" {
+			t.Fatalf("assignment: %+v", got)
+		}
+	})
+	f.request(boardRequest{method: http.MethodPost, path: "/v1/plan/claims", authorization: "Bearer " + f.token("runner", "runner-id", time.Hour),
+		body: `{"runner_id":"runner","item_id":"I1","assigned":true}`}).check(t, 200)
+	f.eng.View(func(state *flow.State) {
+		if got := state.Items["I1"]; got.Owner != "alice" || !got.OwnerDriven {
+			t.Fatalf("item owner %q, driven %t", got.Owner, got.OwnerDriven)
+		}
+	})
+}
+
+func TestOwnerOnClaimAPI(t *testing.T) {
+	f := newBoardFixture(t, false)
+	check := func(want string) {
+		t.Helper()
+		list := f.request(boardRequest{method: http.MethodGet, path: "/v1/workstreams", local: true})
+		list.check(t, 200)
+		board := f.request(boardRequest{method: http.MethodGet, path: "/v1/board", local: true})
+		board.check(t, 200)
+		for _, views := range [][]flow.WorkstreamView{boardDecode[[]flow.WorkstreamView](t, list), boardDecode[api.Board](t, board).Workstreams} {
+			if len(views) != 1 || views[0].OwnerOnClaim != want {
+				t.Fatalf("workstreams %+v, want %q", views, want)
+			}
+		}
+	}
+	check("keep")
+	set := boardRequest{method: http.MethodPost, path: "/v1/workstreams/default/owner-on-claim", actor: "alice", local: true, body: `{"owner_on_claim":"driver"}`}
+	f.request(set).check(t, 403)
+	set.actor, set.body = "operator", `{"owner_on_claim":"other"}`
+	f.request(set).check(t, 400)
+	set.body = `{"owner_on_claim":"driver"}`
+	f.request(set).check(t, 200)
+	check("driver")
+}
+
+func TestOwnerOnClaimRunTokenRoutesRefused(t *testing.T) {
+	f := newBoardFixture(t, false)
+	if _, err := f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export", Owner: "acme-team"}, {Ref: "ACME-2", Title: "Import", Owner: "acme-team"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.eng.ClaimPlan(t.Context(), "operator", "claim", "runner", "", "I2")
+	if err != nil || result.RunToken == "" {
+		t.Fatal("could not mint run token", err)
+	}
+	before := len(f.eng.EventsAfter(0, 100))
+	for path, body := range map[string]string{
+		boardAssign: `{"runner":"runner"}`, "/v1/plan/start": `{"item_id":"I1"}`,
+		"/v1/workstreams/default/owner-on-claim": `{"owner_on_claim":"driver"}`,
+	} {
+		f.request(boardRequest{method: http.MethodPost, path: path, body: body, authorization: "Bearer " + result.RunToken}).check(t, 403)
+	}
+	if got := len(f.eng.EventsAfter(0, 100)); got != before {
+		t.Fatalf("refusals wrote %d events", got-before)
+	}
+}
+
 func TestBoardSessionRequestTable(t *testing.T) {
 	for _, front := range []string{"direct", "hosted"} {
 		t.Run(front, func(t *testing.T) {

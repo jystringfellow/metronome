@@ -402,6 +402,22 @@ func TestParseEmptyWorkstreamDefaults(t *testing.T) {
 	}
 }
 
+func TestParseOwnerOnClaim(t *testing.T) {
+	for _, value := range []string{"keep", "driver", "", "other"} {
+		cfg, err := Parse(strings.NewReader(fmt.Sprintf(`{"version":1,"workstreams":[{"name":"team","owner_on_claim":%q}]}`, value)))
+		if value == "keep" || value == "driver" {
+			if err != nil || cfg.Workstreams[0].OwnerOnClaim == nil || *cfg.Workstreams[0].OwnerOnClaim != value {
+				t.Fatal(cfg, err)
+			}
+		} else if flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatal(value, err)
+		}
+	}
+	if _, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"owner_on_claim":"driver"}}`)); err == nil {
+		t.Fatal("owner_on_claim accepted in defaults")
+	}
+}
+
 func TestParseWorkstreamPlanGate(t *testing.T) {
 	for _, test := range []struct {
 		gate string

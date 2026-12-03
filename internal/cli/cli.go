@@ -65,6 +65,7 @@ Workstreams:
   workstream set NAME --LIMIT N    change one or more stage limits
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
+  workstream set NAME --owner-on-claim keep|driver  choose whether the driver takes ownership
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --inherit FIELD,...  clear workstream overrides
@@ -579,6 +580,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}()
 	engineConfig := flow.DefaultConfig()
 	engineConfig.WorkstreamDefaults = defaults
+	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
@@ -1743,7 +1745,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return usagef("usage: workstream create|set|list")
 	}
 	var p flow.PartialLimits
-	var adoptLabel, runAs, repos *string
+	var adoptLabel, runAs, repos, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
@@ -1761,6 +1763,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		}
 		adoptLabel = fs.String("adopt-label", "", "")
 		runAs = fs.String("run-as", "", "")
+		ownerOnClaim = fs.String("owner-on-claim", "", "")
 		repos = fs.String("repos", "", "")
 		changes = fs.String("changes-requested", "", "")
 		command = fs.String("fix-command", "", "")
@@ -1781,13 +1784,20 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet, planGateSet, inheritSet := false, false, false, false
+		reposSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
+			ownerOnClaimSet = ownerOnClaimSet || f.Name == "owner-on-claim"
 		})
+		if ownerOnClaimSet {
+			if fs.NFlag() != 1 {
+				return usagef("--owner-on-claim cannot be combined with other settings")
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/owner-on-claim", api.OwnerOnClaimRequest{OwnerOnClaim: *ownerOnClaim})
+		}
 		if inheritSet {
 			if fs.NFlag() != 1 {
 				return usagef("--inherit cannot be combined with other settings")

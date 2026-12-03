@@ -138,6 +138,7 @@ type itemOwnerChanged struct {
 	Owner    string   `json:"owner"`
 	Previous string   `json:"previous"`
 	Source   bool     `json:"source,omitempty"`
+	Driver   bool     `json:"driver,omitempty"`
 	Approver bool     `json:"approver,omitempty"`
 }
 
@@ -329,6 +330,19 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		ws.RunAs = p.RunAs
+	case EvWorkstreamOwnerOnClaimSet:
+		var p ownerOnClaimSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		if err := ValidateOwnerOnClaim(p.OwnerOnClaim); err != nil {
+			return err
+		}
+		ws.OwnerOnClaim = p.OwnerOnClaim
 	case EvWorkstreamAdoptLabelSet:
 		var p adoptLabelSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -484,6 +498,7 @@ func (s *State) apply(e Event) error {
 			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
+			OwnerFromSource: true,
 		}
 		s.Items[p.ItemID].resetPRCheck()
 		s.byRef[p.Ref] = p.ItemID
@@ -503,7 +518,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		a := &Assignment{Runner: p.Runner, By: e.Actor, At: e.At}
-		if e.Auth != nil {
+		if e.Auth != nil && e.Auth.RunToken == "" {
 			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
 		}
 		it.Assignment, it.HandoffID = a, ""
@@ -531,7 +546,7 @@ func (s *State) apply(e Event) error {
 		h.Items = append(h.Items, it.ID)
 		h.Previous[it.ID] = p.PreviousAssignment
 		a := &Assignment{Runner: p.Runner, By: e.Actor, At: e.At}
-		if e.Auth != nil {
+		if e.Auth != nil && e.Auth.RunToken == "" {
 			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
 		}
 		it.Assignment, it.HandoffID = a, h.ID

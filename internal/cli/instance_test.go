@@ -137,6 +137,55 @@ func TestInstanceConfigPinsLegacySettingsOnce(t *testing.T) {
 	}
 }
 
+func TestInstanceOwnerOnClaimOverridesPersistedDriver(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	config := flow.DefaultConfig()
+	config.Operators = []string{"operator"}
+	engine, err := flow.NewEngine(ctx, config, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: api.LocalHTTP(api.Handler(engine))}, out: &output}
+	list := func(want string) {
+		t.Helper()
+		output.Reset()
+		if err := service.workstream(ctx, []string{"list", "--json"}); err != nil {
+			t.Fatal(err)
+		}
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal(output.Bytes(), &views); err != nil || len(views) != 1 || views[0].OwnerOnClaim != want {
+			t.Fatal(output.String(), err)
+		}
+	}
+	list("keep")
+	output.Reset()
+	if err := service.workstream(ctx, []string{"set", "default", "--owner-on-claim", "driver"}); err != nil {
+		t.Fatal(err)
+	}
+	engine, err = flow.NewEngine(ctx, config, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.client.Actor = "instance"
+	service.client.HTTP = api.LocalHTTP(api.Handler(engine))
+	list("driver")
+	path := filepath.Join(t.TempDir(), "instance.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"workstreams":[{"name":"default","owner_on_claim":"keep"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := instance.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := service.applyInstance(ctx, cfg); err != nil || output.String() != "config: workstream default owner_on_claim set\n" {
+		t.Fatal(output.String(), err)
+	}
+	list("keep")
+}
+
 type flushSink struct {
 	attempts *[]string
 	err      error

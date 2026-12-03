@@ -201,6 +201,13 @@ An assignment covers planning and all existing and future slices of the item, in
 shows the runner and who assigned it. With sign-in on, the assigner is the mapped sign-in identity (for
 example, `pat@example.com`); otherwise it is the request actor (`--as`, `METRONOME_ACTOR` or `$USER`).
 
+With the workstream setting `owner_on_claim: driver`, a planning claim that takes a source-owned item out
+of Ready can make its eligible assigner the owner. For unassigned work it can make the signed-in claimant
+the owner. `plan start` uses its caller instead. `keep` is the default. A handoff uses the handoff actor's
+sign-in evidence; take-back restores the previous assigner's evidence. Legacy evidence-free assignments can
+qualify only with sign-in off. The transfer does not change the runner, `assigned_by`, or claim prerequisites.
+See [ownership on claim](authentication.md#ownership-on-claim) for the eligibility rules.
+
 Runner IDs and pool names match exactly, including case. `--assigned` on `next`, `run` and `dispatch`
 restricts claims to items assigned to that runner, including explicit `--slice` or `--item` requests.
 Without the flag, a runner can claim unassigned items and its own assignments, but skips other runners'
@@ -575,6 +582,9 @@ open run. Without `--owner`, `--run` sends the ask to the person who assigned th
 (the run's `assigned_by`), or to the item owner if the run was claimed without an assignment.
 Asks via `--item` or `--slice` default to the item owner. The workstream's `run_as` service identity
 is not used to route asks.
+After a driver transfer, an unassigned run's default ask recipient is the new owner; assigned runs still
+use their claim-time assigner. Open asks to the old owner move to the new one, and pending proposals on
+those asks become stale.
 
 | Type | When to use it |
 | --- | --- |
