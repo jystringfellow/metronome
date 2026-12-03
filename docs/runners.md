@@ -249,6 +249,10 @@ it; it does not block claims. The first slice claim closes any outstanding notic
   a hand proposal replaced the original one. Those plans cannot be declined or withdrawn, and their approval
   asks do not list the commands.
 
+The board's item dialog lists approval and decline commands under **Proposed plan** for eligible proposals
+and the withdrawal command under **Plan approval** for eligible approved plans, even when **Next step**
+shows how to answer another open ask.
+
 Run tokens cannot set the gate or send plans back. This setting does not change merge, execution or release gates.
 
 ## Merge readiness
