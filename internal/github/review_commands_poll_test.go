@@ -1,0 +1,377 @@
+package github_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+)
+
+type commandPoll struct {
+	t       *testing.T
+	clock   time.Time
+	engine  *flow.Engine
+	reviews *fakeReviews
+	poller  github.Poller
+	snap    *github.Snapshot
+	before  func(*http.Request)
+}
+
+func (test *commandPoll) RoundTrip(request *http.Request) (*http.Response, error) {
+	if test.before != nil {
+		test.before(request)
+	}
+	return (handlerTransport{api.Handler(test.engine)}).RoundTrip(request)
+}
+
+func newCommandPoll(t *testing.T, ready bool) *commandPoll {
+	t.Helper()
+	test := &commandPoll{t: t, clock: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	now := func() time.Time { return test.clock }
+	test.engine = discoveryEngineWithClock(t, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
+	test.snap = &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksPending}
+	test.reviews = &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: now}
+	test.poller = github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: test}}, Source: fakeGitHub{"acme/app metronome/I1.1": test.snap}, Reviews: test.reviews, Now: now}
+	if ready {
+		test.snap.HeadChecks = github.ChecksSuccess
+		test.poll("pr-opened", "checks", "ready-for-review")
+	}
+	return test
+}
+
+func (test *commandPoll) poll(events ...string) github.PollResult {
+	test.t.Helper()
+	result, err := test.poller.Once(test.t.Context())
+	if err != nil || len(result.Errors) != 0 {
+		test.t.Fatal(result, err)
+	}
+	wantRecorded(test.t, result, events...)
+	return result
+}
+
+func (test *commandPoll) conflict() {
+	test.t.Helper()
+	test.clock = test.clock.Add(time.Minute)
+	test.snap.Mergeable = "CONFLICTING"
+	test.poll("pr-rework")
+}
+
+func (test *commandPoll) comment(id, author, text string) github.Comment {
+	test.clock = test.clock.Add(time.Second)
+	return github.Comment{ID: id, Author: github.Author{Login: author, Person: true}, Body: "/metronome fix\n" + text,
+		URL: "https://example.com/" + id, CreatedAt: test.clock}
+}
+
+func (test *commandPoll) claim() flow.Claim {
+	test.t.Helper()
+	result, err := test.engine.Claim(test.t.Context(), "runner", "", "runner", "", "I1.1")
+	must(test.t, result, err)
+	claim, ok := flow.ClaimFrom(result)
+	if !ok {
+		test.t.Fatal(result)
+	}
+	result, err = test.engine.Claim(test.t.Context(), "other", "", "other", "", "I1.1")
+	if flow.CodeOf(err) != flow.CodeNoWork && flow.CodeOf(err) != flow.CodeConflict || len(result.Events) != 0 {
+		test.t.Fatalf("second claim: %+v, %v", result, err)
+	}
+	return claim
+}
+
+func (test *commandPoll) brief(run flow.Claim, want ...string) api.BriefHistory {
+	test.t.Helper()
+	var brief api.Brief
+	if err := test.poller.Client.Get(test.t.Context(), "/v1/runs/"+run.RunID+"/brief", &brief); err != nil {
+		test.t.Fatal(err)
+	}
+	if brief.History.ReviewCommands == nil {
+		test.t.Fatalf("missing brief history: %+v", brief.History)
+	}
+	var ids []string
+	for _, cmd := range brief.History.ReviewCommands {
+		ids = append(ids, cmd.CommandID)
+	}
+	if !slices.Equal(ids, want) {
+		test.t.Fatalf("brief %s commands %v, want %v", run.RunID, ids, want)
+	}
+	return brief.History
+}
+
+func (test *commandPoll) submit(claim flow.Claim, replies ...flow.ReviewReply) {
+	test.t.Helper()
+	test.clock = test.clock.Add(time.Minute)
+	result, err := test.engine.Submit(test.t.Context(), "runner", "", claim.RunID, "metronome/I1.1", replies)
+	must(test.t, result, err)
+}
+
+func TestPollSuccessiveReviewCommands(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.conflict()
+	first := test.comment("A", "pat", "Address A")
+	test.reviews.activity.Threads = []github.Thread{{ID: "T1", Path: "app.go", Line: 7, Comments: []github.Comment{first}}}
+	test.poll("review-command")
+	run := test.claim()
+	history := test.brief(run, "A")
+	want := flow.HistoryCommand{CommandID: "A", Kind: "thread", EntryID: "T1", Author: "pat", URL: first.URL, CreatedAt: first.CreatedAt, Text: "Address A"}
+	if history.ReviewCommands[0] != want || len(history.ReviewComments) != 1 || history.ReviewComments[0].Path != "app.go" || history.ReviewTrigger != "" {
+		t.Fatal(history)
+	}
+	test.reviews.activity.Conversation = []github.Comment{test.comment("B", "pat", "Address B")}
+	test.poll("review-command")
+	if current := test.brief(run, "A"); !reflect.DeepEqual(current, history) {
+		t.Fatalf("stored brief changed: %+v", current)
+	}
+	test.submit(run, flow.ReviewReply{Comment: "T1", Addressed: true})
+	test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: test.comment("C", "sam", "Address C")}}
+	test.clock = test.clock.Add(time.Minute)
+	test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
+	reads := test.reviews.activityCalls
+	result := test.poll("review-command", "pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
+	if action := result.Recorded[5]; action.Request.Trigger != "command" || action.Request.By != "sam" || test.reviews.resolutions != 1 || test.reviews.activityCalls-reads != 2 {
+		t.Fatal(result, test.reviews)
+	}
+	second := test.brief(test.claim(), "B", "C")
+	if len(second.ReviewComments) != 2 || second.ReviewTrigger != "command" || second.ReworkBy != "sam" {
+		t.Fatal(second)
+	}
+	test.poll()
+}
+
+func TestPollReviewCommandCaptureGuarantee(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.conflict()
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "pat", "Address A")}
+	test.poll("review-command")
+	test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, test.comment("B", "sam", "Address B"))
+	var run flow.Claim
+	test.before = func(request *http.Request) {
+		if request.URL.Path == "/v1/github/review-command" {
+			test.before = nil
+			run = test.claim()
+			test.brief(run, "A")
+		}
+	}
+	test.poll("review-command")
+	test.brief(run, "A")
+	test.poll()
+	test.submit(run)
+	test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
+	test.poll("pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
+	test.brief(test.claim(), "B")
+
+	t.Run("failed reads still reconcile", func(t *testing.T) {
+		test := newCommandPoll(t, true)
+		test.reviews.activity.Visibility = "PUBLIC"
+		test.reviews.activity.Conversation = []github.Comment{test.comment("A", "sam", "Address A")}
+		test.reviews.activityErr = errors.New("activity unavailable")
+		test.snap.Mergeable = "CONFLICTING"
+		pollFailure := func(events ...string) {
+			t.Helper()
+			result, err := test.poller.Once(t.Context())
+			if err != nil || len(result.Errors) != 1 {
+				t.Fatal(result, err)
+			}
+			wantRecorded(t, result, events...)
+		}
+		pollFailure("pr-rework")
+		test.reviews.activityErr = nil
+		test.reviews.permissionErr = errors.New("permission unavailable")
+		pollFailure()
+		test.reviews.permissionErr = nil
+		test.poll("review-command")
+		seq := test.engine.LastSeq()
+		test.poll()
+		if test.engine.LastSeq() != seq {
+			t.Fatal("re-poll changed event log")
+		}
+		test.brief(test.claim(), "A")
+	})
+}
+
+func TestPollReviewCommandScope(t *testing.T) {
+	test := newCommandPoll(t, false)
+	test.poll("pr-opened")
+	test.reviews.activity.Conversation = []github.Comment{test.comment("first-open", "pat", "Do not record")}
+	test.poll()
+	test.clock = test.clock.Add(time.Minute)
+	test.snap.HeadChecks = github.ChecksSuccess
+	test.reviews.activity.Conversation = nil
+	test.poll("checks", "ready-for-review")
+
+	test.snap.Reviews = []github.Review{{ID: "approved", Author: "rev", State: github.ReviewApproved, CommitSHA: "head-a", SubmittedAt: test.clock}}
+	test.poll("approved")
+	approved := test.comment("approved-window", "pat", "Do not record")
+	test.reviews.activity.Conversation = []github.Comment{approved}
+	test.poll()
+	test.snap.HeadSHA, test.snap.HeadChecks = "head-b", github.ChecksPending
+	test.poll("pr-opened")
+	if sl := slice(t, test.engine); sl.Status != flow.SlicePROpen || !sl.CommandTracking.Since.IsZero() {
+		t.Fatal(sl)
+	}
+	test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, test.comment("withdrawn-window", "pat", "Do not record"))
+	test.poll()
+	test.clock = test.clock.Add(time.Minute)
+	test.snap.HeadChecks = github.ChecksSuccess
+	test.poll("checks", "ready-for-review", "review-rework")
+	if sl := slice(t, test.engine); len(sl.ReviewCommands) != 0 || sl.CommandTrackGen != 2 || !sl.CommandTracking.Since.Equal(test.clock) {
+		t.Fatal(sl)
+	}
+
+	test = newCommandPoll(t, true)
+	test.conflict()
+	belowFloor := test.comment("below-floor", "pat", "Do not record")
+	belowFloor.CreatedAt = slice(t, test.engine).CommandTracking.Since
+	test.reviews.activity.Conversation = []github.Comment{belowFloor}
+	test.poll()
+	test.snap.Number = 8
+	test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, test.comment("other-pr", "pat", "Do not record"))
+	test.poll()
+	test.snap.Number, test.snap.State = 7, github.PRClosed
+	test.reviews.activity.Conversation = []github.Comment{test.comment("closed-pr", "pat", "Do not record")}
+	test.poll()
+	test.snap.State = github.PROpen
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "pat", "Old PR uncarried command")}
+	test.poll("review-command")
+	result, err := test.engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 8, "head-c")
+	must(t, result, err)
+	claim := test.claim()
+	brief := test.brief(claim)
+	if len(brief.ReviewComments) != 0 || len(slice(t, test.engine).PendingReplies) != 0 {
+		t.Fatal(brief)
+	}
+	test.submit(claim)
+	test.snap.Number, test.snap.HeadSHA, test.snap.Mergeable = 8, "head-d", "MERGEABLE"
+	test.poll("pr-opened", "checks", "ready-for-review")
+	if test.reviews.conversationPosts != 0 || test.reviews.threadPosts != 0 {
+		t.Fatal(test.reviews)
+	}
+}
+
+func TestPollReviewCommandOwnership(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.conflict()
+	thread := github.Thread{ID: "T1", Path: "app.go", Comments: []github.Comment{test.comment("A", "pat", "Address A")}}
+	test.reviews.activity.Threads = []github.Thread{thread}
+	test.poll("review-command")
+	first := test.claim()
+	test.brief(first, "A")
+	test.reviews.activity.Threads[0].Comments = append(thread.Comments, test.comment("B", "pat", "Address B"), test.comment("C", "sam", "Address C"))
+	test.poll("review-command", "review-command")
+	test.submit(first, flow.ReviewReply{Comment: "T1", Addressed: true})
+	test.snap.State = github.PRClosed
+	test.poll()
+	if pending := slice(t, test.engine).PendingReplies; len(pending) != 1 || pending[0].Head != "" || test.reviews.threadPosts != 0 {
+		t.Fatal(pending, test.reviews)
+	}
+	test.snap.Number = 8
+	test.poll()
+	if test.reviews.threadPosts != 0 {
+		t.Fatal(test.reviews)
+	}
+	test.snap.Number, test.snap.State, test.snap.HeadSHA, test.snap.Mergeable = 7, github.PROpen, "head-b", "MERGEABLE"
+	test.reviews.activity.Viewer = ""
+	test.poll("pr-opened", "checks", "ready-for-review", "review-rework")
+	second := test.claim()
+	brief := test.brief(second, "B", "C")
+	if len(brief.ReviewComments) != 1 || brief.ReviewComments[0].ID != "T1" || strings.Contains(brief.ReviewComments[0].Text, "Address A") || brief.ReworkBy != "sam" {
+		t.Fatal(brief)
+	}
+	test.reviews.activity.Viewer = "example[bot]"
+	test.snap.Number = 8
+	test.poll()
+	if pending := slice(t, test.engine).PendingReplies; len(pending) != 1 || pending[0].Head != "head-b" || test.reviews.threadPosts != 0 {
+		t.Fatal(pending, test.reviews)
+	}
+	test.snap.Number = 7
+	test.poll("review-replies")
+	sl := slice(t, test.engine)
+	if len(sl.ReviewCommands) != 2 || sl.ReviewCommands[0].CarriedBy != second.RunID || sl.ReviewCommands[1].CarriedBy != second.RunID || len(sl.PendingReplies) != 0 {
+		t.Fatal(sl)
+	}
+}
+
+func TestPollBareReviewCommandEntries(t *testing.T) {
+	for _, trigger := range []string{"conflict", "changes_requested", "command"} {
+		t.Run(trigger, func(t *testing.T) {
+			test := newCommandPoll(t, true)
+			var wantEntries []string
+			var wantTrigger, wantAuthor string
+			switch trigger {
+			case "conflict":
+				test.conflict()
+			case "changes_requested":
+				verdict := github.Review{ID: "changes", Author: "rev", State: github.ReviewChangesRequested, CommitSHA: test.snap.HeadSHA, SubmittedAt: test.clock}
+				test.snap.Reviews = []github.Review{verdict}
+				test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: verdict.ID, Author: github.Author{Login: verdict.Author, Person: true}, Body: "Request changes"}, State: verdict.State}}
+				test.poll("changes-requested")
+				wantTrigger, wantAuthor = "changes_requested", "rev"
+				wantEntries = append(wantEntries, verdict.ID)
+			case "command":
+				test.reviews.activity.Conversation = []github.Comment{test.comment("A", "pat", "")}
+				test.poll("review-command", "review-rework")
+				if comments := slice(t, test.engine).ReviewComments; len(comments) != 1 || comments[0].ID != "A" || comments[0].Text != "" {
+					t.Fatal(comments)
+				}
+				wantTrigger, wantAuthor = "command", "pat"
+			}
+			if trigger != "command" {
+				test.reviews.activity.Conversation = []github.Comment{test.comment("A", "pat", "")}
+				test.poll("review-command")
+			}
+			test.reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{test.comment("B", "sam", "")}}}
+			test.poll("review-command")
+			brief := test.brief(test.claim(), "A", "B")
+			var ids []string
+			for _, entry := range brief.ReviewComments {
+				ids = append(ids, entry.ID)
+			}
+			if !slices.Equal(ids, append([]string{"T1"}, wantEntries...)) || brief.ReviewTrigger != wantTrigger || brief.ReworkBy != wantAuthor {
+				t.Fatal(brief)
+			}
+		})
+	}
+}
+
+func TestPollReviewCommandCapReachesLaterBrief(t *testing.T) {
+	test := newCommandPoll(t, true)
+	var ids []string
+	var events []string
+	for index := range 120 {
+		id := fmt.Sprintf("C%03d", index)
+		cmd := test.comment(id, "pat", "Address "+id)
+		if index < 60 {
+			test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, cmd)
+		} else {
+			test.reviews.activity.ReviewBodies = append(test.reviews.activity.ReviewBodies, github.ReviewBody{Comment: cmd})
+		}
+		ids, events = append(ids, id), append(events, "review-command")
+	}
+	verdict := github.Review{ID: "changes", Author: "rev", State: github.ReviewChangesRequested, CommitSHA: test.snap.HeadSHA, SubmittedAt: test.clock}
+	test.snap.Reviews = []github.Review{verdict}
+	test.reviews.activity.ReviewBodies = append(test.reviews.activity.ReviewBodies, github.ReviewBody{Comment: github.Comment{ID: verdict.ID, Author: github.Author{Login: verdict.Author, Person: true}, Body: "Request changes"}, State: verdict.State, CommitSHA: verdict.CommitSHA})
+	test.poll(append(events, "changes-requested")...)
+	first := test.claim()
+	brief := test.brief(first, ids[20:]...)
+	if brief.ReviewTrigger != "changes_requested" || len(brief.ReviewComments) != 100 || brief.ReviewCommandsOmitted != 20 {
+		t.Fatal(brief)
+	}
+	for index, entry := range brief.ReviewComments {
+		if entry.ID != ids[index+20] || brief.ReviewCommands[index].Text != "Address "+entry.ID {
+			t.Fatal(index, entry)
+		}
+	}
+	test.submit(first)
+	test.snap.HeadSHA = "head-b"
+	test.poll("pr-opened", "checks", "ready-for-review", "review-replies", "review-rework")
+	brief = test.brief(test.claim(), ids[:20]...)
+	if brief.ReviewTrigger != "command" || brief.ReviewCommandsOmitted != 0 || len(brief.ReviewComments) != 20 {
+		t.Fatal(brief)
+	}
+}

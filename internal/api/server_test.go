@@ -70,6 +70,16 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestReviewCommandRequiresPayload(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, Actor: "github", HTTP: server.Client()}
+	err := client.Post(t.Context(), "/v1/github/review-command", "", api.GitHubRequest{SliceID: "I1.1"}, nil)
+	var status *api.StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusBadRequest || !strings.Contains(err.Error(), "missing review command") {
+		t.Fatal(err)
+	}
+}
+
 func TestSetOwnerAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}

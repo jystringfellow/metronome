@@ -63,7 +63,7 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 			req.Reason = "PR head moved to " + short(snap.HeadSHA)
 		default:
 			result := HumanReviewReadiness(settings, snap, read)
-			if result.Readiness == ReadinessUnknown && !read.done {
+			if result.Readiness == ReadinessUnknown && !read.done && !read.captureAttempted {
 				p.readActivity(ctx, snap, read)
 				result = HumanReviewReadiness(settings, snap, read)
 			}
@@ -73,7 +73,7 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 			req.Reason = result.Reason
 		}
 	}
-	if read.Activity != nil {
+	if read.Activity != nil && (!read.captureAttempted || read.captured) {
 		req.ActivityHead = read.Activity.HeadSHA
 	}
 	id := flow.HumanReviewWithdrawID(req.SliceID, req.AskIDs, req.TargetRepo, req.TargetNumber, req.TargetHead,
@@ -82,10 +82,13 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 }
 
 type ActivityRead struct {
-	Activity  *Activity
-	Err       error
-	Truncated bool
-	done      bool
+	Activity         *Activity
+	Err              error
+	Truncated        bool
+	done             bool
+	captureAttempted bool
+	captured         bool
+	reported         bool
 }
 
 func reviewNotReady(reason string) HumanReviewResult {
@@ -107,7 +110,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, snap *Snapshot, read *Ac
 	case snap.MergeState == "BLOCKED" && snap.ReviewDecision != "REVIEW_REQUIRED":
 		return reviewNotReady("PR is blocked for a reason other than required review")
 	}
-	if read == nil || read.Activity == nil {
+	if read == nil || read.Activity == nil || (read.captureAttempted && !read.captured) {
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
 	activity := read.Activity

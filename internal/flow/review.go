@@ -17,6 +17,8 @@ const (
 	EvReviewRepliesPosted    = "review_replies_posted"
 	EvWorkstreamReviewSet    = "workstream_review_set"
 	EvReviewReworkRequested  = "review_rework_requested"
+	EvReviewCommandsTracked  = "review_commands_tracked"
+	EvReviewCommandRecorded  = "review_command_recorded"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
 )
@@ -347,6 +349,77 @@ type ReviewReworkRequest struct {
 	Trigger  string          `json:"trigger"`
 	By       string          `json:"by"`
 	Comments []ReviewComment `json:"comments"`
+}
+
+type reviewCommandsTracked struct {
+	SliceID string `json:"slice_id"`
+	CommandTracking
+}
+
+type reviewCommandRecorded struct {
+	SliceID string `json:"slice_id"`
+	RecordedCommand
+}
+
+func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
+			return fail(CodeInvalid, "invalid review command PR")
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		if !sl.TracksReviewCommands(repo, number) || (sl.CommandTracking != nil && !sl.CommandTracking.Since.IsZero()) {
+			return fail(CodeConflict, "review commands cannot start tracking on this slice PR")
+		}
+		since := sl.PR.HeadSeenAt
+		for _, at := range []time.Time{sl.ReworkAt, d.s.inReviewAt[sliceID]} {
+			if at.After(since) {
+				since = at
+			}
+		}
+		d.emit(EvReviewCommandsTracked, reviewCommandsTracked{sliceID, CommandTracking{Repo: repo, Number: number, Since: since}})
+		return nil
+	})
+}
+
+func (e *Engine) ReviewCommandRecorded(ctx context.Context, actor, requestID, sliceID string, cmd RecordedCommand) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if cmd.Repo == "" || cmd.Number <= 0 || cmd.CommandID == "" || !utf8.ValidString(cmd.Repo) || !utf8.ValidString(cmd.CommandID) || cmd.Bare != (strings.TrimSpace(cmd.Text) == "") {
+			return fail(CodeInvalid, "invalid review command")
+		}
+		if err := validateComments([]ReviewComment{cmd.Entry()}); err != nil {
+			return err
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		tracking := sl.CommandTracking
+		if !sl.TracksReviewCommands(cmd.Repo, cmd.Number) || tracking == nil || tracking.Repo != cmd.Repo || tracking.Number != cmd.Number || tracking.Since.IsZero() || !cmd.CreatedAt.After(tracking.Since) || !cmd.CreatedAt.After(sl.PR.FirstSeenAt) || slices.Contains(tracking.Seen, cmd.CommandID) || slices.Contains(sl.ReviewHandled, cmd.CommandID) {
+			return fail(CodeConflict, "review command is outside the tracking window or already seen")
+		}
+		cmd.CarriedBy, cmd.ForRework = "", false
+		d.emit(EvReviewCommandRecorded, reviewCommandRecorded{sliceID, cmd})
+		return nil
+	})
+}
+
+func (sl *Slice) startReworkCycle() {
+	sl.ReworkCycle = true
+	for index := range sl.ReviewCommands {
+		if sl.ReviewCommands[index].CarriedBy == "" {
+			sl.ReviewCommands[index].ForRework = true
+		}
+	}
+}
+
+func (sl *Slice) endReworkCycle(onlyMarked bool) {
+	sl.ReworkCycle = false
+	sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
+		return cmd.CarriedBy == "" && (!onlyMarked || cmd.ForRework)
+	})
 }
 
 func validateComments(comments []ReviewComment) error {

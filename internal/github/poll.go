@@ -237,6 +237,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		actions = normal
 	}
+	capture := func() {
+		if !read.captureAttempted && p.Reviews != nil && snap != nil && snap.State == PROpen && sl.TracksReviewCommands(snap.Repo, snap.Number) {
+			sl = p.captureCommands(ctx, sl, snap, review, &read, res)
+		}
+	}
+	capture()
 	merged, ok := p.recordActions(ctx, actions, res)
 	if ok && p.Reviews != nil {
 		if snap == nil {
@@ -244,7 +250,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				res.Notes = append(res.Notes, sl.ID+": PR unavailable; review replies deferred")
 			}
 		} else {
-			if len(actions) > 0 || len(sl.PendingReplies) > 0 {
+			if len(actions) > 0 || len(sl.PendingReplies) > 0 || read.captureAttempted {
 				current, err := p.currentSlice(ctx, sl.ID)
 				if err != nil {
 					res.Errors = append(res.Errors, err.Error())
@@ -252,9 +258,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				}
 				sl = current
 			}
-			if len(sl.PendingReplies) > 0 {
+			capture()
+			if len(sl.PendingReplies) > 0 && (!read.captureAttempted || read.captured) {
 				before := len(res.Recorded)
-				p.postReplies(ctx, sl, snap, &read, res)
+				if p.postReplies(ctx, sl, snap, &read, res) {
+					read = ActivityRead{}
+				}
 				if len(res.Recorded) > before {
 					current, err := p.currentSlice(ctx, sl.ID)
 					if err != nil {
@@ -265,10 +274,13 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				}
 			}
 			if snap.State == PROpen && sl.Status == flow.SliceInReview && sl.PR != nil && sl.PR.HeadSHA == snap.HeadSHA && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number {
-				reviewActions := p.reviewActions(ctx, sl, snap, &read, res)
-				p.recordActions(ctx, reviewActions, res)
-				if len(reviewActions) == 0 && len(target.AskIDs) == 0 && len(sl.ReviewAsks) == 0 {
-					p.raiseHumanReview(ctx, sl, snap, res.settings[sl.Workstream], &read, res)
+				capture()
+				if read.captured {
+					reviewActions := p.reviewActions(ctx, sl, snap, &read, res)
+					p.recordActions(ctx, reviewActions, res)
+					if len(reviewActions) == 0 && len(target.AskIDs) == 0 && len(sl.ReviewAsks) == 0 {
+						p.raiseHumanReview(ctx, sl, snap, review, &read, res)
+					}
 				}
 			}
 		}
@@ -293,6 +305,89 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, res)
 	}
+}
+
+func (p Poller) canWrite(ctx context.Context, repo string, res *PollResult) func(string) (bool, error) {
+	return func(login string) (bool, error) {
+		key := strings.ToLower(repo + "/" + login)
+		if value, ok := res.permissions[key]; ok {
+			return value, nil
+		}
+		value, err := p.Reviews.CanWrite(ctx, repo, login)
+		if err == nil {
+			res.permissions[key] = value
+		}
+		return value, err
+	}
+}
+
+func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) flow.Slice {
+	read.captureAttempted = true
+	post := func(action Action) bool {
+		var out flow.Result
+		if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
+			var status *api.StatusError
+			if errors.As(err, &status) && status.Code == http.StatusConflict {
+				res.Notes = append(res.Notes, sl.ID+": "+err.Error())
+			} else {
+				res.Errors = append(res.Errors, sl.ID+": "+err.Error())
+			}
+			return false
+		}
+		if action.Event == "review-command" && !out.Duplicate && len(out.Events) > 0 {
+			res.Recorded = append(res.Recorded, action)
+		}
+		return true
+	}
+	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number}
+	if tracking := sl.CommandTracking; tracking == nil || tracking.Repo != snap.Repo || tracking.Number != snap.Number || tracking.Since.IsZero() {
+		id := fmt.Sprintf("github:%s:%s#%d:commands-tracked", sl.ID, snap.Repo, snap.Number)
+		if sl.CommandTrackGen > 0 {
+			id += fmt.Sprintf(":%d", sl.CommandTrackGen)
+		}
+		if !post(Action{Event: "review-commands-tracked", RequestID: id, Request: base}) {
+			return sl
+		}
+		current, err := p.currentSlice(ctx, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return sl
+		}
+		sl = current
+		if !sl.TracksReviewCommands(snap.Repo, snap.Number) || sl.CommandTracking == nil || sl.CommandTracking.Since.IsZero() {
+			return sl
+		}
+	}
+	p.readActivity(ctx, snap, read)
+	if read.Err != nil {
+		res.repoError(snap.Repo, sl.ID, read.Err)
+		read.reported = true
+		return sl
+	}
+	commands, err := commandsToRecord(sl, settings, read.Activity, p.canWrite(ctx, snap.Repo, res))
+	if err != nil {
+		res.repoError(snap.Repo, sl.ID, err)
+		read.reported = true
+		return sl
+	}
+	for _, cmd := range commands {
+		req := base
+		req.Command = &cmd
+		id := fmt.Sprintf("github:%s:pr:command-seen:%s", sl.ID, cmd.CommandID)
+		if !post(Action{Event: "review-command", RequestID: id, Request: req}) {
+			return sl
+		}
+	}
+	if len(commands) > 0 {
+		current, err := p.currentSlice(ctx, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return sl
+		}
+		sl = current
+	}
+	read.captured = true
+	return sl
 }
 
 func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, res *PollResult) {
@@ -385,27 +480,17 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if p.Now != nil {
 		now = p.Now()
 	}
-	p.readActivity(ctx, snap, read)
 	activity, err := read.Activity, read.Err
 	if err == nil && read.Truncated {
 		err = errors.New("incomplete GitHub review activity")
 	}
 	if err != nil {
-		res.repoError(snap.Repo, sl.ID, err)
+		if !read.reported {
+			res.repoError(snap.Repo, sl.ID, err)
+		}
 		return nil
 	}
-	canWrite := func(login string) (bool, error) {
-		key := strings.ToLower(snap.Repo + "/" + login)
-		if value, ok := res.permissions[key]; ok {
-			return value, nil
-		}
-		value, err := p.Reviews.CanWrite(ctx, snap.Repo, login)
-		if err == nil {
-			res.permissions[key] = value
-		}
-		return value, err
-	}
-	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
+	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, p.canWrite(ctx, snap.Repo, res))
 	res.Notes = append(res.Notes, reviewNotes...)
 	if err != nil {
 		res.repoError(snap.Repo, sl.ID, err)

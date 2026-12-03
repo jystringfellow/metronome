@@ -1706,11 +1706,28 @@ stored in old events, or recognise other providers' credential shapes.
   the wrapper's optional missing file is still allowed.
 - Agent, 2026-11-29: review bodies of every state, including approvals, are eligible feedback under the
   same trust rules as conversation comments; a formal approval still applies under the reconciliation rules.
-- Open, 2026-11-29: comments arriving during a running rework are older than its push and do not trigger
-  again by themselves; whether they should is undecided. Whether commands should trigger in `pr_open`
+- Open, 2026-11-29: plain comments arriving during a running rework are older than its push and do not trigger
+  again by themselves; whether they should is undecided. Fix commands are now recorded during rework (I60.1).
+  Whether commands should trigger in `pr_open`
   or `approved`, the fallback for unnamed approvers, pagination beyond 100, and whether an untrusted
   change request should raise an ask remain open. The GitHub App viewer identity and required reply
   permissions are Unverified.
+
+## Agent decision (2026-12-02): review commands during rework (I60.1)
+
+- `review_commands_tracked` fixes a floor at the later of head recording, rework start and entry to review.
+  `review_command_recorded` stores each trusted command once on the recorded open PR, after that floor and
+  the first PR recording. Neither event changes slice status, rework, run or version. Approval resets the
+  floor but keeps seen IDs; replacing the PR resets tracking. A tracking request after reset uses a generation
+  suffix. The first `pr_open`, approval and `pr_open` after approval withdrawal are not capture windows.
+- A claim owns its newest 100 uncarried commands by command identity. The brief counts older commands left
+  for later and puts reply entries for carried commands first. Replies clear only their run's records, even
+  for a shared thread. Submit clears carried records without reply entries; other closes release ownership.
+  Approval and merge clear uncarried records; a fix outside a run clears those present at the start of rework.
+- After Request changes and the existing fresh-command trigger, uncarried records can request rework ahead of
+  the quiet period, provided the command setting is enabled. The latest uncarried command supplies the author.
+  Capture precedes actions that use the activity read. Reply writes invalidate that read, so a poll that posts
+  replies can read activity twice and capture again before deciding review.
 
 ## Review reply footer (2026-11-29)
 
