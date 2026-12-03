@@ -100,7 +100,7 @@ func discoveryEngineWithConfig(t *testing.T, cfg flow.Config, now func() time.Ti
 func discoveryPoll(t *testing.T, eng *flow.Engine, source github.Source) (*countingTransport, func() github.PollResult) {
 	t.Helper()
 	transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
-	poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}}, Source: source}
+	poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}}, Source: source, Reviews: settledReviews(&github.Snapshot{HeadSHA: "abc"})}
 	return transport, func() github.PollResult {
 		t.Helper()
 		res, err := poller.Once(t.Context())
@@ -174,7 +174,8 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}}
 			source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return pr, nil }, snapshot: &pr.Snapshot}
 			comment := github.Comment{ID: "C1", Author: github.Author{Login: "pat", Person: true}, Body: "/metronome fix", CreatedAt: submitted.Add(test.offset), URL: "https://example.com/C1"}
-			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Conversation: []github.Comment{comment}}}
+			reviews := settledReviews(&pr.Snapshot)
+			reviews.activity.Conversation = []github.Comment{comment}
 			transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
 			poller := github.Poller{
 				Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}},
@@ -194,7 +195,7 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 			if len(source.discovered) != 1 || len(source.legacy) != 0 || sl.PR == nil || !sl.PR.CommandsFrom.Equal(submitted) || !sl.PR.FirstSeenAt.Equal(clock) {
 				t.Fatal(source, sl.PR)
 			}
-			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvPRReadyForReview, flow.EvReviewCommandsTracked}
+			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvReviewCommandsTracked, flow.EvPRReadyForReview}
 			if test.offset > 0 {
 				wantEvents = append(wantEvents, flow.EvReviewReworkRequested)
 			}
@@ -402,13 +403,36 @@ type fakeReviews struct {
 	activityCalls                               int
 	threadPosts, conversationPosts, resolutions int
 	now                                         func() time.Time
+	head                                        func() string
 	activityErr, permissionErr                  error
 	commentErr                                  error
 	threadBodies, conversationBodies            []string
 }
 
+func settledReviews(snap *github.Snapshot) *fakeReviews {
+	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, now: time.Now}
+}
+
+type snapshotVerdictReviews struct {
+	*fakeReviews
+	snap *github.Snapshot
+}
+
+func (source snapshotVerdictReviews) Activity(ctx context.Context, repo string, number int) (*github.Activity, error) {
+	activity, err := source.fakeReviews.Activity(ctx, repo, number)
+	activity.ReviewBodies = nil
+	for _, verdict := range source.snap.Reviews {
+		activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{State: verdict.State, CommitSHA: verdict.CommitSHA,
+			Comment: github.Comment{ID: verdict.ID, Author: github.Author{Login: verdict.Author, Person: true}, CreatedAt: verdict.SubmittedAt}})
+	}
+	return activity, err
+}
+
 func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
 	source.activityCalls++
+	if source.head != nil {
+		source.activity.HeadSHA = source.head()
+	}
 	return &source.activity, source.activityErr
 }
 func (source *fakeReviews) CanWrite(context.Context, string, string) (bool, error) {
@@ -488,7 +512,8 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			must(t, result, err)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc1234", State: github.PROpen, HeadChecks: github.ChecksSuccess}
 			source := fakeGitHub{"acme/app metronome/I1.1": snap}
-			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: now}
+			reviews := settledReviews(snap)
+			reviews.now = now
 			transport := &reviewRecordTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
 			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Source: source, Reviews: reviews, Now: now}
 			poll := func() github.PollResult {
@@ -586,7 +611,7 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			if err != nil || counted {
 				t.Fatal("poller reply counted as new feedback", err)
 			}
-			wantRecorded(t, poll(), "review-replies")
+			wantRecorded(t, poll(), "review-replies", "ready-for-review")
 			clock = clock.Add(time.Hour)
 			wantRecorded(t, poll())
 			after := slice(t, eng)
@@ -686,7 +711,7 @@ func TestPollSelectsPersonAfterAIApproval(t *testing.T) {
 	}
 }
 
-func aiReviewPoller(t *testing.T, now func() time.Time, reviews github.ReviewSource, trusted []string) (*flow.Engine, *github.Snapshot, func() github.PollResult) {
+func aiReviewPoller(t *testing.T, now func() time.Time, reviews *fakeReviews, trusted []string) (*flow.Engine, *github.Snapshot, func() github.PollResult) {
 	t.Helper()
 	ctx := t.Context()
 	eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), now)
@@ -698,6 +723,11 @@ func aiReviewPoller(t *testing.T, now func() time.Time, reviews github.ReviewSou
 	result, err := eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: &required, TrustedBots: &trusted})
 	must(t, result, err)
 	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+	if reviews == nil {
+		reviews = settledReviews(snap)
+	}
+	reviews.activity.Viewer = "example[bot]"
+	reviews.head = func() string { return snap.HeadSHA }
 	poller := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
 		Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews, Now: now,
@@ -738,12 +768,14 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 			}
 			submittedSliceWithApprovers(t, eng, author)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
-			reviews := &fakeReviews{activity: github.Activity{Visibility: "PUBLIC"}, now: time.Now}
+			reviews := settledReviews(snap)
+			reviews.activity.Visibility = "PUBLIC"
 			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
 			res, err := poller.Once(ctx)
 			if err != nil || len(res.Errors) != 0 {
 				t.Fatal(res, err)
 			}
+			wantRecorded(t, res, "pr-opened", "checks", "ready-for-review")
 			snap.Reviews = []github.Review{{ID: "R1", Author: author, State: verdict, CommitSHA: "abc", SubmittedAt: time.Now()}}
 			switch mode {
 			case "graphql", "bot request":
@@ -777,6 +809,7 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 				t.Fatal(res, slice(t, eng))
 			}
 			reviews.activity.Truncated, reviews.activityErr, reviews.permissionErr = false, nil, nil
+			reviews.activity.Viewer = "example[bot]"
 			res, err = poller.Once(ctx)
 			if err != nil || len(res.Errors) != 0 {
 				t.Fatal(res, err)
@@ -802,7 +835,7 @@ func TestPollMissingReviewThread(t *testing.T) {
 			}
 			submittedSlice(t, eng)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
-			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, now: time.Now}
+			reviews := settledReviews(snap)
 			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
 			poll := func() github.PollResult {
 				t.Helper()
@@ -949,6 +982,15 @@ func openAdoptionPR(number int, labels ...string) *github.PullRequest {
 	return &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: number, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}, Title: "Export", Author: "pat", HeadRepo: "acme/app", HeadRef: fmt.Sprintf("feature-%d", number), Labels: labels}
 }
 
+type adoptionReviews struct {
+	fakeReviews
+	source *adoptionSource
+}
+
+func (reviews *adoptionReviews) Activity(_ context.Context, _ string, number int) (*github.Activity, error) {
+	return &github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]", HeadSHA: reviews.source.prs[number].HeadSHA}, nil
+}
+
 func adoptionPoller(t *testing.T, source *adoptionSource) (*flow.Engine, *countingTransport, func() github.PollResult) {
 	t.Helper()
 	eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
@@ -956,7 +998,8 @@ func adoptionPoller(t *testing.T, source *adoptionSource) (*flow.Engine, *counti
 		t.Fatal(err)
 	}
 	transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
-	poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Source: fakeGitHub{}, Adopt: source, AdoptRepos: []string{"acme/app"}}
+	reviews := &adoptionReviews{source: source}
+	poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Source: fakeGitHub{}, Adopt: source, AdoptRepos: []string{"acme/app"}, Reviews: reviews}
 	poll := func() github.PollResult {
 		t.Helper()
 		result, err := poller.Once(t.Context())
@@ -1225,7 +1268,7 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 				}
 				handler.ServeHTTP(w, r)
 			})}
-			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Adopt: source}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}}, Adopt: source, Reviews: settledReviews(&pr.Snapshot)}
 			res, err := poller.Once(ctx)
 			if err != nil || (len(res.Errors) > 0) != (scenario == "failed") {
 				t.Fatal(res, err)
@@ -1239,9 +1282,9 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 			}
 			switch scenario {
 			case "retry":
-				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 3, flow.ItemExecuting
+				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 7, flow.ItemExecuting
 			case "missing with open sibling":
-				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 2, flow.ItemExecuting
+				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 6, flow.ItemExecuting
 			case "stale open", "concurrent close":
 				wantAdoptChecks = []int64{1}
 			case "shelved":
@@ -1379,9 +1422,12 @@ func TestPollingCarriesASliceFromSubmitToMerge(t *testing.T) {
 	}
 	submittedSlice(t, eng)
 	gh := fakeGitHub{}
+	key := "acme/app metronome/I1.1"
+	reviews := settledReviews(&github.Snapshot{})
+	reviews.head = func() string { return gh[key].HeadSHA }
 	p := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
-		Source: gh,
+		Source: gh, Reviews: reviews,
 	}
 	poll := func() github.PollResult {
 		t.Helper()
@@ -1394,8 +1440,6 @@ func TestPollingCarriesASliceFromSubmitToMerge(t *testing.T) {
 		}
 		return res
 	}
-	key := "acme/app metronome/I1.1"
-
 	if res := poll(); len(res.Recorded) != 0 {
 		t.Fatalf("recorded %v with no PR", res.Recorded)
 	}
@@ -1459,7 +1503,7 @@ func pollingApprovedSliceWithApprovers(t *testing.T, approvers ...string) (*flow
 		Reviews: []github.Review{{ID: "PRR_1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}},
 	}
 	client := &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
-	p := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}}
+	p := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: settledReviews(snap)}
 	poll := func() github.PollResult {
 		t.Helper()
 		res, err := p.Once(context.Background())
@@ -1601,7 +1645,7 @@ func TestAResubmitOnTheSameHeadAfterFailedChecksStillReachesReview(t *testing.T)
 	gh := fakeGitHub{key: {Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksFailure}}
 	p := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
-		Source: gh,
+		Source: gh, Reviews: settledReviews(gh[key]),
 	}
 	if _, err := p.Once(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1635,7 +1679,7 @@ func TestAHeadPushedAwayAndBackInReviewCanStillBeApproved(t *testing.T) {
 	gh := fakeGitHub{key: {Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess}}
 	p := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
-		Source: gh,
+		Source: gh, Reviews: settledReviews(gh[key]),
 	}
 	poll := func() github.PollResult {
 		t.Helper()
@@ -1667,7 +1711,7 @@ func TestASliceInReviewWhoseHeadTurnsRedGoesBackForReworkAndReturnsWhenGreen(t *
 	gh := fakeGitHub{key: {Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess}}
 	p := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
-		Source: gh,
+		Source: gh, Reviews: settledReviews(gh[key]),
 	}
 	poll := func() github.PollResult {
 		t.Helper()
@@ -1894,7 +1938,7 @@ func TestUnrecordableMergesAndClosesDuringReworkAreReported(t *testing.T) {
 	transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
 	p := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}},
-		Source: fakeGitHub{"acme/app metronome/I1.1": snap},
+		Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: snapshotVerdictReviews{settledReviews(snap), snap},
 	}
 	poll := func() github.PollResult {
 		t.Helper()
@@ -2004,7 +2048,7 @@ func TestPollRecordsQueuedAndRunningReworkMergesAndRecovers(t *testing.T) {
 			transport := &mergeRetryTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
 			p := github.Poller{
 				Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}},
-				Source: branch,
+				Source: branch, Reviews: snapshotVerdictReviews{settledReviews(snap), snap},
 			}
 			poll := func() github.PollResult {
 				t.Helper()
@@ -2111,10 +2155,8 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 				Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}},
 				Source: fakeGitHub{"acme/app metronome/I1.1": snap},
 			}
-			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE"}}
-			if scenario == "command" {
-				p.Reviews = reviews
-			}
+			reviews := settledReviews(snap)
+			p.Reviews = reviews
 			poll := func() github.PollResult {
 				t.Helper()
 				res, err := p.Once(ctx)
@@ -2129,6 +2171,7 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 				wantRecorded(t, poll(), "review-command", "review-rework")
 			} else if scenario == "queued" {
 				snap.Reviews = []github.Review{{ID: "r1", Author: "rev", State: github.ReviewChangesRequested, CommitSHA: "aaa"}}
+				p.Reviews = snapshotVerdictReviews{reviews, snap}
 				wantRecorded(t, poll(), "changes-requested")
 			} else {
 				snap.HeadSHA, snap.HeadChecks = "bbb", github.ChecksFailure

@@ -378,6 +378,30 @@ func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sl
 	})
 }
 
+func (e *Engine) HoldReviewCommands(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
+			return fail(CodeInvalid, "invalid review command PR")
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		tracking := sl.CommandTracking
+		if sl.Status != SlicePROpen || sl.Rework || sl.ReworkCycle || !sl.MatchesPR(repo, number) ||
+			!sl.PR.ChecksRecorded || !sl.PR.ChecksGreen ||
+			(tracking != nil && tracking.Repo == repo && tracking.Number == number && !tracking.Since.IsZero()) {
+			return fail(CodeConflict, "review commands cannot start a hold on this slice PR")
+		}
+		since := sl.PR.ReadySince
+		if since.IsZero() {
+			since = d.now
+		}
+		d.emit(EvReviewCommandsTracked, reviewCommandsTracked{sliceID, CommandTracking{Repo: repo, Number: number, Since: since, Held: true}})
+		return nil
+	})
+}
+
 func (e *Engine) ReviewCommandRecorded(ctx context.Context, actor, requestID, sliceID string, cmd RecordedCommand) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		if cmd.Repo == "" || cmd.Number <= 0 || cmd.CommandID == "" || !utf8.ValidString(cmd.Repo) || !utf8.ValidString(cmd.CommandID) || cmd.Bare != (strings.TrimSpace(cmd.Text) == "") {

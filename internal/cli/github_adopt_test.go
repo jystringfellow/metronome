@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,28 @@ import (
 )
 
 type adoptionPRs map[int]*github.PullRequest
+
+func (prs adoptionPRs) Activity(_ context.Context, _ string, number int) (*github.Activity, error) {
+	pr := prs[number]
+	if pr == nil {
+		return nil, nil
+	}
+	activity := fixtureActivity(&pr.Snapshot)
+	for _, review := range pr.Reviews {
+		activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{State: review.State, CommitSHA: review.CommitSHA,
+			Comment: github.Comment{ID: review.ID, Author: github.Author{Login: review.Author, Person: true}, CreatedAt: review.SubmittedAt}})
+	}
+	return activity, nil
+}
+
+func (adoptionPRs) CanWrite(context.Context, string, string) (bool, error) { return false, nil }
+func (adoptionPRs) ReplyToThread(context.Context, string, int, string, string) (string, error) {
+	return "", nil
+}
+func (adoptionPRs) ResolveThread(context.Context, string, string) error { return nil }
+func (adoptionPRs) CommentOnPR(context.Context, string, int, string) (string, error) {
+	return "", nil
+}
 
 func (prs adoptionPRs) PR(_ context.Context, _ string, number int) (*github.PullRequest, error) {
 	return prs[number], nil
@@ -123,6 +146,25 @@ func TestAdoptedTextBrief(t *testing.T) {
 	text := e.ok("sam", "next", "--runner", "example", "--slice", "I1.1")
 	if !strings.Contains(text, "adopted:   PR acme/app#12 by pat on branch feature-x") || !strings.Contains(text, "bring it up to date with the branch's latest commits first, and ask if that is not clean") {
 		t.Fatal(text)
+	}
+}
+
+func TestGitHubPollAdoptsPlanItemWithItemCriteria(t *testing.T) {
+	e := newEnv(t)
+	e.intakeGitHubIssues(2, planIssueBody, linkedJSON, "--plan")
+	pr := adoptablePR()
+	pr.Labels = nil
+	pr.HeadChecks = github.ChecksFailure
+	if out, code := e.adoptionCommand(adoptionPRs{12: pr}, "poll"); code != 0 || !strings.Contains(out, "adopted as I1") {
+		t.Fatal(code, out)
+	}
+	brief := decodeBrief(t, e.ok("sam", "next", "--runner", "example", "--slice", "I1.1", "--json"))
+	want := []any{"CSV has headers", "Dates use ISO format"}
+	if brief["claim"]["slice_id"] != "I1.1" || !reflect.DeepEqual(brief["slice"]["criteria"], want) || !reflect.DeepEqual(brief["item"]["criteria"], want) {
+		t.Fatal(brief)
+	}
+	if slices := e.board().Slices; len(slices) != 1 || slices[0].ID != "I1.1" || !reflect.DeepEqual(slices[0].Criteria, []string{"CSV has headers", "Dates use ISO format"}) {
+		t.Fatal(slices)
 	}
 }
 

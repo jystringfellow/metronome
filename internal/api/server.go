@@ -234,6 +234,8 @@ type GitHubRequest struct {
 	HeadSHA       string               `json:"head_sha"`
 	URL           string               `json:"url,omitempty"`
 	Success       bool                 `json:"success"`
+	Ready         bool                 `json:"ready,omitempty"`
+	Held          bool                 `json:"held,omitempty"`
 	By            string               `json:"by"`
 
 	Command *flow.RecordedCommand `json:"command,omitempty"`
@@ -498,9 +500,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		case "pr-opened":
 			return eng.PROpened(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
 		case "checks":
-			return eng.ChecksCompleted(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Success)
+			return eng.ChecksCompletedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Success, req.Ready)
 		case "ready-for-review":
-			return eng.ReadyForReview(ctx, c.actor, c.requestID, req.SliceID)
+			return eng.ReadyForReviewAt(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
 		case "approved":
 			return eng.PRApproved(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By)
 		case "changes-requested":
@@ -508,6 +510,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		case "review-rework":
 			return eng.ReviewRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments)
 		case "review-commands-tracked":
+			if req.Held {
+				return eng.HoldReviewCommands(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
+			}
 			return eng.ReviewCommandsTracked(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
 		case "review-command":
 			if req.Command == nil {
