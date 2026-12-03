@@ -554,6 +554,46 @@ func TestMergeReadyAPI(t *testing.T) {
 	}
 }
 
+func TestWorkstreamAIReviewSettings(t *testing.T) {
+	storage := store.NewMemory()
+	server := testServer(t, storage)
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	checkBoard := func(wantReviewers, wantApprovers []string) {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Workstreams) != 1 {
+			t.Fatal(board.Workstreams, err)
+		}
+		review := board.Workstreams[0].Review
+		if !reflect.DeepEqual(review.RequiredAIReviewers, wantReviewers) || !reflect.DeepEqual(review.FallbackApprovers, wantApprovers) {
+			t.Fatal(review)
+		}
+	}
+	checkBoard([]string{}, []string{})
+	path := "/v1/workstreams/default/review"
+	var result flow.Result
+	settings := map[string][]string{"required_ai_reviewers": {" Example[bot] ", "example"}, "fallback_approvers": {"sam", "Pat", "Pat"}}
+	if err := client.Post(t.Context(), path, "", settings, nil); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatal(err)
+	}
+	client.Actor = "operator"
+	if err := client.Post(t.Context(), path, "", settings, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvWorkstreamReviewSet {
+		t.Fatal(result, err)
+	}
+	checkBoard([]string{"example"}, []string{"Pat", "sam"})
+	for field, value := range map[string]string{"required_ai_reviewers": "!bad", "fallback_approvers": " pat"} {
+		err := client.Post(t.Context(), path, "", map[string][]string{field: {value}}, nil)
+		var status *api.StatusError
+		if !errors.As(err, &status) || status.Code != http.StatusBadRequest || flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatal(field, err)
+		}
+	}
+	events, err := storage.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(events, result.Events) {
+		t.Fatal(events, err)
+	}
+}
+
 func TestReviewFooterUTF8(t *testing.T) {
 	storage := store.NewMemory()
 	server := testServer(t, storage)

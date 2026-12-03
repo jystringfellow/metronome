@@ -251,6 +251,10 @@ metronome workstream set example --changes-requested on --fix-command '/metronom
 metronome workstream set example --trusted-bots example-checker
 ```
 
+Use `metronome workstream set example --required-ai-reviewers example-checker --fallback-approvers pat,sam`
+to set [AI review and fallback approver settings](configuration.md#file-contract). Pass an empty string to
+clear either list.
+
 Use `off`, `--fix-command ''`, or `--quiet-period 0` to disable the respective trigger. `auto` counts every
 person on private or internal repositories, where access to the repository already limits who can comment.
 On public repositories anyone can comment, so `auto` counts only people with write access. Unknown visibility

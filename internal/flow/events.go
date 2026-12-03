@@ -367,6 +367,12 @@ func (s *State) apply(e Event) error {
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
+		if p.Settings.RequiredAIReviewers == nil {
+			p.Settings.RequiredAIReviewers = []string{}
+		}
+		if p.Settings.FallbackApprovers == nil {
+			p.Settings.FallbackApprovers = []string{}
+		}
 		s.Workstreams[p.Workstream].Review = &p.Settings
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
 		var p workstreamLimits

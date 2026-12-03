@@ -105,10 +105,10 @@ func Reconcile(sl flow.Slice, snap *Snapshot) (actions []Action, notes []string)
 }
 
 func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (actions []Action, notes []string) {
-	return reconcile(sl, snap, settings, false)
+	return reconcile(sl, snap, settings, flow.DefaultReviewSettings(), false)
 }
 
-func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, discovered bool) (actions []Action, notes []string) {
+func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool) (actions []Action, notes []string) {
 	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
@@ -156,7 +156,7 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, disco
 			if snap.HeadAuthor == "" {
 				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
 			}
-			recordReviews(sl, snap, base, true, add, note)
+			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
 			return actions, notes
 		}
 		decision := "nothing recorded, and a person must decide, for example drop the item or reopen the work"
@@ -278,11 +278,11 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, disco
 	if status != flow.SliceInReview {
 		return actions, notes
 	}
-	recordReviews(sl, snap, base, green, add, note)
+	recordReviews(sl, snap, base, green, review.CanApprove, add, note)
 	return actions, notes
 }
 
-func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, add func(string, string, api.GitHubRequest), note func(string, ...any)) {
+func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any)) {
 	latest := latestVerdicts(snap.Reviews, sl.Approvers)
 	for _, r := range latest {
 		if r.State == ReviewChangesRequested && r.CommitSHA == snap.HeadSHA {
@@ -292,6 +292,10 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 	}
 	for _, r := range latest {
 		if r.State != ReviewApproved {
+			continue
+		}
+		if !canApprove(r.Author) {
+			note("approval by %s does not count: required AI reviewers and trusted bots never approve a slice", r.Author)
 			continue
 		}
 		if r.CommitSHA != snap.HeadSHA {

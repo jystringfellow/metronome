@@ -67,6 +67,7 @@ Workstreams:
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
+  workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework
@@ -1575,7 +1576,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers, planApproval *string
+	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval *string
+	reviewLists := map[string]**[]string{
+		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
+	}
 	if sub == "set" {
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
@@ -1589,7 +1593,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
 		trust = fs.String("trust", "", "")
-		bots = fs.String("trusted-bots", "", "")
+		for name := range reviewLists {
+			fs.String(name, "", "")
+		}
 		footer = fs.String("reply-footer", "", "")
 		prFooter = fs.String("pr-footer", "", "")
 	}
@@ -1665,12 +1671,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			settings.QuietSeconds = &seconds
 		} else if f.Name == "trust" {
 			settings.Trust = trust
-		} else if f.Name == "trusted-bots" {
+		} else if target := reviewLists[f.Name]; target != nil {
 			values := []string{}
-			if *bots != "" {
-				values = strings.Split(*bots, ",")
+			if raw := f.Value.String(); raw != "" {
+				values = strings.Split(raw, ",")
 			}
-			settings.TrustedBots = &values
+			*target = &values
 		} else if f.Name == "reply-footer" {
 			if !utf8.ValidString(*footer) {
 				reviewErr = usagef("invalid reply footer")
@@ -1742,6 +1748,12 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 	}
 	if len(settings.TrustedBots) > 0 {
 		triggers = append(triggers, "bots:"+strings.Join(settings.TrustedBots, "/"))
+	}
+	if len(settings.RequiredAIReviewers) > 0 {
+		triggers = append(triggers, "ai:"+strings.Join(settings.RequiredAIReviewers, "/"))
+	}
+	if len(settings.FallbackApprovers) > 0 {
+		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
 	}
 	return strings.Join(triggers, ",")
 }

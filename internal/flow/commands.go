@@ -1118,6 +1118,13 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 		if headSHA != sl.PR.HeadSHA {
 			return fail(CodeConflict, "approval is for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
 		}
+		settings := DefaultReviewSettings()
+		if ws := d.s.Workstreams[sl.Workstream]; ws != nil {
+			settings = ws.ReviewSettings()
+		}
+		if !settings.CanApprove(by) {
+			return fail(CodeConflict, "%s is a required AI reviewer or trusted bot; only a person's review approves slice %s", by, sl.ID)
+		}
 		d.approve(sl, headSHA, by)
 		return nil
 	})
