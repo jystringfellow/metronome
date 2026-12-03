@@ -84,9 +84,9 @@ func TestPrePlannedBacklogRequiresApproval(t *testing.T) {
 			if len(inbox) != 1 || inbox[0].Ask != flow.AskApprove || !strings.Contains(inbox[0].Question, "Approve the plan for item 1 (2 slices)") || !strings.Contains(inbox[0].Question, "came from the backlog") {
 				t.Fatalf("approval ask = %+v", inbox)
 			}
-			_, err := h.eng.ResolveFlag(ctx(), "pat", "", inbox[0].ID, "yes", "")
+			_, err := h.eng.ResolveFlag(ctx(), "pat", "", inbox[0].ID, "yes")
 			wantCode(t, err, flow.CodeConflict)
-			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 			first, second := h.slice("I1.1"), h.slice("I1.2")
 			for index, slice := range []flow.Slice{first, second} {
 				spec := item.Slices[index]
@@ -176,7 +176,7 @@ func TestBacklogTierDefaulting(t *testing.T) {
 			if len(inbox) != 1 || !strings.Contains(inbox[0].Question, fmt.Sprintf("confirm tier %d", test.wantTier)) || strings.Contains(inbox[0].Question, "no tier") != test.defaulted || strings.Contains(inbox[0].Question, "came from the backlog") == test.handPlan {
 				t.Fatalf("approval ask = %+v", inbox)
 			}
-			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", test.override, nil))
+			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", test.override))
 			if got := h.item("I1"); got.ConfirmedTier != test.wantConfirmed || got.TierDefaulted != test.defaulted {
 				t.Fatalf("approved item = %+v", got)
 			}
@@ -217,7 +217,7 @@ func TestHandProposalSupersedesBacklogPlan(t *testing.T) {
 	if inbox := h.inbox("pat"); len(inbox) != 1 || inbox[0].ID == old || strings.Contains(inbox[0].Question, "came from the backlog") {
 		t.Fatalf("replacement ask = %+v", inbox)
 	}
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 	if got := h.item("I1"); !reflect.DeepEqual(got.Slices, []string{"I1.1"}) || !reflect.DeepEqual(got.PlannedSlices, item.Slices) || h.slice("I1.1").Title != specs[0].Title {
 		t.Fatalf("approved item = %+v", got)
 	}

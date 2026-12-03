@@ -380,7 +380,7 @@ func TestBoardPageLiveUpdates(t *testing.T) {
 	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat",
 		Slices: []flow.SliceSpec{{Title: "Example slice", Repo: "acme/app"}}}}))
 	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
-	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 	svc := api.NewService()
 	svc.Brand(boardBrand())
 	svc.Ready(eng, storage)

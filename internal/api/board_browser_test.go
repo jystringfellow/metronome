@@ -57,7 +57,7 @@ func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Ti
 		if id == "I2" {
 			ok(eng.ProposePlan(ctx, "planner", "", id, items[1].Slices, "merger"))
 		}
-		ok(eng.ApprovePlan(ctx, "pat", "", id, nil, nil))
+		ok(eng.ApprovePlan(ctx, "pat", "", id, nil))
 	}
 	items = items[:32]
 	ok(eng.IntakeBacklog(ctx, "pat", "", "example", items))
@@ -76,7 +76,7 @@ func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Ti
 		{Ref: "TEAM-2", Title: "Proposed <example>", Owner: "pat"},
 	}))
 	ok(eng.StartPlan(ctx, "sam", "", "team", "I36"))
-	ok(eng.ApprovePlan(ctx, "sam", "", "I36", nil, nil))
+	ok(eng.ApprovePlan(ctx, "sam", "", "I36", nil))
 	planningClaim, err := eng.ClaimPlan(ctx, "pat", "", "laptop", "team", "I37")
 	ok(planningClaim, err)
 	planner, err := eng.RunGrant(planningClaim.RunToken)
@@ -96,7 +96,7 @@ func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Ti
 		{Ref: "SAT-2", Title: "Ready", Owner: "pat"},
 	}))
 	ok(eng.StartPlan(ctx, "pat", "", "saturated", "I41"))
-	ok(eng.ApprovePlan(ctx, "pat", "", "I41", nil, nil))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I41", nil))
 	ok(eng.SetWorkstreamLimits(ctx, "pat", "", "saturated", flow.PartialLimits{Plan: &zero}))
 	ok(eng.CreateWorkstream(ctx, "pat", "", "capacity", flow.PartialLimits{Review: &one}))
 	ok(eng.SyncBacklog(ctx, "pat", "", "capacity", []flow.BacklogItem{
@@ -107,7 +107,7 @@ func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Ti
 	}))
 	for _, id := range []string{"I43", "I44"} {
 		ok(eng.StartPlan(ctx, "pat", "", "capacity", id))
-		ok(eng.ApprovePlan(ctx, "pat", "", id, nil, nil))
+		ok(eng.ApprovePlan(ctx, "pat", "", id, nil))
 	}
 	reservation, err := eng.Claim(ctx, "pat", "", "worker", "capacity", "I43.2")
 	ok(reservation, err)
@@ -178,7 +178,7 @@ func planGateFixture(t *testing.T) *flow.Engine {
 	}))
 	ok(eng.StartPlan(ctx, "metronome", "", "example", "I2"))
 	ok(eng.ProposePlan(ctx, "planner", "", "I2", []flow.SliceSpec{{Title: "Import CSV", Repo: "acme/app"}}, "metronome"))
-	ok(eng.ApprovePlan(ctx, "metronome", "", "I2", nil, nil))
+	ok(eng.ApprovePlan(ctx, "metronome", "", "I2", nil))
 	ok(eng.SetPlanGate(ctx, "pat", "", "example", flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}))
 	claim, err := eng.ClaimPlan(ctx, "planner", "", "laptop", "example", "I1")
 	ok(claim, err)
@@ -209,7 +209,7 @@ func mergeHandoffFixture(t *testing.T) *flow.Engine {
 		{Title: "Export endpoint", Repo: "acme/app"}, {Title: "Export docs", Repo: "acme/app"},
 	}, "merger"))
 	tier := 1
-	ok(eng.ApprovePlan(ctx, "merger", "", "I1", &tier, nil))
+	ok(eng.ApprovePlan(ctx, "merger", "", "I1", &tier))
 	for i := 1; i <= 2; i++ {
 		sliceID := fmt.Sprintf("I1.%d", i)
 		branch := fmt.Sprintf("export-%d", i)

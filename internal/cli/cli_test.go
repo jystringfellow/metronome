@@ -1251,6 +1251,24 @@ func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
 	}
 }
 
+func TestInboxEscapedActor(t *testing.T) {
+	for _, owner := range []string{"pat/example", "pat%2Fexample", "pat?example#team", ".", ".."} {
+		t.Run(owner, func(t *testing.T) {
+			e := newServiceEnv(t, store.NewMemory())
+			e.ok("operator", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
+				{Ref: "ACME-1", Title: "Export", Owner: owner},
+			}}))
+			e.ok("planner", "ask", "--item", "I1", "--type", "answer", "--question", "Which format?")
+			e.ok("planner", "ask", "--item", "I1", "--type", "answer", "--question", "Decoy question", "--owner", "pat")
+
+			out := e.ok("pat", "inbox", owner)
+			if !strings.Contains(out, "Which format?") || strings.Contains(out, "Decoy question") {
+				t.Fatalf("inbox for %q returned the wrong asks:\n%s", owner, out)
+			}
+		})
+	}
+}
+
 func TestBoardAndInboxShowMergeAsk(t *testing.T) {
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},

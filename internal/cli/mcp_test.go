@@ -729,7 +729,7 @@ func newCredentialServer(t *testing.T) *credentialServer {
 	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
 	must(eng.StartPlan(ctx, "pat", "", "", "I1"))
 	must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, ""))
-	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 	issuer := oidctest.New(t)
 	cs := &credentialServer{refreshToken: "example-refresh-0123456789"}
 	cs.userToken = oidctest.Sign(t, "RS256", "first", map[string]any{

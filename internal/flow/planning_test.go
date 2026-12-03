@@ -36,7 +36,7 @@ func TestPlanningClaimFenceAndReplay(t *testing.T) {
 	_, err = h.eng.ProposePlanForRun(ctx(), "planner", "", second.RunID, "I1", []flow.SliceSpec{{Title: "wrong", Repo: "acme/other"}})
 	wantCode(t, err, flow.CodeInvalid)
 	h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", second.RunID, "I1", specs))
-	_, err = h.eng.ApprovePlan(ctx(), "planner", "", "I1", nil, nil)
+	_, err = h.eng.ApprovePlan(ctx(), "planner", "", "I1", nil)
 	wantCode(t, err, flow.CodeConflict)
 	h.eng = h.reload()
 	h.eng.View(func(s *flow.State) {
@@ -44,7 +44,7 @@ func TestPlanningClaimFenceAndReplay(t *testing.T) {
 			t.Fatal(s.Items["I1"], s.Runs[second.RunID])
 		}
 	})
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 	h.eng.View(func(s *flow.State) {
 		if s.Slices["I1.1"].Notes != specs[0].Notes || s.Items["I1"].Criteria[0] != "Records exported" {
 			t.Fatal(s.Slices["I1.1"])
@@ -62,7 +62,7 @@ func TestPlanningAskDropAndParking(t *testing.T) {
 	h.ok(h.eng.FlagRun(ctx(), "planner", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
 	_, err := h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")
 	wantCode(t, err, flow.CodeConflict)
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV", ""))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV"))
 	claim, _ = flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "")))
 	h.eng.View(func(s *flow.State) {
 		history := s.Runs[claim.RunID].PlanHistory
@@ -92,7 +92,7 @@ func TestPlanningReclaimConsumesResumeReason(t *testing.T) {
 				h.ok(h.eng.FlagRun(ctx(), "planner", "", second.RunID, flow.AskAnswer, "Which format?", ""))
 			} else {
 				h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", second.RunID, "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}))
-				h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+				h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 			}
 			for _, eng := range []*flow.Engine{h.eng, h.reload()} {
 				eng.View(func(s *flow.State) {
@@ -228,7 +228,7 @@ func TestPlanningProposalClearsStallAndApprovalDoesNotResume(t *testing.T) {
 			h.backlog(1)
 			claim, _ := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "")))
 			h.ok(h.eng.FlagRun(ctx(), "planner", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
-			h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV", ""))
+			h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV"))
 			specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}
 			h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I1", specs, ""))
 			if !h.item("I1").PlanStalledAt.IsZero() {
@@ -236,7 +236,7 @@ func TestPlanningProposalClearsStallAndApprovalDoesNotResume(t *testing.T) {
 			}
 			switch end {
 			case "approve":
-				h.ok(h.eng.ApprovePlan(ctx(), "sam", "", "I1", nil, nil))
+				h.ok(h.eng.ApprovePlan(ctx(), "sam", "", "I1", nil))
 			case "drop":
 				h.ok(h.eng.DropPlan(ctx(), "pat", "", "I1"))
 			case "replace":
@@ -260,14 +260,14 @@ func TestPlanningTransitionsAndReplay(t *testing.T) {
 	h.ok(h.eng.ReleaseRun(ctx(), "planner", "", claim.RunID))
 	claim, _ = flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")))
 	h.ok(h.eng.FlagRun(ctx(), "planner", "", claim.RunID, flow.AskAnswer, "Format?", ""))
-	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV", ""))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV"))
 	claim, _ = flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")))
 	specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}
 	h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", specs))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 	claim, _ = flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I2")))
 	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I2", specs, ""))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil))
 	h.claim("laptop")
 	transitions, _ := h.eng.Transitions("default", 0, 100)
 	var names []string
@@ -367,7 +367,7 @@ func TestPlanningOwnerApprovesOwnRunProposal(t *testing.T) {
 						t.Fatal("expected an owner ask and no slices after proposal")
 					}
 				})
-				_, err := eng.ApprovePlan(ctx(), "sam", "", "I1", nil, nil)
+				_, err := eng.ApprovePlan(ctx(), "sam", "", "I1", nil)
 				wantCode(t, err, flow.CodeConflict)
 			}
 			h.eng = h.reload()
@@ -384,7 +384,7 @@ func TestPlanningOwnerApprovesOwnRunProposal(t *testing.T) {
 			if proposed != 1 {
 				t.Fatalf("expected one plan proposal transition, got %d", proposed)
 			}
-			h.ok(h.eng.ApprovePlan(ownerCtx, "pat", "approve", "I1", intp(3), nil))
+			h.ok(h.eng.ApprovePlan(ownerCtx, "pat", "approve", "I1", intp(3)))
 			h.eng.View(func(s *flow.State) {
 				if s.Items["I1"].ConfirmedTier != 3 || s.Items["I1"].ProposalRunner != "" || !reflect.DeepEqual(s.Slices["I1.2"].After, []string{"I1.1"}) || len(s.Inbox("pat")) != 0 {
 					t.Fatal("approval did not confirm tier, preserve dependencies and resolve the ask")
@@ -427,7 +427,7 @@ func TestPlanningNonClaimantCannotProposeThroughRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.ok(h.eng.ProposePlanForRun(flow.WithRunGrant(ctx(), grant), "sam", "propose", claim.RunID, "I1", specs))
-			h.ok(h.eng.ApprovePlan(ownerCtx, "pat", "approve", "I1", nil, nil))
+			h.ok(h.eng.ApprovePlan(ownerCtx, "pat", "approve", "I1", nil))
 		})
 	}
 }
@@ -448,9 +448,9 @@ func TestPlanningUnverifiedClaimantProposal(t *testing.T) {
 			if item := h.item("I1"); item.ProposalRunner != "" || item.ProposedBy != test.claimant {
 				t.Fatal("unverified proposal has incorrect attribution")
 			}
-			_, err := h.eng.ApprovePlan(ctx(), test.refused, "", "I1", nil, nil)
+			_, err := h.eng.ApprovePlan(ctx(), test.refused, "", "I1", nil)
 			wantCode(t, err, flow.CodeConflict)
-			h.ok(h.eng.ApprovePlan(ctx(), test.approver, "", "I1", nil, nil))
+			h.ok(h.eng.ApprovePlan(ctx(), test.approver, "", "I1", nil))
 		})
 	}
 }
@@ -477,7 +477,7 @@ func TestPlanningRunGrantCannotApprove(t *testing.T) {
 				h.ok(h.eng.ClaimPlan(ctx(), "pat", "claim", "laptop", "", "I1"))
 			}
 			before := len(h.eng.EventsAfter(0, 100))
-			_, err = h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil, nil)
+			_, err = h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil)
 			wantCode(t, err, flow.CodeForbidden)
 			if len(h.eng.EventsAfter(0, 100)) != before {
 				t.Fatal("run-scoped approval recorded events")
@@ -487,8 +487,8 @@ func TestPlanningRunGrantCannotApprove(t *testing.T) {
 				wantCode(t, err, flow.CodeUnauthenticated)
 				h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-2", Title: "Other", Owner: "pat", Slices: specs}}))
 				h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I2"))
-				h.ok(h.eng.ApprovePlan(ctx(), "pat", "other-approval", "I2", nil, nil))
-				replay, err := h.eng.ApprovePlan(scoped, "pat", "other-approval", "I2", nil, nil)
+				h.ok(h.eng.ApprovePlan(ctx(), "pat", "other-approval", "I2", nil))
+				replay, err := h.eng.ApprovePlan(scoped, "pat", "other-approval", "I2", nil)
 				wantCode(t, err, flow.CodeForbidden)
 				if replay.Duplicate || len(replay.Events) != 0 {
 					t.Fatal("live grant replayed an owner's approval")
@@ -496,14 +496,14 @@ func TestPlanningRunGrantCannotApprove(t *testing.T) {
 			}
 			if mode == "expired" {
 				h.ok(h.eng.Tick(ctx()))
-				_, err = h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil, nil)
+				_, err = h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil)
 				wantCode(t, err, flow.CodeForbidden)
 			}
 			if mode != "closed" {
 				h.ok(h.eng.ProposePlan(ctx(), "sam", "propose", "I1", specs, ""))
 			}
-			h.ok(h.eng.ApprovePlan(ctx(), "pat", "approve", "I1", nil, nil))
-			if replay, err := h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil, nil); err == nil || replay.Duplicate || len(replay.Events) != 0 {
+			h.ok(h.eng.ApprovePlan(ctx(), "pat", "approve", "I1", nil))
+			if replay, err := h.eng.ApprovePlan(scoped, "pat", "approve", "I1", nil); err == nil || replay.Duplicate || len(replay.Events) != 0 {
 				t.Fatal("run grant replayed an owner's approval")
 			}
 		})
@@ -552,12 +552,12 @@ func TestPlanningHandProposerCannotSelfApprove(t *testing.T) {
 				t.Fatal("hand or authored proposal has public run attribution")
 			}
 			if source == "authored" || legacyBacklog {
-				h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+				h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 				return
 			}
-			_, err := h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil)
+			_, err := h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil)
 			wantCode(t, err, flow.CodeConflict)
-			h.ok(h.eng.ApprovePlan(ctx(), "sam", "", "I1", nil, nil))
+			h.ok(h.eng.ApprovePlan(ctx(), "sam", "", "I1", nil))
 		})
 	}
 }

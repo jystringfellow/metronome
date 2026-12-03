@@ -362,13 +362,13 @@ func TestMCPWriteConflicts(t *testing.T) {
 								return nil, err
 							}
 						case "send-back re-proposed":
-							if _, err := eng.SendBackPlan(ctx, "pat", "", "I1", "Changed elsewhere", nil); err != nil {
+							if _, err := eng.SendBackPlan(ctx, "pat", "", "I1", "Changed elsewhere"); err != nil {
 								return nil, err
 							}
 							if _, err := eng.ProposePlan(ctx, "planner", "", "I1", writeSpec, ""); err != nil {
 								return nil, err
 							}
-							if _, err := eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil); err != nil {
+							if _, err := eng.ApprovePlan(ctx, "pat", "", "I1", nil); err != nil {
 								return nil, err
 							}
 							eng.View(func(state *flow.State) { state.Items["I1"].AutoApproval = original })
@@ -430,7 +430,7 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 				}
 				scenario := writeFixture(t, kind)
 				if test.kind == "closed" {
-					_, err := scenario.engine.ResolveFlag(t.Context(), "pat", "", scenario.target, "Already answered", "")
+					_, err := scenario.engine.ResolveFlag(t.Context(), "pat", "", scenario.target, "Already answered")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -491,7 +491,7 @@ func assertConfirmedWrite(t *testing.T, scenario writeScenario, kind string, aft
 			if item.AutoApproval == nil {
 				t.Fatal("answering notice removed auto-approval")
 			}
-			_, err := scenario.engine.SendBackPlan(t.Context(), "pat", "", item.ID, "Still possible", &item.ProposalRevision)
+			_, err := scenario.engine.SendBackPlanAtRevision(t.Context(), "pat", "", item.ID, "Still possible", &item.ProposalRevision)
 			if err != nil {
 				t.Fatal(err)
 			}

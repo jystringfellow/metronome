@@ -65,7 +65,7 @@ func TestMCPOverProcessStdio(t *testing.T) {
 		func() (flow.Result, error) {
 			return eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, "")
 		},
-		func() (flow.Result, error) { return eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil) },
+		func() (flow.Result, error) { return eng.ApprovePlan(ctx, "pat", "", "I1", nil) },
 	} {
 		if _, err := step(); err != nil {
 			t.Fatal(err)

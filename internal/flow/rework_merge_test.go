@@ -213,7 +213,7 @@ func TestReworkMergeUnblocksSiblingSlice(t *testing.T) {
 		{Title: "first", Repo: "acme/app"},
 		{Title: "second", Repo: "acme/app", After: []int{1}},
 	}, ""))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", intp(1), nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", intp(1)))
 	h.queueRework(h.claim("laptop").SliceID)
 	_, err := h.eng.Claim(ctx(), "laptop", "blocked-sibling", "laptop", "", "I1.2")
 	wantCode(t, err, flow.CodeConflict)

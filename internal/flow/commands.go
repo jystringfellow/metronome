@@ -618,7 +618,13 @@ func validateAfter(specs []SliceSpec) error {
 	return nil
 }
 
-func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64) (Result, error) {
+// ApprovePlan approves the current proposal without a revision precondition.
+func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID string, confirmedTier *int) (Result, error) {
+	return e.ApprovePlanAtRevision(ctx, actor, requestID, itemID, confirmedTier, nil)
+}
+
+// ApprovePlanAtRevision checks a supplied revision and rejects replays that do not match the item and revision.
+func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64) (Result, error) {
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
 	}
@@ -732,7 +738,13 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 	})
 }
 
-func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answer, owner string) (Result, error) {
+// ResolveFlag answers a flag without an owner precondition.
+func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answer string) (Result, error) {
+	return e.ResolveFlagAsOwner(ctx, actor, requestID, flagID, answer, "")
+}
+
+// ResolveFlagAsOwner checks a non-empty owner and rejects replays that did not answer the same flag for that owner.
+func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagID, answer, owner string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {

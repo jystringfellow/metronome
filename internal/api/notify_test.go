@@ -115,7 +115,7 @@ func TestNotifyRoutes(t *testing.T) {
 			t.Fatalf("invalid key %q: %v", key, err)
 		}
 	}
-	must(eng.ResolveFlag(ctx, "pat", "", "F1", "Example answer", ""))
+	must(eng.ResolveFlag(ctx, "pat", "", "F1", "Example answer"))
 	for round := range 2 {
 		var result flow.Result
 		if err := client.Post(ctx, path+"/record", "", api.NotifyRecordRequest{Waits: []flow.NotifiedPair{valid, valid}}, &result); err != nil || len(result.Events) != 1-round {

@@ -879,7 +879,7 @@ func (a *app) inbox(ctx context.Context, args []string) error {
 		return err
 	}
 	var flags []flow.Flag
-	if err := a.client.Get(ctx, "/v1/inbox/"+fs.Arg(0), &flags); err != nil {
+	if err := a.client.Get(ctx, inboxPath(fs.Arg(0)), &flags); err != nil {
 		return err
 	}
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)

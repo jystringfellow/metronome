@@ -117,6 +117,8 @@ Humans are a flag and an inbox, not a stage.
 - The inbox is a query per person, oldest first, not a column.
 - Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
 
+The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
+
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
 
 - Backlog, Decide: the human sets the top of the ranked list and kills items. The agent keeps discovering and scoring. The queue stays as ranked.

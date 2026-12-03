@@ -617,7 +617,7 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	}
 	must(eng.StartPlan(t.Context(), "example", "", "", "I3"))
 	must(eng.ProposePlan(t.Context(), "example", "", "I3", []flow.SliceSpec{{Title: "Build", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
-	must(eng.ApprovePlan(t.Context(), "pat", "", "I3", nil, nil))
+	must(eng.ApprovePlan(t.Context(), "pat", "", "I3", nil))
 	var execution flow.Result
 	request(s, "POST", "/v1/claims", userToken, `{"runner_id":"example","slice_id":"I3.1","assigned":true}`, "", "", 409)
 	request(s, "POST", "/v1/items/I3/assign", assigner, `{"runner":"example"}`, "", "", 200)
@@ -727,7 +727,7 @@ func TestRunTokenRetriesAfterCloseOrExpiry(t *testing.T) {
 			must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
 			must(eng.StartPlan(ctx, "pat", "", "", "I1"))
 			must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
-			must(eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil))
+			must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 			token := must(eng.Claim(ctx, "pat", "claim", "example", "", "")).RunToken
 			svc := api.NewService()
 			svc.Ready(eng, st)
@@ -793,7 +793,7 @@ func TestReplacedRunTokenCannotReadTheBrief(t *testing.T) {
 	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
 	must(eng.StartPlan(ctx, "pat", "", "", "I1"))
 	must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, ""))
-	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 	first := must(eng.Claim(ctx, "pat", "claim", "example", "", "")).RunToken
 	replacement := must(eng.Claim(ctx, "pat", "claim", "example", "", "")).RunToken
 	if replacement == "" || replacement == first {

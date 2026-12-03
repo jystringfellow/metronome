@@ -35,10 +35,10 @@ func TestFlagOwnerPreconditionDoesNotReplayAClosureAsAnAnswer(t *testing.T) {
 	if item.AutoApproval == nil || item.ProposalRevision <= 0 {
 		t.Fatal(item)
 	}
-	closed := h.ok(h.eng.SendBackPlan(ctx(), "pat", "send-back", "I1", "Needs detail", &item.ProposalRevision))
+	closed := h.ok(h.eng.SendBackPlanAtRevision(ctx(), "pat", "send-back", "I1", "Needs detail", &item.ProposalRevision))
 	wantEventTypes(t, closed, flow.EvFlagResolved, flow.EvPlanSentBack)
 	after := h.eng.LastSeq()
-	result, err := h.eng.ResolveFlag(ctx(), "pat", "send-back", item.AutoApproval.NoticeID, "Answer", "pat")
+	result, err := h.eng.ResolveFlagAsOwner(ctx(), "pat", "send-back", item.AutoApproval.NoticeID, "Answer", "pat")
 	wantCode(t, err, flow.CodeConflict)
 	if len(result.Events) != 0 || result.Duplicate {
 		t.Fatal(result)

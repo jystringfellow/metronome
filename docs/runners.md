@@ -361,6 +361,8 @@ metronome inbox pat
 metronome answer F2 "CSV"
 ```
 
+Pass the actor ID as-is to `metronome inbox` (for example, `metronome inbox pat/example`); do not URL-encode it.
+
 Use the flag ID from the inbox. When the last open ask on the flagged slice is answered, the slice becomes
 stalled. A new claim can resume it with a new run ID. The answer is in the new brief's `history.asks`.
 An unanswered `answer` ask times out after 24 hours in the proof of concept. The slice parks and frees its

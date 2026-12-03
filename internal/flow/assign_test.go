@@ -161,7 +161,7 @@ func TestAssignedPlanningAndDependencyWaits(t *testing.T) {
 	}
 	specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}, {Title: "Verify", Repo: "acme/app", After: []int{1}}}
 	h.ok(h.eng.ProposePlanForRun(ctx(), "sam", "", plan.RunID, "I1", specs))
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 	_, err = h.eng.Claim(ctx(), "sam", "", "laptop", "", "")
 	wantCode(t, err, flow.CodeNoWork)
 	c, _ := flow.ClaimFrom(h.ok(h.eng.ClaimAssigned(ctx(), "sam", "", "platform", "", "")))

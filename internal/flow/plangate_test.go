@@ -226,9 +226,9 @@ func TestPlanGateNeverApprovesAutomatically(t *testing.T) {
 				h.ok(h.eng.FlagRun(ctx(), "planner", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
 				switch scenario {
 				case "human answered":
-					h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV", ""))
+					h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV"))
 				case "planner answered itself", "earlier planner answered":
-					h.ok(h.eng.ResolveFlag(ctx(), "planner", "", "F1", "CSV", ""))
+					h.ok(h.eng.ResolveFlag(ctx(), "planner", "", "F1", "CSV"))
 				default:
 					h.clock.advance(h.cfg.AskTimeout)
 					h.ok(h.eng.Tick(ctx()))
@@ -260,7 +260,7 @@ func TestPlanGateNeverApprovesAutomatically(t *testing.T) {
 			})
 			if scenario == "tokenless own run" {
 				wantPlanProposalSource(t, result.Events[1], "claimant", "")
-				approval := h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+				approval := h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 				wantEventTypes(t, approval, flow.EvFlagResolved, flow.EvPlanApproved)
 			}
 		})
@@ -277,7 +277,7 @@ func TestPlanGateOwnerNamedMetronomeAnswersQuestion(t *testing.T) {
 			}))
 			claim := claimGatePlan(h)
 			h.ok(h.eng.FlagRun(ctx(), "planner", "", claim.RunID, flow.AskAnswer, "Which format?", ""))
-			h.ok(h.eng.ResolveFlag(ctx(), "metronome", "", "F1", answer, ""))
+			h.ok(h.eng.ResolveFlag(ctx(), "metronome", "", "F1", answer))
 			h.eng = h.reload()
 			claim = claimGatePlan(h)
 			h.eng.View(func(state *flow.State) {
@@ -300,7 +300,7 @@ func TestPlanGateSendBack(t *testing.T) {
 			h := planGateHarness(t, flow.PlanGate{Approval: "never"}, intp(1))
 			if scenario == "human approval" {
 				h.approvedItem("I1", 1)
-				_, err := h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Split the export", nil)
+				_, err := h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Split the export")
 				wantCode(t, err, flow.CodeConflict)
 				return
 			}
@@ -309,14 +309,14 @@ func TestPlanGateSendBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = h.eng.SendBackPlan(flow.WithRunGrant(ctx(), grant), "planner", "", "I1", "Split the export", nil)
+			_, err = h.eng.SendBackPlan(flow.WithRunGrant(ctx(), grant), "planner", "", "I1", "Split the export")
 			wantCode(t, err, flow.CodeForbidden)
 			proposeWithToken(h, claim)
 			noticeID := h.item("I1").AutoApproval.NoticeID
 			const reason = "Split the export"
 			if scenario == "after claim" {
 				h.claim("example")
-				_, err := h.eng.SendBackPlan(ctx(), "pat", "", "I1", reason, nil)
+				_, err := h.eng.SendBackPlan(ctx(), "pat", "", "I1", reason)
 				wantCode(t, err, flow.CodeConflict)
 				h.eng.View(func(state *flow.State) {
 					if flag := state.Flags[noticeID]; !flag.Closed || !strings.Contains(flag.Answer, "a slice was claimed") {
@@ -325,16 +325,16 @@ func TestPlanGateSendBack(t *testing.T) {
 				})
 				return
 			}
-			_, err = h.eng.SendBackPlan(ctx(), "operator", "", "I1", reason, nil)
+			_, err = h.eng.SendBackPlan(ctx(), "operator", "", "I1", reason)
 			wantCode(t, err, flow.CodeForbidden)
 			for _, invalid := range []string{" ", "first\nsecond", strings.Repeat("x", 501)} {
-				_, err = h.eng.SendBackPlan(ctx(), "pat", "", "I1", invalid, nil)
+				_, err = h.eng.SendBackPlan(ctx(), "pat", "", "I1", invalid)
 				wantCode(t, err, flow.CodeInvalid)
 			}
 			answer := reason
 			if scenario == "after acknowledgement" {
 				answer = "Acknowledged"
-				h.ok(h.eng.ResolveFlag(ctx(), "pat", "", noticeID, answer, ""))
+				h.ok(h.eng.ResolveFlag(ctx(), "pat", "", noticeID, answer))
 			}
 			if scenario == "open slice ask" {
 				h.ok(h.eng.RaiseFlag(ctx(), "pat", "", flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, flow.AskAnswer, "Which format?", ""))
@@ -345,7 +345,7 @@ func TestPlanGateSendBack(t *testing.T) {
 				h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-2", Title: "Import", Owner: "pat"}}))
 				h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I2"))
 			}
-			result := h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", reason, nil))
+			result := h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", reason))
 			switch scenario {
 			case "before claim", "plan full":
 				wantEventTypes(t, result, flow.EvFlagResolved, flow.EvPlanSentBack)
@@ -400,7 +400,7 @@ func TestPlanGateSendBack(t *testing.T) {
 				}
 			})
 			wantEventTypes(t, proposeWithToken(h, claim), flow.EvRunClosed, flow.EvPlanProposed, flow.EvFlagRaised)
-			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 			if item := h.item("I1"); !reflect.DeepEqual(item.Slices, []string{"I1.1"}) || item.AutoApproval != nil {
 				t.Fatal(item)
 			}
@@ -423,7 +423,7 @@ func TestPlanGateLegacyLogReplaysUnchanged(t *testing.T) {
 	h.backlog(1)
 	claim := claimGatePlan(h)
 	wantEventTypes(t, h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", gateTestSlices)), flow.EvRunClosed, flow.EvPlanProposed, flow.EvFlagRaised)
-	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil, nil))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
 	transitions, _ := h.eng.Transitions("default", 0, 100)
 	h.eng = h.reload()
 	if replayed, _ := h.eng.Transitions("default", 0, 100); !reflect.DeepEqual(replayed, transitions) {

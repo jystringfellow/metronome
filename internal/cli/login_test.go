@@ -97,7 +97,7 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 					specs = append(specs, flow.SliceSpec{Title: fmt.Sprintf("Example %d", n+1), Repo: "acme/app", Approvers: []string{"rev"}})
 				}
 				must(eng.ProposePlan(ctx, "planner", "", "I1", specs, ""))
-				must(eng.ApprovePlan(ctx, "pat", "", "I1", nil, nil))
+				must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 			}
 
 			issuer := oidctest.New(t)
