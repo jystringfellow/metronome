@@ -9,6 +9,12 @@ page reads, paginated title/rich text/people reads, an empty people list, a part
 user lookup, and status/select/rich-text PATCH responses. `incomplete.json` simulates truncation.
 Tests also generate synthetic 499/500-row ties and HTTP 400/403/404 responses.
 
+- `blocks-first.json` and `blocks-last.json` model `blocks.ts` at SDK revision `047c67d659`.
+  `TestItemsBodyIntent` uses them to check paginated paragraphs and ignored headings and bullets.
+- `relation-schema.json` models the same-source relation config from `data-sources.ts` at that revision.
+  `relation-first.json` and `relation-last.json` model the paginated relation items from `pages.ts`.
+  `TestItemsPageSize` uses all three; `TestItemsAfterRelation` also uses the schema.
+
 The PATCH JSON property key uses the schema ID as returned, and `filter_properties` decodes each ID
 before encoding it once in the query string. These forms are checked against the pinned SDK, not a live
 workspace. Recorded captures and a live run are deferred until a test Notion integration exists.

@@ -222,7 +222,7 @@ func TestNotionPublishCLIFlagsAndHelp(t *testing.T) {
 		t.Fatal(code, out.String())
 	}
 	out.Reset()
-	if code := cli.Run(t.Context(), []string{"help"}, &out, &out); code != 0 || !strings.Contains(out.String(), "notion items") || !strings.Contains(out.String(), "notion publish") {
+	if code := cli.Run(t.Context(), []string{"help"}, &out, &out); code != 0 || !strings.Contains(out.String(), "notion items") || !strings.Contains(out.String(), "notion publish") || !strings.Contains(out.String(), "--after-property") {
 		t.Fatal(code, out.String())
 	}
 }

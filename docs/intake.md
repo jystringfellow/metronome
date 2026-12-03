@@ -362,6 +362,11 @@ filter, so Done pages count toward the 500-row cutoff and non-ready Done pages c
 `--status-property` defaults to `Status` (status or select) and `--title-property` to `Name`.
 Optional `--intent-property` and `--criteria-property` read rich
 text; each nonblank criteria line is one criterion (maximum 50). An empty title becomes `Untitled`.
+Without `--intent-property`, intent comes from the plain text of nonempty top-level paragraphs, joined
+with blank lines. Other block types and nested blocks are ignored. Reading stops after collecting more
+than 500 runes or reading 200 blocks. Intent is capped at 500 runes and ends in `…` when the block
+bound cuts the scan short. This adds up to two block requests per row with full 100-block pages;
+setting `--intent-property` skips block reads entirely.
 `--rank-property` reads a number (unranked last, then creation time and page ID break ties), and
 `--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
 normalised, deduplicated, and limited to 20.
@@ -373,15 +378,21 @@ status stays Ready even if it has a person assigned. An unset status, or another
 does not correspond to an active local item, is emitted as a foreign claim. Notion refs are
 `notion:<lowercase dashed page ID>`.
 
+`--after-property NAME` must name a relation to the same data source. It adds paginated property-item
+requests per row and carries related pages as `after` refs in link order, without duplicates or
+self-references. Related pages outside the query result (including Done pages excluded by
+`--done-statuses`) are reported on stderr and not carried.
+
 To guard against truncated reads, the query uses at most 99 open status options plus the empty
 status condition when done statuses are excluded. At **500 rows or more** intake fails even if the
 last response says there is no next page and omits the completeness marker. Any response with a
 `request_status` marker must say `complete`, including the final response. Broken cursors, partial
-or trashed pages, invalid inline properties and incomplete property-item reads also fail with no
+or trashed pages, invalid inline properties and incomplete block or property-item reads also fail with no
 backlog JSON. A complete empty result prints `{"items":[]}` and can shelf missing Ready items.
 The [synthetic fixture checks](../internal/notion/testdata/2025-09-03/README.md) cover the 499/500
 boundary and incomplete markers separately. The query shape, PATCH property key and
-`filter_properties` encoding are checked against the pinned SDK, not a live workspace. Live captures
+`filter_properties` encoding, and block and relation response shapes are checked against the pinned SDK,
+not a live workspace. Live captures
 and a live run are deferred until a test Notion integration exists.
 
 ## Example: writing another source command

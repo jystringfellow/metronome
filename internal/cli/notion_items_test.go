@@ -79,6 +79,8 @@ func TestNotionItemsCLIUsageAndTokenRedaction(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, notionList(fmt.Sprintf(`{"object":"property_item","type":"title","title":{"plain_text":%q}}`, notionToken)))
+		case "/blocks/" + notionPage + "/children":
+			fmt.Fprint(w, notionList(""))
 		default:
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
@@ -124,6 +126,8 @@ func TestNotionIntakeCommandOwnerAndEmptyMirror(t *testing.T) {
 			fmt.Fprint(w, notionList(`{"object":"property_item","type":"title","title":{"plain_text":"Assigned page"}}`))
 		case "/pages/" + notionPage + "/properties/people_id":
 			fmt.Fprint(w, notionList(`{"object":"property_item","type":"people","people":{"object":"user","type":"person","person":{"email":"owner@example.com"}}}`))
+		case "/blocks/" + notionPage + "/children":
+			fmt.Fprint(w, notionList(""))
 		default:
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
@@ -150,6 +154,99 @@ func TestNotionIntakeCommandOwnerAndEmptyMirror(t *testing.T) {
 	items = e.board().Items
 	if len(items) != 1 || items[0].Status != flow.ItemShelved {
 		t.Fatal(items)
+	}
+}
+
+func TestNotionItemsCLIBlockCompleteness(t *testing.T) {
+	t.Setenv("NOTION_TOKEN", notionToken)
+	t.Setenv("METRONOME_ITEMS", "")
+	for _, tc := range []struct {
+		name, response, wantError string
+		status                    int
+	}{
+		{"HTTP error", "", "HTTP 403", 403},
+		{"invalid JSON", "{", "invalid Notion JSON response", 200},
+		{"wrong object", `{"object":"block","results":[],"has_more":false}`, "expected a Notion block list", 200},
+		{"missing has_more", `{"object":"list","results":[]}`, "missing has_more", 200},
+		{"missing cursor", `{"object":"list","results":[],"has_more":true}`, "next_cursor", 200},
+		{"repeated cursor", `{"object":"list","results":[],"has_more":true,"next_cursor":"next"}`, "next_cursor", 200},
+		{"incomplete status", `{"object":"list","results":[],"has_more":false,"request_status":{"type":"incomplete"}}`, "incomplete Notion request_status", 200},
+		{"complete status", `{"object":"list","results":[],"has_more":false,"request_status":{"type":"complete"}}`, "", 200},
+		{"no status", notionList(""), "", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var blockReads int
+			url := notionServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/data_sources/" + notionSource:
+					fmt.Fprint(w, notionSchema)
+				case "/data_sources/" + notionSource + "/query":
+					fmt.Fprint(w, notionList(notionRow(notionPage, "ready")))
+				case "/pages/" + notionPage + "/properties/title":
+					fmt.Fprint(w, notionList(""))
+				case "/blocks/" + notionPage + "/children":
+					blockReads++
+					if blockReads > 2 || (blockReads == 2 && r.URL.Query().Get("start_cursor") != "next") {
+						t.Errorf("unexpected block request: %s", r.URL)
+						w.WriteHeader(500)
+						return
+					}
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.response)
+				default:
+					t.Errorf("unexpected path: %s", r.URL)
+					w.WriteHeader(404)
+				}
+			})
+			args := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "pat", "--token-env", "NOTION_TOKEN"}
+			var out, notes bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{NotionBaseURL: url})
+			if tc.wantError == "" {
+				if code != 0 || !strings.Contains(out.String(), "notion:"+notionPage) || notes.Len() != 0 {
+					t.Fatal(code, out.String(), notes.String())
+				}
+			} else if code != 1 || out.Len() != 0 || !strings.Contains(notes.String(), tc.wantError) || strings.Contains(notes.String(), notionToken) {
+				t.Fatal(code, out.String(), notes.String())
+			}
+			if tc.name == "repeated cursor" && blockReads != 2 {
+				t.Fatal(blockReads)
+			}
+		})
+	}
+}
+
+func TestNotionItemsCLIAfterRedaction(t *testing.T) {
+	const token = "deadbeef-cafe"
+	const related = token + "-0000-0000-000000000005"
+	const excluded = token + "-0000-0000-000000000006"
+	t.Setenv("NOTION_TOKEN", token)
+	t.Setenv("METRONOME_ITEMS", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Notion-Version") != "2025-09-03" {
+			t.Error("incorrect Notion request headers")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/data_sources/" + notionSource:
+			fmt.Fprint(w, strings.TrimSuffix(notionSchema, "}}")+`,"Blocked":{"id":"after_id","type":"relation","relation":{"data_source_id":"`+notionSource+`"}}}}`)
+		case "/data_sources/" + notionSource + "/query":
+			fmt.Fprint(w, notionList(notionRow(notionPage, "ready")+","+notionRow(related, "ready")))
+		case "/pages/" + notionPage + "/properties/after_id":
+			fmt.Fprint(w, notionList(fmt.Sprintf(`{"object":"property_item","type":"relation","relation":{"id":%q}},{"object":"property_item","type":"relation","relation":{"id":%q}}`, related, excluded)))
+		default:
+			fmt.Fprint(w, notionList(""))
+		}
+	}))
+	t.Cleanup(server.Close)
+	args := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "pat", "--token-env", "NOTION_TOKEN", "--after-property", "Blocked"}
+	var out, notes bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{NotionBaseURL: server.URL})
+	if strings.Contains(out.String()+notes.String(), token) {
+		t.Fatal("Notion token leaked")
+	}
+	var result struct{ Items []flow.BacklogItem }
+	if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || len(result.Items) != 2 || len(result.Items[0].After) != 1 || result.Items[0].After[0] != "notion:[redacted]-0000-0000-000000000005" || !strings.Contains(notes.String(), "notion:[redacted]-0000-0000-000000000006") {
+		t.Fatal(code, out.String(), notes.String(), err)
 	}
 }
 

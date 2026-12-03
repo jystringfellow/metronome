@@ -1,0 +1,5 @@
+{
+  "object": "list", "type": "property_item", "has_more": false, "next_cursor": null,
+  "property_item": {"id": "after_id", "type": "relation", "relation": {}, "next_url": null},
+  "results": [{"object": "property_item", "id": "after_id", "type": "relation", "relation": {"id": "00000000-0000-0000-0000-000000000005"}}]
+}

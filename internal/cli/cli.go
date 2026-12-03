@@ -178,7 +178,7 @@ Azure DevOps:
                          read transitions and update work item state, assignee, claim tag and PR links
 
 Notion:
-  notion items --database ID --token-env NAME --ready-statuses S,... [--owner WHO | --owner-property NAME]
+  notion items --database ID --token-env NAME --ready-statuses S,... [--owner WHO | --owner-property NAME] [--after-property NAME]
                          print backlog JSON from a Notion data source; see docs/intake.md
 ` + notionPublishUsage + `
 
