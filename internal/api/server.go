@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -239,6 +240,9 @@ type GitHubRequest struct {
 	By            string               `json:"by"`
 
 	Command *flow.RecordedCommand `json:"command,omitempty"`
+
+	Overflow        []flow.ReviewComment `json:"overflow,omitempty"`
+	OverflowOmitted int                  `json:"overflow_omitted,omitempty"`
 }
 
 type AdoptRequest = flow.Adoption
@@ -507,9 +511,11 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		case "approved":
 			return eng.PRApproved(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By)
 		case "changes-requested":
-			return eng.PRChangesRequested(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments)
+			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
+				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted})
 		case "review-rework":
-			return eng.ReviewRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments)
+			return eng.ReviewReworkWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments,
+				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted})
 		case "review-commands-tracked":
 			if req.Held {
 				return eng.HoldReviewCommands(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
@@ -778,12 +784,30 @@ func (s *server) planHistory(w http.ResponseWriter, r *http.Request) {
 // brief serves the run's brief in the shape `next --json` prints, built from the same projection.
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	query := r.URL.Query()
+	page := 1
+	if query.Has("review_page") {
+		var err error
+		page, err = strconv.Atoi(query.Get("review_page"))
+		if err != nil || page < 1 {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "review_page must be a positive integer"})
+			return
+		}
+	}
 	var b *Brief
 	var err error
 	s.eng.View(func(st *flow.State) {
 		run := st.Runs[id]
 		if run == nil {
 			err = &flow.Error{Code: flow.CodeNotFound, Message: "unknown run " + strconv.Quote(id)}
+			return
+		}
+		if query.Has("review_page") && (run.Stage == "plan" || run.Stage == "release") {
+			err = &flow.Error{Code: flow.CodeInvalid, Message: "review_page applies to execution briefs only"}
+			return
+		}
+		if page > max(1, run.History.ReviewPages) {
+			err = &flow.Error{Code: flow.CodeInvalid, Message: fmt.Sprintf("review page %d is not stored; %d review comment entries are not stored (review_comments_unstored)", page, run.History.ReviewCommentsUnstored)}
 			return
 		}
 		switch run.Stage {
@@ -793,6 +817,12 @@ func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 			b, err = releaseRunBrief(st, run)
 		default:
 			b, err = executionBrief(st, run)
+			if err == nil && page == 2 {
+				b.History.ReviewComments = slices.Clone(run.History.Overflow)
+				b.History.ReviewCommands = []flow.HistoryCommand{}
+				b.History.ReviewPage = page
+				b.History.ReviewCommentsNotice = ReviewCommentsNotice
+			}
 		}
 	})
 	if err != nil {

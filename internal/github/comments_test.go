@@ -348,8 +348,11 @@ func TestRequestChangesUnaffectedByCommandFloor(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			verdict := gapFixtureComment("R1", test.body, gapTime)
 			activity := &Activity{Visibility: "PRIVATE", Conversation: test.conversation, ReviewBodies: []ReviewBody{{Comment: verdict, State: ReviewChangesRequested, CommitSHA: "abc"}}}
-			wantComments := append(test.entries, flow.ReviewComment{Kind: "review", ID: "R1", Author: "pat", URL: "https://example.com/R1", CreatedAt: gapTime, Text: test.body})
+			wantComments := append(slices.Clone(test.entries), flow.ReviewComment{Kind: "review", ID: "R1", Author: "pat", URL: "https://example.com/R1", CreatedAt: gapTime, Text: test.body})
 			want := &Action{Event: "changes-requested", RequestID: "github:I1.1:acme/app#7:review:R1", Request: api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc", By: "pat", Comments: wantComments}}
+			if len(test.entries) == 99 {
+				want.Request.Overflow = eligibleEntries[99:]
+			}
 			for _, floor := range []time.Time{{}, submitted} {
 				sl.PR.CommandsFrom = floor
 				action, notes, _, err := ReviewTrigger(sl, flow.DefaultReviewSettings(), activity, snap, sl.PR.HeadSeenAt, nil)

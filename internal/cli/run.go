@@ -721,7 +721,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			replyErr = nil
 		}
 		if replyErr == nil {
-			if err := flow.ValidateReplyIDs(replies, b.History.ReviewComments); err != nil {
+			if err := flow.ValidateReplyShape(replies); err != nil {
 				return a.reportCloseError(operation, err)
 			}
 			replyErr = flow.ValidateReplyNotes(replies)

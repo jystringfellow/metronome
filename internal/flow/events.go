@@ -269,9 +269,11 @@ type prApproved struct {
 }
 
 type prChangesRequested struct {
-	Comments []ReviewComment `json:"comments,omitempty"`
-	SliceID  string          `json:"slice_id"`
-	By       string          `json:"by"`
+	Comments        []ReviewComment `json:"comments,omitempty"`
+	SliceID         string          `json:"slice_id"`
+	By              string          `json:"by"`
+	Overflow        []ReviewComment `json:"overflow,omitempty"`
+	OverflowOmitted int             `json:"overflow_omitted,omitempty"`
 }
 
 type reworkFixed struct {
@@ -1018,6 +1020,7 @@ func (s *State) apply(e Event) error {
 		case CloseSubmitted:
 			sl.clearKeptApproval()
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+			sl.clearReviewOverflow()
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
 			sl.SubmittedAt = e.At
 			sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
@@ -1061,6 +1064,7 @@ func (s *State) apply(e Event) error {
 			}
 		} else {
 			sl.CommandTracking = nil
+			sl.clearReviewOverflow()
 			oldEntries := map[string]bool{}
 			sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
 				if cmd.CarriedBy == "" && (cmd.Repo != p.Repo || cmd.Number != p.Number) {
@@ -1128,6 +1132,7 @@ func (s *State) apply(e Event) error {
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+		sl.clearReviewOverflow()
 		sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		sl.Version++
 	case EvPRReadyForReview:
@@ -1208,6 +1213,7 @@ func (s *State) apply(e Event) error {
 			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+			sl.clearReviewOverflow()
 			sl.ReworkAt = e.At
 			sl.Version++
 		}
@@ -1227,6 +1233,7 @@ func (s *State) apply(e Event) error {
 		sl.ChangesRequestedBy, sl.FailedHead = p.By, ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, "changes_requested", p.By
+		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.ReviewRequestIDs = append(sl.ReviewRequestIDs, e.ID)
 		sl.Version++
 	case EvReviewCommandsTracked:
@@ -1273,6 +1280,7 @@ func (s *State) apply(e Event) error {
 		sl.FailedHead, sl.ChangesRequestedBy = "", ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, p.Trigger, p.By
+		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.Version++
 	case EvReviewRepliesSubmitted:
 		var p reviewRepliesSubmitted

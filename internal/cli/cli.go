@@ -1338,6 +1338,13 @@ func writeHistoryText(text *strings.Builder, h briefHistory) {
 	if h.ReviewCommentsOmitted > 0 {
 		fmt.Fprintf(text, "%d older review comment entries omitted from this brief\n", h.ReviewCommentsOmitted)
 	}
+	if h.ReviewPages > 1 {
+		fmt.Fprintf(text, "Read review page 2 (up to %d more entries) with GET /v1/runs/RUN/brief?review_page=2 or MCP get_brief with review_page 2\n",
+			min(flow.ReviewOverflowLimit, h.ReviewCommentsOmitted-h.ReviewCommentsUnstored))
+	}
+	if h.ReviewCommentsUnstored > 0 {
+		fmt.Fprintf(text, "%d lower-ranked review entries are not stored\n", h.ReviewCommentsUnstored)
+	}
 	if h.ReviewCommentsNotice != "" {
 		fmt.Fprintln(text, h.ReviewCommentsNotice)
 	}
@@ -1412,20 +1419,11 @@ func (a *app) submit(ctx context.Context, args []string) error {
 	}
 	ctx = useRunToken(ctx)
 	replies, err := readReplies(*repliesPath)
-	if err == nil && len(replies) > 0 {
-		var history flow.SliceHistory
-		if readErr := a.client.Get(ctx, "/v1/runs/"+fs.Arg(0)+"/history", &history); readErr != nil {
-			var status *api.StatusError
-			if a.requestID == "" || a.credentials.getenv("METRONOME_RUN_TOKEN") == "" ||
-				!errors.As(readErr, &status) || status.Code != http.StatusUnauthorized {
-				return readErr
-			}
-		} else {
-			if err := flow.ValidateReplyIDs(replies, history.ReviewComments); err != nil {
-				return err
-			}
-			err = flow.ValidateReplyNotes(replies)
+	if err == nil {
+		if err := flow.ValidateReplyShape(replies); err != nil {
+			return err
 		}
+		err = flow.ValidateReplyNotes(replies)
 	}
 	if err != nil {
 		replies = nil

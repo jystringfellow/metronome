@@ -646,12 +646,18 @@ func TestRunInvalidReviewRepliesStillSubmits(t *testing.T) {
 
 func reviewReworkEnv(t *testing.T) *env {
 	t.Helper()
+	return reviewReworkEnvWithOverflow(t, flow.ReviewOverflow{})
+}
+
+func reviewReworkEnvWithOverflow(t *testing.T, overflow flow.ReviewOverflow) *env {
+	t.Helper()
 	e := newBriefEnv(t)
 	e.submittedBrief()
 	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--success")
 	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
 	client := api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: e.http}
 	req := api.ReviewReworkRequest{SliceID: "I1.1", HeadSHA: "abc123", Trigger: "comments", Comments: []flow.ReviewComment{{Kind: "thread", ID: "T1", Author: "pat", Path: "app.go", Line: 7, URL: "https://example.com/review", Text: "line one\r\n\x1b[31mline two"}, {Kind: "conversation", ID: "C1", Author: "pat", Text: "line\roverwrite"}}}
+	req.Overflow, req.OverflowOmitted = overflow.Entries, overflow.Omitted
 	if err := client.Post(t.Context(), "/v1/github/review-rework", "", req, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -660,12 +666,14 @@ func reviewReworkEnv(t *testing.T) *env {
 
 func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
 	for _, mode := range []string{"submit", "run"} {
-		for _, invalid := range []string{"unknown", "duplicate"} {
+		for _, invalid := range []string{"unknown", "duplicate", "missing"} {
 			t.Run(mode+"/"+invalid, func(t *testing.T) {
 				e := reviewReworkEnv(t)
 				second := "T1"
 				if invalid == "unknown" {
 					second = "not-in-brief"
+				} else if invalid == "missing" {
+					second = ""
 				}
 				replies := []flow.ReviewReply{{Comment: "T1", Addressed: true}, {Comment: second}}
 				file := e.file("replies.json", replies)
@@ -678,7 +686,7 @@ func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
 					output, code = e.run("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
 				}
 				message := "reply does not name a brief comment"
-				if invalid == "duplicate" {
+				if invalid != "unknown" {
 					message = "duplicate reply comment ID"
 				}
 				if code != 1 || !strings.Contains(output, message) {
@@ -695,6 +703,30 @@ func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestInvalidReplyNoteSubmitsWithoutReplies(t *testing.T) {
+	for _, mode := range []string{"submit", "run"} {
+		t.Run(mode, func(t *testing.T) {
+			e := reviewReworkEnv(t)
+			file := e.file("replies.json", []flow.ReviewReply{{Comment: "T1", Addressed: true, Note: "two\nlines"}})
+			var output string
+			var code int
+			if mode == "run" {
+				output, code = e.run("laptop", "run", "--slice", "I1.1", "--runner", "laptop", "--", "sh", "-c", `cat "$1" > "$METRONOME_REPLIES_FILE" && printf '%s\n' metronome/I1.1 > "$METRONOME_BRANCH_FILE"`, "sh", file)
+			} else {
+				e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.1")
+				output, code = e.run("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
+			}
+			if code != 1 || !strings.Contains(output, "must be single-line") {
+				t.Fatal(code, output)
+			}
+			sl := e.board().Slices[0]
+			if sl.Status != flow.SliceSubmitted || len(sl.PendingReplies) != 1 || sl.PendingReplies[0].Replies[0].Addressed || sl.PendingReplies[0].Replies[0].Note != "" {
+				t.Fatal(sl)
+			}
+		})
 	}
 }
 
