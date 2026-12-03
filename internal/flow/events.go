@@ -60,6 +60,7 @@ const (
 	EvSliceClaimed            = "slice_claimed"
 	EvRunTokenIssued          = "run_token_issued"
 	EvHeartbeat               = "heartbeat"
+	EvTickRequestBound        = "tick_request_bound"
 	EvRunClosed               = "run_closed"
 	EvSliceParked             = "slice_parked"
 	EvPROpened                = "pr_opened"
@@ -73,6 +74,8 @@ const (
 	EvWaitsNotified           = "waits_notified"
 	EvRuleAdded               = "rule_added"
 	EvRuleRemoved             = "rule_removed"
+	EvRuleShared              = "rule_shared"
+	EvRuleUnshared            = "rule_unshared"
 	EvRuleMatchesNotified     = "rule_matches_notified"
 	EvPREnded                 = "pr_ended"
 	EvPRNoticesRecorded       = "pr_notices_recorded"
@@ -299,6 +302,8 @@ func (s *State) Apply(e Event) error {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvTickRequestBound:
+		return nil
 	case EvActionProposed, EvActionConfirmed, EvActionClosed:
 		return s.applyProposal(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
@@ -1338,7 +1343,7 @@ func (s *State) apply(e Event) error {
 		it.ReleaseVerified = false
 	case EvWaitsNotified:
 		return s.applyWaitsNotified(e)
-	case EvRuleAdded, EvRuleRemoved, EvRuleMatchesNotified:
+	case EvRuleAdded, EvRuleRemoved, EvRuleShared, EvRuleUnshared, EvRuleMatchesNotified:
 		return s.applyRuleEvent(e)
 	case EvPREnded:
 		return s.applyPREnded(e)

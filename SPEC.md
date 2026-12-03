@@ -233,14 +233,21 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
   `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
-- Personal notify rules (2026-12-03): verified actors may add, copy, list and remove their own rules
-  in a workstream; live rules are shareable and only the rule owner may remove a rule.
+- Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
+  and copy live shared rules in a workstream. Rules start private; only their owner may share,
+  unshare or remove them. Sharing never crosses workstreams. Copies belong to the copying actor,
+  start private and inherit settings, not matches. The copy's `rule_added` records `copied_from`
+  with the immediate source's `rule_id`, `owner` and add `seq`; plain adds omit it. The source's
+  copy count measures reuse, not delivery, and never decrements. Existing copies continue to
+  match independently when the source is unshared or removed.
   Moderation remains Open. Rule data is limited to a closed trigger and an optional approver filter.
   Matching happens at stored event
   sequence and snapshots subject metadata for replay. At most 500 rules per workstream and 100
   pending matches per rule are kept; removal retains released matches for issued acknowledgements,
   bounded by the newest 20 removed rules per owner and 200 per workstream. Rule commands bind
-  request IDs to verified identity, actor, workstream and operation. This slice implements F159(7)
+  request IDs to verified identity, actor, workstream and operation. Rule writes and tick cannot
+  reuse each other's IDs: explicit tick requests reserve fresh IDs durably with `tick_request_bound`,
+  even when there is no housekeeping to do. This slice implements F159(7)
   as an independent delivery loop rather than a second phase of the wait loop. Operators opt into a separate
   `notify-rules` loop; a rule child waits for an active wait round, but never holds up a later wait
   round. Rule events are forward-only. See [personal rules](docs/notify.md#personal-rules) for the

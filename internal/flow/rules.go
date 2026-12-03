@@ -33,21 +33,45 @@ var ruleTriggers = map[string][]string{
 type RuleSpec struct {
 	Trigger      string `json:"trigger,omitempty"`
 	ApproverOnly bool   `json:"approver_only,omitempty"`
-	CopiedFrom   string `json:"copied_from,omitempty"`
+}
+
+type RuleProvenance struct {
+	RuleID string `json:"rule_id"`
+	Owner  string `json:"owner"`
+	Seq    int64  `json:"seq"`
+	legacy bool
+}
+
+func (p *RuleProvenance) UnmarshalJSON(data []byte) error {
+	switch data[0] {
+	case '"':
+		*p = RuleProvenance{legacy: true}
+		return json.Unmarshal(data, &p.RuleID)
+	case '{':
+		type provenance RuleProvenance
+		*p = RuleProvenance{}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		return decoder.Decode((*provenance)(p))
+	default:
+		return fmt.Errorf("invalid rule provenance")
+	}
 }
 
 type Rule struct {
-	ID           string    `json:"id"`
-	Workstream   string    `json:"workstream"`
-	Owner        string    `json:"owner"`
-	Trigger      string    `json:"trigger"`
-	ApproverOnly bool      `json:"approver_only"`
-	CopiedFrom   string    `json:"copied_from,omitempty"`
-	AddedSeq     int64     `json:"added_seq"`
-	AddedAt      time.Time `json:"added_at"`
-	RemovedSeq   int64     `json:"removed_seq,omitempty"`
-	Dropped      int       `json:"dropped"`
-	Pending      int       `json:"pending"`
+	ID           string          `json:"id"`
+	Workstream   string          `json:"workstream"`
+	Owner        string          `json:"owner"`
+	Trigger      string          `json:"trigger"`
+	ApproverOnly bool            `json:"approver_only"`
+	CopiedFrom   *RuleProvenance `json:"copied_from,omitempty"`
+	Shared       bool            `json:"shared"`
+	CopyCount    int             `json:"copy_count"`
+	AddedSeq     int64           `json:"added_seq"`
+	AddedAt      time.Time       `json:"added_at"`
+	RemovedSeq   int64           `json:"removed_seq,omitempty"`
+	Dropped      int             `json:"dropped"`
+	Pending      int             `json:"pending"`
 	keys         []string
 }
 
@@ -60,10 +84,10 @@ type ruleRef struct {
 
 type ruleAdded struct {
 	ruleRef
-	Owner        string `json:"owner"`
-	Trigger      string `json:"trigger"`
-	ApproverOnly bool   `json:"approver_only"`
-	CopiedFrom   string `json:"copied_from,omitempty"`
+	Owner        string          `json:"owner"`
+	Trigger      string          `json:"trigger"`
+	ApproverOnly bool            `json:"approver_only"`
+	CopiedFrom   *RuleProvenance `json:"copied_from,omitempty"`
 }
 
 type RulePair struct {
@@ -200,6 +224,18 @@ func (s *State) applyRuleEvent(event Event) error {
 			s.Workstreams[payload.Workstream] == nil || payload.Owner == "" || !ValidIdentity(payload.Owner) {
 			return fmt.Errorf("invalid %s payload", event.Type)
 		}
+		if provenance := payload.CopiedFrom; provenance != nil {
+			source := s.rules[provenance.RuleID]
+			if source == nil || source.Workstream != payload.Workstream {
+				return fmt.Errorf("invalid %s source rule", event.Type)
+			}
+			if provenance.legacy {
+				*provenance = RuleProvenance{RuleID: source.ID, Owner: source.Owner, Seq: source.AddedSeq}
+			} else if source.RemovedSeq != 0 || !source.Shared || provenance.Owner != source.Owner || provenance.Seq != source.AddedSeq {
+				return fmt.Errorf("invalid %s provenance", event.Type)
+			}
+			source.CopyCount++
+		}
 		s.nextRule++
 		s.rules[payload.RuleID] = &Rule{ID: payload.RuleID, Workstream: payload.Workstream, Owner: payload.Owner,
 			Trigger: payload.Trigger, ApproverOnly: payload.ApproverOnly, CopiedFrom: payload.CopiedFrom,
@@ -208,6 +244,17 @@ func (s *State) applyRuleEvent(event Event) error {
 			index := ruleIndex{payload.Workstream, kind}
 			s.liveRules[index] = append(s.liveRules[index], payload.RuleID)
 		}
+	case EvRuleShared, EvRuleUnshared:
+		var payload ruleRef
+		if err := decodeRuleEvent(event, &payload); err != nil {
+			return err
+		}
+		rule := s.rules[payload.RuleID]
+		shared := event.Type == EvRuleShared
+		if rule == nil || rule.Workstream != payload.Workstream || rule.RemovedSeq != 0 || rule.Shared == shared {
+			return fmt.Errorf("invalid %s payload", event.Type)
+		}
+		rule.Shared = shared
 	case EvRuleRemoved:
 		var payload ruleRef
 		if err := decodeRuleEvent(event, &payload); err != nil {
@@ -297,9 +344,12 @@ func (e *Engine) ruleCommand(ctx context.Context, actor, requestID, ws, kind, ta
 		if err := json.Unmarshal(first.Data, &payload); err != nil {
 			return Result{}, err
 		}
-		priorTarget := payload.CopiedFrom
-		if kind == EvRuleRemoved {
-			priorTarget = payload.RuleID
+		priorTarget := payload.RuleID
+		if kind == EvRuleAdded {
+			priorTarget = ""
+			if payload.CopiedFrom != nil {
+				priorTarget = "copy:" + payload.CopiedFrom.RuleID
+			}
 		}
 		if payload.Workstream != ws || priorTarget != target {
 			return Result{}, errRuleReplay
@@ -324,34 +374,67 @@ func (e *Engine) ruleCommand(ctx context.Context, actor, requestID, ws, kind, ta
 }
 
 func (e *Engine) AddRule(ctx context.Context, actor, requestID, ws string, spec RuleSpec) (Result, error) {
-	return e.ruleCommand(ctx, actor, requestID, ws, EvRuleAdded, spec.CopiedFrom, func(d *decider) error {
-		if spec.CopiedFrom != "" {
-			if spec.Trigger != "" || spec.ApproverOnly {
-				return fail(CodeInvalid, "copied_from cannot be combined with a trigger or approver_only")
-			}
-			from := d.s.rules[spec.CopiedFrom]
-			if from == nil || from.RemovedSeq != 0 || from.Workstream != ws {
-				return errUnknown("live rule", spec.CopiedFrom)
-			}
-			spec.Trigger, spec.ApproverOnly = from.Trigger, from.ApproverOnly
-		}
+	return e.ruleCommand(ctx, actor, requestID, ws, EvRuleAdded, "", func(d *decider) error {
 		if ruleTriggers[spec.Trigger] == nil {
 			return fail(CodeInvalid, "unknown rule trigger")
 		}
-		count := 0
-		for _, rule := range d.s.rules {
-			if rule.RemovedSeq == 0 && rule.Workstream == ws {
-				count++
-				if rule.Owner == actor && rule.Trigger == spec.Trigger && rule.ApproverOnly == spec.ApproverOnly {
-					return fail(CodeConflict, "rule already exists")
-				}
+		return d.addRule(ws, actor, spec, nil)
+	})
+}
+
+func (e *Engine) CopyRule(ctx context.Context, actor, requestID, ws, sourceID string) (Result, error) {
+	return e.ruleCommand(ctx, actor, requestID, ws, EvRuleAdded, "copy:"+sourceID, func(d *decider) error {
+		source := d.s.rules[sourceID]
+		if source == nil || source.Workstream != ws || source.RemovedSeq != 0 || !source.Shared {
+			return errUnknown("shared rule", sourceID)
+		}
+		return d.addRule(ws, actor, RuleSpec{Trigger: source.Trigger, ApproverOnly: source.ApproverOnly},
+			&RuleProvenance{RuleID: source.ID, Owner: source.Owner, Seq: source.AddedSeq})
+	})
+}
+
+func (d *decider) addRule(ws, actor string, spec RuleSpec, provenance *RuleProvenance) error {
+	count := 0
+	for _, rule := range d.s.rules {
+		if rule.RemovedSeq == 0 && rule.Workstream == ws {
+			count++
+			if rule.Owner == actor && rule.Trigger == spec.Trigger && rule.ApproverOnly == spec.ApproverOnly {
+				return fail(CodeConflict, "rule already exists")
 			}
 		}
-		if count >= maxLiveRules {
-			return fail(CodeConflict, "workstream has 500 live rules")
+	}
+	if count >= maxLiveRules {
+		return fail(CodeConflict, "workstream has 500 live rules")
+	}
+	d.emit(EvRuleAdded, ruleAdded{ruleRef: ruleRef{Workstream: ws, RuleID: fmt.Sprintf("N%d", d.s.nextRule+1)},
+		Owner: actor, Trigger: spec.Trigger, ApproverOnly: spec.ApproverOnly, CopiedFrom: provenance})
+	return nil
+}
+
+func (e *Engine) ShareRule(ctx context.Context, actor, requestID, ws, ruleID string) (Result, error) {
+	return e.setRuleShared(ctx, actor, requestID, ws, ruleID, true)
+}
+
+func (e *Engine) UnshareRule(ctx context.Context, actor, requestID, ws, ruleID string) (Result, error) {
+	return e.setRuleShared(ctx, actor, requestID, ws, ruleID, false)
+}
+
+func (e *Engine) setRuleShared(ctx context.Context, actor, requestID, ws, ruleID string, shared bool) (Result, error) {
+	kind := EvRuleUnshared
+	if shared {
+		kind = EvRuleShared
+	}
+	return e.ruleCommand(ctx, actor, requestID, ws, kind, ruleID, func(d *decider) error {
+		rule := d.s.rules[ruleID]
+		if rule == nil || rule.Workstream != ws || rule.RemovedSeq != 0 {
+			return errUnknown("live rule", ruleID)
 		}
-		d.emit(EvRuleAdded, ruleAdded{ruleRef: ruleRef{Workstream: ws, RuleID: fmt.Sprintf("N%d", d.s.nextRule+1)},
-			Owner: actor, Trigger: spec.Trigger, ApproverOnly: spec.ApproverOnly, CopiedFrom: spec.CopiedFrom})
+		if rule.Owner != actor {
+			return fail(CodeForbidden, "only the rule owner can share or unshare it")
+		}
+		if rule.Shared != shared {
+			d.emit(kind, ruleRef{Workstream: ws, RuleID: ruleID})
+		}
 		return nil
 	})
 }
@@ -372,7 +455,7 @@ func (e *Engine) RemoveRule(ctx context.Context, actor, requestID, ws, ruleID st
 	})
 }
 
-func (e *Engine) Rules(ws, owner string, all bool) ([]Rule, error) {
+func (e *Engine) Rules(ws, owner string, shared bool) ([]Rule, error) {
 	var rules []Rule
 	e.View(func(s *State) {
 		if s.Workstreams[ws] == nil {
@@ -380,9 +463,13 @@ func (e *Engine) Rules(ws, owner string, all bool) ([]Rule, error) {
 		}
 		rules = []Rule{}
 		for _, rule := range s.rules {
-			if rule.Workstream == ws && rule.RemovedSeq == 0 && (all || rule.Owner == owner) {
+			if rule.Workstream == ws && rule.RemovedSeq == 0 && (shared && rule.Shared || !shared && rule.Owner == owner) {
 				view := *rule
 				view.keys = nil
+				if rule.CopiedFrom != nil {
+					provenance := *rule.CopiedFrom
+					view.CopiedFrom = &provenance
+				}
 				rules = append(rules, view)
 			}
 		}

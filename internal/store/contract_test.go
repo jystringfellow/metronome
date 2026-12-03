@@ -82,6 +82,7 @@ func TestContract(t *testing.T) {
 func contractRuleReplay(t *testing.T, factory storeFactory) {
 	ctx := t.Context()
 	auth := flow.WithAuth(ctx, "https://example.com", "person-subject")
+	copier := flow.WithAuth(ctx, "https://example.com", "copier-subject")
 	storage, reopen := factory(t)
 	open := func() *flow.Engine {
 		t.Helper()
@@ -101,21 +102,39 @@ func contractRuleReplay(t *testing.T, factory storeFactory) {
 	eng := open()
 	must(eng.CreateWorkstream(ctx, "pat", "", "team", flow.PartialLimits{}))
 	must(eng.SyncBacklog(ctx, "pat", "", "team", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
-	must(eng.AddRule(auth, "pat", "add", "team", flow.RuleSpec{Trigger: flow.EvFlagRaised}))
+	added := must(eng.AddRule(auth, "pat", "add", "team", flow.RuleSpec{Trigger: flow.EvFlagRaised})).Events[0]
 	must(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Example question", "pat"))
+	must(eng.ShareRule(auth, "pat", "share", "team", "N1"))
+	must(eng.CopyRule(copier, "sam", "copy", "team", "N1"))
+	must(eng.ShareRule(copier, "sam", "share-copy", "team", "N2"))
+	must(eng.TickRequest(auth, "tick"))
 	if reopen != nil {
 		storage = reopen()
 	}
 	eng = open()
+	if _, err := eng.UnshareRule(auth, "pat", "tick", "team", "N1"); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatalf("tick key not fenced after replay: %v", err)
+	}
+	shared, err := eng.Rules("team", "sam", true)
+	want := flow.RuleProvenance{RuleID: "N1", Owner: "pat", Seq: added.Seq}
+	if err != nil || len(shared) != 2 || shared[0].ID != "N1" || !shared[0].Shared || shared[0].CopyCount != 1 ||
+		shared[1].ID != "N2" || !shared[1].Shared || shared[1].CopiedFrom == nil || *shared[1].CopiedFrom != want {
+		t.Fatal(shared, err)
+	}
 	batch, err := eng.RuleBatch("team", nil, 100)
 	if err != nil || len(batch) != 1 || batch[0].Person != "pat" || batch[0].FlagID == "" {
 		t.Fatal(batch, err)
 	}
+	must(eng.UnshareRule(auth, "pat", "unshare", "team", "N1"))
 	must(eng.RemoveRule(auth, "pat", "remove", "team", "N1"))
 	if reopen != nil {
 		storage = reopen()
 	}
 	replayed := open()
+	remaining, err := replayed.Rules("team", "sam", true)
+	if err != nil || !reflect.DeepEqual(remaining, shared[1:]) {
+		t.Fatal(remaining, err)
+	}
 	eng.View(func(left *flow.State) {
 		replayed.View(func(right *flow.State) {
 			if !reflect.DeepEqual(left, right) {

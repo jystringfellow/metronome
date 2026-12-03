@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,17 +37,26 @@ func (s *server) registerRules(mux *routeMux) {
 	mux.HandleFunc("POST /v1/workstreams/{name}/rules", rulesVerified(decodeCommand(func(r *http.Request, c call, spec flow.RuleSpec) (flow.Result, error) {
 		return s.eng.AddRule(r.Context(), c.actor, c.requestID, r.PathValue("name"), spec)
 	}, ruleBody)))
-	mux.HandleFunc("POST /v1/workstreams/{name}/rules/{id}/remove", rulesVerified(decodeCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return s.eng.RemoveRule(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("id"))
-	}, ruleBody)))
+	for operation, command := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"remove": s.eng.RemoveRule, "share": s.eng.ShareRule, "unshare": s.eng.UnshareRule, "copy": s.eng.CopyRule,
+	} {
+		mux.HandleFunc("POST /v1/workstreams/{name}/rules/{id}/"+operation, rulesVerified(decodeCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+			return command(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("id"))
+		}, ruleBody)))
+	}
 	mux.HandleFunc("GET /v1/workstreams/{name}/rules", rulesVerified(func(w http.ResponseWriter, r *http.Request) {
-		all := r.URL.Query().Get("all") == "1"
-		rules, err := s.eng.Rules(r.PathValue("name"), r.Header.Get(HeaderActor), all)
+		query := r.URL.Query()
+		if query.Get("all") == "1" {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "use shared=1 instead of all=1"})
+			return
+		}
+		sharedOnly := query.Get("shared") == "1"
+		rules, err := s.eng.Rules(r.PathValue("name"), r.Header.Get(HeaderActor), sharedOnly)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		if !all {
+		if !sharedOnly {
 			writeJSON(w, http.StatusOK, rules)
 			return
 		}
@@ -55,10 +65,11 @@ func (s *server) registerRules(mux *routeMux) {
 			Owner        string `json:"owner"`
 			Trigger      string `json:"trigger"`
 			ApproverOnly bool   `json:"approver_only"`
+			CopyCount    int    `json:"copy_count"`
 		}
 		shared := make([]sharedRule, 0, len(rules))
 		for _, rule := range rules {
-			shared = append(shared, sharedRule{rule.ID, rule.Owner, rule.Trigger, rule.ApproverOnly})
+			shared = append(shared, sharedRule{rule.ID, rule.Owner, rule.Trigger, rule.ApproverOnly, rule.CopyCount})
 		}
 		writeJSON(w, http.StatusOK, shared)
 	}))

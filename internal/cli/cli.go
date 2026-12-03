@@ -138,8 +138,9 @@ People:
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
-  rule add --workstream W (--trigger T [--approver-only] | --copy ID)
-  rule list --workstream W [--all] | rule remove --workstream W ID
+  rule add --workstream W --trigger T [--approver-only]
+  rule list --workstream W [--shared]
+  rule remove|share|unshare|copy ID --workstream W
   release-done ITEM               finish a release by hand
 
 GitHub:

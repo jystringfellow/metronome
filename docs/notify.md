@@ -70,24 +70,38 @@ including any credentials that account can load from disk. Configure only comman
 
 ## Personal rules
 
-With [verified sign-in](authentication.md), anyone can add and remove their own rules and list or
-copy live rules in the same workstream. An actor header or a run token is not a sign-in. Only the
-rule's owner can remove it, not a workstream owner or operator acting on someone else's behalf.
+With [verified sign-in](authentication.md), anyone can manage their own rules and browse or copy
+live shared rules in the same workstream. Rules start private. Only the rule's owner can share,
+unshare or remove it, not a workstream owner or operator acting on someone else's behalf.
+An actor header or a run token is not a sign-in.
 
 ```sh
 metronome login
 metronome rule add --workstream example --trigger pr_ready_for_review --approver-only
 metronome rule list --workstream example
-metronome rule list --workstream example --all
-metronome rule add --workstream example --copy N2
+metronome rule share N1 --workstream example
+metronome rule list --shared --workstream example
+metronome rule copy N2 --workstream example
+metronome rule unshare N1 --workstream example
 metronome rule remove --workstream example N1
 ```
 
-`list` prints ID, trigger, `approver_only`, dropped and pending counts. `--all` instead shows ID,
-trigger, `approver_only` and owner for all live rules. Copy takes the source rule's trigger and
-`approver_only` setting, not its owner or matches. The HTTP routes are `POST` and `GET`
-`/v1/workstreams/{name}/rules` (`?all=1` to browse), and `POST /v1/workstreams/{name}/rules/{id}/remove`.
-For add, send `{"trigger":"item_done","approver_only":true}` or `{"copied_from":"N2"}`.
+`list` prints ID, trigger, `approver_only`, dropped count, pending count, shared status and copy
+count for your live rules. `--shared` prints ID, trigger, `approver_only`, owner and copy count
+for live shared rules, regardless of owner. Copy count measures reuse, not delivery: each new
+copy increments the source's count once, and unsharing or removing a copy does not decrement it.
+
+A copy takes the source rule's trigger and `approver_only` setting, not its owner, shared status
+or matches. It belongs to the caller, starts private and matches only events after its own add.
+Unsharing or removing the source prevents new copies but does not affect existing ones. Copying
+an unshared, removed or other-workstream rule returns 404. If you already have a live rule with
+the same trigger and `approver_only` setting, copying returns 409.
+
+Use `POST /v1/workstreams/{name}/rules` to add a rule with `{"trigger":"item_done","approver_only":true}`.
+Use `GET /v1/workstreams/{name}/rules` to list your rules, or add `?shared=1` to browse shared rules.
+The `POST /v1/workstreams/{name}/rules/{id}/share`, `/unshare`, `/copy` and `/remove` actions accept
+an empty body. `rule add --copy` and `copied_from` on the add route are no longer supported; use `copy`.
+Use `--shared` instead of `--all`; the old `?all=1` query returns 400.
 
 Rules contain no user-authored text, delivery targets, URLs or code. The trigger set is closed:
 
@@ -155,10 +169,24 @@ The latest 20 removed rules per actor within a workstream and at most 200 per wo
 along with their released keys. Pruned or already recorded keys are skipped, never requeued.
 
 Request IDs for rule writes are scoped to the verified issuer/subject, mapped actor, workstream and
-operation (including the source ID for copy or target ID for remove). They cannot be reused for
-ordinary commands, workstream management or tick. A no-op removal does not bind an ID.
+operation (including the source ID for copy or target ID for share, unshare or remove). A rule
+command cannot reuse an ID bound to another command, and ordinary commands, workstream management
+and tick refuse IDs bound to rule commands. A fresh `Idempotency-Key` on `POST /v1/tick` also binds
+the ID, even if there is no housekeeping to do. The audit log records `tick_request_bound`, but the
+tick response contains only housekeeping events. A repeat tick does not bind the same ID again;
+it still checks for housekeeping. A no-op removal, share or unshare does not bind an ID.
+An exact copy retry returns the original event without
+incrementing the count, even if the source is now unshared or removed.
 
 Design decision (2026-12-03): `rule_added`, `rule_removed` and `rule_matches_notified` are
 forward-only events. The record payload contains only match keys and people. Disabling delivery
 does not remove these events or pause matching. To roll back to a binary that predates them,
 restore a backup from before the first rule event.
+
+Sharing decision (2026-12-03): `rule_shared` and `rule_unshared` record the workstream and rule ID.
+Only the owner can change sharing and it never crosses workstreams. A copy's `rule_added` records
+`copied_from: {"rule_id":"N1","owner":"pat","seq":42}` for its immediate source, using the source's
+`rule_added` sequence. Plain adds omit `copied_from`. Replay of older string-valued `copied_from`
+events derives the owner and sequence from the recorded source rule. Sharing events, the new
+provenance object and `tick_request_bound` are forward-only: to roll back to a binary that predates
+this slice, restore a backup from before the first of those records.

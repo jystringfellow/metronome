@@ -88,7 +88,8 @@ Successful retries are `duplicate` and append no events. A mismatch or reuse bet
 and a legacy command returns 409. A legacy owner-change batch that happens to close proposals as stale
 still replays as a legacy batch. After run-credential ownership is checked, a proposal key used on a
 workstream management or handoff route returns 409 before the legacy replay checks, including the management
-403 check. Legacy keys on those routes behave as before. `POST /v1/tick` retains its existing behavior.
+403 check. Legacy keys on those routes behave as before. A tick using an existing proposal key still
+runs housekeeping and leaves the proposal key bound to the proposal.
 
 ## Audit events
 
