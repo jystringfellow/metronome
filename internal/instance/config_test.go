@@ -15,6 +15,33 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+func TestBoardOriginConfig(t *testing.T) {
+	for _, test := range []struct{ origin, client, invalid string }{
+		{"https://board.example.com", "board", ""},
+		{"http://127.0.0.1:8080", "board", ""},
+		{"https://board.example.com", "", "requires client_id"},
+		{"http://board.example.com", "board", "must be an HTTPS origin"},
+		{"ftp://board.example.com", "board", "must be an HTTPS origin"},
+		{"https://board.example.com/", "board", "must be an HTTPS origin"},
+		{"https://board.example.com/app", "board", "must be an HTTPS origin"},
+		{"https://board.example.com?", "board", "must be an HTTPS origin"},
+		{"https://board.example.com#fragment", "board", "must be an HTTPS origin"},
+		{"https://person@board.example.com", "board", "must be an HTTPS origin"},
+	} {
+		t.Run(test.origin+"/"+test.client, func(t *testing.T) {
+			config := fmt.Sprintf(`{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":%q,"board_origin":%q}}`, test.client, test.origin)
+			cfg, err := Parse(strings.NewReader(config))
+			if test.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), test.invalid) {
+					t.Fatalf("got %v, want %q", err, test.invalid)
+				}
+			} else if err != nil || cfg.Auth == nil || cfg.Auth.BoardOrigin != test.origin {
+				t.Fatalf("unexpected auth config: %+v, %v", cfg.Auth, err)
+			}
+		})
+	}
+}
+
 func TestTeamNotifyConfig(t *testing.T) {
 	const team = `{"name":"example","repos":["Acme/App"],"channel":"#example","mention":"@example","since":"2026-12-03T07:00:00Z"}`
 	const schedule = `{"every":"1m","command":["./notify-team"]}`

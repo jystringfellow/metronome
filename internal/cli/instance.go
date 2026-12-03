@@ -227,7 +227,7 @@ func dispatcherRound(ws string, dispatcher instance.Dispatcher, env []string) fu
 	return func(ctx context.Context, local *app) error {
 		options := dispatcherOptions(dispatcher, ws)
 		options.env = env
-		err := local.dispatchRuns(ctx, dispatcher, options, nil)
+		err := local.dispatchRuns(ctx, dispatcher, options, nil, nil)
 		if errors.Is(err, errDispatchStopped) {
 			<-ctx.Done()
 			return ctx.Err()

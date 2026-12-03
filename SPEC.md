@@ -127,6 +127,7 @@ Usage above the limit is Over limit (danger); a zero limit with no usage is No c
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
+The board turns off transitions and animations when the browser prefers reduced motion.
 
 ## 4. Work model and backward transitions
 
@@ -259,6 +260,19 @@ before confirming and requires `y` or `yes` on a terminal, or `--yes` to skip th
 records and pending proposals whose pins are not on the board. See [proposed actions](docs/proposals.md)
 for permissions and audit visibility.
 
+An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
+(no serve flag). The server checks startup readiness, run-token and trusted local requests first,
+then disabled board mode and public reads. Enabled session routes and marked POSTs require the
+configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
+credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
+protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
+Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
+and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
+the existing command rules. Plan approval requires the displayed proposal revision. Event-writing
+requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
+CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
+replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
@@ -333,6 +347,9 @@ Both models run at the same time through one claim protocol.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
+- A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup
+  snapshot and reports stage self-stops and a final exit summary. By default peers continue after a self-stop;
+  with `on_stage_stop: "exit"`, peers stop admitting claims and drain without killing their runs.
 
 Local vs cloud:
 

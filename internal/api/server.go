@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -24,18 +25,25 @@ const (
 )
 
 type Board struct {
-	ReleaseRuns  []flow.Run             `json:"release_runs,omitempty"`
-	PlanRuns     []flow.Run             `json:"plan_runs,omitempty"`
-	LeaseSeconds int64                  `json:"lease_seconds"`
-	Workstreams  []flow.WorkstreamView  `json:"workstreams"`
-	Limits       flow.Limits            `json:"limits"`
-	Usage        flow.Usage             `json:"usage"`
-	Items        []flow.Item            `json:"items"`
-	Slices       []flow.Slice           `json:"slices"`
-	Runs         []flow.Run             `json:"runs"`
-	Flags        []flow.Flag            `json:"flags"`
-	Loops        []supervise.LoopStatus `json:"loops"`
-	LoopsSince   *time.Time             `json:"loops_since,omitempty"`
+	ReleaseRuns  []flow.Run               `json:"release_runs,omitempty"`
+	PlanRuns     []flow.Run               `json:"plan_runs,omitempty"`
+	LeaseSeconds int64                    `json:"lease_seconds"`
+	Workstreams  []flow.WorkstreamView    `json:"workstreams"`
+	Limits       flow.Limits              `json:"limits"`
+	Usage        flow.Usage               `json:"usage"`
+	Items        []flow.Item              `json:"items"`
+	Slices       []flow.Slice             `json:"slices"`
+	Runs         []flow.Run               `json:"runs"`
+	Flags        []flow.Flag              `json:"flags"`
+	Loops        []supervise.LoopStatus   `json:"loops"`
+	LoopsSince   *time.Time               `json:"loops_since,omitempty"`
+	Proposals    map[string]BoardProposal `json:"proposals,omitempty"`
+}
+
+type BoardProposal struct {
+	Source       string `json:"source"`
+	HandProposer string `json:"hand_proposer,omitempty"`
+	Revision     int64  `json:"revision"`
 }
 
 type BacklogRequest struct {
@@ -97,8 +105,19 @@ type ProposeRequest struct {
 }
 
 type ApproveRequest struct {
-	Tier     *int   `json:"tier"`
-	Revision *int64 `json:"revision,omitempty"`
+	Tier             *int   `json:"tier"`
+	Revision         *int64 `json:"revision,omitempty"`
+	ProposalRevision *int64 `json:"proposal_revision,omitempty"`
+}
+
+func (req ApproveRequest) effectiveRevision() (*int64, error) {
+	if req.ProposalRevision != nil {
+		if req.Revision != nil && *req.Revision != *req.ProposalRevision {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "revision and proposal_revision must agree"}
+		}
+		return req.ProposalRevision, nil
+	}
+	return req.Revision, nil
 }
 
 type SendBackRequest struct {
@@ -391,7 +410,14 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		return eng.ProposePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Slices, req.Approver)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/approve", command(func(r *http.Request, c call, req ApproveRequest) (flow.Result, error) {
-		return eng.ApprovePlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier, req.Revision)
+		revision, err := req.effectiveRevision()
+		if err != nil {
+			return flow.Result{}, err
+		}
+		if _, session := r.Context().Value(boardSessionKey{}).(boardSession); session && revision == nil {
+			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "proposal_revision is required for board sessions"}
+		}
+		return eng.ApprovePlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier, revision)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
 		return eng.SendBackPlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.Revision)
@@ -513,6 +539,7 @@ func command[T any](fn func(r *http.Request, c call, req T) (flow.Result, error)
 
 func decodeCommand[T any](fn func(r *http.Request, c call, req T) (flow.Result, error), decode func(http.ResponseWriter, *http.Request, *T) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		session, board := r.Context().Value(boardSessionKey{}).(boardSession)
 		var runToken string
 		if auth := flow.AuthFrom(r.Context()); auth != nil && auth.RunToken != "" {
 			if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) == 2 {
@@ -525,9 +552,15 @@ func decodeCommand[T any](fn func(r *http.Request, c call, req T) (flow.Result, 
 			if decode != nil {
 				err = decode(w, r, &req)
 			} else {
+				if board {
+					r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+				}
 				dec := json.NewDecoder(r.Body)
 				dec.DisallowUnknownFields()
 				err = dec.Decode(&req)
+				if board && err == nil && dec.Decode(new(json.RawMessage)) != io.EOF {
+					err = errors.New("expected one JSON value")
+				}
 			}
 			if err != nil {
 				message := err.Error()
@@ -553,6 +586,14 @@ func decodeCommand[T any](fn func(r *http.Request, c call, req T) (flow.Result, 
 		if c.actor == "" {
 			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"})
 			return
+		}
+		if board {
+			fingerprint, err := boardFingerprint(r, req)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			r = r.WithContext(flow.WithSessionAuth(r.Context(), session.Issuer, session.Subject, fingerprint))
 		}
 		res, err := fn(r, c, req)
 		if err != nil {
@@ -601,6 +642,12 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 			}
 			keptItems[it.ID] = true
 			b.Items = append(b.Items, st.ItemView(it.ID))
+			if len(it.Proposal) > 0 {
+				if b.Proposals == nil {
+					b.Proposals = make(map[string]BoardProposal)
+				}
+				b.Proposals[it.ID] = BoardProposal{Source: it.ProposalSource, HandProposer: it.HandProposer, Revision: it.ProposalRevision}
+			}
 		}
 		for _, sl := range st.Slices {
 			if !keptItems[sl.ItemID] {

@@ -28,6 +28,21 @@ func ruleBatch(t *testing.T, eng *flow.Engine) []flow.RulePair {
 	return batch
 }
 
+func TestRuleRequestIDRefusedByBoardSession(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	const actor, issuer, subject, requestID = "acme", "https://issuer.example.com", "acme-subject", "rule-request"
+	bearer := flow.WithAuth(ctx(), issuer, subject)
+	h.ok(h.eng.AddRule(bearer, actor, requestID, "default", flow.RuleSpec{Trigger: flow.EvItemDone}))
+	before := h.eng.LastSeq()
+	session := flow.WithSessionAuth(ctx(), issuer, subject, "assign-laptop")
+	_, err := h.eng.Assign(session, actor, requestID, "I1", "laptop")
+	wantCode(t, err, flow.CodeForbidden)
+	if h.eng.LastSeq() != before {
+		t.Fatal("rule request replay wrote events")
+	}
+}
+
 func TestRuleTriggersAndApprovers(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(2)

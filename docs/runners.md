@@ -865,6 +865,7 @@ Use `metronome dispatch --profile runner.json` to run multiple stages in one pro
 {
   "version": 1,
   "runner": "laptop",
+  "on_stage_stop": "exit",
   "stages": {
     "plan": {"command": ["./plan-item"], "workstream": "example"},
     "execute": {"command": ["./run-agent"], "concurrency": 2, "assigned": true},
@@ -876,8 +877,15 @@ Use `metronome dispatch --profile runner.json` to run multiple stages in one pro
 `version` must be `1`, `runner` must be a nonempty ID without control characters, and `stages` must
 contain at least one of `plan`, `execute` and `release`. Omit stages the runner does not handle.
 The release stage claims items that hold a Release slot and have all slices merged. The whole file is
-validated before any claim. Unknown fields and null stage entries are errors.
+validated before any claim. Keys are exact and case-sensitive at the root, in `stages` and within a stage.
+Each stage name may appear only once per `stages` object. Other repeated keys keep their last value.
+Unknown fields and null stage entries are errors.
 `--profile` takes no other dispatch flags or `-- CMD`; global `--as` and `--server` still apply.
+
+If any stage names a workstream, dispatch fetches the workstream list once before any claim and checks all
+configured names against that startup snapshot, using exact matches. An unknown name exits `2`. A failed
+lookup exits `1` without retrying, so a temporary outage at startup now requires restarting the dispatcher.
+If no stage names a workstream, dispatch skips the lookup.
 
 | Stage field | Meaning and default |
 | --- | --- |
@@ -892,10 +900,34 @@ validated before any claim. Unknown fields and null stage entries are errors.
 | `open_pr`, `pr_base`, `draft` | Execute only. `open_pr` defaults to `false`; `pr_base` (repository default if empty) and `draft` (default `false`) apply only with `open_pr`. |
 
 Each dispatcher prefixes its output with its stage, then the run ID for child output (for example
-`execute: R1: ...`). Failure limits and fatal claim errors stop only the affected stage; the others
-continue. Signals apply to all stages: the first drains, the second terminates child process groups and
-stops remote polling, and the third stops close retries. The process waits for all stages, then exits `0`
-if all stopped cleanly or `1` if any failed. Invalid options, including an invalid profile, exit `2`.
+`execute: R1: ...`). A stage stops itself when it reaches its failure limit or a claim fails fatally.
+With `on_stage_stop: "continue"` (also the default when omitted or `null`), other stages keep claiming.
+With `on_stage_stop: "exit"`, the profile stops admitting claims on all stages. Claims already admitted
+can still start runs, and all running children are allowed to finish. Other values are invalid (exit `2`).
+Signals still apply to all stages, including those already draining: the first drains, the second
+terminates child process groups and stops remote polling, and the third stops close retries.
+
+Each self-stopped stage immediately writes one stderr record with secrets redacted, for example:
+
+```text
+execute: metronome dispatch: stage execute stopped itself: failure limit reached by run R2 (3/3 consecutive failures; last: released); 1 runs still running
+execute: metronome dispatch: stage execute stopped itself: claim refused (POST /v1/claims: 403 Forbidden); this claim returned no run; 0 runs still running
+```
+
+The named run is the completion that crossed the failure limit in the order dispatch processed completions,
+which can differ from the order children exited. The running count excludes that completion.
+
+After all stages finish, dispatch writes one unprefixed stderr summary in stage order (`plan`, `execute`,
+`release`), omitting unconfigured stages:
+
+```text
+metronome dispatch: profile exiting 1: plan drained (on_stage_stop exit); execute stopped itself (failure limit reached by run R2)
+```
+
+The summary identifies why each stage first stopped: `stopped itself (<reason>)`, `drained (on_stage_stop exit)`,
+`stopped on signal`, or `stopped (<caller or wait error>)`. A non-self-stopped stage that fails while draining
+adds `with failures while draining`. Exit is `0` if all stages stop cleanly, `1` if any stage stops itself or
+fails (including while draining), and `2` for invalid options, profiles or workstream names.
 See [stage contracts](#stage-contracts) for what each command receives and how it hands back a result.
 
 ## Stage contracts

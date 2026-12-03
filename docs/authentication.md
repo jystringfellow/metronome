@@ -58,9 +58,40 @@ instead; it takes precedence over the cache. Use HTTPS (HTTP is only accepted on
 
 Behind an ingress that already signs users in, let bearer requests through to Metronome unchanged, or
 exclude the relevant API paths from the proxy's browser redirect. Allow `/v1/auth/config` through for
-device sign-in. Metronome validates bearers itself and does not trust proxy identity headers or cookies.
-The browser board has no built-in sign-in flow; a proxy must forward a compatible bearer on its data
-requests, or protect anonymous board reads itself. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
+device sign-in. Metronome validates bearers itself and does not trust proxy identity headers or proxy cookies.
+
+## Board sign-in
+
+Set `auth.board_origin` to the board's exact public origin (for example `https://board.example.com`,
+without a trailing slash) and configure the OIDC `client_id` for device sign-in. With no board origin,
+the session endpoints are unavailable and the board's existing read authentication is unchanged.
+`GET /v1/auth/config` advertises the feature as `browser_sessions` when OIDC is configured.
+
+The board sign-in API uses device codes. `POST /v1/session/start` returns the verification URL and user
+code. After signing in at the issuer, poll `POST /v1/session/poll` at the returned interval until it
+returns the signed-in identity (`202` means still pending). Each request carries the pending cookie
+issued by start. The service checks the configured OIDC token and only signs in configured operators
+or current workstream owners. Neither the proxy identity nor an item owner title alone grants a session.
+This server-side API can be exercised without the board UI.
+
+The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
+it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
+expiry, or at the next request after the actor loses their last eligible role. Sessions use one
+replica's memory, so a restart requires another sign-in. No refresh token is kept. `POST
+/v1/session/sign-out` ends the local session without revoking the provider token.
+
+Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events` and `/v1/workstreams`. They can approve or
+send back plans, assign or unassign items, and answer flags, subject to existing command permissions.
+Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origin` equal to
+`auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an
+unmarked POST. Approval takes the `proposal_revision` shown in the board's `proposals` object. An old
+revision conflicts; the owner or approver can repeat the same approval and tier without writing events.
+On event-writing actions, `Idempotency-Key` is bound to the signed-in identity, command and arguments.
+A matching retry returns the previous events; reusing the key for a different action or identity conflicts.
+
+Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` unchanged on `/v1/`. Metronome
+does not trust proxy identity or forwarded-origin headers, and refuses an actor header that conflicts
+with a board write's signed-in actor. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
 
 ## Workstream management
 

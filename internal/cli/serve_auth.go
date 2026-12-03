@@ -69,7 +69,10 @@ func (a *app) serviceAuth(ctx context.Context, cfg *instance.Auth) api.AuthOptio
 	}
 	return api.AuthOptions{
 		Authenticator:  oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, Mapping: oidc.Mapping{Claim: cfg.ActorClaim, Domain: cfg.ActorDomain}}},
-		Config:         api.AuthConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken},
+		Config:         api.AuthConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
 		AnonymousReads: cfg.AnonymousReads,
+		BoardOrigin:    cfg.BoardOrigin,
+		Context:        ctx,
+		Now:            a.now,
 	}
 }

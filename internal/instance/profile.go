@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"unicode"
 )
 
 type Profile struct {
-	Version int           `json:"version"`
-	Runner  string        `json:"runner"`
-	Stages  ProfileStages `json:"stages"`
+	Version     int           `json:"version"`
+	Runner      string        `json:"runner"`
+	Stages      ProfileStages `json:"stages"`
+	OnStageStop *string       `json:"on_stage_stop"`
 }
 
 type ProfileStages struct {
@@ -97,7 +99,8 @@ func LoadProfile(path string) (Profile, error) {
 
 func ParseProfile(reader io.Reader) (Profile, error) {
 	var profile Profile
-	decoder := json.NewDecoder(reader)
+	var data bytes.Buffer
+	decoder := json.NewDecoder(io.TeeReader(reader, &data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&profile); err != nil {
 		return Profile{}, err
@@ -105,10 +108,83 @@ func ParseProfile(reader io.Reader) (Profile, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Profile{}, fmt.Errorf("expected exactly one JSON value")
 	}
+	if err := checkProfileKeys(data.Bytes()); err != nil {
+		return Profile{}, err
+	}
 	if err := profile.Validate(); err != nil {
 		return Profile{}, err
 	}
 	return profile, nil
+}
+
+type profileMember struct {
+	key   string
+	value json.RawMessage
+}
+
+func objectMembers(data json.RawMessage, visit func(profileMember) error) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return err
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		member := profileMember{key: key.(string)}
+		if err := decoder.Decode(&member.value); err != nil {
+			return err
+		}
+		if err := visit(member); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func jsonKeys(typ reflect.Type) map[string]bool {
+	keys := make(map[string]bool, typ.NumField())
+	for field := range typ.Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		keys[name] = true
+	}
+	return keys
+}
+
+func checkProfileKeys(data []byte) error {
+	rootKeys := jsonKeys(reflect.TypeFor[Profile]())
+	stageNames := jsonKeys(reflect.TypeFor[ProfileStages]())
+	stageKeys := jsonKeys(reflect.TypeFor[ProfileStage]())
+	return objectMembers(data, func(root profileMember) error {
+		if !rootKeys[root.key] {
+			return fmt.Errorf("json: unknown field %q", root.key)
+		}
+		if root.key != "stages" {
+			return nil
+		}
+		seen := make(map[string]bool)
+		return objectMembers(root.value, func(stage profileMember) error {
+			if !stageNames[stage.key] {
+				return fmt.Errorf("json: unknown field %q", stage.key)
+			}
+			if seen[stage.key] {
+				return fmt.Errorf("duplicate stage %q", stage.key)
+			}
+			seen[stage.key] = true
+			return objectMembers(stage.value, func(field profileMember) error {
+				if !stageKeys[field.key] {
+					return fmt.Errorf("stage %s: json: unknown field %q", stage.key, field.key)
+				}
+				return nil
+			})
+		})
+	})
+}
+
+func (p Profile) ExitOnStageStop() bool {
+	return p.OnStageStop != nil && *p.OnStageStop == "exit"
 }
 
 func (p Profile) Validate() error {
@@ -117,6 +193,9 @@ func (p Profile) Validate() error {
 	}
 	if strings.TrimSpace(p.Runner) == "" || strings.ContainsFunc(p.Runner, unicode.IsControl) {
 		return fmt.Errorf("runner must be nonempty without control characters")
+	}
+	if p.OnStageStop != nil && *p.OnStageStop != "continue" && *p.OnStageStop != "exit" {
+		return fmt.Errorf(`on_stage_stop must be "continue" or "exit"`)
 	}
 	dispatchers := p.Dispatchers()
 	if len(dispatchers) == 0 {

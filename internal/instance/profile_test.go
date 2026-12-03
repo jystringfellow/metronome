@@ -93,3 +93,58 @@ func TestProfileValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileOnStageStop(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		exit  bool
+		valid bool
+	}{
+		{"", false, true}, {"null", false, true}, {`"continue"`, false, true}, {`"exit"`, true, true},
+		{`""`, false, false}, {`"Exit"`, false, false}, {`"stop"`, false, false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			prefix := ""
+			if tc.value != "" {
+				prefix = `"on_stage_stop":` + tc.value + ","
+			}
+			profile, err := instance.ParseProfile(strings.NewReader(`{` + prefix + `"version":1,"runner":"laptop","stages":{"plan":{"command":["true"]}}}`))
+			if !tc.valid {
+				if err == nil || err.Error() != `on_stage_stop must be "continue" or "exit"` {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err != nil || profile.ExitOnStageStop() != tc.exit {
+				t.Fatalf("exit on stage stop = %v, error = %v", profile.ExitOnStageStop(), err)
+			}
+		})
+	}
+}
+
+func TestProfileExactKeys(t *testing.T) {
+	const root = `{"version":1,"runner":"laptop","stages":{`
+	const plan = `"plan":{"command":["true"]}`
+	for _, tc := range []struct{ data, want string }{
+		{root + plan + `,` + plan + `}}`, `duplicate stage "plan"`},
+		{root + `"Plan":{"command":["true"]}}}`, `json: unknown field "Plan"`},
+		{root + `"plan":{"COMMAND":["true"]}}}`, `stage plan: json: unknown field "COMMAND"`},
+		{root + `"plan":{"Workstream":"example"}}}`, `stage plan: json: unknown field "Workstream"`},
+		{root + plan + `},"Runner":"laptop"}`, `json: unknown field "Runner"`},
+		{root + plan + `},"On_Stage_Stop":"exit"}`, `json: unknown field "On_Stage_Stop"`},
+		{`{"version":2,"stages":{"Plan":{}}}`, `json: unknown field "Plan"`},
+		{root + plan + `},`, `unexpected EOF`},
+	} {
+		if _, err := instance.ParseProfile(strings.NewReader(tc.data)); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: error = %v, want %q", tc.data, err, tc.want)
+		}
+	}
+}
+
+func TestProfileRepeatedKeysLastWins(t *testing.T) {
+	data := `{"version":1,"runner":"","runner":"laptop","stages":{"plan":{"command":["true"],"concurrency":0,"concurrency":2}}}`
+	profile, err := instance.ParseProfile(strings.NewReader(data))
+	if err != nil || profile.Runner != "laptop" || profile.Stages.Plan.Concurrency != 2 {
+		t.Fatalf("unexpected profile: %+v, %v", profile, err)
+	}
+}

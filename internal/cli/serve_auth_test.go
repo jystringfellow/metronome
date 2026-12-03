@@ -2,13 +2,34 @@ package cli
 
 import (
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 )
+
+func TestServiceAuthBoardOrigin(t *testing.T) {
+	issuer := oidctest.New(t)
+	app := &app{errOut: io.Discard}
+	config := &instance.Auth{Issuer: issuer.URL, ClientID: "board", Audience: "metronome", ActorClaim: "email", BoardOrigin: "https://board.example.com"}
+	options := app.serviceAuth(t.Context(), config)
+	if options.BoardOrigin != config.BoardOrigin || !options.Config.BrowserSessions || options.Context != t.Context() {
+		t.Fatal("service auth did not enable browser sessions at the configured origin")
+	}
+	config.BoardOrigin = ""
+	if app.serviceAuth(t.Context(), config).Config.BrowserSessions {
+		t.Fatal("browser sessions enabled without a board origin")
+	}
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	authFlags(flags)
+	if flags.Lookup("auth-board-origin") != nil {
+		t.Fatal("board origin must only be configurable in the instance file")
+	}
+}
 
 func TestAuthFlagsMergeBeforeValidation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "instance.json")

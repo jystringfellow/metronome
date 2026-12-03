@@ -62,3 +62,4 @@
 .mark-ink { fill: var(--brand-ink); }
 .mark-pendulum { fill: var(--brand-pendulum); }
 .brand-logo { display: block; height: var(--brand-logo-height); width: auto; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition-duration: 0s !important; } }

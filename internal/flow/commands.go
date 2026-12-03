@@ -687,6 +687,14 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 		if it == nil {
 			return errUnknown("item", itemID)
 		}
+		if revision != nil && *revision > 0 && it.ApprovedRevision == *revision && it.PlanApprovedBy != "" {
+			if (actor == it.Owner || actor == it.PlanApprovedBy || (it.Approver != "" && actor == it.Approver)) &&
+				(confirmedTier == nil || *confirmedTier == it.ConfirmedTier) {
+				d.note("plan for %s is already approved at revision %d", itemID, *revision)
+				return nil
+			}
+			return fail(CodeConflict, "plan for %s is already approved at revision %d", itemID, *revision)
+		}
 		rev, err := proposalPrecondition(it, revision)
 		if err != nil {
 			return err
