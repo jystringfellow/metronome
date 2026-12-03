@@ -15,16 +15,75 @@ import (
 )
 
 type RegisteredPR struct {
-	Repo        string
-	Number      int
-	FirstSeenAt time.Time
-	EndedAt     time.Time
-	EndState    string
-	NoticedAt   time.Time
-	Workstream  string
-	ItemID      string
-	SliceID     string
-	SliceTitle  string
+	Repo                 string
+	Number               int
+	FirstSeenAt          time.Time
+	EndedAt              time.Time
+	EndState             string
+	NoticedAt            time.Time
+	Workstream           string
+	ItemID               string
+	SliceID              string
+	SliceTitle           string
+	LegacyTeam           string
+	EndReachAt           time.Time
+	EndDraft             bool
+	Staged               bool
+	endRead              bool
+	acks                 map[string]map[stageKey]stageAck
+	recordedMergeAt      time.Time
+	recordedMergeReachAt time.Time
+}
+
+const (
+	TeamStageReady       = "ready"
+	TeamStageChecksGreen = "checks_green"
+	TeamStageApproved    = "approved"
+	TeamStageMergeReady  = "merge_ready"
+	TeamStageMerged      = "merged"
+	TeamStageClosed      = "closed"
+)
+
+func TeamStageRank(stage string) int {
+	switch stage {
+	case TeamStageReady:
+		return 1
+	case TeamStageChecksGreen:
+		return 2
+	case TeamStageApproved:
+		return 3
+	case TeamStageMergeReady:
+		return 4
+	case TeamStageMerged, TeamStageClosed:
+		return 0
+	default:
+		return -1
+	}
+}
+
+func ValidTeamStages(stages []string) bool {
+	seen := map[string]bool{}
+	floor := 0
+	terminal := false
+	for _, stage := range stages {
+		rank := TeamStageRank(stage)
+		if rank < 0 || seen[stage] || (rank > 0 && (terminal || rank <= floor)) {
+			return false
+		}
+		seen[stage] = true
+		floor, terminal = rank, rank == 0
+	}
+	return len(stages) > 0
+}
+
+func TeamStagePassed(first, reach, since time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	if reach.IsZero() {
+		reach = first
+	}
+	return reach.Before(since)
 }
 
 func prKey(repo string, number int) string {
@@ -50,16 +109,81 @@ func (s *State) registerPR(slice *Slice, at time.Time) {
 	s.prRegistry[key] = pr
 }
 
-func (s *State) endRegisteredPR(key, state string, at time.Time) {
-	if pr, ok := s.prRegistry[key]; ok && pr.EndedAt.IsZero() {
-		pr.EndedAt, pr.EndState = at, state
-		s.prRegistry[key] = pr
+func (s *State) endRegisteredPR(end prEnded, at time.Time) {
+	pr, ok := s.prRegistry[end.PR]
+	if !ok || !end.changes(pr) {
+		return
 	}
+	if pr.EndedAt.IsZero() {
+		pr.EndedAt = at
+	}
+	if pr.EndState != end.State || !end.ReachAt.IsZero() {
+		pr.EndReachAt = end.ReachAt
+	}
+	pr.endRead = end.Staged
+	pr.EndState, pr.EndDraft = end.State, end.Draft
+	pr.Staged = pr.Staged || end.Staged
+	s.prRegistry[end.PR] = pr
+}
+
+func (s *State) recordRegisteredPRMerge(key string, at, reach time.Time) {
+	pr, ok := s.prRegistry[key]
+	if !ok {
+		return
+	}
+	pr.recordedMergeAt, pr.recordedMergeReachAt = at, reach
+	s.prRegistry[key] = pr
+	s.endRegisteredPR(prEnded{PR: key, State: TeamStageMerged, ReachAt: reach}, at)
+}
+
+func (pr RegisteredPR) withStagedEnd() RegisteredPR {
+	if pr.EndState == TeamStageClosed && !pr.recordedMergeAt.IsZero() {
+		pr.EndState, pr.EndReachAt, pr.EndDraft, pr.endRead = TeamStageMerged, pr.recordedMergeReachAt, false, false
+	}
+	return pr
 }
 
 type TeamRoute struct {
-	Repo  string    `json:"repo"`
-	Since time.Time `json:"since"`
+	Repo   string    `json:"repo"`
+	Since  time.Time `json:"since"`
+	Team   string    `json:"team,omitempty"`
+	Stages []string  `json:"stages,omitempty"`
+}
+
+type TeamStagesPolicy struct {
+	Stages      []string            `json:"stages,omitempty"`
+	TeamStages  map[string][]string `json:"team_stages,omitempty"`
+	PerHead     bool                `json:"per_head,omitempty"`
+	StagesSince time.Time           `json:"stages_since,omitzero"`
+}
+
+func (p TeamStagesPolicy) staged() bool { return p.Stages != nil }
+
+func (p TeamStagesPolicy) valid() bool {
+	if !p.staged() {
+		return p.TeamStages == nil && !p.PerHead && p.StagesSince.IsZero()
+	}
+	if !ValidTeamStages(p.Stages) {
+		return false
+	}
+	for team, stages := range p.TeamStages {
+		if !ValidWorkstreamName(team) || !ValidTeamStages(stages) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p TeamStagesPolicy) union() []string {
+	stages := slices.Clone(p.Stages)
+	for _, teamStages := range p.TeamStages {
+		for _, stage := range teamStages {
+			if !slices.Contains(stages, stage) {
+				stages = append(stages, stage)
+			}
+		}
+	}
+	return stages
 }
 
 type PRCursor struct {
@@ -75,17 +199,131 @@ func comparePRCursor(left, right PRCursor) int {
 }
 
 type TeamCandidate struct {
-	ID          string    `json:"id"`
-	PR          string    `json:"pr"`
-	Repo        string    `json:"repo"`
-	Number      int       `json:"number"`
-	FirstSeenAt time.Time `json:"first_seen_at"`
-	Workstream  string    `json:"workstream"`
-	ItemID      string    `json:"item_id"`
-	Ref         string    `json:"ref"`
-	ItemTitle   string    `json:"item_title"`
-	SliceID     string    `json:"slice_id"`
-	SliceTitle  string    `json:"slice_title"`
+	ID          string            `json:"id"`
+	PR          string            `json:"pr"`
+	Repo        string            `json:"repo"`
+	Number      int               `json:"number"`
+	FirstSeenAt time.Time         `json:"first_seen_at"`
+	Workstream  string            `json:"workstream"`
+	ItemID      string            `json:"item_id"`
+	Ref         string            `json:"ref"`
+	ItemTitle   string            `json:"item_title"`
+	SliceID     string            `json:"slice_id"`
+	SliceTitle  string            `json:"slice_title"`
+	ApprovedSHA string            `json:"approved_sha,omitempty"`
+	ApprovedAt  time.Time         `json:"approved_at,omitzero"`
+	MergeAsk    *TeamMergeAsk     `json:"merge_ask,omitempty"`
+	Current     bool              `json:"current,omitempty"`
+	SliceMerged bool              `json:"slice_merged,omitempty"`
+	ItemDropped bool              `json:"item_dropped,omitempty"`
+	Ended       *TeamCandidateEnd `json:"ended,omitempty"`
+	Acks        []TeamStageAck    `json:"acks,omitempty"`
+	LegacyReady bool              `json:"legacy_ready,omitempty"`
+}
+
+type TeamMergeAsk struct {
+	Open     bool      `json:"open"`
+	RaisedAt time.Time `json:"raised_at"`
+}
+
+type TeamCandidateEnd struct {
+	State   string    `json:"state"`
+	Draft   bool      `json:"draft,omitempty"`
+	ReachAt time.Time `json:"reach_at,omitzero"`
+}
+
+type TeamStageAck struct {
+	Stage   string `json:"stage"`
+	KeyHead string `json:"key_head"`
+	Head    string `json:"head"`
+}
+
+func (a TeamStageAck) Counts(perHead bool, liveHead string) bool {
+	if a.Stage != TeamStageChecksGreen || !perHead {
+		return true
+	}
+	if a.KeyHead != "" {
+		return a.KeyHead == liveHead
+	}
+	return a.Head == liveHead
+}
+
+func (s *State) teamStageEvidence(pr RegisteredPR) TeamCandidate {
+	var evidence TeamCandidate
+	if sl := s.Slices[pr.SliceID]; sl != nil {
+		evidence.SliceMerged = sl.Status == SliceMerged
+		evidence.Current = sl.PR != nil && prKey(sl.PR.Repo, sl.PR.Number) == prKey(pr.Repo, pr.Number)
+		if evidence.Current && sl.Status == SliceApproved {
+			evidence.ApprovedSHA, evidence.ApprovedAt = sl.PR.ApprovedSHA, sl.PR.approvedAt
+		}
+	}
+	if item := s.Items[pr.ItemID]; item != nil {
+		evidence.ItemDropped = item.Status == ItemDropped
+	}
+	return evidence
+}
+
+func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesPolicy) bool {
+	if pr.FirstSeenAt.Before(route.Since) {
+		return false
+	}
+	if !policy.staged() {
+		return pr.EndedAt.IsZero() && pr.NoticedAt.IsZero() && len(pr.acks) == 0
+	}
+	pr = pr.withStagedEnd()
+	evidence := s.teamStageEvidence(pr)
+	var floor int
+	var acks map[stageKey]stageAck
+	if route.Team != "" {
+		acks = pr.acks[route.Team]
+		if pr.LegacyTeam == route.Team {
+			floor = TeamStageRank(TeamStageReady)
+		}
+		for key := range acks {
+			floor = max(floor, TeamStageRank(key.Stage))
+		}
+	}
+	for _, stage := range route.Stages {
+		var reach time.Time
+		switch pr.EndState {
+		case TeamStageMerged:
+			observed := pr.EndedAt
+			if !pr.recordedMergeAt.IsZero() {
+				observed = pr.recordedMergeAt
+			}
+			if stage != TeamStageMerged || pr.EndDraft || (pr.EndReachAt.IsZero() && !policy.StagesSince.IsZero() && observed.Before(policy.StagesSince)) {
+				continue
+			}
+			reach = pr.EndReachAt
+		case TeamStageClosed:
+			if stage == TeamStageClosed {
+				if pr.EndDraft {
+					continue
+				}
+				reach = pr.EndReachAt
+			} else if !evidence.Current || evidence.SliceMerged || evidence.ItemDropped {
+				continue
+			}
+		}
+		known := stage == TeamStageReady || !reach.IsZero() || (stage == pr.EndState && pr.endRead)
+		if stage == TeamStageApproved && !evidence.ApprovedAt.IsZero() {
+			reach, known = evidence.ApprovedAt, true
+		}
+		if known && TeamStagePassed(pr.FirstSeenAt, reach, policy.StagesSince) {
+			continue
+		}
+		rank := TeamStageRank(stage)
+		if rank > 0 {
+			if rank > floor || (rank == floor && stage == TeamStageChecksGreen && policy.PerHead) {
+				return true
+			}
+			continue
+		}
+		if _, told := acks[stageKey{Stage: stage}]; !told {
+			return true
+		}
+	}
+	return false
 }
 
 type TeamCandidates struct {
@@ -128,12 +366,12 @@ func teamScope(workstreams []string) (map[string]bool, error) {
 	return scope, nil
 }
 
-func (pr RegisteredPR) pendingTeamNotice(scope map[string]bool) bool {
-	return pr.EndedAt.IsZero() && pr.NoticedAt.IsZero() && (scope == nil || scope[pr.Workstream])
+func inTeamScope(pr RegisteredPR, scope map[string]bool) bool {
+	return scope == nil || scope[pr.Workstream]
 }
 
-func (e *Engine) TeamNotifyRepos(since time.Time, after string, carry, workstreams []string, limit int) (TeamRepos, error) {
-	if since.IsZero() || (after != "" && !validTeamRepo(after)) || len(carry) > 100 || limit < 1 || limit > 200 {
+func (e *Engine) TeamNotifyRepos(since time.Time, after string, carry, workstreams []string, limit int, policy TeamStagesPolicy) (TeamRepos, error) {
+	if since.IsZero() || (after != "" && !validTeamRepo(after)) || len(carry) > 100 || limit < 1 || limit > 200 || !policy.valid() {
 		return TeamRepos{}, fail(CodeInvalid, "repos requires a since timestamp, a valid optional repo cursor, at most 100 carry keys and a limit of 1 to 200")
 	}
 	scope, err := teamScope(workstreams)
@@ -141,15 +379,16 @@ func (e *Engine) TeamNotifyRepos(since time.Time, after string, carry, workstrea
 		return TeamRepos{}, err
 	}
 	var result TeamRepos
-	e.View(func(s *State) { result = s.teamNotifyRepos(since, after, carry, scope, limit) })
+	e.View(func(s *State) { result = s.teamNotifyRepos(since, after, carry, scope, limit, policy) })
 	return result, nil
 }
 
-func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, scope map[string]bool, limit int) TeamRepos {
+func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, scope map[string]bool, limit int, policy TeamStagesPolicy) TeamRepos {
 	seen := map[string]bool{}
 	result := TeamRepos{Repos: []string{}, Exhausted: true}
+	route := TeamRoute{Since: since, Stages: policy.union()}
 	for _, pr := range s.prRegistry {
-		if pr.Repo > after && !seen[pr.Repo] && pr.pendingTeamNotice(scope) && !pr.FirstSeenAt.Before(since) {
+		if pr.Repo > after && !seen[pr.Repo] && inTeamScope(pr, scope) && s.owesTeamAck(pr, route, policy) {
 			seen[pr.Repo] = true
 			result.Repos = append(result.Repos, pr.Repo)
 		}
@@ -161,8 +400,9 @@ func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, s
 		result.Exhausted = false
 	}
 	seenCarry := make(map[string]bool, len(carry))
+	carryRoute := TeamRoute{Stages: route.Stages}
 	for _, key := range carry {
-		if pr, ok := s.prRegistry[key]; ok && !seenCarry[key] && pr.pendingTeamNotice(scope) {
+		if pr, ok := s.prRegistry[key]; ok && !seenCarry[key] && inTeamScope(pr, scope) && s.owesTeamAck(pr, carryRoute, policy) {
 			seenCarry[key] = true
 			result.Carry = append(result.Carry, key)
 		}
@@ -170,8 +410,8 @@ func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, s
 	return result
 }
 
-func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry, workstreams []string, limit int) (TeamCandidates, error) {
-	if len(routes) < 1 || len(routes) > 1000 || len(carry) > 100 || limit < 1 || limit > 100 {
+func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry, workstreams []string, limit int, policy TeamStagesPolicy) (TeamCandidates, error) {
+	if len(routes) < 1 || len(routes) > 1000 || len(carry) > 100 || limit < 1 || limit > 100 || !policy.valid() {
 		return TeamCandidates{}, fail(CodeInvalid, "candidates requires 1 to 1000 routes, at most 100 carry keys and a limit of 1 to 100")
 	}
 	if after != nil && (!validTeamRepo(after.Repo) || after.Number < 1) {
@@ -181,31 +421,63 @@ func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry
 	if err != nil {
 		return TeamCandidates{}, err
 	}
-	routed := make(map[string]time.Time, len(routes))
+	routed := make(map[string]TeamRoute, len(routes))
 	for _, route := range routes {
-		if !validTeamRepo(route.Repo) || route.Since.IsZero() || !routed[route.Repo].IsZero() {
+		if !validTeamRepo(route.Repo) || route.Since.IsZero() || !routed[route.Repo].Since.IsZero() {
 			return TeamCandidates{}, fail(CodeInvalid, "invalid or duplicate team route")
 		}
-		routed[route.Repo] = route.Since
+		if policy.staged() {
+			if !ValidWorkstreamName(route.Team) || !ValidTeamStages(route.Stages) {
+				return TeamCandidates{}, fail(CodeInvalid, "staged routes require a valid team and stages")
+			}
+		} else if route.Team != "" || route.Stages != nil {
+			return TeamCandidates{}, fail(CodeInvalid, "team and stages require staged mode")
+		}
+		routed[route.Repo] = route
 	}
 	var result TeamCandidates
-	e.View(func(s *State) { result = s.teamNotifyCandidates(routed, after, carry, scope, limit) })
+	e.View(func(s *State) { result = s.teamNotifyCandidates(routed, after, carry, scope, limit, policy) })
 	return result, nil
 }
 
-func (s *State) teamNotifyCandidates(routes map[string]time.Time, after *PRCursor, carry []string, scope map[string]bool, limit int) TeamCandidates {
+func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCursor, carry []string, scope map[string]bool, limit int, policy TeamStagesPolicy) TeamCandidates {
 	result := TeamCandidates{Candidates: []TeamCandidate{}}
 	eligible := func(pr RegisteredPR) bool {
-		since, routed := routes[pr.Repo]
-		return routed && pr.pendingTeamNotice(scope) && !pr.FirstSeenAt.Before(since)
+		route, routed := routes[pr.Repo]
+		return routed && inTeamScope(pr, scope) && s.owesTeamAck(pr, route, policy)
 	}
 	seen := make(map[string]bool, len(carry))
 	const envelope = len(`{"candidates":[],"exhausted":false}`) + 1
 	used := envelope
 	cursorBytes := 0
 	add := func(key string, pr RegisteredPR, fresh bool) bool {
-		candidate := TeamCandidate{ID: TeamNoticeID(key), PR: key, Repo: pr.Repo, Number: pr.Number,
-			FirstSeenAt: pr.FirstSeenAt, Workstream: pr.Workstream, ItemID: pr.ItemID, SliceID: pr.SliceID, SliceTitle: pr.SliceTitle}
+		var candidate TeamCandidate
+		if policy.staged() {
+			pr = pr.withStagedEnd()
+			candidate = s.teamStageEvidence(pr)
+			if candidate.Current {
+				if ask := s.lastAsk(pr.SliceID, AskMerge); ask != nil {
+					candidate.MergeAsk = &TeamMergeAsk{Open: !ask.Closed, RaisedAt: ask.RaisedAt}
+				}
+			}
+			team := routes[pr.Repo].Team
+			candidate.LegacyReady = pr.LegacyTeam == team
+			for key, ack := range pr.acks[team] {
+				candidate.Acks = append(candidate.Acks, TeamStageAck{Stage: key.Stage, KeyHead: key.Head, Head: ack.Head})
+			}
+			slices.SortFunc(candidate.Acks, func(left, right TeamStageAck) int {
+				if order := cmp.Compare(left.Stage, right.Stage); order != 0 {
+					return order
+				}
+				return cmp.Compare(left.KeyHead, right.KeyHead)
+			})
+			if pr.EndState != "" {
+				candidate.Ended = &TeamCandidateEnd{State: pr.EndState, Draft: pr.EndDraft, ReachAt: pr.EndReachAt}
+			}
+		}
+		candidate.ID, candidate.PR, candidate.Repo, candidate.Number = TeamNoticeID(key), key, pr.Repo, pr.Number
+		candidate.FirstSeenAt, candidate.Workstream, candidate.ItemID = pr.FirstSeenAt, pr.Workstream, pr.ItemID
+		candidate.SliceID, candidate.SliceTitle = pr.SliceID, pr.SliceTitle
 		if item := s.Items[pr.ItemID]; item != nil {
 			candidate.Ref, candidate.ItemTitle = item.Ref, item.Title
 		}
@@ -261,8 +533,11 @@ func (s *State) teamNotifyCandidates(routes map[string]time.Time, after *PRCurso
 }
 
 type prEnded struct {
-	PR    string `json:"pr"`
-	State string `json:"state"`
+	PR      string    `json:"pr"`
+	State   string    `json:"state"`
+	Staged  bool      `json:"staged,omitempty"`
+	Draft   bool      `json:"draft,omitempty"`
+	ReachAt time.Time `json:"reach_at,omitzero"`
 }
 
 type TeamNotice struct {
@@ -274,21 +549,58 @@ type prNoticesRecorded struct {
 	Notices []TeamNotice `json:"notices"`
 }
 
+type TeamStageNotice struct {
+	TeamNotice
+	TeamStageAck
+}
+
+func (notice *TeamStageNotice) UnmarshalJSON(data []byte) error {
+	type wire TeamStageNotice
+	value := struct {
+		*wire
+		KeyHead *string `json:"key_head"`
+	}{wire: (*wire)(notice)}
+	if err := decodeTeamEvent(data, &value); err != nil {
+		return err
+	}
+	if value.KeyHead == nil {
+		return fmt.Errorf("stage receipt requires key_head")
+	}
+	notice.KeyHead = *value.KeyHead
+	return nil
+}
+
+type stageKey struct{ Stage, Head string }
+
+type stageAck struct {
+	Head string
+	At   time.Time
+}
+
+type prStageNoticesRecorded struct {
+	Notices []TeamStageNotice `json:"notices"`
+}
+
+type prReopened struct {
+	PR string `json:"pr"`
+}
+
 func validPREnd(state string) bool {
 	return state == "closed" || state == "merged"
 }
 
-func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string) (Result, error) {
+func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string, staged, draft bool, reach time.Time) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
-		if !validTeamPRKey(key) || !validPREnd(state) {
+		end := prEnded{PR: key, State: state, Staged: staged, Draft: draft, ReachAt: reach}
+		if !end.valid() {
 			return fail(CodeInvalid, "invalid PR identity or end state")
 		}
 		pr, ok := d.s.prRegistry[key]
 		if !ok {
 			return fail(CodeNotFound, "unknown PR identity")
 		}
-		if pr.EndedAt.IsZero() {
-			d.emit(EvPREnded, prEnded{PR: key, State: state})
+		if (staged || pr.EndedAt.IsZero()) && end.changes(pr) {
+			d.emit(EvPREnded, end)
 		}
 		return nil
 	})
@@ -306,7 +618,7 @@ func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []
 			if !ok || !validTeamPRKey(notice.PR) || !ValidWorkstreamName(notice.Team) {
 				return fail(CodeInvalid, "invalid PR notice identity or team")
 			}
-			if !seen[notice.PR] && pr.NoticedAt.IsZero() && pr.EndedAt.IsZero() {
+			if !seen[notice.PR] && pr.NoticedAt.IsZero() && pr.EndedAt.IsZero() && len(pr.acks) == 0 {
 				seen[notice.PR] = true
 				event.Notices = append(event.Notices, notice)
 			}
@@ -314,6 +626,67 @@ func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []
 		if len(event.Notices) > 0 {
 			d.emit(EvPRNoticesRecorded, event)
 		}
+		return nil
+	})
+}
+
+func (end prEnded) valid() bool {
+	return validTeamPRKey(end.PR) && validPREnd(end.State) && (end.Staged || !end.Draft && end.ReachAt.IsZero()) && (!end.Draft || end.State == TeamStageClosed)
+}
+
+func (end prEnded) changes(pr RegisteredPR) bool {
+	return pr.EndedAt.IsZero() ||
+		pr.EndState == TeamStageClosed && end.State == TeamStageMerged && (end.Staged || pr.Staged) ||
+		end.Staged && end.State == pr.EndState &&
+			(!pr.endRead || pr.EndDraft != end.Draft || pr.EndReachAt.IsZero() && !end.ReachAt.IsZero())
+}
+
+func (s *State) validStageNotice(notice TeamStageNotice) bool {
+	_, exists := s.prRegistry[notice.PR]
+	return exists && validTeamPRKey(notice.PR) && ValidWorkstreamName(notice.Team) && TeamStageRank(notice.Stage) >= 0 &&
+		ValidTeamNoticeHead(notice.Head) && (notice.KeyHead == "" || notice.Stage == TeamStageChecksGreen && notice.KeyHead == notice.Head)
+}
+
+func ValidTeamNoticeHead(head string) bool { return mergeCommitSHA.MatchString(head) }
+
+func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice) (Result, error) {
+	return e.execute(ctx, actor, "", func(d *decider) error {
+		if len(notices) < 1 || len(notices) > 100 {
+			return fail(CodeInvalid, "record requires 1 to 100 PR stage notices")
+		}
+		event := prStageNoticesRecorded{}
+		seen := map[[4]string]bool{}
+		for _, notice := range notices {
+			if !d.s.validStageNotice(notice) {
+				return fail(CodeInvalid, "invalid PR stage notice")
+			}
+			key := [4]string{notice.PR, notice.Team, notice.Stage, notice.KeyHead}
+			_, recorded := d.s.prRegistry[notice.PR].acks[notice.Team][stageKey{notice.Stage, notice.KeyHead}]
+			if !recorded && !seen[key] {
+				seen[key] = true
+				event.Notices = append(event.Notices, notice)
+			}
+		}
+		if len(event.Notices) > 0 {
+			d.emit(EvPRStageNoticesRecorded, event)
+		}
+		return nil
+	})
+}
+
+func (e *Engine) RecordPRReopened(ctx context.Context, actor, key string) (Result, error) {
+	return e.execute(ctx, actor, "", func(d *decider) error {
+		if !validTeamPRKey(key) {
+			return fail(CodeInvalid, "invalid PR identity")
+		}
+		pr, exists := d.s.prRegistry[key]
+		if !exists {
+			return fail(CodeNotFound, "unknown PR identity")
+		}
+		if pr.withStagedEnd().EndState != TeamStageClosed {
+			return fail(CodeConflict, "only a closed PR can be reopened")
+		}
+		d.emit(EvPRReopened, prReopened{PR: key})
 		return nil
 	})
 }
@@ -335,10 +708,10 @@ func (s *State) applyPREnded(event Event) error {
 	if err := decodeTeamEvent(event.Data, &payload); err != nil {
 		return err
 	}
-	if _, ok := s.prRegistry[payload.PR]; !ok || !validPREnd(payload.State) {
+	if _, ok := s.prRegistry[payload.PR]; !ok || !payload.valid() {
 		return fmt.Errorf("invalid pr_ended payload")
 	}
-	s.endRegisteredPR(payload.PR, payload.State, event.At)
+	s.endRegisteredPR(payload, event.At)
 	return nil
 }
 
@@ -358,9 +731,60 @@ func (s *State) applyPRNoticesRecorded(event Event) error {
 	for _, notice := range payload.Notices {
 		pr := s.prRegistry[notice.PR]
 		if pr.NoticedAt.IsZero() {
-			pr.NoticedAt = event.At
+			pr.NoticedAt, pr.LegacyTeam = event.At, notice.Team
 			s.prRegistry[notice.PR] = pr
 		}
 	}
+	return nil
+}
+
+func (s *State) applyPRStageNoticesRecorded(event Event) error {
+	var payload prStageNoticesRecorded
+	if err := decodeTeamEvent(event.Data, &payload); err != nil {
+		return err
+	}
+	if len(payload.Notices) < 1 || len(payload.Notices) > 100 {
+		return fmt.Errorf("invalid pr_stage_notices_recorded payload")
+	}
+	for _, notice := range payload.Notices {
+		if !s.validStageNotice(notice) {
+			return fmt.Errorf("invalid pr_stage_notices_recorded entry")
+		}
+	}
+	for _, notice := range payload.Notices {
+		pr := s.prRegistry[notice.PR]
+		if pr.acks == nil {
+			pr.acks = make(map[string]map[stageKey]stageAck)
+		}
+		if pr.acks[notice.Team] == nil {
+			pr.acks[notice.Team] = make(map[stageKey]stageAck)
+		}
+		key := stageKey{notice.Stage, notice.KeyHead}
+		if _, exists := pr.acks[notice.Team][key]; !exists {
+			pr.acks[notice.Team][key] = stageAck{Head: notice.Head, At: event.At}
+		}
+		if pr.NoticedAt.IsZero() && TeamStageRank(notice.Stage) > 0 {
+			pr.NoticedAt = event.At
+		}
+		pr.Staged = true
+		s.prRegistry[notice.PR] = pr
+	}
+	return nil
+}
+
+func (s *State) applyPRReopened(event Event) error {
+	var payload prReopened
+	if err := decodeTeamEvent(event.Data, &payload); err != nil {
+		return err
+	}
+	pr, exists := s.prRegistry[payload.PR]
+	if !exists || pr.EndState != TeamStageClosed {
+		return fmt.Errorf("invalid pr_reopened payload")
+	}
+	pr.EndedAt, pr.EndReachAt, pr.EndState, pr.EndDraft = time.Time{}, time.Time{}, "", false
+	pr.endRead = false
+	pr.recordedMergeAt, pr.recordedMergeReachAt = time.Time{}, time.Time{}
+	pr.Staged = true
+	s.prRegistry[payload.PR] = pr
 	return nil
 }

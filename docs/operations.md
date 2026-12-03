@@ -28,7 +28,8 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
-The `waits_notified`, `pr_ended` and `pr_notices_recorded` events are also forward-only. To roll back
+The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded` and `pr_reopened`
+events are also forward-only, including the staged fields on `pr_ended`. To roll back
 after a notify loop has recorded delivery or a team notice loop has ended a PR or recorded delivery,
 stop the upgraded service and restore a pre-upgrade backup before starting the older binary. Removing
 the loop from configuration does not remove events already written.
@@ -67,6 +68,9 @@ Upgrade the server before upgrading `metronome github poll` clients. Newer polle
 `merge_commit` and `merged_at` to `/v1/github/merged`, and older servers reject them as unknown fields.
 Newer pollers also send `ready` to `/v1/github/checks` and `held` to `/v1/github/review-commands-tracked`,
 which older servers also reject as unknown fields.
+
+If `GET /v1/board` has no `review_reads` field, the poller skips posting incomplete-review notes and keeps
+reporting review-read errors as before. An older poller never sends these notes, even to an upgraded server.
 
 ## PostgreSQL
 

@@ -71,6 +71,8 @@ The poller pages review threads, comments and reviews, with 50 GraphQL calls per
 checks and conflict or behind rework. Later-page commands follow those events. Review entry waits for complete,
 settled activity. Incomplete review data holds verdicts, same-head approval recovery and new review or merge
 asks; definite blockers still withdraw existing asks.
+The board shows one note per slice with incomplete review data; it raises no ask and is lost on server restart
+until the next poll reports it again.
 It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.

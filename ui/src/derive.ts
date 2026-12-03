@@ -23,6 +23,7 @@ export function lookupBoard(board: Board, events: EventState) {
   return { ...bySubject, ...events.index, automaticApprovals: automaticPlanApprovals(events.recent),
     workstreams: new Map(board.workstreams.map(stream => [stream.name, stream])),
     itemSlices: groupBy(board.slices, slice => slice.item_id),
+    reviewReads: new Map(Object.entries(board.review_reads ?? {})),
     itemFlags: groupBy(board.flags, flag => subjectItem(flag.subject, bySubject)?.id),
     leaseSeconds: board.lease_seconds ?? 0,
     openRuns: new Map(board.runs.map(run => [run.slice_id, run])),

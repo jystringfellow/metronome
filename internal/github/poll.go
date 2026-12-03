@@ -242,7 +242,10 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if snap != nil {
 		copy := *snap
 		snap = &copy
-		defer coverage.report(sl.ID, snap, res)
+		if !snap.ReviewsIncomplete {
+			coverage.snapshotAt = p.now()
+		}
+		defer p.reportCoverage(ctx, sl, snap, &coverage, res)
 	}
 	if len(target.AskIDs) > 0 {
 		defer p.withdrawHumanReview(ctx, target, snap, review, &read, res)
@@ -458,14 +461,18 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 }
 
 func (p Poller) canWrite(ctx context.Context, repo string, res *PollResult) func(string) (bool, error) {
+	return cachedCanWrite(ctx, p.Reviews, repo, res.permissions)
+}
+
+func cachedCanWrite(ctx context.Context, source ReviewSource, repo string, permissions map[string]bool) func(string) (bool, error) {
 	return func(login string) (bool, error) {
 		key := strings.ToLower(repo + "/" + login)
-		if value, ok := res.permissions[key]; ok {
+		if value, ok := permissions[key]; ok {
 			return value, nil
 		}
-		value, err := p.Reviews.CanWrite(ctx, repo, login)
+		value, err := source.CanWrite(ctx, repo, login)
 		if err == nil {
-			res.permissions[key] = value
+			permissions[key] = value
 		}
 		return value, err
 	}
@@ -602,16 +609,21 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 }
 
 func (p Poller) currentSlice(ctx context.Context, id string) (flow.Slice, error) {
+	sl, _, err := p.currentSliceBoard(ctx, id)
+	return sl, err
+}
+
+func (p Poller) currentSliceBoard(ctx context.Context, id string) (flow.Slice, api.Board, error) {
 	var board api.Board
 	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
-		return flow.Slice{}, err
+		return flow.Slice{}, board, err
 	}
 	for _, sl := range board.Slices {
 		if sl.ID == id {
-			return sl, nil
+			return sl, board, nil
 		}
 	}
-	return flow.Slice{}, fmt.Errorf("slice %s no longer available", id)
+	return flow.Slice{}, board, fmt.Errorf("slice %s no longer available", id)
 }
 
 func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollResult) (merged, ok bool) {
@@ -645,14 +657,17 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 	return merged, true
 }
 
+func (p Poller) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
 func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) []Action {
 	settings, ok := res.settings[sl.Workstream]
 	if !ok {
 		settings = flow.DefaultReviewSettings()
-	}
-	now := time.Now()
-	if p.Now != nil {
-		now = p.Now()
 	}
 	if read.stage != readFull || read.Truncated {
 		return nil
@@ -661,7 +676,7 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 		res.Notes = append(res.Notes, fmt.Sprintf("%s %s#%d: %s", sl.ID, snap.Repo, snap.Number, reviewListHold))
 		return nil
 	}
-	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, read.Activity, snap, now, p.canWrite(ctx, snap.Repo, res))
+	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, read.Activity, snap, p.now(), p.canWrite(ctx, snap.Repo, res))
 	res.Notes = append(res.Notes, reviewNotes...)
 	if err != nil {
 		res.repoError(snap.Repo, sl.ID, err)

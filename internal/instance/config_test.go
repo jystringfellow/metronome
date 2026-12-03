@@ -126,6 +126,60 @@ func TestTeamNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyStageConfig(t *testing.T) {
+	const repo = `{"name":"example","repos":["Acme/App"],"channel":"#example","mention":"@example","since":"2026-12-03T09:00:00Z","stages":["approved"]}`
+	const override = `{"name":"routed","stages":["checks_green","closed","merged"]}`
+	const route = `,"route_command":["./route-team"],"route_since":"2026-12-03T08:00:00Z"`
+	parse := func(teams, fields string) (Config, error) {
+		return Parse(strings.NewReader(`{"version":1,"teams":[` + teams + `],"team_notify":{"every":"1m","command":["./notify-team"]` + fields + `}}`))
+	}
+	for _, test := range []struct{ name, teams, fields, want string }{
+		{"empty", repo, `,"stages":[]`, "team_notify: stages"},
+		{"null", repo, `,"stages":null`, "team_notify: stages"},
+		{"duplicate", repo, `,"stages":["ready","ready"]`, "team_notify: stages"},
+		{"order", repo, `,"stages":["approved","checks_green"]`, "team_notify: stages"},
+		{"after terminal", repo, `,"stages":["closed","ready"]`, "team_notify: stages"},
+		{"unknown", repo, `,"stages":["example"]`, "team_notify: stages"},
+		{"checks_failed", repo, `,"stages":["checks_failed"]`, "team_notify: stages"},
+		{"review_ready", strings.ReplaceAll(repo, "approved", "review_ready"), "", "teams: stages"},
+		{"not bool", repo, `,"per_head":"true"`, "per_head"},
+		{"null bool", repo, `,"per_head":null`, "per_head"},
+		{"zero cutoff", repo, `,"stages_since":"0001-01-01T00:00:00Z"`, "stages_since"},
+		{"bad cutoff", repo, `,"stages_since":"2026-12-03"`, "stages_since"},
+		{"repo missing since", strings.ReplaceAll(repo, `"since":"2026-12-03T09:00:00Z",`, ""), route, "requires repos and since"},
+		{"override only", override, "", "requires team_notify.route_command"},
+		{"override and repo without route", repo + "," + override, "", "requires team_notify.route_command"},
+		{"duplicate name", repo + "," + strings.ReplaceAll(override, "routed", "example"), route, "duplicate team"},
+		{"partial repo", strings.ReplaceAll(override, `"stages"`, `"repos":[],"stages"`), route, "invalid channel or mention"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := parse(test.teams, test.fields); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("got %v, want %q", err, test.want)
+			}
+		})
+	}
+	for _, test := range []struct{ suffix, fallback string }{
+		{``, "ready"},
+		{`,"stages":["merge_ready"],"stages_since":"2026-12-03T09:00:00Z"`, "merge_ready"},
+	} {
+		cfg, err := parse(repo+","+override, route+` ,"per_head":true`+test.suffix)
+		if err != nil || !cfg.TeamStaged() || !cfg.TeamNotify.PerHead || cfg.TeamRouteFloor().Format(time.RFC3339) != "2026-12-03T08:00:00Z" {
+			t.Fatalf("invalid staged settings: %+v (%v)", cfg.TeamNotify, err)
+		}
+		for name, want := range map[string][]string{"example": {"approved"}, "routed": {"checks_green", "closed", "merged"}, "other": {test.fallback}} {
+			if got := cfg.TeamStages(name); !slices.Equal(got, want) {
+				t.Fatalf("%s stages = %v, want %v", name, got, want)
+			}
+		}
+	}
+	if cfg, err := parse(override, route); err != nil || !cfg.TeamStaged() {
+		t.Fatalf("stage-only entry with routing failed: %v", err)
+	}
+	if cfg, err := parse("", route+`,"per_head":false`); err != nil || !cfg.TeamStaged() || cfg.TeamNotify.PerHead {
+		t.Fatalf("explicit per_head:false did not opt in: %v", err)
+	}
+}
+
 func TestTeamNotifyWorkstreamsConfig(t *testing.T) {
 	for _, test := range []struct {
 		value string
@@ -148,6 +202,9 @@ func TestTeamNotifyWorkstreamsConfig(t *testing.T) {
 			}
 			if err != nil || !reflect.DeepEqual(cfg.TeamNotify.Workstreams, test.want) {
 				t.Fatalf("config: %+v (%v)", cfg.TeamNotify, err)
+			}
+			if cfg.TeamStaged() || !slices.Equal(cfg.TeamStages("example"), []string{flow.TeamStageReady}) {
+				t.Fatal("workstream scope alone must keep legacy mode and default to ready")
 			}
 		})
 	}

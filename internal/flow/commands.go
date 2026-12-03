@@ -1112,6 +1112,14 @@ func (s *State) runAskOwner(run *Run, itemID, owner string) string {
 }
 
 func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch string, replyLists ...[]ReviewReply) (Result, error) {
+	var replies []ReviewReply
+	if len(replyLists) > 0 {
+		replies = replyLists[0]
+	}
+	return e.SubmitWith(ctx, actor, requestID, runID, branch, replies, LiveReplies{})
+}
+
+func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
@@ -1132,16 +1140,21 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		if adopted := d.s.Slices[r.SliceID].Adopted; adopted != nil && branch != adopted.Branch {
 			return fail(CodeConflict, "slice %s follows adopted PR %s#%d; push to and submit branch %s", r.SliceID, adopted.Repo, adopted.Number, adopted.Branch)
 		}
-		var replies []ReviewReply
-		if len(replyLists) > 0 {
-			replies = replyLists[0]
-		}
 		var overflow []ReviewComment
 		sl := d.s.Slices[r.SliceID]
+		if live.Repo != "" {
+			pr, scope := r.History.PR, r.History.reviewScope
+			if pr == nil || pr.Repo != live.Repo || pr.Number != live.Number || scope == nil || !scope.Live ||
+				scope.Repo != live.Repo || scope.Number != live.Number || !sl.MatchesPR(live.Repo, live.Number) {
+				return fail(CodeConflict, "the run's PR changed during the live review read")
+			}
+		} else if len(live.Entries) > 0 {
+			return fail(CodeConflict, "live review replies must identify the run's PR")
+		}
 		if pr := r.History.PR; pr != nil && sl.MatchesPR(pr.Repo, pr.Number) {
 			overflow = r.History.Overflow
 		}
-		if err := ValidateReplyIDs(replies, r.History.ReviewComments, overflow); err != nil {
+		if err := ValidateReplyIDs(replies, r.History.ReviewComments, overflow, live.Entries); err != nil {
 			return err
 		}
 		if err := ValidateReplyNotes(replies); err != nil {
@@ -1166,13 +1179,18 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 			pending.StartHead = r.History.PR.HeadSHA
 			pending.Repo, pending.Number = r.History.PR.Repo, r.History.PR.Number
 		}
+		added := make(map[string]bool, len(pending.Comments))
 		for _, comment := range pending.Comments {
 			pending.Replies = append(pending.Replies, known[comment.ID])
+			added[comment.ID] = true
 		}
-		for _, entry := range overflow {
-			if reply, ok := known[entry.ID]; ok {
-				pending.Comments = append(pending.Comments, ReviewComment{Kind: entry.Kind, ID: entry.ID, URL: entry.URL, Path: entry.Path, Line: entry.Line})
-				pending.Replies = append(pending.Replies, reply)
+		for _, entries := range [][]ReviewComment{overflow, live.Entries} {
+			for _, entry := range entries {
+				if reply, ok := known[entry.ID]; ok && !added[entry.ID] {
+					pending.Comments = append(pending.Comments, ReviewComment{Kind: entry.Kind, ID: entry.ID, URL: entry.URL, Path: entry.Path, Line: entry.Line})
+					pending.Replies = append(pending.Replies, reply)
+					added[entry.ID] = true
+				}
 			}
 		}
 		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason)) && r.History.Branch != "" && branch != r.History.Branch {

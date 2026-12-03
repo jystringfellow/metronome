@@ -36,7 +36,7 @@ type countingTransport struct {
 }
 
 func (ct *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost && r.URL.Path != "/v1/github/review-read" {
 		ct.posts++
 	}
 	return ct.handlerTransport.RoundTrip(r)
@@ -1297,9 +1297,9 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 			}
 			switch scenario {
 			case "retry":
-				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 7, flow.ItemExecuting
+				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 8, flow.ItemExecuting
 			case "missing with open sibling":
-				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 6, flow.ItemExecuting
+				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 7, flow.ItemExecuting
 			case "stale open", "concurrent close":
 				wantAdoptChecks = []int64{1}
 			case "shelved":
@@ -1831,7 +1831,7 @@ func pollWithoutWrites(t *testing.T, eng *flow.Engine, transport *countingTransp
 	posts := transport.posts
 	res := poll()
 	if len(res.Recorded) != 0 || transport.posts != posts || len(eng.EventsAfter(0, 0)) != before {
-		t.Fatalf("poll recorded %v, made %d POSTs and added %d events", res.Recorded, transport.posts-posts, len(eng.EventsAfter(0, 0))-before)
+		t.Fatalf("poll recorded %v, made %d state-changing POSTs and added %d events", res.Recorded, transport.posts-posts, len(eng.EventsAfter(0, 0))-before)
 	}
 	return res
 }

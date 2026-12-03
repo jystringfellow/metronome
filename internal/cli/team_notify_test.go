@@ -29,10 +29,13 @@ const (
 	testTeamMention  = "@example-private-mention"
 	testRouteChannel = "#routed-private-channel"
 	testRouteMention = "@routed-private-mention"
+	testTeamHead     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testTeamNextHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
 type teamNotifyAttempt struct {
 	teamNoticeBatch
+	Payload       json.RawMessage
 	File          string
 	FileMode      os.FileMode
 	DirectoryMode os.FileMode
@@ -118,6 +121,7 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 	check(err)
 	var attempt teamNotifyAttempt
 	check(json.Unmarshal(data, &attempt.teamNoticeBatch))
+	attempt.Payload = data
 	fileInfo, err := os.Stat(file)
 	check(err)
 	dirInfo, err := os.Stat(filepath.Dir(file))
@@ -188,6 +192,7 @@ type teamNotifyFixture struct {
 	source       *teamPRReads
 	requests     []api.TeamNotifyCandidatesRequest
 	repoRequests []api.TeamNotifyReposRequest
+	wire         []string
 	queryBodies  []string
 	destinations map[string]instance.Team
 	recordCalls  int
@@ -246,6 +251,7 @@ func (fixture *teamNotifyFixture) restart() {
 			if err != nil || hasPrivateTeamDetails(string(data)) {
 				fixture.t.Fatalf("private or unreadable request: %s (%v)", data, err)
 			}
+			fixture.wire = append(fixture.wire, strings.TrimPrefix(req.URL.Path, teamNotifyPath)+" "+string(data))
 			switch req.URL.Path {
 			case teamNotifyPath + "/repos":
 				fixture.queryBodies = append(fixture.queryBodies, string(data))
@@ -294,10 +300,10 @@ func (fixture *teamNotifyFixture) add(repo string, number int, draft bool, check
 func (fixture *teamNotifyFixture) addTo(workstream, repo string, number int, draft bool, checks github.Checks) *github.PullRequest {
 	fixture.t.Helper()
 	key := github.FormatPRRef(repo, number)
-	pr := &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Draft: draft, HeadChecks: checks, Number: number}, URL: "https://example.com/pull/" + key}
+	pr := &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Draft: draft, HeadChecks: checks, Number: number, HeadSHA: testTeamHead}, URL: "https://example.com/pull/" + key}
 	fixture.source.prs[key] = pr
 	if _, err := fixture.engine.AdoptPR(fixture.t.Context(), "instance", "", flow.Adoption{
-		Workstream: workstream, Repo: repo, Number: number, HeadRepo: repo, Branch: fmt.Sprintf("example-%d", number), HeadSHA: "head", Author: "pat", Title: "Example PR",
+		Workstream: workstream, Repo: repo, Number: number, HeadRepo: repo, Branch: fmt.Sprintf("example-%d", number), HeadSHA: testTeamHead, Author: "pat", Title: "Example PR",
 	}); err != nil {
 		fixture.t.Fatal(err)
 	}
@@ -347,7 +353,18 @@ func (fixture *teamNotifyFixture) round(loop supervise.Loop, wantErr error, want
 		if fixture.destinations != nil {
 			team = fixture.destinations[notice.Repo]
 		}
-		if notice.ID != flow.TeamNoticeID(notice.PR) || notice.Team != team.Name || notice.Channel != team.Channel || notice.Mention != team.Mention ||
+		idKey := notice.PR
+		if fixture.cfg.TeamStaged() {
+			keyHead := ""
+			if notice.Stage == "checks_green" && fixture.cfg.TeamNotify.PerHead {
+				keyHead = notice.HeadSHA
+			}
+			idKey = strings.Join([]string{notice.PR, team.Name, notice.Stage, keyHead}, "|")
+			if notice.Stage == "" || notice.HeadSHA != fixture.source.prs[notice.PR].HeadSHA {
+				fixture.t.Fatalf("bad staged input: %+v", notice)
+			}
+		}
+		if notice.ID != flow.TeamNoticeID(idKey) || notice.Team != team.Name || notice.Channel != team.Channel || notice.Mention != team.Mention ||
 			!notice.ObservedAt.Equal(fixture.now) || notice.URL != fixture.source.prs[notice.PR].URL || notice.Number < 1 ||
 			github.FormatPRRef(notice.Repo, notice.Number) != notice.PR || notice.Workstream != fixture.registered(notice.PR).Workstream || notice.ItemID == "" || notice.Ref == "" || notice.ItemTitle != "Example PR" || notice.SliceID == "" || notice.SliceTitle != "Example PR" {
 			fixture.t.Fatalf("bad command input: %+v", notice)
@@ -382,6 +399,477 @@ func (fixture *teamNotifyFixture) registered(key string) flow.RegisteredPR {
 		}
 	})
 	return pr
+}
+
+func (fixture *teamNotifyFixture) stage(loop supervise.Loop, key, stage string) teamNoticeInput {
+	fixture.t.Helper()
+	notice := fixture.round(loop, nil, key)[0]
+	if notice.Stage != stage {
+		fixture.t.Fatalf("stage = %q, want %q", notice.Stage, stage)
+	}
+	return notice
+}
+
+func (fixture *teamNotifyFixture) approve(key, head string) {
+	fixture.t.Helper()
+	ctx, slice := fixture.t.Context(), fixture.registered(key).SliceID
+	if _, err := fixture.engine.ChecksCompleted(ctx, "instance", "", slice, head, true); err != nil {
+		fixture.t.Fatal(err)
+	}
+	if _, err := fixture.engine.ReadyForReview(ctx, "instance", "", slice); err != nil {
+		fixture.t.Fatal(err)
+	}
+	if _, err := fixture.engine.PRApproved(ctx, "instance", "", slice, head, "reviewer"); err != nil {
+		fixture.t.Fatal(err)
+	}
+}
+
+func TestTeamNotifyLegacyWire(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 5)
+	fixture.now = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	fixture.cfg.Teams[0].Since = fixture.now
+	fixture.configureRoute()
+	fixture.destinations["acme/app"] = fixture.cfg.Teams[0]
+	fixture.routeReport("ok")
+	fixture.add("acme/app", 1, false, github.ChecksFailure)
+	closed := fixture.add("acme/app", 2, false, github.ChecksNone)
+	closed.State = github.PRClosed
+	loop := fixture.loop()
+	fixture.round(loop, nil, "acme/app#1")
+	want := []string{
+		`/repos {"since":"2026-12-03T07:00:00Z","limit":200}`,
+		`/candidates {"routes":[{"repo":"acme/app","since":"2026-12-03T08:00:00Z"}],"carry":null,"limit":5}`,
+		`/ended {"pr":"acme/app#2","state":"closed"}`,
+		`/record {"notices":[{"pr":"acme/app#1","team":"example"}]}`,
+	}
+	if !slices.Equal(fixture.wire, want) {
+		t.Fatalf("legacy wire = %q, want %q", fixture.wire, want)
+	}
+	data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+	var attempt teamNotifyAttempt
+	if err != nil || json.Unmarshal(data, &attempt) != nil {
+		t.Fatalf("legacy notice attempt: %v", err)
+	}
+	const input = `{"notices":[{"id":"t-75d9d023c5cd82fce97dec0fc2d8af7c51318d23c99eb23becb589f93dabf30c","pr":"acme/app#1","repo":"acme/app","number":1,"url":"https://example.com/pull/acme/app#1","team":"example","channel":"#example-private-channel","mention":"@example-private-mention","observed_at":"2026-12-03T08:00:00Z","workstream":"default","item_id":"I1","ref":"acme/app#1","item_title":"Example PR","slice_id":"I1.1","slice_title":"Example PR"}]}`
+	if string(attempt.Payload) != input {
+		t.Fatalf("legacy notice input = %s, want %s", attempt.Payload, input)
+	}
+	closed.State = github.PROpen
+	fixture.restart()
+	fixture.round(fixture.loop(), nil)
+	if len(fixture.source.reads) != 2 {
+		t.Fatal("legacy closed PR was revisited")
+	}
+}
+
+func TestTeamNotifyStagePredicates(t *testing.T) {
+	for _, test := range []struct {
+		name, head, mergeable, mergeState, want string
+		current, askOpen                        bool
+		checks                                  github.Checks
+	}{
+		{"highest reached", testTeamHead, "MERGEABLE", "CLEAN", "merge_ready", true, true, github.ChecksSuccess},
+		{"new unrecorded head", testTeamNextHead, "MERGEABLE", "CLEAN", "checks_green", true, true, github.ChecksSuccess},
+		{"different PR", testTeamHead, "MERGEABLE", "CLEAN", "checks_green", false, true, github.ChecksSuccess},
+		{"closed merge ask", testTeamHead, "MERGEABLE", "CLEAN", "approved", true, false, github.ChecksSuccess},
+		{"live red", testTeamHead, "MERGEABLE", "CLEAN", "approved", true, true, github.ChecksFailure},
+		{"live red and not approved", testTeamHead, "MERGEABLE", "CLEAN", "ready", false, false, github.ChecksFailure},
+		{"behind", testTeamHead, "MERGEABLE", "BEHIND", "approved", true, true, github.ChecksSuccess},
+		{"dirty", testTeamHead, "MERGEABLE", "DIRTY", "approved", true, true, github.ChecksSuccess},
+		{"conflict", testTeamHead, "CONFLICTING", "UNKNOWN", "approved", true, true, github.ChecksSuccess},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := flow.TeamCandidate{Current: test.current, ApprovedSHA: testTeamHead, MergeAsk: &flow.TeamMergeAsk{Open: test.askOpen}}
+			pr := github.Snapshot{State: github.PROpen, HeadSHA: test.head, HeadChecks: test.checks, Mergeable: test.mergeable, MergeState: test.mergeState}
+			if got := selectTeamStage(candidate, pr, []string{"ready", "checks_green", "approved", "merge_ready"}, false, time.Time{}); got != test.want {
+				t.Fatalf("stage = %q, want %q", got, test.want)
+			}
+			if got := selectTeamStage(candidate, pr, []string{"ready"}, false, time.Time{}); got != "ready" {
+				t.Fatalf("ready-only stage = %q, want ready", got)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyUsesLiveChecksAndMergeAsk(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 5)
+	const key = "acme/app#1"
+	fixture.cfg.TeamNotify.Stages = []string{"checks_green", "merge_ready"}
+	pr := fixture.add("acme/app", 1, false, github.ChecksFailure)
+	slice := fixture.registered(key).SliceID
+	if _, err := fixture.engine.ChecksCompleted(t.Context(), "instance", "", slice, pr.HeadSHA, true); err != nil {
+		t.Fatal(err)
+	}
+	loop := fixture.loop()
+	fixture.round(loop, nil)
+	fixture.approve(key, pr.HeadSHA)
+	if _, err := fixture.engine.MergeReadiness(t.Context(), "instance", "", slice, "acme/app", 1, pr.HeadSHA, "", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	fixture.round(loop, nil)
+	pr.HeadChecks, pr.MergeState = github.ChecksSuccess, "BEHIND"
+	fixture.stage(loop, key, "checks_green")
+	pr.MergeState = "CLEAN"
+	fixture.stage(loop, key, "merge_ready")
+}
+
+func TestTeamNotifyReadyWithGreenChecks(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		stages  []string
+		perHead bool
+	}{
+		{name: "ready only", stages: []string{"ready"}},
+		{name: "per-head defaults to ready", perHead: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			fixture.cfg.TeamNotify.Stages, fixture.cfg.TeamNotify.PerHead = test.stages, test.perHead
+			fixture.add("acme/app", 1, false, github.ChecksSuccess)
+			loop := fixture.loop()
+			fixture.stage(loop, "acme/app#1", "ready")
+			fixture.round(loop, nil)
+			if got := len(fixture.source.reads); got != 1 {
+				t.Fatalf("GitHub reads = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPerHeadPreservesStageFloor(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 5)
+	fixture.cfg.TeamNotify.Stages = []string{"ready", "checks_green"}
+	fixture.cfg.TeamNotify.PerHead = true
+	pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+	loop := fixture.loop()
+	first := fixture.stage(loop, "acme/app#1", "checks_green")
+	pr.HeadSHA, pr.HeadChecks = testTeamNextHead, github.ChecksPending
+	fixture.round(loop, nil)
+	pr.HeadChecks = github.ChecksSuccess
+	second := fixture.stage(loop, "acme/app#1", "checks_green")
+	if first.ID == second.ID {
+		t.Fatal("checks receipts on different heads share an ID")
+	}
+}
+
+func TestTeamNotifyStageFloorStopsScan(t *testing.T) {
+	const key = "acme/app#1"
+	for _, test := range []struct {
+		name             string
+		stages           []string
+		perHead, closePR bool
+	}{
+		{name: "approved skips ready and checks", stages: []string{"ready", "checks_green", "approved"}},
+		{name: "approved skips per-head checks", stages: []string{"checks_green", "approved"}, perHead: true},
+		{name: "approved and closed satisfy all stages", stages: []string{"ready", "approved", "closed"}, closePR: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			fixture.cfg.TeamNotify.Stages, fixture.cfg.TeamNotify.PerHead = test.stages, test.perHead
+			pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+			fixture.approve(key, pr.HeadSHA)
+			loop := fixture.loop()
+			fixture.stage(loop, key, "approved")
+			wantReads := 1
+			if test.closePR {
+				pr.State = github.PRClosed
+				fixture.stage(loop, key, "closed")
+				wantReads++
+			}
+			fixture.round(loop, nil)
+			fixture.restart()
+			fixture.round(fixture.loop(), nil)
+			if got := len(fixture.source.reads); got != wantReads {
+				t.Fatalf("GitHub reads = %d, want %d", got, wantReads)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyStageCutoffAndJump(t *testing.T) {
+	const key = "acme/app#1"
+	t.Run("checks after cutoff, first seen before", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"checks_green"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+		fixture.cfg.TeamNotify.StagesSince = fixture.now.Add(time.Minute)
+		fixture.now = fixture.now.Add(2 * time.Minute)
+		pr.ChecksGreenAt = fixture.now
+		fixture.stage(fixture.loop(), key, "checks_green")
+	})
+	t.Run("approval before cutoff, merged after", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"approved", "merged"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+		fixture.approve(key, pr.HeadSHA)
+		fixture.cfg.TeamNotify.StagesSince = fixture.now.Add(time.Minute)
+		fixture.now = fixture.now.Add(2 * time.Minute)
+		loop := fixture.loop()
+		fixture.round(loop, nil)
+		pr.State, pr.MergedAt = github.PRMerged, fixture.now
+		fixture.stage(loop, key, "merged")
+	})
+	t.Run("withdrawal and new approval after cutoff", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"approved"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+		fixture.approve(key, pr.HeadSHA)
+		fixture.cfg.TeamNotify.StagesSince = fixture.now.Add(time.Minute)
+		fixture.now = fixture.now.Add(2 * time.Minute)
+		loop := fixture.loop()
+		fixture.round(loop, nil)
+		pr.HeadSHA = testTeamNextHead
+		if _, err := fixture.engine.PROpened(t.Context(), "instance", "", fixture.registered(key).SliceID, "acme/app", 1, pr.HeadSHA); err != nil {
+			t.Fatal(err)
+		}
+		fixture.approve(key, pr.HeadSHA)
+		fixture.stage(loop, key, "approved")
+	})
+	t.Run("old merge observed after upgrade leaves scan", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"merged"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+		pr.State, pr.MergedAt = github.PRMerged, fixture.now
+		fixture.cfg.TeamNotify.StagesSince = fixture.now.Add(time.Minute)
+		fixture.now = fixture.now.Add(2 * time.Minute)
+		loop := fixture.loop()
+		fixture.round(loop, nil)
+		fixture.round(loop, nil)
+		if len(fixture.source.reads) != 1 || !fixture.registered(key).EndReachAt.Equal(pr.MergedAt) {
+			t.Fatalf("old merge was not pruned: %v", fixture.source.reads)
+		}
+	})
+	t.Run("ready before cutoff by first seen", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"ready"}
+		fixture.add("acme/app", 1, false, github.ChecksNone)
+		fixture.cfg.TeamNotify.StagesSince = fixture.now.Add(time.Minute)
+		fixture.now = fixture.now.Add(2 * time.Minute)
+		fixture.round(fixture.loop(), nil)
+		if len(fixture.source.reads) != 0 {
+			t.Fatal("ready with unknown reach should be passed")
+		}
+	})
+}
+
+func TestTeamNotifyStagedReopen(t *testing.T) {
+	const key = "acme/app#1"
+	t.Run("closed told then same-head reopen and merge", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"ready", "closed", "merged"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksNone)
+		loop := fixture.loop()
+		fixture.stage(loop, key, "ready")
+		pr.State, pr.ClosedAt = github.PRClosed, fixture.now
+		fixture.stage(loop, key, "closed")
+		pr.State = github.PROpen
+		fixture.round(loop, nil)
+		if !fixture.registered(key).EndedAt.IsZero() {
+			t.Fatal("live same-head reopen did not clear closed end")
+		}
+		pr.State, pr.MergedAt = github.PRMerged, fixture.now
+		fixture.stage(loop, key, "merged")
+		fixture.restart()
+		fixture.round(fixture.loop(), nil)
+		if len(fixture.source.reads) != 4 {
+			t.Fatalf("merged PR stayed in scan: %v", fixture.source.reads)
+		}
+	})
+	t.Run("reopened PR resumes above ready", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"ready", "approved"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksNone)
+		loop := fixture.loop()
+		fixture.stage(loop, key, "ready")
+		pr.State = github.PRClosed
+		fixture.round(loop, nil)
+		pr.State = github.PROpen
+		fixture.approve(key, pr.HeadSHA)
+		if fixture.registered(key).EndState != "closed" {
+			t.Fatal("approval reopened the PR")
+		}
+		fixture.stage(loop, key, "approved")
+	})
+	t.Run("closed draft later readied", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"ready", "closed"}
+		pr := fixture.add("acme/app", 1, true, github.ChecksNone)
+		pr.State = github.PRClosed
+		loop := fixture.loop()
+		fixture.round(loop, nil)
+		if !fixture.registered(key).EndDraft {
+			t.Fatal("closed draft not recorded")
+		}
+		pr.State, pr.Draft = github.PROpen, false
+		fixture.stage(loop, key, "ready")
+	})
+	t.Run("fully told closed leaves scan", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"ready", "closed"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksNone)
+		loop := fixture.loop()
+		fixture.stage(loop, key, "ready")
+		pr.State = github.PRClosed
+		fixture.stage(loop, key, "closed")
+		fixture.round(loop, nil)
+		if len(fixture.source.reads) != 2 {
+			t.Fatalf("fully told closed PR stayed in scan: %v", fixture.source.reads)
+		}
+	})
+}
+
+func TestTeamNotifyRecordedMergeAfterClose(t *testing.T) {
+	const key = "acme/app#1"
+	for _, test := range []struct {
+		name                                         string
+		legacyClose, restartAfterMerge, explicitTime bool
+	}{
+		{name: "legacy close then recorded merge after upgrade", legacyClose: true, explicitTime: true},
+		{name: "staged close then timestamp-omitted merge after restart", restartAfterMerge: true},
+		{name: "staged close then timestamp-omitted merge without restart"},
+		{name: "explicit timestamp control", explicitTime: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			cutoff := fixture.now.Add(time.Minute)
+			if !test.legacyClose {
+				fixture.cfg.TeamNotify.Stages = []string{"merged"}
+				fixture.cfg.TeamNotify.StagesSince = cutoff
+			}
+			pr := fixture.add("acme/app", 1, false, github.ChecksNone)
+			pr.State, pr.ClosedAt = github.PRClosed, fixture.now
+			loop := fixture.loop()
+			fixture.round(loop, nil)
+			closed := fixture.registered(key)
+			if closed.EndState != "closed" || !closed.EndedAt.Before(cutoff) {
+				t.Fatalf("did not record a pre-cutoff close: %+v", closed)
+			}
+			if test.legacyClose {
+				fixture.restart()
+				fixture.cfg.TeamNotify.Stages = []string{"merged"}
+				fixture.cfg.TeamNotify.StagesSince = cutoff
+				fixture.configureRoute()
+				fixture.routeReport("ok", fixture.routeEntry("acme/app", time.Time{}))
+				loop = fixture.loop()
+			}
+			fixture.now = cutoff.Add(time.Minute)
+			pr.State, pr.MergedAt = github.PRMerged, fixture.now
+			var details flow.MergeDetails
+			if test.explicitTime {
+				details.MergedAt = pr.MergedAt
+			}
+			if _, err := fixture.engine.PRMerged(t.Context(), "instance", "", closed.SliceID, "reviewer", details); err != nil {
+				t.Fatal(err)
+			}
+			if test.restartAfterMerge {
+				fixture.restart()
+				loop = fixture.loop()
+			}
+			fixture.stage(loop, key, "merged")
+			if merged := fixture.registered(key); merged.EndState != "merged" || !merged.EndedAt.Equal(closed.EndedAt) || !merged.EndReachAt.Equal(pr.MergedAt) {
+				t.Fatalf("did not retain the first end and learn the merge reach: %+v", merged)
+			}
+			fixture.restart()
+			fixture.round(fixture.loop(), nil)
+			if got := len(fixture.source.reads); got != 2 {
+				t.Fatalf("GitHub reads = %d, want one close and one merge", got)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyStagePendingReceipt(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 5)
+	const key = "acme/app#1"
+	fixture.cfg.TeamNotify.Stages = []string{"ready", "approved"}
+	pr := fixture.add("acme/app", 1, false, github.ChecksNone)
+	loop := fixture.loop()
+	fixture.failRecord = true
+	first := fixture.round(loop, errTeamNotifyRecord, key)[0]
+	if first.Stage != "ready" || !fixture.registered(key).NoticedAt.IsZero() {
+		t.Fatalf("unexpected first delivery: %+v", first)
+	}
+	fixture.approve(key, pr.HeadSHA)
+	fixture.failRecord = true
+	before := len(fixture.wire)
+	fixture.round(loop, errTeamNotifyRecord)
+	if len(fixture.wire) != before+1 || !strings.HasPrefix(fixture.wire[before], "/record ") {
+		t.Fatalf("new work while a receipt was pending: %v", fixture.wire[before:])
+	}
+	fixture.onRecord = func(_ *http.Request) {
+		if fixture.recordCalls != 4 {
+			return
+		}
+		if _, err := fixture.engine.RecordPREnded(t.Context(), "instance", key, "closed", true, false, fixture.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before = len(fixture.wire)
+	fixture.stage(loop, key, "approved")
+	if len(fixture.wire) != before+3 || !strings.Contains(fixture.wire[before], `"stage":"ready"`) ||
+		!strings.HasPrefix(fixture.wire[before+1], "/candidates ") || !strings.Contains(fixture.wire[before+2], `"stage":"approved"`) {
+		t.Fatalf("receipt order: %v", fixture.wire[before:])
+	}
+	fixture.restart()
+	fixture.round(fixture.loop(), nil)
+	if fixture.registered(key).EndState != "closed" || len(fixture.source.reads) != 2 {
+		t.Fatal("a receipt was lost when the PR ended before record")
+	}
+}
+
+func TestTeamNotifyStageModeSwitches(t *testing.T) {
+	const key = "acme/app#1"
+	t.Run("legacy and staged ready", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.add("acme/app", 1, false, github.ChecksNone)
+		fixture.round(fixture.loop(), nil, key)
+		fixture.cfg.TeamNotify.Stages = []string{"ready"}
+		fixture.restart()
+		fixture.round(fixture.loop(), nil)
+		if len(fixture.source.reads) != 1 {
+			t.Fatal("legacy ready was not replayed for the staged team")
+		}
+	})
+	t.Run("per-head both directions and staged to legacy", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.cfg.TeamNotify.Stages = []string{"checks_green"}
+		pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+		fixture.stage(fixture.loop(), key, "checks_green")
+		fixture.cfg.TeamNotify.PerHead = true
+		fixture.restart()
+		loop := fixture.loop()
+		fixture.round(loop, nil)
+		pr.HeadSHA = testTeamNextHead
+		fixture.stage(loop, key, "checks_green")
+		fixture.cfg.Teams[0].Name = "other"
+		fixture.destinations = map[string]instance.Team{"acme/app": fixture.cfg.Teams[0]}
+		fixture.stage(fixture.loop(), key, "checks_green")
+		fixture.restart()
+		fixture.cfg.TeamNotify.PerHead = false
+		pr.HeadSHA = testTeamHead
+		fixture.round(fixture.loop(), nil)
+		fixture.cfg.TeamNotify.Stages = nil
+		fixture.round(fixture.loop(), nil)
+	})
+	t.Run("route matching stage-only team and default ready", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		fixture.configureRoute()
+		fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "routed", Stages: []string{"checks_green"}})
+		fixture.cfg.Teams[0].Repos = append(fixture.cfg.Teams[0].Repos, "acme/other")
+		fixture.add("acme/app", 1, false, github.ChecksSuccess)
+		fixture.add("acme/other", 1, false, github.ChecksNone)
+		fixture.destinations["acme/other"] = fixture.cfg.Teams[0]
+		fixture.routeReport("ok", fixture.routeEntry("acme/app", time.Time{}))
+		loop := fixture.loop()
+		notices := fixture.round(loop, nil, key, "acme/other#1")
+		if notices[0].Stage != "checks_green" || notices[1].Stage != "ready" {
+			t.Fatalf("unexpected resolved stages: %+v", notices)
+		}
+		fixture.round(loop, nil)
+		if len(fixture.source.reads) != 2 {
+			t.Fatal("conservative repo scan triggered extra PR reads")
+		}
+	})
 }
 
 func TestTeamNotifyRotatesAndReadsDrafts(t *testing.T) {

@@ -1,0 +1,5 @@
+{"seq":1,"id":"fixture/1","type":"pr_adopted","at":"2026-12-03T07:00:00Z","actor":"instance","data":{"workstream":"default","item_id":"I1","slice_id":"I1.1","slice_title":"Example PR","confirmed_tier":1,"criteria":[],"approvers":[],"repo":"acme/app","number":1,"branch":"example","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","author":"pat"}}
+{"seq":2,"id":"fixture/2","type":"pr_notices_recorded","at":"2026-12-03T07:01:00Z","actor":"instance","data":{"notices":[{"pr":"acme/app#1","team":"example"}]}}
+{"seq":3,"id":"fixture/3","type":"pr_ended","at":"2026-12-03T07:02:00Z","actor":"instance","data":{"pr":"acme/app#1","state":"closed"}}
+{"seq":4,"id":"fixture/4","type":"pr_opened","at":"2026-12-03T07:03:00Z","actor":"instance","data":{"slice_id":"I1.1","repo":"acme/app","number":1,"head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+{"seq":5,"id":"fixture/5","type":"pr_merged","at":"2026-12-03T07:04:00Z","actor":"instance","data":{"slice_id":"I1.1","merged_at":"2026-12-03T07:04:00Z"}}

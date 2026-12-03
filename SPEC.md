@@ -306,6 +306,13 @@ Send the plan back with the reason instead; automatic amendment is not part of t
   still be captured from partial activity. A merged or closed PR gets no verdicts or snapshot review-list
   completion. Pending replies still use bounded activity to find existing markers, post replies and resolve
   addressed threads.
+  The board shows one "review data incomplete" note per affected slice, with counts and reasons for the
+  incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
+  current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
+  own observation time: a complete read clears that part, and a part not attempted leaves its previous
+  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
+  data again.
 
 ## 5. Humans in the loop
 
@@ -326,15 +333,30 @@ Humans are a flag and an inbox, not a stage.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
   at or after that team's `since`. The optional instance-level `workstreams` filter limits notices
   to the workstream recorded at the most recent PR registration or adoption; omission includes all
-  workstreams. An optional `route_command` looks up owning teams in repo pages:
+  workstreams, and setting the filter alone does not opt into staged mode. In staged mode the scope
+  also governs revisits of closed PRs: a PR outside scope is not revisited for reopen or terminal stages;
+  receipts already delivered are still recorded. An optional `route_command` looks up owning teams in repo pages:
   returned routes override the file and use the later of `route_since` and their own optional cutoff.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
-  The registry follows PR identities, so replaced-but-open PRs still
-  qualify. Drafts are held; ended is final and ended PRs are never issued. Each PR is checked at its
+  The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
+  non-draft PR once and ends are final. Configuring `stages`, `per_head`, `stages_since`, or per-team stages
+  opts into staged notices: `ready < checks_green < approved < merge_ready`, plus the independent terminal
+  stages `merged` and `closed`. Teams can override stages by name, including stage-only entries for command
+  routes. Only the highest configured non-terminal stage reached is considered. `per_head` permits
+  repeating `checks_green` on a new head without lowering the team's told floor across heads.
+  The cutoff uses check completion, approval event,
+  merge ask or GitHub end time as appropriate; missing times (including all `ready` times) use first recording.
+  A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
+  Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
+  A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
+  the PR closed. The staged loop revisits PRs while a receipt can be owed and retries undurable receipts
+  before issuing new ones.
+  Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
-  `pr_ended` and `pr_notices_recorded` are forward-only events. See [team notices](docs/team-notify.md).
+  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
+  See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
   and copy live shared rules in a workstream. Rules start private; only their owner may share,
   unshare or remove them. Sharing never crosses workstreams. Copies belong to the copying actor,
@@ -493,7 +515,10 @@ Bundle layers (kind, resolver rank in parentheses):
 - Work item: id, title, intent, optional details (at most 4000 runes), owner, predicted tier. Authored, context only. Source: tracker.
 - Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
   at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
-  remainder, which runners read live on the PR. Only stored entries can receive replies through Metronome.
+  remainder. When there is unstored feedback, brief pages 3 and up read it live from GitHub using claim-time
+  eligibility and the rework-time cutoff. Unresolved threads can predate the PR's first observation;
+  live conversation comments and review bodies cannot. Submit verifies replies to live entries with
+  a fresh GitHub read and records only the entry metadata needed to post them.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
@@ -612,7 +637,7 @@ Default (validate):
 - A claim reserves a Review slot. Watch for Execute capacity idling while reviews are slow.
 - Tier to policy mapping is a draft. Check against real rules files.
 - Review-feedback size budget: 100 entries × 8 KiB on page one, 100 entries × 1,000 runes in overflow;
-  the rest is read live on the PR. The overall bundle size budget is still open.
+  further brief pages read GitHub live, up to 100 entries × 8 KiB per page. The overall bundle size budget is still open.
 
 Open (decide):
 

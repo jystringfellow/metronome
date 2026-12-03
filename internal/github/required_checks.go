@@ -26,7 +26,7 @@ type RerunScope struct {
 
 type checkObs struct {
 	typename, workflow, name, context, status, conclusion, state string
-	started                                                      time.Time
+	started, completed                                           time.Time
 	required                                                     bool
 	runID                                                        int64
 }
@@ -51,6 +51,19 @@ func latestChecks(obs []checkObs) map[[4]string]checkObs {
 		}
 	}
 	return latest
+}
+
+func checksCompletion(latest map[[4]string]checkObs) time.Time {
+	var completion time.Time
+	for _, check := range latest {
+		if check.completed.IsZero() {
+			return time.Time{}
+		}
+		if check.completed.After(completion) {
+			completion = check.completed
+		}
+	}
+	return completion
 }
 
 func foldChecks(latest map[[4]string]checkObs, include func(checkObs) bool) (state Checks, failedAt time.Time, unrerunnable []string, runs []int64) {

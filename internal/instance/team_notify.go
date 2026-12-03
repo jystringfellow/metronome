@@ -15,11 +15,13 @@ import (
 )
 
 type Team struct {
-	Name    string    `json:"name"`
-	Repos   []string  `json:"repos"`
-	Channel string    `json:"channel"`
-	Mention string    `json:"mention"`
-	Since   time.Time `json:"since"`
+	Name       string    `json:"name"`
+	Repos      []string  `json:"repos,omitempty"`
+	Channel    string    `json:"channel,omitempty"`
+	Mention    string    `json:"mention,omitempty"`
+	Since      time.Time `json:"since,omitzero"`
+	Stages     []string  `json:"stages,omitempty"`
+	repoFields bool
 }
 
 var teamSinceFormat = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
@@ -31,16 +33,28 @@ func (team *Team) UnmarshalJSON(data []byte) error {
 	type wire Team
 	value := struct {
 		*wire
-		Since string `json:"since"`
+		Since  json.RawMessage `json:"since"`
+		Stages json.RawMessage `json:"stages"`
 	}{wire: (*wire)(team)}
 	if err := decodeTeamObject(data, &value); err != nil {
 		return err
 	}
-	since := parseTeamSince(value.Since)
-	if since.IsZero() {
-		return fmt.Errorf("team since must be an RFC 3339 timestamp")
+	if value.Since != nil {
+		if !decodeTeamTime(value.Since, &team.Since) {
+			return fmt.Errorf("team since must be an RFC 3339 timestamp")
+		}
 	}
-	team.Since = since
+	if err := decodeStages(value.Stages, &team.Stages, "teams: stages"); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(data, &fields)
+	for name := range fields {
+		switch strings.ToLower(name) {
+		case "repos", "channel", "mention", "since":
+			team.repoFields = true
+		}
+	}
 	for idx, repo := range team.Repos {
 		if !github.ValidRepo(repo) {
 			return fmt.Errorf("team repos must be OWNER/NAME")
@@ -64,7 +78,11 @@ type TeamNotify struct {
 	Batch        *int      `json:"batch"`
 	RouteCommand []string  `json:"route_command,omitempty"`
 	RouteSince   time.Time `json:"route_since,omitzero"`
+	Stages       []string  `json:"stages,omitempty"`
+	PerHead      bool      `json:"per_head,omitempty"`
+	StagesSince  time.Time `json:"stages_since,omitzero"`
 	Workstreams  []string  `json:"workstreams,omitempty"`
+	perHeadSet   bool
 }
 
 func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
@@ -73,6 +91,9 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 		*wire
 		RouteCommand json.RawMessage `json:"route_command"`
 		RouteSince   json.RawMessage `json:"route_since"`
+		Stages       json.RawMessage `json:"stages"`
+		PerHead      json.RawMessage `json:"per_head"`
+		StagesSince  json.RawMessage `json:"stages_since"`
 		Workstreams  json.RawMessage `json:"workstreams"`
 	}{wire: (*wire)(notify)}
 	if err := decodeTeamObject(data, &value); err != nil {
@@ -83,15 +104,18 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("team_notify: route_command must be a nonempty argv")
 		}
 	}
-	if value.RouteSince != nil {
-		var since string
-		if json.Unmarshal(value.RouteSince, &since) != nil {
-			return fmt.Errorf("team_notify: route_since must be an RFC 3339 timestamp")
+	if value.RouteSince != nil && !decodeTeamTime(value.RouteSince, &notify.RouteSince) {
+		return fmt.Errorf("team_notify: route_since must be an RFC 3339 timestamp")
+	}
+	if value.StagesSince != nil && !decodeTeamTime(value.StagesSince, &notify.StagesSince) {
+		return fmt.Errorf("team_notify: stages_since must be a nonzero RFC 3339 timestamp")
+	}
+	if value.PerHead != nil {
+		var perHead *bool
+		if json.Unmarshal(value.PerHead, &perHead) != nil || perHead == nil {
+			return fmt.Errorf("team_notify: per_head must be a bool")
 		}
-		notify.RouteSince = parseTeamSince(since)
-		if notify.RouteSince.IsZero() {
-			return fmt.Errorf("team_notify: route_since must be an RFC 3339 timestamp")
-		}
+		notify.PerHead, notify.perHeadSet = *perHead, true
 	}
 	notify.Workstreams = nil
 	if value.Workstreams != nil {
@@ -107,13 +131,57 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 			seen[name] = true
 		}
 	}
+	return decodeStages(value.Stages, &notify.Stages, "team_notify: stages")
+}
+
+func decodeTeamTime(data json.RawMessage, target *time.Time) bool {
+	var value string
+	if json.Unmarshal(data, &value) != nil {
+		return false
+	}
+	*target = parseTeamSince(value)
+	return !target.IsZero()
+}
+
+func decodeStages(data json.RawMessage, target *[]string, field string) error {
+	if data != nil && (json.Unmarshal(data, target) != nil || !flow.ValidTeamStages(*target)) {
+		return fmt.Errorf("%s must be a nonempty ordered list of distinct notice stages", field)
+	}
 	return nil
+}
+
+func (cfg Config) TeamStaged() bool {
+	notify := cfg.TeamNotify
+	if notify == nil {
+		return false
+	}
+	if notify.Stages != nil || notify.PerHead || notify.perHeadSet || !notify.StagesSince.IsZero() {
+		return true
+	}
+	for _, team := range cfg.Teams {
+		if team.Stages != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (cfg Config) TeamStages(name string) []string {
+	for _, team := range cfg.Teams {
+		if team.Name == name && len(team.Stages) > 0 {
+			return team.Stages
+		}
+	}
+	if cfg.TeamNotify != nil && len(cfg.TeamNotify.Stages) > 0 {
+		return cfg.TeamNotify.Stages
+	}
+	return []string{flow.TeamStageReady}
 }
 
 func (cfg Config) TeamRouteFloor() time.Time {
 	floor := cfg.TeamNotify.RouteSince
 	for _, team := range cfg.Teams {
-		if team.Since.Before(floor) {
+		if !team.Since.IsZero() && (floor.IsZero() || team.Since.Before(floor)) {
 			floor = team.Since
 		}
 	}
@@ -238,11 +306,23 @@ func (cfg Config) validateTeams() error {
 		return fmt.Errorf("team_notify: %w", err)
 	}
 	names, repos := map[string]bool{}, map[string]bool{}
+	if notify.Stages != nil && !flow.ValidTeamStages(notify.Stages) {
+		return fmt.Errorf("team_notify: invalid stages")
+	}
 	for _, team := range cfg.Teams {
 		if !flow.ValidWorkstreamName(team.Name) || names[team.Name] {
 			return fmt.Errorf("teams: invalid or duplicate team name")
 		}
 		names[team.Name] = true
+		if team.Stages != nil && !flow.ValidTeamStages(team.Stages) {
+			return fmt.Errorf("teams: invalid stages")
+		}
+		if !team.repoFields && team.Repos == nil && team.Channel == "" && team.Mention == "" && team.Since.IsZero() && len(team.Stages) > 0 {
+			if !hasRoute {
+				return fmt.Errorf("teams: a stage-only team requires team_notify.route_command")
+			}
+			continue
+		}
 		if !validTeamDestination(team.Channel) || !validTeamDestination(team.Mention) {
 			return fmt.Errorf("teams: invalid channel or mention")
 		}

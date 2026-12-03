@@ -324,7 +324,7 @@ type listWorkInput struct {
 
 type getBriefInput struct {
 	RunID      string `json:"run_id" jsonschema:"the run whose brief to read"`
-	ReviewPage *int   `json:"review_page,omitempty" jsonschema:"positive review feedback page; 2 reads entries ranked 101-200"`
+	ReviewPage *int   `json:"review_page,omitempty" jsonschema:"positive review feedback page; 2 reads stored overflow; 3 and up read live GitHub feedback when available"`
 }
 
 type nextWorkInput struct {

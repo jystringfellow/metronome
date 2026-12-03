@@ -79,6 +79,7 @@ func (p Poller) readActivity(ctx context.Context, snap *Snapshot, read *Activity
 	read.Truncated = len(gaps) > 0 || err != nil
 	if read.coverage != nil {
 		read.coverage.activity, read.coverage.activityErr = gaps, err
+		read.coverage.activityAt = p.now()
 	}
 }
 
