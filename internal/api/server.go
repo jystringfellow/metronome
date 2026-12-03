@@ -337,6 +337,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("GET /v1/inbox/{owner}", s.inbox)
 	mux.HandleFunc("GET /v1/events", s.events)
+	s.registerProposals(mux)
 	mux.HandleFunc("GET /v1/runs/{id}", s.run)
 	mux.HandleFunc("GET /v1/runs/{id}/history", s.history)
 	mux.HandleFunc("GET /v1/runs/{id}/brief", s.brief)
@@ -811,11 +812,16 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	out := s.eng.EventsAfter(after, limit)
 	if out == nil {
 		out = []flow.Event{}
+	}
+	if err := s.redactProposalEvents(r, out); err != nil {
+		writeError(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

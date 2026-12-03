@@ -35,6 +35,18 @@ workstream reads public to anyone who can reach the API, including audit subject
 A supplied bearer must still be valid. Leave anonymous reads disabled unless that data should be
 visible or an authenticating proxy and network controls restrict all access to those routes.
 
+[Proposed actions](proposals.md) require a verified OIDC bearer, including for list and show. With OIDC
+enabled, a missing or invalid bearer returns 401; with authentication off, through trusted local transport,
+or with a valid run token, these routes return 403. The actor header is not proof of identity. Confirmation
+uses the addressee's verified bearer and compares the mapped actor name to the pinned addressee, so the
+actor claim must be stable, unique across accepted issuers, and provider-controlled. A bot signed in with
+its own identity can still answer asks directly where the direct command permits it.
+
+Only a verified proposer or addressee sees private proposal text and arguments in `/v1/events`.
+Anonymous readers and signed-in non-parties, including operators, see redacted proposal and confirmation
+result data. Actor, issuer and subject remain visible to readers of the feed. This is event-feed redaction,
+not a change to the visibility of resulting board or inbox state or to direct-command events.
+
 The CLI stores tokens per server in `metronome/credentials` under the user's configuration directory,
 with mode 0600. It refreshes them near expiry; if refresh fails, run `login` again. `logout` deletes the
 local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`

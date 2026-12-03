@@ -145,6 +145,16 @@ Humans are a flag and an inbox, not a stage.
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
   green checks and complete current-head readiness evidence and exists only while that PR is in review.
 
+With OIDC enabled, any verified signed-in actor can propose an answer to an open ask or approval of a
+specific plan revision. Proposing does not answer or approve anything. Only the ask's addressee can confirm,
+using their own verified bearer; the tracker then runs the normal command as that actor and records both
+identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, respect
+the same actor rules as direct plan approval, and record the pinned revision when confirmed. Answer proposals
+cannot target item or slice approval, merge, GitHub human review, or release sign-off asks. Closing or
+superseding the pinned ask makes confirmation stale, including when the plan is declined; moving the ask to a
+new owner permanently closes its pending proposals. See [proposed actions](docs/proposals.md) for permissions
+and audit visibility.
+
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
@@ -285,6 +295,11 @@ Merges recheck the recorded PR, head, base, checks, approval and allowed method 
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
 Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
 the tracker directly; its usual GitHub observation records the result.
+
+Confirmation inside the local MCP client remains local to that client. An agent acting from another channel
+can instead use [proposed actions](docs/proposals.md): the agent signs in with its own identity and proposes,
+and the addressee signs in separately to confirm through Metronome. Trusted-local requests and scoped run
+tokens cannot use this tracker-checked channel. This does not change permissions on direct commands.
 
 Adapter anatomy:
 

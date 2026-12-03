@@ -50,6 +50,9 @@ const (
 	EvPlanDropped             = "plan_dropped"
 	EvItemParked              = "item_parked"
 	EvFlagRaised              = "flag_raised"
+	EvActionProposed          = "action_proposed"
+	EvActionConfirmed         = "action_confirmed"
+	EvActionClosed            = "action_closed"
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
 	EvSliceClaimed            = "slice_claimed"
@@ -287,6 +290,8 @@ func (s *State) Apply(e Event) error {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvActionProposed, EvActionConfirmed, EvActionClosed:
+		return s.applyProposal(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
 		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:
@@ -561,6 +566,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.ProposalRevision = e.Seq
+		it.ProposalFlag = ""
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
 		it.ProposalRunner = ""
@@ -731,6 +737,15 @@ func (s *State) apply(e Event) error {
 		s.Flags[p.FlagID] = &Flag{
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt,
+		}
+		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {
+			var plan planProposed
+			if err := json.Unmarshal(s.lastEvent.Data, &plan); err != nil {
+				return err
+			}
+			if plan.ItemID == p.Subject.ID {
+				s.Items[plan.ItemID].ProposalFlag = p.FlagID
+			}
 		}
 		if ws, _ := s.waitSubject(p.Subject); ws != "" {
 			s.waitWorkstream["ask:"+p.FlagID] = ws
