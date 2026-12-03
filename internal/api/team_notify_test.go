@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	defer server.Close()
 	const path = "/v1/team-notify"
 	client := &api.Client{BaseURL: server.URL, HTTP: api.LocalHTTP(service), Actor: "instance"}
-	for _, suffix := range []string{"/candidates", "/ended", "/record"} {
+	for _, suffix := range []string{"/repos", "/candidates", "/ended", "/record"} {
 		response, err := server.Client().Post(server.URL+path+suffix, "application/json", strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)
@@ -48,6 +49,14 @@ func TestTeamNotifyRoutes(t *testing.T) {
 		if err := client.Post(ctx, path+suffix, "", map[string]any{"channel": "#example"}, nil); flow.CodeOf(err) != flow.CodeInvalid {
 			t.Fatalf("local %s accepted extra field: %v", suffix, err)
 		}
+	}
+	var repos flow.TeamRepos
+	if err := client.Post(ctx, path+"/repos", "", api.TeamNotifyReposRequest{Since: now, Limit: 1}, &repos); err != nil ||
+		!slices.Equal(repos.Repos, []string{"acme/app"}) || repos.Exhausted || repos.Next == nil || *repos.Next != "acme/app" {
+		t.Fatalf("repos page: %+v (%v)", repos, err)
+	}
+	if err := client.Post(ctx, path+"/repos", "", api.TeamNotifyReposRequest{Since: now, Limit: 201}, nil); flow.CodeOf(err) != flow.CodeInvalid {
+		t.Fatalf("invalid repos limit: %v", err)
 	}
 	var status *api.StatusError
 	if err := client.Post(ctx, "/v1/github/team-notify/candidates", "", struct{}{}, nil); !errors.As(err, &status) || status.Code != http.StatusNotFound {

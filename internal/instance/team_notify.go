@@ -36,8 +36,8 @@ func (team *Team) UnmarshalJSON(data []byte) error {
 	if err := decodeTeamObject(data, &value); err != nil {
 		return err
 	}
-	since, err := time.Parse(time.RFC3339, value.Since)
-	if err != nil || !teamSinceFormat.MatchString(value.Since) || since.IsZero() {
+	since := parseTeamSince(value.Since)
+	if since.IsZero() {
 		return fmt.Errorf("team since must be an RFC 3339 timestamp")
 	}
 	team.Since = since
@@ -50,15 +50,99 @@ func (team *Team) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func parseTeamSince(value string) time.Time {
+	since, err := time.Parse(time.RFC3339, value)
+	if err != nil || !teamSinceFormat.MatchString(value) {
+		return time.Time{}
+	}
+	return since
+}
+
 type TeamNotify struct {
 	Schedule
-	Command []string `json:"command"`
-	Batch   *int     `json:"batch"`
+	Command      []string  `json:"command"`
+	Batch        *int      `json:"batch"`
+	RouteCommand []string  `json:"route_command,omitempty"`
+	RouteSince   time.Time `json:"route_since,omitzero"`
 }
 
 func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 	type wire TeamNotify
-	return decodeTeamObject(data, (*wire)(notify))
+	value := struct {
+		*wire
+		RouteCommand json.RawMessage `json:"route_command"`
+		RouteSince   json.RawMessage `json:"route_since"`
+	}{wire: (*wire)(notify)}
+	if err := decodeTeamObject(data, &value); err != nil {
+		return err
+	}
+	if value.RouteCommand != nil {
+		if err := json.Unmarshal(value.RouteCommand, &notify.RouteCommand); err != nil || len(notify.RouteCommand) == 0 || notify.RouteCommand[0] == "" {
+			return fmt.Errorf("team_notify: route_command must be a nonempty argv")
+		}
+	}
+	if value.RouteSince != nil {
+		var since string
+		if json.Unmarshal(value.RouteSince, &since) != nil {
+			return fmt.Errorf("team_notify: route_since must be an RFC 3339 timestamp")
+		}
+		notify.RouteSince = parseTeamSince(since)
+		if notify.RouteSince.IsZero() {
+			return fmt.Errorf("team_notify: route_since must be an RFC 3339 timestamp")
+		}
+	}
+	return nil
+}
+
+func (cfg Config) TeamRouteFloor() time.Time {
+	floor := cfg.TeamNotify.RouteSince
+	for _, team := range cfg.Teams {
+		if team.Since.Before(floor) {
+			floor = team.Since
+		}
+	}
+	return floor
+}
+
+type RoutedTeam struct {
+	Repo, Team, Channel, Mention string
+	Since                        time.Time
+}
+
+func ParseRouteReport(data []byte, asked map[string]bool) ([]RoutedTeam, error) {
+	invalid := fmt.Errorf("invalid team route report")
+	var report map[string]json.RawMessage
+	if !utf8.Valid(data) || !json.Valid(data) || decodeTeamObject(data, &report) != nil || len(report) != 1 {
+		return nil, invalid
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(report["routes"], &entries) != nil || entries == nil {
+		return nil, invalid
+	}
+	routes := make([]RoutedTeam, 0, len(entries))
+	seen := make(map[string]bool, len(asked))
+	for _, entry := range entries {
+		var fields map[string]string
+		if decodeTeamObject(entry, &fields) != nil {
+			return nil, invalid
+		}
+		route := RoutedTeam{Repo: strings.ToLower(fields["repo"]), Team: fields["team"], Channel: fields["channel"], Mention: fields["mention"]}
+		if !github.ValidRepo(fields["repo"]) || !asked[route.Repo] || seen[route.Repo] || !flow.ValidWorkstreamName(route.Team) ||
+			!validTeamDestination(route.Channel) || !validTeamDestination(route.Mention) {
+			return nil, invalid
+		}
+		if since, ok := fields["since"]; ok {
+			route.Since = parseTeamSince(since)
+			if route.Since.IsZero() || len(fields) != 5 {
+				return nil, invalid
+			}
+		} else if len(fields) != 4 {
+			return nil, invalid
+		}
+		seen[route.Repo] = true
+		routes = append(routes, route)
+	}
+	return routes, nil
 }
 
 func (notify TeamNotify) BatchSize() int {
@@ -114,13 +198,20 @@ func validTeamDestination(value string) bool {
 }
 
 func (cfg Config) validateTeams() error {
-	if (len(cfg.Teams) > 0) != (cfg.TeamNotify != nil) {
-		return fmt.Errorf("teams and team_notify must be configured together")
-	}
 	if cfg.TeamNotify == nil {
+		if len(cfg.Teams) > 0 {
+			return fmt.Errorf("teams requires team_notify")
+		}
 		return nil
 	}
 	notify := cfg.TeamNotify
+	hasRoute := len(notify.RouteCommand) > 0
+	if hasRoute == notify.RouteSince.IsZero() {
+		return fmt.Errorf("team_notify: route_command and route_since must be configured together")
+	}
+	if !hasRoute && len(cfg.Teams) == 0 {
+		return fmt.Errorf("team_notify requires teams or route_command")
+	}
 	if notify.BatchSize() < 1 || notify.BatchSize() > 100 {
 		return fmt.Errorf("team_notify: batch must be 1 to 100")
 	}

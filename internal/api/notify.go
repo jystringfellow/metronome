@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -29,6 +30,12 @@ type TeamNotifyCandidatesRequest struct {
 	After  *flow.PRCursor   `json:"after,omitempty"`
 	Carry  []string         `json:"carry"`
 	Limit  int              `json:"limit"`
+}
+
+type TeamNotifyReposRequest struct {
+	Since time.Time `json:"since"`
+	After string    `json:"after,omitempty"`
+	Limit int       `json:"limit"`
 }
 
 type TeamNotifyEndedRequest struct {
@@ -80,6 +87,9 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
 		}
 		return eng.RecordWaitsNotified(r.Context(), actor, r.PathValue("name"), req.Waits)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/repos", localNotify(TeamNotifyReposRequest{Limit: 200}, func(_ *http.Request, req TeamNotifyReposRequest) (any, error) {
+		return eng.TeamNotifyRepos(req.Since, req.After, req.Limit)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
 		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Limit)
