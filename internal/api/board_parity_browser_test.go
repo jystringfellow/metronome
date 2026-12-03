@@ -451,6 +451,9 @@ func TestBoardPageOwnerHandoff(t *testing.T) {
 	page.waitFor(`document.querySelector('#columns [data-card="I1"]')?.textContent.includes('Owner: sam (was lee)')`)
 }
 
+const boardPlanApprovalSection = `Array.from(document.querySelectorAll('[role="dialog"] section'))
+	.find(section => section.querySelector('h3')?.innerText === 'Plan approval')`
+
 func TestBoardPagePlanGate(t *testing.T) {
 	boardBrowserPath(t)
 	handler, _ := observeBoardRequests(t, api.Handler(planGateFixture(t)))
@@ -458,7 +461,7 @@ func TestBoardPagePlanGate(t *testing.T) {
 	page.open("/items/I1?workstream=example")
 	page.waitFor(`document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.querySelector('main').innerText.includes('Plan gate: a person approves tier 2 and above') &&
-		document.querySelector('[role="dialog"]').innerText.includes('plan send-back I1') &&
+		(` + boardPlanApprovalSection + `)?.querySelector('code')?.innerText.includes('plan send-back I1') &&
 		document.querySelector('[role="dialog"]').innerText.includes('Claim the next available slice.') &&
 		Array.from(document.querySelectorAll('[data-history] li')).filter(row =>
 			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
@@ -467,6 +470,19 @@ func TestBoardPagePlanGate(t *testing.T) {
 		!document.querySelector('[data-history]').innerText.includes('approved automatically')`)
 	boardSetView(page, "/")
 	page.waitFor(`document.querySelector('.overview-card[data-workstream="example"]')?.innerText.includes('Plan gate: a person approves tier 2 and above')`)
+}
+
+func TestBoardPagePlanGatePR(t *testing.T) {
+	boardBrowserPath(t)
+	handler, _ := observeBoardRequests(t, api.Handler(planGatePRFixture(t)))
+	page := openBoardBrowser(t, handler)
+	page.open("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[role="dialog"] a[href="https://github.com/acme/app/pull/12"]')`)
+	page.check(noBoardWrites + ` && (() => {
+		const section = ` + boardPlanApprovalSection + `;
+		return section?.innerText.includes('Approved automatically') &&
+			!Array.from(section.querySelectorAll('code')).some(code => code.innerText.includes('plan send-back'));
+	})()`)
 }
 
 func TestBoardPageRunnerHandoff(t *testing.T) {

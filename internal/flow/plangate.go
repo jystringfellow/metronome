@@ -178,7 +178,7 @@ func (d *decider) applyPlanGate(it *Item, sliceCount int, runID, source string) 
 	}
 	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids})
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskVerify, it.Owner,
-		fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed: metronome plan send-back %s --reason TEXT.",
+		fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back %s --reason TEXT.",
 			it.Title, sliceCount, evidence, d.s.Runs[runID].RunnerID, runID, it.ID))
 	d.emit(EvPlanAutoApproved, planAutoApproved{ItemID: it.ID, RunID: runID, Gate: gate, Tier: tier, NoticeID: d.lastFlagID()})
 	d.gateEvents = make(map[int]bool, len(d.events)-first)
@@ -246,10 +246,14 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 		if err := ValidateReplyNotes([]ReviewReply{{Note: reason}}); err != nil {
 			return err
 		}
-		if len(it.PlannedSlices) > 0 || it.ProposalSource == proposalBacklog {
-			return fail(CodeConflict, "the plan for %s has slices authored in the backlog; they are not set aside until a rule for updating authored plans exists", it.ID)
+		if it.backlogAuthored() || it.ProposalSource == proposalBacklog {
+			return fail(CodeConflict, "the plan for %s is the slices authored in its backlog item, so it cannot be declined or withdrawn; to change the plan, edit the backlog item", it.ID)
 		}
 		if it.Status == ItemPlanning && len(it.Proposal) > 0 {
+			if (it.ProposalSource == proposalHand && actor == it.HandProposer) ||
+				(it.ProposalSource == proposalClaimant && actor == it.ProposedBy) {
+				return fail(CodeForbidden, "%s proposed this plan and cannot decline it; another approver can, or replace it with plan propose", actor)
+			}
 			if actor != it.Owner && (it.Approver == "" || actor != it.Approver) {
 				return fail(CodeForbidden, "only the item owner or the plan's named approver can decline it")
 			}
@@ -275,10 +279,8 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 		if err := d.s.checkPlanSendBack(it); err != nil {
 			return err
 		}
-		if it.AutoApproval == nil {
-			if err := d.s.checkNoSlicePR(it); err != nil {
-				return err
-			}
+		if err := d.s.checkNoSlicePR(it); err != nil {
+			return err
 		}
 		d.closePlanGateNotice(it, reason)
 		for _, id := range it.Slices {

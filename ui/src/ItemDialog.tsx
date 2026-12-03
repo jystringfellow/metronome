@@ -65,7 +65,7 @@ function Details({ item, lookup, events, selection }: {
     {!!item.proposal?.length && <Section title="Proposed plan"><Typography>{proposalText(item)}</Typography></Section>}
     {item.auto_approval && <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
-      {item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id) &&
+      {item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id && !slice.pr && !slice.adopted) &&
         <code>metronome plan send-back {shellArg(item.id)} --reason TEXT</code>}
     </Section>}
     {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :

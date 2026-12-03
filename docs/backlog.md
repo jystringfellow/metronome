@@ -135,14 +135,16 @@ The built-in `metronome github issues` and `metronome ado items` commands produc
 even if they started the plan. A person can replace the proposal with `plan propose`, but a hand proposal
 needs a different actor to approve it. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
 without `--tier`, the predicted tier is confirmed.
-An authored backlog plan cannot be declined or withdrawn with `plan send-back`, whether pending, approved,
-or replaced by a hand proposal. Slices authored in the backlog are not set aside until a rule for updating
-authored plans exists. For other plans, the owner or named approver may decline a pending proposal. The
-owner or the person whose approval was recorded may withdraw a person-approved plan before any slice is
-claimed and while no slice has a PR. Only the owner may withdraw an automatic approval, before any slice
-is claimed. See the [Plan gate](runners.md#plan-gate).
-For a planning run, only its token or its claimant can propose; a proposal made without the token still
-needs a different actor to approve it. See [planning work](runners.md#planning-work).
+For an item without `started` whose backlog entry lists slices, the plan is those authored slices. It
+cannot be declined or withdrawn with `plan send-back`, whether pending, approved, or replaced by a hand
+proposal. To change the plan, edit the backlog item. Authored slices do not block send-back on started items.
+For other plans, the owner or named approver may decline a pending proposal. A hand proposer or a claimant
+who proposed without a run token cannot approve or decline their own proposal; the approval ask names the
+proposer and says so. If the proposer is also the owner and sole approver, they can replace the proposal with
+`plan propose`. The owner or recorded approver may withdraw a person-approved plan; only the owner may
+withdraw an automatic approval. In either case, no slice can have been claimed or have a PR. See the
+[Plan gate](runners.md#plan-gate).
+For a planning run, only its token or its claimant can propose. See [planning work](runners.md#planning-work).
 
 ## Example
 

@@ -238,16 +238,20 @@ The item owner receives a verify ask identifying the automatic gate and tier. Th
 it; it does not block claims. The first slice claim closes any outstanding notice.
 
 - The owner or named approver can decline a pending plan with `metronome plan send-back ITEM --reason TEXT`.
+  Whoever proposed it by hand or through a run without its token cannot approve or decline it. The ask
+  names the proposer and says so. If the proposer is also the owner and sole approver, they can replace it
+  with `metronome plan propose`.
   The approval ask closes and the item keeps its Plan slot. An open answer ask still blocks the next planning
   claim. Once it is answered, the stall timer restarts and the next planner still sees `sent_back` and the
   decline reason. Eligible approval asks name both `metronome plan approve ITEM` and the send-back command.
 - With the same command, the owner or the person whose approval was recorded can withdraw a person-approved
-  plan before any slice has been claimed and only if none of the slices has a PR. Only the owner can
-  withdraw an automatic approval, before any slice is claimed. Withdrawal removes the slices, closes their
-  asks and returns the item to Plan (or the front of Ready if Plan is full). The next planner receives the reason.
-- Slices authored in the backlog are not set aside until a rule for updating authored plans exists, even if
-  a hand proposal replaced the original one. Those plans cannot be declined or withdrawn, and their approval
-  asks do not list the commands.
+  plan. Only the owner can withdraw an automatic approval. In either case, no slice can have been claimed
+  or have a PR. Withdrawal removes the slices, closes their asks and returns the item to Plan (or the front
+  of Ready if Plan is full). The next planner receives the reason.
+- For an item without `started` whose backlog entry lists slices, the plan is those authored slices. It
+  cannot be declined or withdrawn, even after a hand proposal replaces it; to change the plan, edit the
+  backlog item. Its approval ask does not list the commands. Authored slices do not block send-back on
+  started items.
 
 Run tokens cannot set the gate or send plans back. This setting does not change merge, execution or release gates.
 

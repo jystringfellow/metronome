@@ -95,7 +95,8 @@ Backlog and plan:
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N]
   plan send-back ITEM --reason TEXT
-                         decline a pending plan (owner or named approver), or withdraw an approved plan before any slice is claimed
+                         decline a pending plan (owner or named approver; not whoever proposed it by hand or without a run token),
+                         or withdraw an approved plan before any slice is claimed or has a PR
   plan drop ITEM
 
 Runners (the connector operations):

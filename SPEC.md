@@ -123,7 +123,16 @@ when a merge ask is open.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
 
-- Plan rejected: the owner or named approver can decline a pending plan with a reason. The item stays in Plan and keeps its slot. The owner or the person who approved a plan can withdraw it if that approval is recorded, no slice has been claimed, and no slice has a PR. Only the owner can withdraw an automatic approval, before any slice is claimed. Withdrawal returns the item to Plan or to the front of Ready if Plan is full. Slices authored in the backlog are not set aside until a rule for updating authored plans exists. The next planner receives the reason, and later run proposals require human approval. Dropping the plan frees its slot.
+- Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
+  run proposer cannot approve or decline their own plan; the ask names the proposer and says so. If the
+  proposer is also the owner and sole approver, they can replace the proposal. A decline leaves the item
+  in Plan with its slot. The owner or recorded approver can withdraw a person-approved plan; only the
+  owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
+  and no slice has a PR. Withdrawal returns the item to Plan or to the front of Ready if Plan is full.
+  For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
+  cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
+  block send-back on started items. The next planner receives the reason, and later run proposals require
+  human approval. Dropping the plan frees its slot.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.

@@ -666,7 +666,7 @@ func (s *mcpSession) proposePlan(ctx context.Context, _ *mcp.CallToolRequest, in
 	change := newChange(in.RunID, res)
 	change.Status = "proposed; the plan is not approved until the item owner approves it"
 	if planApprovedAutomatically(res) {
-		change.Status = "approved automatically by the workstream's plan gate; the owner can send it back before any slice is claimed"
+		change.Status = "approved automatically by the workstream's plan gate; the owner can send it back before any slice is claimed or has a PR"
 	}
 	return s.reply(change)
 }

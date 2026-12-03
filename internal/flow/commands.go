@@ -507,7 +507,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
-		if len(it.PlannedSlices) > 0 && it.Started == "" {
+		if it.backlogAuthored() {
 			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
 		}
 		return nil
@@ -591,7 +591,11 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, ru
 	if runID != "" {
 		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
 	}
-	if source != proposalBacklog && len(it.PlannedSlices) == 0 {
+	personalProposal := source == proposalHand || source == proposalClaimant
+	if personalProposal {
+		question += fmt.Sprintf(" %s proposed it and cannot approve or decline it.", d.actor)
+	}
+	if source != proposalBacklog && !it.backlogAuthored() && !(personalProposal && approver == d.actor) {
 		question += fmt.Sprintf(" Approve with: metronome plan approve %s. Decline with: metronome plan send-back %s --reason TEXT.", it.ID, it.ID)
 	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)

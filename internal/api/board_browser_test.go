@@ -192,6 +192,13 @@ func planGateFixture(t *testing.T) *flow.Engine {
 	return eng
 }
 
+func planGatePRFixture(t *testing.T) *flow.Engine {
+	t.Helper()
+	eng := planGateFixture(t)
+	boardRequireResult(t)(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 12, "export-csv"))
+	return eng
+}
+
 func mergeHandoffFixture(t *testing.T) *flow.Engine {
 	t.Helper()
 	ctx := t.Context()
