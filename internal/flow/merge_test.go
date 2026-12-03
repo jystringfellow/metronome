@@ -11,11 +11,103 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+func TestBranchUpdateOrdinalsAndSupersededOutcomes(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	head := h.slice(id).PR.HeadSHA
+	_, err := h.eng.BranchUpdateRequested(ctx(), "github", "premature", id, head, "B1", 1)
+	wantCode(t, err, flow.CodeConflict)
+	h.ok(h.eng.PRApproved(ctx(), "github", "", id, head, "rev"))
+	_, err = h.eng.BranchUpdateRequested(ctx(), "github", "skip", id, head, "B1", 2)
+	wantCode(t, err, flow.CodeConflict)
+	for index, base := range []string{"B1", "B2", "B1"} {
+		seq := index + 1
+		h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "", id, head, base, seq))
+		if attempt := h.slice(id).BranchUpdate; attempt.Seq != seq || attempt.BaseSHA != base {
+			t.Fatal(attempt)
+		}
+		for _, duplicateBase := range []string{base, ""} {
+			_, err := h.eng.BranchUpdateRequested(ctx(), "github", "", id, head, duplicateBase, seq+1)
+			wantCode(t, err, flow.CodeConflict)
+		}
+	}
+	before := h.slice(id)
+	for _, outcome := range []flow.ReworkOutcome{
+		{BaseSHA: "B1", Attempt: 1},
+		{BaseSHA: "B1", Attempt: 1, Permission: true},
+		{BaseSHA: "B1", Attempt: 1, TimedOut: true},
+	} {
+		_, err := h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeBranchUpdateFailed, "stale", outcome)
+		wantCode(t, err, flow.CodeConflict)
+	}
+	after := h.slice(id)
+	if *before.BranchUpdate != *after.BranchUpdate || after.Status != flow.SliceApproved || after.BranchUpdates != 3 {
+		t.Fatal(after)
+	}
+}
+
+func TestBranchUpdateRefusalKeepsEarlierSliceViewUnchanged(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claimAndApprove()
+	head := h.slice(id).PR.HeadSHA
+	const base, detail = "B1", "GitHub refused the branch update"
+	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "", id, head, base, 1))
+	outcome := flow.ReworkOutcome{BaseSHA: base, Attempt: 1, Permission: true}
+	h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeBranchUpdateFailed, detail, outcome))
+	if claimed := h.claimAndApprove(); claimed != id {
+		t.Fatalf("claimed %s, want %s", claimed, id)
+	}
+	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "", id, head, base, 2))
+
+	var before flow.Slice
+	var priorAttempt *flow.HeadAttempt
+	h.eng.View(func(state *flow.State) {
+		before = state.SliceView(id)
+		stored := state.Slices[id]
+		priorAttempt = stored.BranchUpdate
+		if before.BranchUpdate == priorAttempt || !slices.Equal(before.PermissionReworkBases, []string{base}) ||
+			&before.PermissionReworkBases[0] == &stored.PermissionReworkBases[0] {
+			t.Fatal("slice view shares branch update state with the tracker or is missing the reworked base")
+		}
+	})
+
+	outcome.Attempt = 2
+	wantEventTypes(t, h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeBranchUpdateFailed, detail, outcome)), flow.EvBranchUpdateRefused)
+	if before.BranchUpdate.Refused || before.BranchUpdate.Detail != "" || priorAttempt.Refused || priorAttempt.Detail != "" {
+		t.Fatal("recording a refusal mutated an earlier branch update attempt")
+	}
+	if after := h.slice(id); after.Status != flow.SliceApproved || !after.BranchUpdate.Refused || after.BranchUpdate.Detail != detail {
+		t.Fatalf("current slice does not reflect the refusal: %+v", after.BranchUpdate)
+	}
+}
+
+func TestLegacyBranchUpdateAndReworkReplay(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claimAndApprove()
+	head := h.slice(id).PR.HeadSHA
+	appendHistoricalSettings(t, h, flow.EvBranchUpdateRequested, map[string]string{"slice_id": id, "head_sha": head})
+	appendHistoricalSettings(t, h, flow.EvPRReworkRequested, map[string]string{"slice_id": id, "head_sha": head, "reason": flow.ResumeBranchUpdateFailed})
+	h.reload().View(func(state *flow.State) {
+		sl := state.SliceView(id)
+		if sl.Status != flow.SliceQueued || sl.ReworkReason != flow.ResumeBranchUpdateFailed || sl.BranchUpdates != 0 ||
+			sl.BranchUpdate == nil || sl.BranchUpdate.HeadSHA != head || sl.BranchUpdate.BaseSHA != "" || sl.BranchUpdate.Seq != 0 || len(sl.PermissionReworkBases) != 0 {
+			t.Fatal(sl)
+		}
+	})
+}
+
 func queueApprovalRework(h *harness, id, request string) string {
 	h.t.Helper()
 	head := h.slice(id).PR.HeadSHA
 	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
-	result := h.ok(h.eng.PRRework(ctx(), "github", request, id, head, flow.ResumeChecksFailedAfterApproval, ""))
+	result := h.ok(h.eng.PRRework(ctx(), "github", request, id, head, flow.ResumeChecksFailedAfterApproval, "", flow.ReworkOutcome{}))
 	for _, event := range result.Events {
 		if event.Type == flow.EvPRReworkRequested {
 			return event.ID
@@ -134,7 +226,7 @@ func TestChecksRecoveredAfterApprovalRefusesStaleOrIneligibleRework(t *testing.T
 			case flow.ResumeChangesRequested:
 				h.ok(h.eng.PRChangesRequested(ctx(), "github", "", id, "rev"))
 			case flow.ResumeConflictsWithBase:
-				h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeConflictsWithBase, ""))
+				h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 			case flow.ResumeChecksFailed:
 				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
 			default:
@@ -252,11 +344,11 @@ func TestMergeReworkReplay(t *testing.T) {
 	head := h.slice(id).PR.HeadSHA
 	ignore := "ignore"
 	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &ignore}))
-	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head))
-	if result := h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head)); !result.Duplicate {
+	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head, "", 0))
+	if result := h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head, "", 0)); !result.Duplicate {
 		t.Fatal(result)
 	}
-	_, err := h.eng.BranchUpdateRequested(ctx(), "github", "different", id, head)
+	_, err := h.eng.BranchUpdateRequested(ctx(), "github", "different", id, head, "", 0)
 	wantCode(t, err, flow.CodeConflict)
 	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
 	failedAt := h.clock.Now().Add(-time.Minute)
@@ -264,7 +356,7 @@ func TestMergeReworkReplay(t *testing.T) {
 	_, err = h.eng.ChecksRerunRequested(ctx(), "github", "different-rerun", id, head, failedAt)
 	wantCode(t, err, flow.CodeConflict)
 	events := h.eng.EventsAfter(0, 0)
-	result := h.ok(h.eng.PRRework(ctx(), "github", "rework", id, head, flow.ResumeConflictsWithBase, ""))
+	result := h.ok(h.eng.PRRework(ctx(), "github", "rework", id, head, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 	wantEventTypes(t, result, flow.EvApprovalWithdrawn, flow.EvPRReworkRequested)
 	transitions, _ := h.eng.Transitions("default", events[len(events)-1].Seq, 100)
 	var got []string
@@ -311,7 +403,7 @@ func TestPRReworkBeforeApproval(t *testing.T) {
 			} else {
 				h.toReview(id)
 			}
-			result := h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeConflictsWithBase, ""))
+			result := h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 			wantEventTypes(t, result, flow.EvPRReworkRequested)
 			if sl := h.slice(id); sl.Status != flow.SliceQueued || !sl.Rework || sl.Resume != flow.ResumeConflictsWithBase || sl.ReworkReason != flow.ResumeConflictsWithBase || sl.FailedHead != head {
 				t.Fatal(sl)
@@ -344,14 +436,14 @@ func TestPRReworkRefusals(t *testing.T) {
 			h.toReview(id)
 			switch test.status {
 			case flow.SliceQueued:
-				h.ok(h.eng.PRRework(ctx(), "github", "", id, "sha-"+id, flow.ResumeBehindBase, ""))
+				h.ok(h.eng.PRRework(ctx(), "github", "", id, "sha-"+id, flow.ResumeBehindBase, "", flow.ReworkOutcome{}))
 			case flow.SliceMerged:
 				h.ok(h.eng.PRMerged(ctx(), "github", "", id, "rev"))
 			case flow.SliceApproved:
 				h.ok(h.eng.PRApproved(ctx(), "github", "", id, "sha-"+id, "rev"))
 			}
 			before := len(h.eng.EventsAfter(0, 0))
-			_, err := h.eng.PRRework(ctx(), "github", "", id, test.head, test.reason, test.detail)
+			_, err := h.eng.PRRework(ctx(), "github", "", id, test.head, test.reason, test.detail, flow.ReworkOutcome{})
 			wantCode(t, err, test.code)
 			if after := len(h.eng.EventsAfter(0, 0)); after != before {
 				t.Fatalf("refusal recorded %d events", after-before)
@@ -428,7 +520,7 @@ func TestPRReworkRefillsReleaseSlot(t *testing.T) {
 	if firstItem, secondItem := h.item("I1"), h.item("I2"); firstItem.Status != flow.ItemReleasing || secondItem.Status != flow.ItemAwaitingRelease {
 		t.Fatal(firstItem, secondItem)
 	}
-	result := h.ok(h.eng.PRRework(ctx(), "github", "", first, "sha-"+first, flow.ResumeConflictsWithBase, ""))
+	result := h.ok(h.eng.PRRework(ctx(), "github", "", first, "sha-"+first, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 	wantEventTypes(t, result, flow.EvApprovalWithdrawn, flow.EvReleaseSlotTaken, flow.EvPRReworkRequested)
 	h.wantSlots(1, 1)
 	if item := h.item("I1"); item.Status != flow.ItemExecuting || item.HoldsRelease {

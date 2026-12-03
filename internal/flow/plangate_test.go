@@ -703,7 +703,7 @@ func TestPlanGateSendBack(t *testing.T) {
 			h := newHarness(t, nil)
 			if adopted {
 				h.ok(h.eng.AdoptPR(ctx(), "github", "", adoption()))
-				h.ok(h.eng.PRRework(ctx(), "github", "", "I1.1", "abc", flow.ResumeConflictsWithBase, ""))
+				h.ok(h.eng.PRRework(ctx(), "github", "", "I1.1", "abc", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 			} else {
 				h.backlog(1)
 				h.approvedItem("I1", 1)

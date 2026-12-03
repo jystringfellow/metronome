@@ -405,7 +405,7 @@ func (s *State) apply(e Event) error {
 		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
-		return replaySettings(mergeFields, &ws.OwnMerge, &ws.stored.merge, DefaultMergeSettings(), p.Settings, p.Own)
+		return replaySettings(mergeFields, &ws.OwnMerge, &ws.stored.merge, DefaultMergeSettings(), p.Settings.Normalized(), p.Own)
 	case EvWorkstreamPlanGateSet:
 		var p planGateSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1203,7 +1203,7 @@ func (s *State) apply(e Event) error {
 				sib.HoldsReview = false
 			}
 		}
-	case EvBranchUpdateRequested, EvChecksRerunRequested, EvPRReworkRequested:
+	case EvBranchUpdateRequested, EvBranchUpdateRefused, EvChecksRerunRequested, EvPRReworkRequested:
 		var p mergeRequest
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
@@ -1214,12 +1214,25 @@ func (s *State) apply(e Event) error {
 		}
 		switch e.Type {
 		case EvBranchUpdateRequested:
-			sl.BranchUpdate = &HeadAttempt{HeadSHA: p.HeadSHA, At: e.At}
+			sl.BranchUpdate = &HeadAttempt{HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, Seq: p.Attempt, At: e.At}
+			if p.Attempt > 0 {
+				sl.BranchUpdates = p.Attempt
+			}
+		case EvBranchUpdateRefused:
+			if attempt := sl.BranchUpdate; attempt != nil && attempt.Seq == p.Attempt && attempt.HeadSHA == p.HeadSHA {
+				refused := *attempt
+				refused.Refused, refused.Detail = true, p.Detail
+				sl.BranchUpdate = &refused
+			}
 		case EvChecksRerunRequested:
 			sl.ChecksRerun = &HeadAttempt{HeadSHA: p.HeadSHA, At: e.At, FailedAt: p.FailedAt}
 		case EvPRReworkRequested:
 			if sl.PR == nil {
 				return errUnknown("slice PR", p.SliceID)
+			}
+			if p.Permission && p.BaseSHA != "" {
+				sl.PermissionReworkBases = append(sl.PermissionReworkBases, p.BaseSHA)
+				sl.BranchUpdate = nil
 			}
 			sl.clearKeptApproval()
 			if p.Reason == ResumeChecksFailedAfterApproval && sl.PR.ApprovedSHA != "" {

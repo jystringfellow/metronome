@@ -34,6 +34,8 @@ func (a Action) String() string {
 		return r.SliceID + " no longer ready to merge: " + r.Reason
 	case "pr-rework":
 		return strings.TrimSpace(fmt.Sprintf("%s back to rework: %s at %s %s", r.SliceID, strings.ReplaceAll(r.Reason, "_", " "), short(r.HeadSHA), r.Detail))
+	case "branch-update-refused":
+		return r.SliceID + " " + updateRefusal(r.HeadSHA, r.BaseSHA, r.Detail)
 	case "branch-update", "checks-rerun":
 		return fmt.Sprintf("%s %s at %s", r.SliceID, a.Event, short(r.HeadSHA))
 	case "adopted":

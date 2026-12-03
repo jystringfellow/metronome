@@ -71,7 +71,7 @@ func TestHumanReviewAskLifecycle(t *testing.T) {
 			return h.eng.ReviewRework(ctx(), "github", "review-rework", req.SliceID, req.HeadSHA, "command", "person", []flow.ReviewComment{{Kind: "thread", ID: "comment"}})
 		}},
 		{"PR rework", func(h *harness, req flow.HumanReviewRaise) (flow.Result, error) {
-			return h.eng.PRRework(ctx(), "github", "pr-rework", req.SliceID, req.HeadSHA, flow.ResumeConflictsWithBase, "")
+			return h.eng.PRRework(ctx(), "github", "pr-rework", req.SliceID, req.HeadSHA, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{})
 		}},
 		{"merged", func(h *harness, req flow.HumanReviewRaise) (flow.Result, error) {
 			return h.eng.PRMerged(ctx(), "github", "merged", req.SliceID, "person")

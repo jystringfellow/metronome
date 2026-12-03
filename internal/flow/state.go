@@ -176,12 +176,16 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	Notes              string           `json:"notes,omitempty"`
-	AfterItems         []string         `json:"after_items,omitempty"`
-	WaitsOnItems       []string         `json:"waits_on_items,omitempty"`
-	ItemDependencies   []ItemDependency `json:"item_dependencies,omitempty"`
-	BranchUpdate       *HeadAttempt     `json:"branch_update,omitempty"`
-	ChecksRerun        *HeadAttempt     `json:"checks_rerun,omitempty"`
+	Notes            string           `json:"notes,omitempty"`
+	AfterItems       []string         `json:"after_items,omitempty"`
+	WaitsOnItems     []string         `json:"waits_on_items,omitempty"`
+	ItemDependencies []ItemDependency `json:"item_dependencies,omitempty"`
+	BranchUpdate     *HeadAttempt     `json:"branch_update,omitempty"`
+	ChecksRerun      *HeadAttempt     `json:"checks_rerun,omitempty"`
+
+	BranchUpdates         int      `json:"branch_updates,omitempty"`
+	PermissionReworkBases []string `json:"permission_rework_bases,omitempty"`
+
 	ReviewRequestIDs   []string         `json:"review_request_ids,omitempty"`
 	PendingReplies     []PendingReplies `json:"pending_replies,omitempty"`
 	ReviewHandled      []string         `json:"review_handled,omitempty"`

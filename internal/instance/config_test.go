@@ -366,6 +366,7 @@ func TestWorkstreamDefaultsUnknownFields(t *testing.T) {
 func TestWorkstreamDefaultsInvalid(t *testing.T) {
 	for _, test := range []struct{ name, fields string }{
 		{"conflict", `"merge":{"on_conflict":"bad"}`},
+		{"update behind", `"merge":{"update_behind":"bogus"}`},
 		{"claim tiers", `"release":{"claim_tiers":"bad"}`},
 		{"plan tier", `"plan_gate":{"approval":"human_from_tier","human_from_tier":4}`},
 		{"missing tier", `"plan_gate":{"approval":"human_from_tier"}`},

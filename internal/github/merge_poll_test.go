@@ -18,16 +18,35 @@ import (
 )
 
 type fakeMerges struct {
-	updates, reruns int
-	err             error
-	calls           []string
-	scopes          []github.RerunScope
+	updates, reruns   int
+	err               error
+	calls             []string
+	scopes            []github.RerunScope
+	base              string
+	baseErr           error
+	baseReads         int
+	outcome           github.UpdateOutcome
+	workflowChanged   bool
+	compareIncomplete bool
+	compareErr        error
+	compares          []string
 }
 
-func (fake *fakeMerges) UpdateBranch(_ context.Context, repo string, number int, head string) error {
+func (fake *fakeMerges) UpdateBranch(_ context.Context, repo string, number int, head string) (github.UpdateOutcome, error) {
 	fake.updates++
 	fake.calls = append(fake.calls, fmt.Sprintf("update %s#%d %s", repo, number, head))
-	return fake.err
+	if fake.outcome.Status == "" {
+		return github.UpdateOutcome{Status: "accepted"}, fake.err
+	}
+	return fake.outcome, fake.err
+}
+func (fake *fakeMerges) BaseHead(context.Context, string, int) (string, error) {
+	fake.baseReads++
+	return fake.base, fake.baseErr
+}
+func (fake *fakeMerges) BaseWorkflowChanges(_ context.Context, repo, head, base string) (bool, bool, error) {
+	fake.compares = append(fake.compares, repo+" "+head+"..."+base)
+	return fake.workflowChanged, !fake.compareIncomplete, fake.compareErr
 }
 func (fake *fakeMerges) RerunFailedChecks(_ context.Context, repo, head string, scope github.RerunScope) error {
 	fake.reruns++
@@ -88,6 +107,7 @@ func TestPollMergePolicies(t *testing.T) {
 		{name: "behind ignore", mergeable: "MERGEABLE", state: "BEHIND", policy: "ignore"},
 		{name: "red rework", mergeable: "MERGEABLE", state: "UNSTABLE", policy: "rework", red: true, reason: flow.ResumeChecksFailedAfterApproval},
 		{name: "red rerun", mergeable: "MERGEABLE", state: "UNSTABLE", red: true, reruns: 1},
+		{name: "red before behind", mergeable: "MERGEABLE", state: "BEHIND", red: true, reruns: 1},
 		{name: "red rerun failure", mergeable: "MERGEABLE", state: "UNSTABLE", red: true, reruns: 1, fail: true, reason: flow.ResumeChecksFailedAfterApproval, detail: "permission denied [redacted]"},
 		{name: "external failure", mergeable: "MERGEABLE", state: "UNSTABLE", red: true, external: true, reason: flow.ResumeChecksFailedAfterApproval, detail: "re-run not possible: policy are not GitHub Actions runs"},
 		{name: "unknown", mergeable: "UNKNOWN", state: "BEHIND", red: true},
@@ -131,6 +151,9 @@ func TestPollMergePolicies(t *testing.T) {
 			if merges.updates != tc.updates || merges.reruns != tc.reruns {
 				t.Fatal(merges)
 			}
+			if tc.red && merges.baseReads != 0 {
+				t.Fatal("red-after-approval read the base", merges.baseReads)
+			}
 			current := slice(t, eng)
 			if tc.reason != "" {
 				wantMergeRework(t, eng, tc.reason, tc.detail)
@@ -158,6 +181,9 @@ func TestPollMergePolicies(t *testing.T) {
 					t.Fatal(got)
 				}
 				snap.MergeState = "BEHIND"
+				wantRecorded(t, poll())
+				result, err := eng.PRApproved(t.Context(), "github", "", "I1.1", "bbb", "rev")
+				must(t, result, err)
 				wantRecorded(t, poll(), "branch-update")
 				wantRecorded(t, poll())
 				if !slices.Equal(merges.calls, []string{"update acme/app#7 aaa", "update acme/app#7 bbb"}) {
@@ -1054,14 +1080,17 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 		initial          flow.SliceStatus
 		mergeable, state string
 		ignoreConflict   bool
+		always           bool
 		wantEvent        string
 		wantStatus       flow.SliceStatus
 	}{
-		{"review conflict", flow.SliceInReview, "CONFLICTING", "DIRTY", false, "pr-rework", flow.SliceQueued},
-		{"open conflict", flow.SlicePROpen, "CONFLICTING", "DIRTY", false, "pr-rework", flow.SliceQueued},
-		{"ignore conflict and approve", flow.SliceInReview, "CONFLICTING", "DIRTY", true, "approved", flow.SliceApproved},
-		{"review behind", flow.SliceInReview, "MERGEABLE", "BEHIND", false, "branch-update", flow.SliceInReview},
-		{"open behind", flow.SlicePROpen, "MERGEABLE", "BEHIND", false, "branch-update", flow.SlicePROpen},
+		{"review conflict", flow.SliceInReview, "CONFLICTING", "DIRTY", false, false, "pr-rework", flow.SliceQueued},
+		{"open conflict", flow.SlicePROpen, "CONFLICTING", "DIRTY", false, false, "pr-rework", flow.SliceQueued},
+		{"ignore conflict and approve", flow.SliceInReview, "CONFLICTING", "DIRTY", true, false, "approved", flow.SliceApproved},
+		{"review behind", flow.SliceInReview, "MERGEABLE", "BEHIND", false, false, "", flow.SliceInReview},
+		{"open behind", flow.SlicePROpen, "MERGEABLE", "BEHIND", false, false, "", flow.SlicePROpen},
+		{"review behind always", flow.SliceInReview, "MERGEABLE", "BEHIND", false, true, "branch-update", flow.SliceInReview},
+		{"open behind always", flow.SlicePROpen, "MERGEABLE", "BEHIND", false, true, "branch-update", flow.SlicePROpen},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
@@ -1069,6 +1098,11 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 				t.Fatal(err)
 			}
 			submittedSlice(t, eng)
+			if test.always {
+				always := "always"
+				result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{UpdateBehind: &always})
+				must(t, result, err)
+			}
 			merges := &fakeMerges{}
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksPending}
 			if test.initial == flow.SliceInReview {
@@ -1087,7 +1121,11 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 				snap.Reviews = []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}}
 			}
 			snap.Mergeable, snap.MergeState = test.mergeable, test.state
-			wantRecorded(t, pollMerge(t, poller), test.wantEvent)
+			if test.wantEvent == "" {
+				wantRecorded(t, pollMerge(t, poller))
+			} else {
+				wantRecorded(t, pollMerge(t, poller), test.wantEvent)
+			}
 			wantRecorded(t, pollMerge(t, poller))
 			if current := slice(t, eng); current.Status != test.wantStatus {
 				t.Fatal(current)
@@ -1095,8 +1133,19 @@ func TestPollUnapprovedMergePolicies(t *testing.T) {
 			if test.wantEvent == "pr-rework" {
 				wantMergeRework(t, eng, flow.ResumeConflictsWithBase, "")
 			}
+			if test.wantEvent == "" {
+				if merges.updates != 0 || merges.baseReads != 0 {
+					t.Fatal(merges)
+				}
+				snap.HeadChecks = github.ChecksSuccess
+				pollMerge(t, poller)
+				result, err := eng.PRApproved(t.Context(), "github", "", "I1.1", "aaa", "rev")
+				must(t, result, err)
+				wantRecorded(t, pollMerge(t, poller), "branch-update")
+				wantRecorded(t, pollMerge(t, poller))
+			}
 			var wantCalls []string
-			if test.wantEvent == "branch-update" {
+			if test.wantEvent == "branch-update" || test.wantEvent == "" {
 				wantCalls = []string{"update acme/app#7 aaa"}
 			}
 			if !slices.Equal(merges.calls, wantCalls) {
@@ -1111,7 +1160,7 @@ func TestPollMergeAttemptSurvivesRestartAndTimesOut(t *testing.T) {
 		name, state, attempt, reason, detail, call string
 		checks                                     github.Checks
 	}{
-		{"update", "BEHIND", "branch-update", flow.ResumeBranchUpdateFailed, "GitHub accepted the update but the head did not move within 15m", "update acme/app#7 aaa", github.ChecksSuccess},
+		{"update", "BEHIND", "branch-update", flow.ResumeBranchUpdateFailed, "the head did not move within 15m of the branch-update request", "update acme/app#7 aaa", github.ChecksSuccess},
 		{"rerun", "UNSTABLE", "checks-rerun", flow.ResumeChecksFailedAfterApproval, "re-run reported no new result within 15m", "rerun acme/app aaa", github.ChecksFailure},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1130,6 +1179,9 @@ func TestPollMergeAttemptSurvivesRestartAndTimesOut(t *testing.T) {
 			submittedSlice(t, eng)
 			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess, Reviews: []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: clock}}}
 			merges := &fakeMerges{}
+			if test.attempt == "branch-update" {
+				merges.outcome = github.UpdateOutcome{Status: "unknown", Message: "connection lost"}
+			}
 			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now, Reviews: settledReviews(snap)}
 			pollMerge(t, poller)
 			if current := slice(t, eng); current.Status != flow.SliceApproved {
@@ -1139,7 +1191,11 @@ func TestPollMergeAttemptSurvivesRestartAndTimesOut(t *testing.T) {
 			if test.checks == github.ChecksFailure {
 				wantRecorded(t, pollMerge(t, poller), "checks", test.attempt)
 			} else {
-				wantRecorded(t, pollMerge(t, poller), test.attempt)
+				res := pollMerge(t, poller)
+				wantRecorded(t, res, test.attempt)
+				if !strings.Contains(strings.Join(res.Notes, "\n"), "branch update outcome unknown") {
+					t.Fatal(res.Notes)
+				}
 			}
 			eng = newEngine()
 			poller.Client = mergePollClient(eng)
@@ -1155,6 +1211,275 @@ func TestPollMergeAttemptSurvivesRestartAndTimesOut(t *testing.T) {
 			if !slices.Equal(merges.calls, []string{test.call}) {
 				t.Fatal(merges.calls)
 			}
+		})
+	}
+}
+
+func TestPollAlwaysUpdatesWithBaseReadFailure(t *testing.T) {
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submittedSlice(t, eng)
+	always := "always"
+	result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{UpdateBehind: &always})
+	must(t, result, err)
+	merges := &fakeMerges{base: "discarded", baseErr: errors.New("base unavailable")}
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksPending}
+	poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Reviews: settledReviews(snap)}
+	pollMerge(t, poller)
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	first := pollMerge(t, poller)
+	wantRecorded(t, first, "branch-update")
+	if action := first.Recorded[0]; action.Request.BaseSHA != "" || !strings.HasSuffix(action.RequestID, "update:aaa:1") || !strings.Contains(strings.Join(first.Notes, "\n"), "base head unavailable") {
+		t.Fatal(first)
+	}
+	snap.HeadChecks = github.ChecksSuccess
+	second := pollMerge(t, poller)
+	if !slice(t, eng).PR.ChecksGreen || !strings.Contains(strings.Join(second.Notes, "\n"), "base head unavailable") || merges.updates != 1 || merges.baseReads != 2 {
+		t.Fatal(second, merges)
+	}
+}
+
+type trackerWriteLoss struct {
+	http.RoundTripper
+	path     string
+	commit   bool
+	requests []string
+}
+
+func (transport *trackerWriteLoss) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodPost || req.URL.Path != transport.path {
+		return transport.RoundTripper.RoundTrip(req)
+	}
+	transport.requests = append(transport.requests, req.Header.Get(api.HeaderRequestID))
+	if len(transport.requests) > 1 {
+		return transport.RoundTripper.RoundTrip(req)
+	}
+	if transport.commit {
+		resp, err := transport.RoundTripper.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body.Close()
+	}
+	return nil, errors.New("tracker response unavailable")
+}
+
+func TestPollBranchUpdateRecoversFromTrackerWriteLoss(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		commit bool
+	}{
+		{"lost write", false},
+		{"lost acknowledgment", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			transport := &trackerWriteLoss{RoundTripper: client.HTTP.Transport, path: "/v1/github/branch-update", commit: test.commit}
+			client.HTTP.Transport = transport
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+			merges := &fakeMerges{base: "B1"}
+			clock := time.Now()
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges,
+				Reviews: settledReviews(snap), Now: func() time.Time { return clock }}
+			res, err := poller.Once(t.Context())
+			if err != nil || len(res.Errors) != 1 || merges.updates != 0 {
+				t.Fatal(res, err, merges)
+			}
+			if !test.commit {
+				wantRecorded(t, pollMerge(t, poller), "branch-update")
+				if merges.updates != 1 || len(transport.requests) != 2 || transport.requests[0] != transport.requests[1] {
+					t.Fatal(merges, transport.requests)
+				}
+				return
+			}
+			wantRecorded(t, pollMerge(t, poller))
+			clock = clock.Add(github.AttemptGrace + time.Second)
+			wantRecorded(t, pollMerge(t, poller), "pr-rework")
+			wantMergeRework(t, eng, flow.ResumeBranchUpdateFailed, "the head did not move within 15m of the branch-update request")
+			if merges.updates != 0 || len(transport.requests) != 1 {
+				t.Fatal(merges, transport.requests)
+			}
+		})
+	}
+}
+
+func TestPollForbiddenBranchUpdateDetails(t *testing.T) {
+	for _, test := range []struct {
+		name, base, want    string
+		changed, incomplete bool
+		compareErr          error
+	}{
+		{name: "unchanged", base: "B1"},
+		{name: "workflow", base: "B1", changed: true, want: "and Workflows: write, because"},
+		{name: "compare failed", base: "B1", compareErr: errors.New("compare unavailable"), want: "Metronome could not check"},
+		{name: "compare capped", base: "B1", changed: true, incomplete: true, want: "Metronome could not check"},
+		{name: "base unknown", want: "Metronome could not check"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+			merges := &fakeMerges{base: test.base, workflowChanged: test.changed, compareIncomplete: test.incomplete, compareErr: test.compareErr,
+				outcome: github.UpdateOutcome{Status: "forbidden", Message: "Resource not accessible"}}
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Reviews: settledReviews(snap)}
+			res := pollMerge(t, poller)
+			if test.base == "" {
+				wantRecorded(t, res, "branch-update", "branch-update-refused")
+				assertRefusal(t, poller, res.Recorded[1])
+				if slice(t, eng).Status != flow.SliceApproved || len(merges.compares) != 0 {
+					t.Fatal(slice(t, eng), merges)
+				}
+				merges.base = "B2"
+				wantRecorded(t, pollMerge(t, poller), "branch-update", "pr-rework")
+			} else {
+				wantRecorded(t, res, "branch-update", "pr-rework")
+				wantMergeRework(t, eng, flow.ResumeBranchUpdateFailed, res.Recorded[1].Request.Detail)
+				if !slices.Equal(merges.compares, []string{"acme/app aaa...B1"}) {
+					t.Fatal(merges.compares)
+				}
+			}
+			detail := res.Recorded[1].Request.Detail
+			if !strings.Contains(detail, "Contents: write") || !strings.Contains(detail, "Resource not accessible") ||
+				!strings.Contains(detail, test.want) || (test.want == "" && strings.Contains(detail, "Workflows: write")) {
+				t.Fatal(detail)
+			}
+		})
+	}
+}
+
+func assertRefusal(t *testing.T, poller github.Poller, action github.Action) {
+	t.Helper()
+	later := pollMerge(t, poller)
+	wantRecorded(t, later)
+	for _, output := range []string{action.String(), strings.Join(later.Notes, "\n")} {
+		if !strings.Contains(output, "branch update refused") || !strings.Contains(output, "Contents: write") || strings.Contains(output, "back to rework") {
+			t.Fatal(output)
+		}
+	}
+}
+
+func TestPollPermissionReworkCapSurvivesBaseCyclesAndRestart(t *testing.T) {
+	for _, test := range []string{"same base and head", "base cycles", "new head after restart", "lost repeat permission outcome", "confirmed 422 at capped base"} {
+		t.Run(test, func(t *testing.T) {
+			events := store.NewMemory()
+			clock := time.Now()
+			newEngine := func() *flow.Engine {
+				eng, err := flow.NewEngine(t.Context(), operatedConfig(), events, func() time.Time { return clock })
+				if err != nil {
+					t.Fatal(err)
+				}
+				return eng
+			}
+			eng := newEngine()
+			submittedSlice(t, eng)
+			merges := &fakeMerges{base: "B1", outcome: github.UpdateOutcome{Status: "forbidden", Message: "Resource not accessible"}}
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges,
+				Reviews: settledReviews(snap), Now: func() time.Time { return clock }}
+			pollMerge(t, poller)
+			approve := func() {
+				result, err := eng.PRApproved(t.Context(), "github", "", "I1.1", snap.HeadSHA, "rev")
+				must(t, result, err)
+			}
+			approve()
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+			first := pollMerge(t, poller)
+			wantRecorded(t, first, "branch-update", "pr-rework")
+			wantMergeRework(t, eng, flow.ResumeBranchUpdateFailed, first.Recorded[1].Request.Detail)
+			if !strings.HasSuffix(first.Recorded[0].RequestID, "update:aaa:B1:1") {
+				t.Fatal(first.Recorded)
+			}
+			if test == "new head after restart" {
+				eng = newEngine()
+				poller.Client = mergePollClient(eng)
+				snap.HeadSHA = "bbb"
+			}
+			result, err := eng.Claim(t.Context(), "laptop", "", "laptop", "", "")
+			must(t, result, err)
+			result, err = eng.Submit(t.Context(), "laptop", "", "R2", "metronome/I1.1")
+			must(t, result, err)
+			pollMerge(t, poller)
+			approve()
+			if test == "confirmed 422 at capped base" {
+				merges.outcome = github.UpdateOutcome{Status: "refused", Message: "branch cannot be updated (HTTP 422)"}
+				last := pollMerge(t, poller)
+				wantRecorded(t, last, "branch-update", "pr-rework")
+				if after := slice(t, eng); after.Status != flow.SliceQueued || last.Recorded[1].Request.TimedOut {
+					t.Fatal(after, last.Recorded)
+				}
+				return
+			}
+			if test == "lost repeat permission outcome" {
+				before := slice(t, eng)
+				transport := &trackerWriteLoss{RoundTripper: poller.Client.HTTP.Transport, path: "/v1/github/pr-rework"}
+				poller.Client.HTTP.Transport = transport
+				res, err := poller.Once(t.Context())
+				wantRecorded(t, res, "branch-update")
+				if err != nil || len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "tracker response unavailable") {
+					t.Fatal(res, err)
+				}
+				eng = newEngine()
+				poller.Client = mergePollClient(eng)
+				transport.RoundTripper, poller.Client.HTTP.Transport = poller.Client.HTTP.Transport, transport
+				clock = clock.Add(github.AttemptGrace - time.Second)
+				wantRecorded(t, pollMerge(t, poller))
+				clock = clock.Add(2 * time.Second)
+				last := pollMerge(t, poller)
+				wantRecorded(t, last, "branch-update-refused")
+				if len(transport.requests) != 2 || transport.requests[0] != transport.requests[1] || merges.updates != 2 ||
+					!last.Recorded[0].Request.TimedOut || last.Recorded[0].Request.Permission {
+					t.Fatal(transport.requests, merges)
+				}
+				after := slice(t, eng)
+				if after.Status != flow.SliceApproved || after.Version != before.Version || !after.BranchUpdate.Refused ||
+					!slices.Equal(after.PermissionReworkBases, []string{"B1"}) {
+					t.Fatal(after)
+				}
+				later := pollMerge(t, poller)
+				wantRecorded(t, later)
+				for _, output := range []string{last.Recorded[0].String(), strings.Join(later.Notes, "\n")} {
+					if !strings.Contains(output, "branch update refused") || !strings.Contains(output, "the head did not move within 15m") ||
+						strings.Contains(output, "back to rework") || strings.Contains(output, "GitHub accepted") || strings.Contains(output, "403") {
+						t.Fatal(output)
+					}
+				}
+				return
+			}
+			ordinal := 2
+			if test == "base cycles" {
+				merges.base, merges.outcome = "B2", github.UpdateOutcome{Status: "accepted"}
+				second := pollMerge(t, poller)
+				wantRecorded(t, second, "branch-update")
+				if !strings.HasSuffix(second.Recorded[0].RequestID, "update:aaa:B2:2") {
+					t.Fatal(second.Recorded)
+				}
+				currentAttempt := *slice(t, eng).BranchUpdate
+				for _, permission := range []bool{false, true} {
+					stale := first.Recorded[1].Request
+					stale.Permission = permission
+					err := poller.Client.Post(t.Context(), "/v1/github/pr-rework", fmt.Sprintf("stale-%t", permission), stale, nil)
+					var status *api.StatusError
+					attempt := slice(t, eng).BranchUpdate
+					if !errors.As(err, &status) || status.Code != http.StatusConflict || attempt == nil || *attempt != currentAttempt {
+						t.Fatal(err, attempt)
+					}
+				}
+				merges.base, merges.outcome = "B1", github.UpdateOutcome{Status: "forbidden", Message: "Resource not accessible"}
+				ordinal++
+			}
+			before := slice(t, eng)
+			last := pollMerge(t, poller)
+			wantRecorded(t, last, "branch-update", "branch-update-refused")
+			if !strings.HasSuffix(last.Recorded[0].RequestID, fmt.Sprintf("update:%s:B1:%d", snap.HeadSHA, ordinal)) {
+				t.Fatal(last.Recorded)
+			}
+			after := slice(t, eng)
+			if before.Status != flow.SliceApproved || after.Status != before.Status || after.Version != before.Version ||
+				!slices.Equal(after.PermissionReworkBases, []string{"B1"}) || merges.updates != ordinal {
+				t.Fatal(before, after, merges)
+			}
+			assertRefusal(t, poller, last.Recorded[1])
 		})
 	}
 }
