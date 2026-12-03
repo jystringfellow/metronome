@@ -180,6 +180,29 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyReportVersion(t *testing.T) {
+	for _, version := range []string{"", "1", "2", "0", "3", "null", `"2"`, "2.0", "1.5"} {
+		t.Run("version="+version, func(t *testing.T) {
+			var field string
+			if version != "" {
+				field = `,"report_version":` + version
+			}
+			cfg, err := Parse(strings.NewReader(`{"version":1,"team_notify":{"every":"1m","command":["notice"],"route_command":["route"],"route_since":"2026-12-03T08:00:00Z"` + field + `}}`))
+			switch version {
+			case "", "1", "2":
+				if err != nil || cfg.TeamStaged() != (version == "2") || cfg.TeamNotify.ThreadReports() != (version == "2") ||
+					!slices.Equal(cfg.TeamStages("example"), []string{flow.TeamStageReady}) {
+					t.Fatalf("bad report configuration: %+v (%v)", cfg.TeamNotify, err)
+				}
+			default:
+				if err == nil || !strings.Contains(err.Error(), "team_notify: report_version must be 1 or 2") {
+					t.Fatalf("invalid version returned %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestTeamNotifyWorkstreamsConfig(t *testing.T) {
 	for _, test := range []struct {
 		value string

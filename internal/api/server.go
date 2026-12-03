@@ -960,10 +960,10 @@ func (s *server) tick(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	switch value := v.(type) {
 	case flow.Result:
-		value.Events = redactRemoteEvents(value.Events)
+		value.Events = redactTeamThreads(redactRemoteEvents(value.Events))
 		v = value
 	case []flow.Event:
-		v = redactRemoteEvents(value)
+		v = redactTeamThreads(redactRemoteEvents(value))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

@@ -325,6 +325,8 @@ Humans are a flag and an inbox, not a stage.
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
+  the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list

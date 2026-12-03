@@ -17,9 +17,9 @@ without adding them to carry; a round in which every candidate read fails report
 
 ## Stages
 
-Setting `team_notify.stages`, `per_head`, `stages_since`, or any `teams[].stages` opts into staged
-mode. The winning team's entry by name overrides the default `team_notify.stages`, which defaults
-to `["ready"]`. With a `route_command`, add a stage-only entry such as
+Setting `team_notify.stages`, `per_head`, `stages_since`, `report_version: 2`, or any
+`teams[].stages` opts into staged mode. The winning team's entry by name overrides the default
+`team_notify.stages`, which defaults to `["ready"]`. With a `route_command`, add a stage-only entry such as
 `{"name":"example","stages":["checks_green","merged"]}`. It supplies no repo mapping, destination,
 or cutoff and shares the name space with repo teams.
 
@@ -157,12 +157,40 @@ trusted command and never go into API requests, events, health or logs. Metronom
 credentials as it does for the [wait notifier](notify.md), discards stderr, and never logs stdout.
 
 After delivery, exit successfully and write exactly one JSON object to stdout, with only the
-`delivered` field. The array must name every issued `id` exactly once, in any order. Stdout over
-1 MiB kills the command's process group. The loop records only a successful delivery report. If a
-staged record request fails, it retries those receipts before looking up routes or issuing anything
-new. A staged receipt remains valid if the PR ends or changes after the live read; it stores both
-the receipt's key and the head told on. Pending receipts live in memory. Legacy mode retries delivery
-as before. **Deduplicate by `id` in the adapter**, including when it sent a message but
+`delivered` field. With `report_version: 1` (the default), the array contains ID strings.
+With `report_version: 2`, it contains objects with a required `id` and an optional `thread`:
+`{"delivered":[{"id":"…","thread":"…"},{"id":"…"}]}`. Either version must name every issued
+ID exactly once, in any order. A thread is an opaque, nonempty UTF-8 string, at most 512 bytes,
+with no control characters. An invalid report (including unknown fields in v2) records no
+receipts and leaves the PRs in carry for retry. Stdout over 1 MiB kills the command's process group.
+
+The first thread recorded for a PR and team wins, survives reopen, and is passed as `thread` in
+later staged notices for that PR and team. Later reported handles are ignored; if no thread is
+stored, the input field is omitted. The field is available to the trusted command and in the
+in-process candidates response, but is redacted from the events feed and record response and
+never appears in Metronome's logs, summaries or health output.
+
+For example, configure `"stages":["ready","checks_green"]` and `"report_version":2`. When
+`ready` is issued before checks go green, the adapter posts a top-level message and reports:
+
+```json
+{"delivered":[{"id":"t-bd6e0cc3b6be69b12897cb7eed62a4eff4319b0d168d9a7dd320d4cfb59264d3","thread":"example-thread-42"}]}
+```
+
+After checks go green, the adapter receives a notice like this (showing only the relevant fields)
+and posts in the existing thread:
+
+```json
+{"notices":[{"id":"t-3a5c103706073b72b1270614ae3cc8320668cf8e30c1fee35d24c2382c652cdf","pr":"acme/app#42","stage":"checks_green","thread":"example-thread-42"}]}
+```
+
+If a staged record request fails, the loop retries those receipts, including their threads,
+before looking up routes or issuing anything new. A staged receipt remains valid if the PR ends
+or changes after the live read; it stores both the receipt's key and the head told on. Pending
+receipts live in memory. If Metronome restarts before the receipt is durably recorded, it loses
+the pending thread. If the PR has moved to a later stage, the next notice arrives without that
+thread; the adapter can start a new thread or post a top-level message. Legacy mode retries
+delivery as before. **Deduplicate by `id` in the adapter**, including when it sent a message but
 Metronome did not record the acknowledgment. Report already-delivered IDs as delivered on retries.
 
 The handoff boundary is each PR's own final GitHub read before the command starts, not the time
@@ -177,10 +205,12 @@ cursor wraps only at exhaustion. Failed deliveries are carried first and re-read
 carry does not move the fresh cursor. After three failed carry retries, the loop drops carry so the
 fresh scan can progress. Dropped PRs remain eligible for a later rotation if they are still pending.
 
-Replay restores the registry, end states and acknowledgments, including for replaced PRs and PRs
-whose slices were removed. Cursor and carry are in-memory; restart scans again but does not reissue
+Replay restores the registry, end states, acknowledgments and recorded threads, including for
+replaced PRs and PRs whose slices were removed. Cursor and carry are in-memory; restart scans again but does not reissue
 recorded notices. A legacy receipt counts as `ready` for the team in the event; switching back to
 legacy mode does not reissue a PR with a staged receipt. Turning `per_head` off counts any checks
 receipt; turning it on counts an old empty-key receipt only for its recorded head. `pr_ended`,
 `pr_notices_recorded`, `pr_stage_notices_recorded` and `pr_reopened` are forward-only, as are the
-staged fields on `pr_ended`. For rollback, [restore a pre-upgrade backup](operations.md).
+staged fields on `pr_ended` and `thread` on `pr_stage_notices_recorded`. Older binaries that
+predate v2 reports reject receipts containing `thread` on replay. For rollback,
+[restore a pre-upgrade backup](operations.md).
