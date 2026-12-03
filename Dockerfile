@@ -8,8 +8,14 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
 ARG TARGETOS TARGETARCH
+ARG VERSION=devel
+ARG COMMIT=
+ARG MODIFIED=
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags='-s -w' -o /out/metronome ./cmd/metronome
+    go build -trimpath -ldflags="-s -w \
+      -X github.com/jystringfellow/metronome/internal/buildinfo.version=${VERSION} \
+      -X github.com/jystringfellow/metronome/internal/buildinfo.commit=${COMMIT} \
+      -X github.com/jystringfellow/metronome/internal/buildinfo.modified=${MODIFIED}" -o /out/metronome ./cmd/metronome
 
 FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION} AS gh
 ARG GH_VERSION=2.106.0

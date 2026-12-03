@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/brand"
+	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
@@ -75,7 +76,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
 			w.Header().Set("Cache-Control", "no-store")
-			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			writeJSON(w, http.StatusOK, struct {
+				Status string `json:"status"`
+				buildinfo.Info
+			}{Status: "ok", Info: buildinfo.Get()})
 			return
 		case "/readyz":
 			w.Header().Set("Cache-Control", "no-store")

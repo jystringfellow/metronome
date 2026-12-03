@@ -99,13 +99,22 @@ curl -i http://127.0.0.1:7340/healthz
 curl -i http://127.0.0.1:7340/readyz
 ```
 
-- `/healthz` returns 200 `{"status":"ok"}` without accessing the database. Use it for liveness and startup.
+- `/healthz` returns HTTP 200 with `status: "ok"` and the running build's `version`, `commit`, and
+  `modified`, without accessing the database. Use it for liveness and startup. An empty `commit`
+  means the revision is unknown. `modified: null` means the source's state is unknown, not clean;
+  `false` means clean and `true` means modified. A status-only body is compatible with older Metronome versions.
 - `/readyz` returns 503 `{"status":"starting"}` during replay. After replay it checks that the event table
   is readable and returns 200 `{"status":"ready","last_seq":0}` (the sequence is zero for an empty log).
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
 - Other routes return 503 with `Retry-After: 1` until replay completes.
 
 Supervised loop health is on the board, not in the probes.
+
+`metronome --server URL version [--json]` shows both the CLI build and the server's `/healthz` build.
+It sends no Metronome credentials, refuses URLs containing userinfo, and does not follow redirects.
+The probe times out after 10 seconds. If it cannot read the server build, the command still exits zero
+and reports why (`server: null` and a non-empty `server_error` in JSON). A status-only response reports
+the server version as `unknown`.
 
 ## SQLite backup
 

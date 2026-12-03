@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
@@ -117,6 +118,9 @@ func TestMCPOverProcessStdio(t *testing.T) {
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: reader, Writer: stdin}, nil)
 	if err != nil {
 		t.Fatalf("connect: %v; stderr: %s", err, stderr.String())
+	}
+	if got, want := session.InitializeResult().ServerInfo.Version, buildinfo.Get().Version; got != want {
+		t.Fatalf("server version = %q, want %q", got, want)
 	}
 	var results []string
 	call := func(name string, args map[string]any) string {

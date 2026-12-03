@@ -10,6 +10,11 @@ It publishes a multi-platform index with BuildKit SBOM and provenance attestatio
 the published digest with keyless Cosign using the GitHub Actions OIDC identity. Main builds are
 published separately; pull requests test the image without publishing or signing.
 
+The release workflow does not yet pass build stamps. Until the first publication by a stamping workflow,
+published builds that support `/healthz` build reporting show `commit: ""` and `modified: null`.
+A follow-up will stamp builds and add probes of both architectures before merge and after publication.
+The planned post-push check gates signing, not publication: the image tags are already pushed when it runs.
+
 | Trigger | Image tags |
 | --- | --- |
 | `v1.4.2` | `1.4.2`, `1.4`, `1`, `latest` |
