@@ -4,12 +4,14 @@ import { stages, useBoard, type Item, type Workstream } from './api';
 import { Attention } from './Attention';
 import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
-import { active, lookupBoard, mineItems, planGateText, scopedBoard, type Lookup } from './derive';
+import { active, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
 import { eventPlacement, eventSentence, type BoardEvent } from './events';
 import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
 import { boardURL, useRoute, type Selection } from './route';
+import { boardPost, requestID, responseMessage } from './session';
+import { SignIn } from './SignIn';
 import { usePreferences } from './storage';
 
 const instanceName = document.querySelector<HTMLMetaElement>('meta[name="application-name"]')?.content || 'Metronome';
@@ -67,7 +69,7 @@ function visible(root: ParentNode, selector: string) {
 }
 
 export function App() {
-  const { snapshot, error, auth, connection } = useBoard();
+  const { snapshot, error, auth, connection, controls } = useBoard();
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
   const narrow = useMediaQuery('(max-width: 767px)');
@@ -83,6 +85,34 @@ export function App() {
   const selection = { ...route, workstream };
   const selected = board?.workstreams.find(stream => stream.name === workstream);
   const signedOut = auth.state === 'sign-in-required';
+  const actor = auth.state === 'session' ? auth.actor : undefined;
+  const identity = actor ?? preferences.identity;
+  const [signOutError, setSignOutError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
+  const signOutRequest = useRef<AbortController>(null);
+
+  useEffect(() => () => signOutRequest.current?.abort(), []);
+
+  async function signOut() {
+    if (signOutRequest.current) return;
+    const controller = new AbortController();
+    signOutRequest.current = controller;
+    setSigningOut(true);
+    setSignOutError('');
+    try {
+      const response = await boardPost('/v1/session/sign-out', undefined, requestID(), controller.signal);
+      if (!response.ok) throw new Error(await responseMessage(response, `Sign-out failed (${response.status}).`));
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setSignOutError(failure instanceof Error ? `Could not confirm server sign-out: ${failure.message}` : 'Could not confirm server sign-out.');
+    } finally {
+      signOutRequest.current = null;
+      if (!controller.signal.aborted) {
+        controls.current?.resume('signed-out');
+        setSigningOut(false);
+      }
+    }
+  }
 
   useLayoutEffect(() => {
     if (route.item) previousItem.current = { id: route.item, card: route.fromCard };
@@ -189,7 +219,7 @@ export function App() {
     previousItem.current = null;
   }
 
-  const mine = lookup ? mineItems(lookup, preferences.identity) : new Set<string>();
+  const mine = lookup ? actor === undefined ? mineItems(lookup, identity) : sessionMine(lookup, actor) : new Set<string>();
   const counts = new Map<string, StreamCount>(board?.workstreams.map(ws => [ws.name, { ws, activeCount: 0, mineCount: 0, runs: 0, asks: 0 }]));
   if (board && lookup) {
     for (const entry of board.items.filter(active)) {
@@ -216,7 +246,7 @@ export function App() {
   const myWork = !workstream && route.filter === 'mine' ? scoped?.items.filter(entry => active(entry) &&
     (matchesItem(entry) || entry.workstream.toLowerCase().includes(normalized))) ?? [] : [];
   const focusMe = () => focusRail('#me');
-  const empty = { filter: route.filter, identity: preferences.identity, query: query.trim(), focusMe };
+  const empty = { filter: route.filter, identity, query: query.trim(), focusMe };
   const now = snapshot?.now ?? Date.now();
   const changes = snapshot?.changes;
 
@@ -225,18 +255,25 @@ export function App() {
       <Toolbar sx={{ gap: 2, flexWrap: 'wrap', py: 1 }}><Brand home={home} />
         <Typography id="host" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{location.host}</Typography>
         {auth.state === 'signed-in' && <Chip data-auth="signed-in" label={`Signed in as ${auth.actor}`} />}
+        {auth.state === 'session' && <><Chip data-auth="session" label={`Signed in as ${auth.actor}`} />
+          <Button onClick={signOut} disabled={signingOut}>Sign out</Button></>}
         {auth.state === 'anonymous' && <Chip data-auth="anonymous" label="Anonymous · read-only" />}
+        {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
+          <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut} />}
         {connection && <Typography id="live" data-live={connection === 'Live' || undefined} color="text.secondary">{connection}</Typography>}
       </Toolbar>
     </AppBar>
     <Stack direction="row" alignItems="flex-start">
-      {!signedOut && board && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe }}
+      {!signedOut && board && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
         {narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
+        {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
-          Sign-in required. This board needs an authenticating proxy that adds a bearer; reload after signing in.
+          Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
+            auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
+            'This board needs an authenticating proxy that adds a bearer; reload after signing in.'}
         </Alert> : <>
           <Stack direction="row" alignItems="center" gap={1}>
             <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700}>{selected?.name ?? 'Workstream overview'}</Typography>
@@ -252,7 +289,7 @@ export function App() {
             <Attention board={scoped} {...{ lookup, selection, now }} />
             <Box id="lanes">
               {selected ? <Stack spacing={2}>
-                {route.filter === 'mine' && !hasIdentity(preferences.identity) && <EmptyFinder {...empty} surface="board" />}
+                {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
                 <Capacity stream={selected} />
                 <Typography color="text.secondary">Plan gate: {planGateText(selected.plan_gate)}</Typography>
                 <Typography color="text.secondary">{full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped · {full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown</Typography>
@@ -272,7 +309,7 @@ export function App() {
                       <Star name={ws.name} preferences={preferences} /></Stack>
                     <Capacity stream={ws} />
                     <Typography color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
-                    <Typography color="text.secondary">{ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{preferences.identity ? ` · ${mineCount} mine` : ''}</Typography>
+                    <Typography color="text.secondary">{ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{identity ? ` · ${mineCount} mine` : ''}</Typography>
                     <LastActivity event={snapshot.events.activity.get(ws.name)} lookup={lookup} />
                   </Paper>)}
                 </Box> : <EmptyFinder {...empty} surface="overview" />}
@@ -294,7 +331,10 @@ export function App() {
       </Stack>
     </Stack>
     {!signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
-      events={snapshot?.events.recent ?? []} />}
+      events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut ? undefined : {
+        actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
+        expired: () => controls.current?.requireSignIn('expired'), checkSession: async () => { await controls.current?.checkSession(); },
+      }} />}
   </Navigation.Provider></ClockContext.Provider>;
 }
 

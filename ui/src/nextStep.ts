@@ -1,5 +1,5 @@
 import type { Ask, Item, PR, Slice } from './api';
-import { active, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
+import { active, canAnswerAsk, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
 
 export function shellArg(value: string) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
@@ -14,8 +14,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
-  const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && flag.ask !== 'merge' && flag.ask !== 'review' &&
-    (flag.ask !== 'approve' || flag.subject.kind !== 'item'));
+  const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && canAnswerAsk(flag));
   if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
     const wait = item.release_wait;

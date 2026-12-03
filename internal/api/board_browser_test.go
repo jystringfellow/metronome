@@ -587,7 +587,11 @@ func (b *boardBrowser) checkEvent(message boardCDPMessage) {
 }
 
 func (b *boardBrowser) allowErrors(entries ...browserErrorEntry) {
-	b.errors = errorAllowance{remaining: append([]browserErrorEntry(nil), entries...)}
+	b.errors.remaining = append(b.errors.remaining, entries...)
+}
+
+func (b *boardBrowser) allowOptionalErrors(entries ...browserErrorEntry) {
+	b.errors.optional = append(b.errors.optional, entries...)
 }
 
 func (b *boardBrowser) extraHeaders(headers map[string]string) {

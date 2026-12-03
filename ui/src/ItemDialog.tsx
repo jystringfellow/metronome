@@ -1,9 +1,10 @@
 import { Box, Button, Dialog, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
 import { useRef, useState, type ReactNode } from 'react';
 import type { Item } from './api';
+import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText } from './Columns';
-import { planGateText, type Lookup } from './derive';
+import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
@@ -44,8 +45,8 @@ function Command({ command, alternative, release }: { command: string; alternati
   </>;
 }
 
-function Details({ item, lookup, events, selection }: {
-  item: Item; lookup: Lookup; events: BoardEvent[]; selection: Selection;
+function Details({ item, lookup, events, selection, actions }: {
+  item: Item; lookup: Lookup; events: BoardEvent[]; selection: Selection; actions?: BoardActions;
 }) {
   const now = useNow();
   const slices = lookup.itemSlices.get(item.id) ?? [];
@@ -59,7 +60,12 @@ function Details({ item, lookup, events, selection }: {
   const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
   const noPR = slices.every(slice => !slice.pr && !slice.adopted);
   const canWithdraw = untouched && noPR && !authored;
+  const proposal = actions?.proposal;
+  const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
+  const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
+    args={proposal && { revision: proposal.revision }} />;
   return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
+    <ActionScope actions={actions}>
     <Typography color="text.secondary">{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
       data-key="detail:workstream" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
     <Typography>Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
@@ -69,17 +75,30 @@ function Details({ item, lookup, events, selection }: {
     {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
-      {!authored && <>
+      {proposal && <Typography>Proposal revision {proposal.revision} · {proposal.source}{proposal.hand_proposer && ` · proposed by ${proposal.hand_proposer}`}</Typography>}
+      {actions && <ol>{item.proposal.map((slice, index) => <li key={index}>
+        <strong>{slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
+        {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}
+        {!!slice.criteria?.length && <ul>{slice.criteria.map((criterion, position) => <li key={position}>{criterion}</li>)}</ul>}
+        {!!slice.approvers?.length && <Typography>Approvers: {slice.approvers.join(', ')}</Typography>}
+        {!!slice.after?.length && <Typography>After proposed slices: {slice.after.join(', ')}</Typography>}
+        {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
+      </li>)}</ol>}
+      {actions ? !authored && item.status === 'planning' && <>
+        {proposal && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: proposal.revision }}
+          label={`Approve plan at revision ${proposal.revision} (confirms ${item.predicted_tier === undefined ? 'the predicted tier' : `tier ${item.predicted_tier}`})`} />}
+        {sendBackForm}
+      </> : !authored && <>
         <pre><code>metronome plan approve {shellArg(item.id)}</code></pre>
         <pre><code>{sendBack}</code></pre>
       </>}
     </Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
-      {canWithdraw && <pre><code>{sendBack}</code></pre>}
+      {canWithdraw && (actions ? actions.actor === item.owner && sendBackForm : <pre><code>{sendBack}</code></pre>)}
     </Section> : item.plan_approved_by && <Section title="Plan approval">
       <Typography>Approved by {item.plan_approved_by}.</Typography>
-      {canWithdraw && <pre><code>{sendBack}</code></pre>}
+      {canWithdraw && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
     </Section>}
     {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :
       <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}
@@ -100,12 +119,17 @@ function Details({ item, lookup, events, selection }: {
       </li>;
     })}</ul> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
     <Section title="Assignment"><Typography>{item.assignment ?
-      `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography></Section>
+      `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography>
+      {actions && active(item) && <ActionForm name="assign" path={`${itemPath}/assign`} field="runner" label="Assign" />}
+      {actions && item.assignment && <ActionForm name="unassign" path={`${itemPath}/unassign`} label="Unassign" />}
+    </Section>
     <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
       <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong>
       <Typography>{ask.id === item.auto_approval?.notice_id && !canWithdraw ?
         'Answer to acknowledge the automatic plan approval.' : ask.question}</Typography>
       {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
+      {actions?.actor === ask.owner && canAnswerAsk(ask) &&
+        <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}
     </li>)}</ul> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
       <Typography color="text.secondary">No recent events.</Typography>}
@@ -116,12 +140,13 @@ function Details({ item, lookup, events, selection }: {
       {pr && <PRLink pr={pr} ask={prAsk} linkKey="detail:next:pr" />}
       {command && <Command key={command} command={command} alternative={alternative} release={item.holds_release} />}
     </Section>
+    </ActionScope>
   </DialogContent>;
 }
 
-export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus }: {
+export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus, actions }: {
   selection: Selection; pending: boolean; item?: Item; lookup?: Lookup; events: BoardEvent[];
-  close: () => void; restoreFocus: () => void;
+  close: () => void; restoreFocus: () => void; actions?: BoardActions;
 }) {
   return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
     fullWidth maxWidth="md" slotProps={{ transition: { onExited: restoreFocus } }}>
@@ -131,6 +156,6 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
       </DialogTitle>
       <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} disableRipple autoFocus>Close</Button>
     </Stack>
-    {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} />}
+    {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} actions={actions} />}
   </Dialog>;
 }

@@ -29,11 +29,14 @@ func (entry browserLogEntry) httpError() (browserErrorEntry, bool) {
 	return browserErrorEntry{parsed.Path, status}, true
 }
 
-type errorAllowance struct{ remaining []browserErrorEntry }
+type errorAllowance struct{ remaining, optional []browserErrorEntry }
 
 func (allowance *errorAllowance) observe(entry browserErrorEntry) error {
 	if index := slices.Index(allowance.remaining, entry); index >= 0 {
 		allowance.remaining = slices.Delete(allowance.remaining, index, index+1)
+		return nil
+	}
+	if slices.Contains(allowance.optional, entry) {
 		return nil
 	}
 	return fmt.Errorf("unexpected Chromium error: %s status %d", entry.Path, entry.Status)
@@ -65,5 +68,10 @@ func TestBrowserErrorAllowance(t *testing.T) {
 	}
 	if err := allowance.observe(entry); err == nil {
 		t.Fatal("duplicate entry was allowed")
+	}
+	board := browserErrorEntry{"/v1/board", 401}
+	allowance.optional = []browserErrorEntry{board}
+	if len(allowance.missing()) != 0 || allowance.observe(board) != nil || allowance.observe(board) != nil || allowance.observe(entry) == nil {
+		t.Fatal("optional entries should match any number of times without allowing unrelated errors")
 	}
 }

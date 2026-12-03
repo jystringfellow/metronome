@@ -34,14 +34,15 @@ export function EmptyFinder({ filter, identity, query, focusMe, surface }: {
     filter === 'mine' ? 'No matching work for your identity.' : 'No workstreams'}</Typography>;
 }
 
-export function Rail({ board, selection, explicitWorkstream, streams, matches, labelsFrom, preferences, query, setQuery, narrow, shown, close, opened, focusMe }: {
+export function Rail({ board, selection, explicitWorkstream, streams, matches, labelsFrom, preferences, query, setQuery, narrow, shown, close, opened, focusMe, actor }: {
   board: Board; selection: Selection; streams: StreamCount[]; matches: Item[]; labelsFrom: Item[]; preferences: Preferences;
   query: string; setQuery: (value: string) => void; narrow: boolean; shown: boolean; close: () => void; opened: () => void; focusMe: () => void;
-  explicitWorkstream?: string;
+  explicitWorkstream?: string; actor?: string;
 }) {
   const [identity, setIdentity] = useState(preferences.identity);
   useEffect(() => setIdentity(preferences.identity), [preferences.identity]);
   function save() {
+    if (actor !== undefined) return;
     const trimmed = identity.trim();
     setIdentity(trimmed);
     if (trimmed !== preferences.identity) preferences.setIdentity(trimmed);
@@ -83,7 +84,7 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
             <FinderHealth name={ws.name} loops={loops} />
           </Box>;
         })}
-        {!streams.length && <EmptyFinder filter={selection.filter} identity={preferences.identity}
+        {!streams.length && <EmptyFinder filter={selection.filter} identity={actor ?? preferences.identity}
           query={query} focusMe={focusMe} surface="finder" />}
         {!!matches.length && <Stack className="search-results" spacing={0.5}>
           <Typography component="h3" variant="subtitle2">Matching items</Typography>
@@ -91,8 +92,9 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
             selection={{ ...selection, workstream: item.workstream, item: item.id }}>{item.ref} {item.title}</BoardLink>)}
         </Stack>}
       </Stack>
-      <TextField id="me" label="Me" size="small" value={identity} helperText="Your names: login, email or runner names, separated by commas. Kept in this browser."
-        autoComplete="off" slotProps={{ htmlInput: { spellCheck: false } }}
+      <TextField id="me" label="Me" size="small" value={actor ?? identity} helperText={actor !== undefined ?
+        'Signed-in board identity. Mine includes items you own or are assigned to.' : 'Your names: login, email or runner names, separated by commas. Kept in this browser.'}
+        autoComplete="off" slotProps={{ htmlInput: { spellCheck: false, readOnly: actor !== undefined } }}
         onChange={event => setIdentity(event.target.value)} onBlur={save}
         onKeyDown={event => { if (event.key === 'Enter') save(); }} />
       {!!labels.length && <Stack id="labels" spacing={0.5}>

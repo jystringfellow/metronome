@@ -369,7 +369,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				status       int
 				cookies      []string
 				message      string
-				event        string
+				events       []string
 				sessionActor string
 			}
 			run := func(rows ...row) {
@@ -388,24 +388,17 @@ func TestBoardSessionRequestTable(t *testing.T) {
 								t.Fatalf("want session identity for %s, got %+v", test.sessionActor, identity)
 							}
 						}
-						var found int
 						events := f.eng.EventsAfter(seq, 0)
-						for _, event := range events {
-							if test.event == "" {
-								t.Fatalf("unexpected event %s", event.Type)
-							}
-							if event.Type != test.event && event.Type != flow.EvFlagResolved {
-								t.Fatalf("unexpected event %s beside %s", event.Type, test.event)
-							}
-							if event.Type == test.event {
-								found++
-								if event.Actor != "pat" || event.Auth == nil || event.Auth.Issuer != f.issuer.URL || event.Auth.Subject != "pat-sub" || event.Auth.Request == "" {
-									t.Fatalf("wrong audit event: %+v", event)
-								}
-							}
+						if len(events) != len(test.events) {
+							t.Fatalf("expected events %v, got %+v", test.events, events)
 						}
-						if test.event != "" && (found != 1 || len(events) != 2) {
-							t.Fatalf("found %d %s events out of %d, want one and the resolved approval ask", found, test.event, len(events))
+						for index, event := range events {
+							if event.Type != test.events[index] {
+								t.Fatalf("event %d = %s, want %s", index, event.Type, test.events[index])
+							}
+							if event.Actor != "pat" || event.Auth == nil || event.Auth.Issuer != f.issuer.URL || event.Auth.Subject != "pat-sub" || event.Auth.Request == "" {
+								t.Fatalf("wrong audit event: %+v", event)
+							}
 						}
 					})
 				}
@@ -434,7 +427,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				row{name: "R7 no cookie", request: update(approve, func(r *boardRequest) { r.cookies = nil }), status: 401, message: "sign-in required"},
 				row{name: "R7 unknown cookie", request: update(approve, func(r *boardRequest) { r.cookies = []*http.Cookie{stale} }), status: 401, cookies: []string{"-" + sessionCookie}, message: "sign-in required"},
 				row{name: "R7 conflicting actor", request: update(approve, func(r *boardRequest) { r.actor = "other" }), status: 403},
-				row{name: "R7 approval", request: approve, status: 200, event: flow.EvPlanApproved},
+				row{name: "R7 approval", request: approve, status: 200, events: []string{flow.EvFlagResolved, flow.EvPlanApproved}},
 				row{name: "R8 CLI bearer ignores stale cookie", request: update(read("/v1/whoami", stale), func(r *boardRequest) { r.authorization = "Bearer " + patToken }), status: 200, message: `"actor":"pat"`},
 				row{name: "R8 invalid bearer ignores valid cookie", request: update(read("/v1/board", signed), func(r *boardRequest) { r.authorization = "Bearer invalid" }), status: 401},
 				row{name: "R9 session identity ignores actor header on reads", request: update(read("/v1/whoami", signed), func(r *boardRequest) { r.actor = "other" }), status: 200, sessionActor: "pat"},
@@ -442,6 +435,18 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				row{name: "R10 no anonymous read", request: read("/v1/board"), status: 401},
 			)
 			f.finish(pending, map[string]any{"error": "access_denied"}).check(t, 401, "-"+pendingCookie)
+			run(
+				row{name: "R7 assign", request: update(f.marked(boardAssign, signed), func(r *boardRequest) { r.key, r.body = "table-assign", `{"runner":"laptop"}` }),
+					status: 200, events: []string{flow.EvItemAssigned}},
+				row{name: "R7 unassign", request: update(f.marked(boardUnassign, signed), func(r *boardRequest) { r.key = "table-unassign" }),
+					status: 200, events: []string{flow.EvItemUnassigned}},
+				row{name: "R7 send back", request: update(f.marked("/v1/items/I1/plan/send-back", signed), func(r *boardRequest) {
+					r.key, r.body = "table-send-back", fmt.Sprintf(`{"revision":%d,"reason":"Needs another slice"}`, revision)
+				}), status: 200, events: []string{flow.EvPlanSentBack}},
+			)
+			ok(f.eng.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
+			run(row{name: "R7 answer", request: update(f.marked("/v1/flags/F2/resolve", signed), func(r *boardRequest) { r.key, r.body = "table-answer", `{"answer":"CSV"}` }),
+				status: 200, events: []string{flow.EvFlagResolved}})
 			public := []string{"/items/I1", "/favicon.svg", "/brand/logo", "/brand/logo-dark", "/brand/favicon", "/brand/theme.css", "/healthz", "/readyz"}
 			for _, path := range append(public, boardAssetPaths(t)...) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
@@ -720,6 +725,14 @@ func TestBoardActionReplay(t *testing.T) {
 	newSession := f.signIn("pat", "pat-sub", time.Hour)
 	duplicate(assign, call(newSession, boardAssign, "assign", `{"runner":"laptop"}`, 200, noAppend, ""))
 	call(newSession, boardAssign, "assign", `{"runner":"other"}`, 409, noAppend, "different command or sign-in")
+	call(newSession, boardUnassign, "assign", `{}`, 409, noAppend, "different command or sign-in")
+	call(f.signIn("operator", "operator-sub", time.Hour), boardAssign, "assign", `{"runner":"laptop"}`, 409, noAppend, "different command or sign-in")
+	call(f.signIn("pat", "different-sub", time.Hour), boardAssign, "assign", `{"runner":"laptop"}`, 409, noAppend, "different command or sign-in")
+	otherIssuer := flow.WithSessionAuth(t.Context(), "https://other.example.com", "pat-sub", assign.Events[0].Auth.Request)
+	beforeIssuer := f.eng.LastSeq()
+	if _, err := f.eng.Assign(otherIssuer, "pat", "assign", "I1", "laptop"); flow.CodeOf(err) != flow.CodeConflict || f.eng.LastSeq() != beforeIssuer {
+		t.Fatalf("different issuer did not conflict without writing events: %v", err)
+	}
 	call(newSession, boardApprove, "repeat-after-restart", approveJSON, 200, noAppend, "already approved")
 	sendBack := fmt.Sprintf(`{"reason":"Needs more detail","revision":%d}`, proposed.Revision)
 	call(newSession, "/v1/items/I1/plan/send-back", "send-back", sendBack, 200, 1, "")

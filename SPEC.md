@@ -259,6 +259,10 @@ the existing command rules. Plan approval requires the displayed proposal revisi
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
+runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
+confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
+and revocation pause polling until the person signs in again, without requiring a page reload.
 
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
