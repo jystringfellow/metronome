@@ -45,6 +45,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   ],
   "team_notify": {
     "every": "1m", "command": ["./notify-team.sh"], "batch": 50,
+    "workstreams": ["default"],
     "route_command": ["./route-team.sh"], "route_since": "2026-12-03T07:00:00Z", "stages": ["ready"]
   }
 }
@@ -63,7 +64,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   and `stages`; it requires `route_command` and does not supply a repo mapping, destinations, or cutoff.
 - `team_notify`: optional instance-wide [team notice command](team-notify.md) with a positive duration
   `every`, nonempty `command` argv, optional `actor` (defaults to the instance actor), and optional
-  `batch` from 1 to 100 (default 50). Requires at least one file team or a nonempty `route_command`
+  `batch` from 1 to 100 (default 50). Optional `workstreams` is a nonempty list of unique names in
+  workstream-name format. Names need not be declared in the file. When omitted, all workstreams are
+  eligible; when set, scope follows the workstream recorded at PR registration or adoption.
+  Requires at least one file team or a nonempty `route_command`
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
@@ -183,7 +187,13 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
   With `github_permissions` unset, a recognized built-in GitHub publisher gets the full grant; explicit `read` overrides it.
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
-  (an array of repositories in `OWNER/NAME` form, default empty).
+  (an array of repositories in `OWNER/NAME` form, default empty). Optional `review_page_budget` defaults
+  to 50 and must be at least 1. It caps GraphQL calls per PR activity read and separately per bounded
+  snapshot review read, including each read's first page. The per-round required-check read does not count
+  against this budget. PR opening, checks and conflict or behind rework do not wait for follow-up pages.
+  On tracked PRs, first-page commands precede those events and later-page commands follow them. Review
+  entry waits for complete, settled activity; incomplete review data holds review verdicts and is reported
+  as a poll error.
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
   `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan` or `release`);
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
@@ -255,6 +265,13 @@ Names of configured publishers and dispatchers are reserved within their workstr
 change introduces a clash, that file loop runs on restart and the stored loop shows as stopped. For a
 pair, a clash with its single source name disables both intake and publishing; the file publisher keeps
 its own cursor.
+
+`metronome dispatcher pause WS NAME` persists a pause for a file or stored dispatcher across restarts.
+The tracker allows only replays of the dispatcher's matching open claims with live leases until
+`metronome dispatcher resume WS NAME`. Manual `metronome run` is not fenced. Pause does not cancel runs
+or prevent adoption, and loop health reports the open run count even at capacity. A dispatcher is
+`drained` only while paused and when no attributed runs of any revision are open with a live lease.
+Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
 the database. Recorded [resumable remote execute runs](runners.md#run-on-a-remote-execution-platform) stay

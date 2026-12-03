@@ -967,6 +967,9 @@ func TestPollMergeAskUnchangedOnFailedOrIncompleteRead(t *testing.T) {
 				t.Fatalf("activity reads = %d, want %d", reviews.activityCalls-calls, wantCalls)
 			}
 			wantErr := errors.Join(tc.activityErr, tc.writeErr, tc.postErr)
+			if tc.truncated {
+				wantErr = errors.New("incomplete GitHub review data")
+			}
 			if wantErr != nil {
 				if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], wantErr.Error()) {
 					t.Fatalf("poll errors = %v, want one %q", res.Errors, wantErr)

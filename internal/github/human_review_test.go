@@ -19,6 +19,8 @@ func TestHumanReviewReadiness(t *testing.T) {
 		want Readiness
 	}{
 		{"clean", func(*Snapshot, *ActivityRead) {}, ReadinessReady},
+		{"incomplete reviews", func(snap *Snapshot, _ *ActivityRead) { snap.ReviewsIncomplete = true }, ReadinessUnknown},
+		{"incomplete reviews with a blocker", func(snap *Snapshot, _ *ActivityRead) { snap.ReviewsIncomplete, snap.Draft = true, true }, ReadinessNotReady},
 		{"closed", func(snap *Snapshot, _ *ActivityRead) { snap.State = PRClosed }, ReadinessNotReady},
 		{"no checks", func(snap *Snapshot, _ *ActivityRead) { snap.HeadChecks = ChecksNone }, ReadinessNotReady},
 		{"pending checks", func(snap *Snapshot, _ *ActivityRead) { snap.HeadChecks = ChecksPending }, ReadinessNotReady},

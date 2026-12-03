@@ -81,6 +81,7 @@ Workstreams:
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
+  dispatcher pause|resume|status WORKSTREAM NAME [--json]
 
 Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)
@@ -155,8 +156,10 @@ GitHub:
                          file marked Open bullets as issues under a backlog manager; see docs/manager.md
   github flakes --repo OWNER/NAME --assignee LOGIN [--project OWNER/N] [--min-flips 2] [--days 7] [--exclude-workflow release]...
                          file suspected flaky Actions checks as issues under a backlog manager; see docs/manager.md
-  github poll [--every 1m] [--adopt-repo OWNER/NAME]...  record PR activity, review rework and replies
-      incomplete review or permission reads defer approval and review rework for the affected PR
+  github poll [--every 1m] [--review-page-budget 50] [--adopt-repo OWNER/NAME]...  page PR activity and record review rework and replies
+      budget caps GraphQL calls per review read, including the first page; minimum 1
+      on tracked PRs, capture first-page commands before PR opening, checks and conflict/behind rework; later-page commands follow them
+      review entry waits for complete, settled activity; incomplete reads hold verdicts, same-head approval recovery and new asks
   github adopt OWNER/NAME#N [--workstream W]  adopt an existing PR
   github pr-opened --slice S --repo OWNER/NAME --number N --head SHA
   github checks --slice S --head SHA (--success | --failure)
@@ -1338,6 +1341,13 @@ func writeHistoryText(text *strings.Builder, h briefHistory) {
 	if h.ReviewCommentsOmitted > 0 {
 		fmt.Fprintf(text, "%d older review comment entries omitted from this brief\n", h.ReviewCommentsOmitted)
 	}
+	if h.ReviewPages > 1 {
+		fmt.Fprintf(text, "Read review page 2 (up to %d more entries) with GET /v1/runs/RUN/brief?review_page=2 or MCP get_brief with review_page 2\n",
+			min(flow.ReviewOverflowLimit, h.ReviewCommentsOmitted-h.ReviewCommentsUnstored))
+	}
+	if h.ReviewCommentsUnstored > 0 {
+		fmt.Fprintf(text, "%d lower-ranked review entries are not stored\n", h.ReviewCommentsUnstored)
+	}
 	if h.ReviewCommentsNotice != "" {
 		fmt.Fprintln(text, h.ReviewCommentsNotice)
 	}
@@ -1412,20 +1422,11 @@ func (a *app) submit(ctx context.Context, args []string) error {
 	}
 	ctx = useRunToken(ctx)
 	replies, err := readReplies(*repliesPath)
-	if err == nil && len(replies) > 0 {
-		var history flow.SliceHistory
-		if readErr := a.client.Get(ctx, "/v1/runs/"+fs.Arg(0)+"/history", &history); readErr != nil {
-			var status *api.StatusError
-			if a.requestID == "" || a.credentials.getenv("METRONOME_RUN_TOKEN") == "" ||
-				!errors.As(readErr, &status) || status.Code != http.StatusUnauthorized {
-				return readErr
-			}
-		} else {
-			if err := flow.ValidateReplyIDs(replies, history.ReviewComments); err != nil {
-				return err
-			}
-			err = flow.ValidateReplyNotes(replies)
+	if err == nil {
+		if err := flow.ValidateReplyShape(replies); err != nil {
+			return err
 		}
+		err = flow.ValidateReplyNotes(replies)
 	}
 	if err != nil {
 		replies = nil
@@ -1519,6 +1520,7 @@ func (a *app) github(ctx context.Context, args []string) error {
 func (a *app) githubPoll(ctx context.Context, args []string) error {
 	fs := newFlags("github poll")
 	every := fs.Duration("every", 0, "")
+	budget := fs.Int("review-page-budget", github.DefaultReviewPageBudget, "")
 	var repos []string
 	fs.Func("adopt-repo", "", func(value string) error {
 		if !github.ValidRepo(value) {
@@ -1533,7 +1535,10 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *every < 0 {
 		return usagef("--every must be positive")
 	}
-	p := github.Poller{Client: a.client, Source: a.prs, Adopt: a.pullRequests, AdoptRepos: repos, Reviews: a.reviews, Now: a.now, Merges: mergeSource(a.prs), Skipped: &github.SkippedCommands{}}
+	if *budget < 1 {
+		return usagef("--review-page-budget must be at least 1")
+	}
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -1551,6 +1556,20 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 		case <-t.C:
 		}
 	}
+}
+
+func withReviewBudget[T any](source T, budget int) T {
+	if gh, ok := any(source).(github.GH); ok {
+		gh.ReviewPageBudget = budget
+		return any(gh).(T)
+	}
+	return source
+}
+
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
+	source := withReviewBudget(a.prs, budget)
+	return github.Poller{Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), Skipped: skipped}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {

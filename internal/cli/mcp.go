@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -322,7 +323,8 @@ type listWorkInput struct {
 }
 
 type getBriefInput struct {
-	RunID string `json:"run_id" jsonschema:"the run whose brief to read"`
+	RunID      string `json:"run_id" jsonschema:"the run whose brief to read"`
+	ReviewPage *int   `json:"review_page,omitempty" jsonschema:"positive review feedback page; 2 reads entries ranked 101-200"`
 }
 
 type nextWorkInput struct {
@@ -508,6 +510,9 @@ func (s *mcpSession) getBrief(ctx context.Context, _ *mcp.CallToolRequest, in ge
 	if err != nil {
 		return s.fail(err)
 	}
+	if in.ReviewPage != nil {
+		path += "?review_page=" + strconv.Itoa(*in.ReviewPage)
+	}
 	if h, err := s.held(in.RunID); err == nil {
 		ctx = s.runContext(ctx, h)
 	}
@@ -607,29 +612,18 @@ func (s *mcpSession) askHuman(ctx context.Context, _ *mcp.CallToolRequest, in as
 }
 
 func (s *mcpSession) submitWork(ctx context.Context, _ *mcp.CallToolRequest, in submitInput) (*mcp.CallToolResult, any, error) {
-	if len(in.Replies) > 0 {
-		path, err := runPath(in.RunID, "history")
-		if err != nil {
-			return s.fail(err)
-		}
-		h, err := s.held(in.RunID)
-		if err != nil {
-			return s.fail(err)
-		}
-		var history flow.SliceHistory
-		if err := s.app.client.Get(s.runContext(ctx, h), path, &history); err != nil {
-			return s.fail(err)
-		}
-		if err := flow.ValidateReplyIDs(in.Replies, history.ReviewComments); err != nil {
-			return s.fail(fmt.Errorf("%w; the run is still open", err))
-		}
-		if err := flow.ValidateReplyNotes(in.Replies); err != nil {
-			return s.fail(fmt.Errorf("%w; the run is still open", err))
-		}
+	if err := flow.ValidateReplyShape(in.Replies); err != nil {
+		return s.fail(fmt.Errorf("%w; the run is still open", err))
+	}
+	if err := flow.ValidateReplyNotes(in.Replies); err != nil {
+		return s.fail(fmt.Errorf("%w; the run is still open", err))
 	}
 	_, res, err := s.post(ctx, in.RunID, "submit", in.RequestID, api.SubmitRequest{Branch: in.Branch, Replies: in.Replies})
 	s.finish(in.RunID, err)
 	if err != nil {
+		if len(in.Replies) > 0 && flow.CodeOf(err) == flow.CodeInvalid {
+			return s.fail(fmt.Errorf("%w; the run is still open", err))
+		}
 		return s.fail(err)
 	}
 	change := newChange(in.RunID, res)

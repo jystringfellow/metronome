@@ -62,11 +62,15 @@ type Activity struct {
 	Conversation       []Comment
 	ReviewBodies       []ReviewBody
 	Truncated          bool
+	Gaps               []Gap
 }
 type connection[T any] struct {
 	Nodes      []T
 	TotalCount int
-	PageInfo   struct{ HasNextPage, HasPreviousPage bool }
+	PageInfo   struct {
+		HasNextPage, HasPreviousPage bool
+		StartCursor, EndCursor       string
+	}
 }
 
 func (c connection[T]) truncated() bool {
@@ -78,60 +82,27 @@ const pageFields = `totalCount pageInfo { hasNextPage hasPreviousPage }`
 const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 
 func ParseActivity(data []byte) (*Activity, error) {
-	var wire struct {
-		Data struct {
-			Viewer     struct{ Login string }
-			Repository struct {
-				Visibility  string
-				PullRequest *struct {
-					HeadRefOid    string
-					Author        Author
-					ReviewThreads connection[struct {
-						ID, Path               string
-						Line, OriginalLine     int
-						IsResolved, IsOutdated bool
-						Comments               connection[Comment]
-					}]
-					Comments connection[Comment]
-					Reviews  connection[struct {
-						ID, URL, Body string
-						Author        Author
-						SubmittedAt   time.Time
-						State         ReviewState
-						Commit        struct{ Oid string }
-					}]
-				}
-			}
-		}
-		Errors []json.RawMessage
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	wire, err := parseActivityPage(data)
+	if err != nil {
 		return nil, err
 	}
 	pr := wire.Data.Repository.PullRequest
-	if len(wire.Errors) > 0 || pr == nil {
-		return nil, fmt.Errorf("incomplete GitHub review activity")
+	activity := &Activity{HeadSHA: pr.HeadRefOid, Author: pr.Author, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pageNodes(pr.Comments)}
+	activity.Gaps = appendInitialGap(activity.Gaps, "reviewThreads", pr.ReviewThreads)
+	for _, thread := range pageNodes(pr.ReviewThreads) {
+		activity.Threads = append(activity.Threads, thread.thread(pageNodes(thread.Comments)))
+		activity.Gaps = appendInitialGap(activity.Gaps, threadPart(thread.ID), thread.Comments)
 	}
-	activity := &Activity{HeadSHA: pr.HeadRefOid, Author: pr.Author, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pr.Comments.Nodes, Truncated: pr.Comments.truncated() || pr.ReviewThreads.truncated() || pr.Reviews.truncated()}
-	for _, thread := range pr.ReviewThreads.Nodes {
-		line := thread.Line
-		if line == 0 {
-			line = thread.OriginalLine
-		}
-		activity.Threads = append(activity.Threads, Thread{thread.ID, thread.Path, line, thread.IsResolved, thread.IsOutdated, thread.Comments.Nodes})
-		activity.Truncated = activity.Truncated || thread.Comments.truncated()
+	for _, review := range pageNodes(pr.Reviews) {
+		activity.ReviewBodies = append(activity.ReviewBodies, review.body())
 	}
-	for _, review := range pr.Reviews.Nodes {
-		activity.ReviewBodies = append(activity.ReviewBodies, ReviewBody{Comment: Comment{review.ID, review.URL, review.Body, review.Author, review.SubmittedAt}, State: review.State, CommitSHA: review.Commit.Oid})
-	}
+	activity.Gaps = appendInitialGap(activity.Gaps, "comments", pr.Comments)
+	activity.Gaps = appendInitialGap(activity.Gaps, "reviews", pr.Reviews)
+	activity.Truncated = len(activity.Gaps) > 0
 	return activity, nil
 }
-func (g GH) Activity(ctx context.Context, repo string, number int) (*Activity, error) {
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok {
-		return nil, fmt.Errorf("invalid repository")
-	}
-	data, err := g.call(ctx, repo, "api", "graphql", "-f", "query="+activityQuery, "-f", "owner="+owner, "-f", "name="+name, "-F", fmt.Sprintf("number=%d", number))
+func (g GH) ActivityPage(ctx context.Context, repo string, number int) (*Activity, error) {
+	data, err := g.reviewQuery(ctx, repo, number, activityQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -223,20 +194,14 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 	if sl.PR == nil || sl.PR.Repo != snap.Repo || sl.PR.Number != snap.Number {
 		return
 	}
-	p.readActivity(ctx, snap, read)
-	activity, err := read.Activity, read.Err
-	if err != nil {
-		if !read.reported {
-			res.repoError(snap.Repo, sl.ID, err)
-			read.reported = true
-		}
-		return
-	}
-	if read.Truncated || activity.Viewer == "" {
+	p.readActivity(ctx, snap, read, readFull)
+	activity := read.Activity
+	if read.Truncated || activity == nil || activity.Viewer == "" {
 		res.Notes = append(res.Notes, "incomplete GitHub activity; replies deferred")
 		return
 	}
 	for _, pending := range sl.PendingReplies {
+		var err error
 		if pending.Head == "" {
 			continue
 		}
@@ -486,8 +451,6 @@ type reviewEntry struct {
 	top     bool
 }
 
-const reviewBriefLimit = 100
-
 func startedByRequiredAI(thread Thread, logins []string) bool {
 	if len(thread.Comments) == 0 || len(logins) == 0 {
 		return false
@@ -521,10 +484,10 @@ func rankReviewEntries(entries []reviewEntry) {
 	})
 }
 
-func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewComment) ([]flow.ReviewComment, int) {
-	var comments []flow.ReviewComment
-	var omitted int
-	limit := reviewBriefLimit
+func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewComment) ([]flow.ReviewComment, []flow.ReviewComment, int) {
+	var comments, overflow []flow.ReviewComment
+	var unstored int
+	limit := flow.ReviewPageLimit
 	seen := map[string]bool{}
 	if last != nil {
 		limit--
@@ -535,16 +498,21 @@ func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewCommen
 			continue
 		}
 		seen[entry.comment.ID] = true
-		if len(comments) == limit {
-			omitted++
-		} else {
+		switch {
+		case len(comments) < limit:
 			comments = append(comments, entry.comment)
+		case len(overflow) < flow.ReviewOverflowLimit:
+			comment := entry.comment
+			comment.Text = flow.CapOverflowText(comment.Text)
+			overflow = append(overflow, comment)
+		default:
+			unstored++
 		}
 	}
 	if last != nil {
 		comments = append(comments, *last)
 	}
-	return comments, omitted
+	return comments, overflow, unstored
 }
 
 func reviewNotes(omitted int, notes []string) []string {
@@ -555,7 +523,7 @@ func reviewNotes(omitted int, notes []string) []string {
 }
 
 func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
-	if activity == nil || activity.Truncated {
+	if activity == nil || activity.Truncated || snap.ReviewsIncomplete {
 		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil, nil
 	}
 	anchor := sl.PR.HeadSeenAt
@@ -681,8 +649,12 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 	}
 	rankReviewEntries(entries)
 	var notes []string
-	comments, omitted := reviewBrief(entries, false, nil)
-	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA, Comments: comments}
+	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA}
+	setPages := func(includeGap bool, last *flow.ReviewComment) {
+		request.Comments, request.Overflow, request.OverflowOmitted = reviewBrief(entries, includeGap, last)
+	}
+	omissionNotes := func() []string { return reviewNotes(len(request.Overflow)+request.OverflowOmitted, notes) }
+	setPages(false, nil)
 	for _, verdict := range latestVerdicts(snap.Reviews, sl.Approvers) {
 		if verdict.State != ReviewChangesRequested || verdict.CommitSHA != snap.HeadSHA {
 			continue
@@ -707,39 +679,39 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			if ok {
 				if strings.TrimSpace(review.Body) != "" && !owned[review.ID] && !slices.Contains(sl.ReviewHandled, review.ID) {
 					entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: flow.CapReviewText(review.Body)}
-					request.Comments, omitted = reviewBrief(entries, false, &entry)
+					setPages(false, &entry)
 				}
 				request.By = verdict.Author
 				skipped = slices.DeleteFunc(skipped, func(command SkippedCommand) bool { return command.ID == verdict.ID })
-				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, reviewNotes(omitted, notes), skipped, nil
+				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, omissionNotes(), skipped, nil
 			}
 		}
 		notes = append(notes, "change request from "+verdict.Author+" did not pass review trust")
 	}
 	if command.ID != "" {
-		request.Comments, omitted = reviewBrief(entries, true, nil)
+		setPages(true, nil)
 		if len(request.Comments) == 0 && bareCommand.ID == command.ID {
 			request.Comments = []flow.ReviewComment{bareCommand}
 		}
 		request.Trigger = "command"
 		request.By = command.Author.Login
-		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, reviewNotes(omitted, notes), skipped, nil
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
 	if latest.CommandID != "" && settings.Command != "" {
-		request.Comments, omitted = reviewBrief(entries, true, nil)
+		setPages(true, nil)
 		if len(request.Comments) == 0 {
 			request.Comments = []flow.ReviewComment{latest.Entry()}
 		}
 		request.Trigger, request.By = "command", latest.Author
-		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, latest.CommandID, sl.Version), Request: request, CommandText: settings.Command}, reviewNotes(omitted, notes), skipped, nil
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, latest.CommandID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
 	if settings.QuietSeconds > 0 && count > 0 {
 		deadline := newest.CreatedAt.Add(time.Duration(settings.QuietSeconds) * time.Second)
 		if !now.Before(deadline) {
 			request.Trigger = "comments"
-			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, reviewNotes(omitted, notes), skipped, nil
+			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, omissionNotes(), skipped, nil
 		}
 		notes = append(notes, fmt.Sprintf("%d new comments; rework at %s unless more arrive", count, deadline.Format("15:04")))
 	}
-	return nil, reviewNotes(omitted, notes), skipped, nil
+	return nil, omissionNotes(), skipped, nil
 }

@@ -137,7 +137,7 @@ func TestReconcileNeedsCurrentGreenOnRecordedHead(t *testing.T) {
 				t.Fatal(actions)
 			}
 			poller := Poller{}
-			read := &ActivityRead{Activity: &Activity{HeadSHA: "aaa"}}
+			read := &ActivityRead{Activity: &Activity{HeadSHA: "aaa"}, stage: readFull}
 			res := poller.newPollResult()
 			if actions := poller.reviewActions(t.Context(), sl, snap, read, &res); len(actions) != 0 {
 				t.Fatal(actions)

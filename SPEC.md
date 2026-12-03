@@ -238,8 +238,8 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   the PR author or viewer comments in that thread strictly later. An unanswered thread with a live trusted fix
   command or an uncarried recorded fix command does not hold review entry: command rework can answer it.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
-  unreadable, incomplete or wrong-head activity,
-  failed capture or permission reads, and an unknown viewer fail closed.
+  unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
+  fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
 - On first admission and after approval withdrawal, the hold starts command tracking in `pr_open`. Its floor
   is `ReadySince`: the first recorded green, non-draft checks time for the head. If checks were already green
   without that timestamp, the poller records the floor before starting the hold; an engine hold without a
@@ -248,9 +248,13 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   rework reuses its tracking. Changing back to draft does not pause existing tracking.
 - Outside the hold, tracking normally fixes a floor at the latest of head recording, rework start and entry
   to review. Capture records trusted commands once, strictly after both the tracking floor and the first PR
-  recording. The held capture pass scans resolved as well as unresolved threads so a command resolved before
-  the next read is not lost. Other capture passes skip resolved threads. Reply writes invalidate the activity
-  read; the poller reads and captures again before admission. Capture does not advance status or version.
+  recording. On an already tracked PR, first-page commands are captured before lifecycle recording (PR opening,
+  checks, conflict or behind rework, and merge or closure observations). Later-page commands follow those
+  observations and precede verdicts. `ready-for-review` is separate and waits for complete, settled activity.
+  The held capture pass runs over the full paged read and scans resolved as well as unresolved threads so a
+  command resolved before the next
+  read is not lost. Other capture passes skip resolved threads. Reply writes invalidate the activity read;
+  admission and verdicts use a fresh full read. Capture does not advance status or version.
   Approval ends the capture window and resets the floor but keeps seen IDs; replacing the PR resets tracking
   and discards its old uncarried commands.
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
@@ -258,7 +262,9 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   The brief lists carried commands in posting order and puts their entries first. Among other entries, current-head
   entries and threads opened by required AI reviewers come first. Within each group, entries sort by newest
   counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
-  by the cap separately.
+  by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
+  using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
+  submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -266,6 +272,17 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   quiet period when the command setting is enabled. A green rerun that would restore approval instead queues
   command rework if the current PR has uncarried commands. The newest uncarried command supplies the author.
   If none of the waiting commands would have a reply entry, the newest gets a fallback entry so it can be answered.
+- Polling pages review threads, thread comments, conversation comments and reviews. PR opening, checks and
+  conflict or behind rework do not wait for follow-up pages. Each activity read and each bounded snapshot
+  review read allows 50 GraphQL calls by default,
+  including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
+  Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
+  Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
+  withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an
+  unanswered trusted thread) even when the snapshot review list is incomplete. Visible trusted commands can
+  still be captured from partial activity. A merged or closed PR gets no verdicts or snapshot review-list
+  completion. Pending replies still use bounded activity to find existing markers, post replies and resolve
+  addressed threads.
 
 ## 5. Humans in the loop
 
@@ -284,7 +301,11 @@ Humans are a flag and an inbox, not a stage.
   Setting or inheriting review settings closes open review asks when the effective required AI reviewers
   or fallback approvers change, not when only the source changes.
 - An opt-in instance `team_notify` loop tells the configured team for a repo about PRs first recorded
-  at or after that team's `since`. An optional `route_command` looks up owning teams in repo pages:
+  at or after that team's `since`. The optional instance-level `workstreams` filter limits notices
+  to the workstream recorded at the most recent PR registration or adoption; omission includes all
+  workstreams, and setting the filter alone does not opt into staged mode. In staged mode the scope
+  also governs revisits of closed PRs: a PR outside scope is not revisited for reopen or terminal stages;
+  receipts already delivered are still recorded. An optional `route_command` looks up owning teams in repo pages:
   returned routes override the file and use the later of `route_since` and their own optional cutoff.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
   The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
@@ -437,6 +458,11 @@ Both models run at the same time through one claim protocol.
   runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
+- Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing
+  adoption of its runs. Pause persists across restarts. The claim fence permits only replays of matching
+  claims with live leases; manual `metronome run` is not fenced. A dispatcher is drained only when paused
+  and no attributed run of any revision is open with a live lease. Older binaries cannot replay
+  `workstream_dispatcher_paused` or `workstream_dispatcher_resumed`; rollback requires restoring a pre-upgrade backup.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
 - A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup
@@ -457,6 +483,9 @@ Every runner receives the same bundle from one resolver, wherever work starts. T
 Bundle layers (kind, resolver rank in parentheses):
 
 - Work item: id, title, intent, optional details (at most 4000 runes), owner, predicted tier. Authored, context only. Source: tracker.
+- Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
+  at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
+  remainder, which runners read live on the PR. Only stored entries can receive replies through Metronome.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
@@ -574,12 +603,14 @@ Default (validate):
 - Rework outranks new pulls. Watch whether new work starves.
 - A claim reserves a Review slot. Watch for Execute capacity idling while reviews are slow.
 - Tier to policy mapping is a draft. Check against real rules files.
+- Review-feedback size budget: 100 entries × 8 KiB on page one, 100 entries × 1,000 runes in overflow;
+  the rest is read live on the PR. The overall bundle size budget is still open.
 
 Open (decide):
 
 - Tier 0 hold length before auto-merge.
 - Heartbeat and lease length, and the stall timeout.
-- Bundle size budget.
+- Bundle size budget for layers other than review feedback.
 - Merge order across repos for items with several PRs.
 - Whether plain comments arriving during running rework should trigger again on their own.
 - Whether and how operators should moderate another person's notification rules. Removal is owner-only for now.

@@ -108,6 +108,7 @@ func TestServeResumesRemoteRun(t *testing.T) {
 			if origin == "stored" {
 				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--runner", "builder")
 			}
+			runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
 			stop()
 			if log := firstLog.String(); !strings.Contains(log, "left run R1 open") || strings.Contains(log, "run R1 failed") {
 				t.Fatal(log)
@@ -122,8 +123,14 @@ func TestServeResumesRemoteRun(t *testing.T) {
 			if run := remoteRestartRun(t, client, "R1"); run.Closed || run.LastNote != "resumed polling remote task T1 after service restart" {
 				t.Fatalf("adopted run = %+v", run)
 			}
+			if status := readPauseStatus(t, client); !status.Paused || status.OpenRuns != 1 || status.Drained {
+				t.Fatalf("adopted dispatcher status: %+v", status)
+			}
 			writeServeConfig(t, filepath.Join(dir, "R1.done"), "")
 			assertRemoteRestartSubmitted(t, client, dir, origin)
+			if status := readPauseStatus(t, client); !status.Drained {
+				t.Fatalf("dispatcher with closed adopted run: %+v", status)
+			}
 		})
 	}
 }

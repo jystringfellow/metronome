@@ -81,6 +81,7 @@ type TeamNotify struct {
 	Stages       []string  `json:"stages,omitempty"`
 	PerHead      bool      `json:"per_head,omitempty"`
 	StagesSince  time.Time `json:"stages_since,omitzero"`
+	Workstreams  []string  `json:"workstreams,omitempty"`
 	perHeadSet   bool
 }
 
@@ -93,6 +94,7 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 		Stages       json.RawMessage `json:"stages"`
 		PerHead      json.RawMessage `json:"per_head"`
 		StagesSince  json.RawMessage `json:"stages_since"`
+		Workstreams  json.RawMessage `json:"workstreams"`
 	}{wire: (*wire)(notify)}
 	if err := decodeTeamObject(data, &value); err != nil {
 		return err
@@ -114,6 +116,20 @@ func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("team_notify: per_head must be a bool")
 		}
 		notify.PerHead, notify.perHeadSet = *perHead, true
+	}
+	notify.Workstreams = nil
+	if value.Workstreams != nil {
+		invalid := fmt.Errorf("team_notify: workstreams must be a nonempty list of unique workstream names")
+		if json.Unmarshal(value.Workstreams, &notify.Workstreams) != nil || len(notify.Workstreams) == 0 {
+			return invalid
+		}
+		seen := make(map[string]bool, len(notify.Workstreams))
+		for _, name := range notify.Workstreams {
+			if !flow.ValidWorkstreamName(name) || seen[name] {
+				return invalid
+			}
+			seen[name] = true
+		}
 	}
 	return decodeStages(value.Stages, &notify.Stages, "team_notify: stages")
 }

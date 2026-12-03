@@ -493,18 +493,20 @@ func TestRunTokenSubmitRetryWithReplies(t *testing.T) {
 	deps := cli.Deps{HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch {
-		case r.Method == "GET" && r.URL.Path == "/v1/runs/R1/history":
-			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprintln(w, `{"code":"unauthenticated","message":"run R1 is closed"}`)
 		case r.Method == "POST" && r.URL.Path == "/v1/runs/R1/submit":
 			posts++
 			var body api.SubmitRequest
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			if r.Header.Get("Authorization") != "Bearer mrt_test" || r.Header.Get(api.HeaderRequestID) != "submit-one" ||
+			if r.Header.Get("Authorization") != "Bearer mrt_test" ||
 				len(body.Replies) != 1 || body.Replies[0].Comment != "T1" {
-				t.Error("retry did not preserve the credential, request ID and replies")
+				t.Error("submit did not preserve the credential and replies")
+			}
+			if r.Header.Get(api.HeaderRequestID) != "submit-one" {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprintln(w, `{"code":"unauthenticated","message":"run R1 is closed"}`)
+				break
 			}
 			fmt.Fprintln(w, `{"duplicate":true,"events":[]}`)
 		default:
@@ -520,7 +522,7 @@ func TestRunTokenSubmitRetryWithReplies(t *testing.T) {
 		t.Fatalf("submit retry = %d, posts = %d: %s", code, posts, out.String())
 	}
 	out.Reset()
-	if code := cli.RunWithDeps(t.Context(), command, &out, &out, deps); code != 1 || posts != 1 {
+	if code := cli.RunWithDeps(t.Context(), command, &out, &out, deps); code != 1 || posts != 2 {
 		t.Fatalf("submit without request ID = %d, posts = %d", code, posts)
 	}
 }

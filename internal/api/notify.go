@@ -43,17 +43,20 @@ type RuleRecordRequest struct {
 type RuleRecordResponse = flow.RuleRecordResult
 
 type TeamNotifyCandidatesRequest struct {
-	Routes []flow.TeamRoute `json:"routes"`
-	After  *flow.PRCursor   `json:"after,omitempty"`
-	Carry  []string         `json:"carry"`
-	Limit  int              `json:"limit"`
+	Routes      []flow.TeamRoute `json:"routes"`
+	After       *flow.PRCursor   `json:"after,omitempty"`
+	Carry       []string         `json:"carry"`
+	Limit       int              `json:"limit"`
+	Workstreams []string         `json:"workstreams,omitempty"`
 	flow.TeamStagesPolicy
 }
 
 type TeamNotifyReposRequest struct {
-	Since time.Time `json:"since"`
-	After string    `json:"after,omitempty"`
-	Limit int       `json:"limit"`
+	Since       time.Time `json:"since"`
+	After       string    `json:"after,omitempty"`
+	Limit       int       `json:"limit"`
+	Workstreams []string  `json:"workstreams,omitempty"`
+	Carry       []string  `json:"carry,omitempty"`
 	flow.TeamStagesPolicy
 }
 
@@ -150,10 +153,10 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 		return eng.RecordWaitsNotified(r.Context(), actor, r.PathValue("name"), req.Waits)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/repos", localNotify(TeamNotifyReposRequest{Limit: 200}, func(_ *http.Request, req TeamNotifyReposRequest) (any, error) {
-		return eng.TeamNotifyRepos(req.Since, req.After, req.Limit, req.TeamStagesPolicy)
+		return eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
-		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Limit, req.TeamStagesPolicy)
+		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/ended", localNotify(TeamNotifyEndedRequest{}, func(r *http.Request, req TeamNotifyEndedRequest) (any, error) {
 		actor := r.Header.Get(HeaderActor)

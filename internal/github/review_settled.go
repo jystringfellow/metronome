@@ -15,13 +15,15 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, 
 		return unknown("review activity unavailable"), read.Err
 	case read.Activity == nil:
 		return unknown("review activity unavailable"), nil
-	case read.Truncated || read.Activity.Truncated:
+	case read.Activity.HeadSHA != "" && read.Activity.HeadSHA != snap.HeadSHA:
+		return unknown("review activity is not for the current head"), nil
+	case read.stage == readFirst || read.Truncated || read.Activity.Truncated:
 		return unknown("review activity incomplete"), nil
-	case read.captureAttempted && !read.captured:
+	case read.capturedStage != readNone && !read.captured:
 		return unknown("command capture failed"), nil
 	case read.Activity.Viewer == "":
 		return unknown("viewer unknown"), nil
-	case read.Activity.HeadSHA == "" || read.Activity.HeadSHA != snap.HeadSHA:
+	case read.Activity.HeadSHA == "":
 		return unknown("review activity is not for the current head"), nil
 	}
 	for _, pending := range sl.PendingReplies {

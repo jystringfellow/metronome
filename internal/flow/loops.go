@@ -20,10 +20,16 @@ const (
 	EvSourceRemoved     = "workstream_source_removed"
 	EvDispatcherSet     = "workstream_dispatcher_set"
 	EvDispatcherRemoved = "workstream_dispatcher_removed"
+	EvDispatcherPaused  = "workstream_dispatcher_paused"
+	EvDispatcherResumed = "workstream_dispatcher_resumed"
 )
 
 type LoopPolicy interface {
 	ValidateLoop(workstream, name, kind, command string, params map[string]string) error
+}
+
+type FileDispatchers interface {
+	FileDispatcher(workstream, name string) bool
 }
 
 type SourceTargeter interface {
@@ -198,7 +204,8 @@ func ruleCommandEvent(ev Event) bool {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved, EvWorkstreamPlanGateSet,
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamMergeSet, EvWorkstreamReposSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited:
 		var ref loopRef
@@ -257,11 +264,22 @@ func (s *State) applyManagement(ev Event) error {
 		if ws.Dispatchers == nil {
 			ws.Dispatchers = map[string]*StoredDispatcher{}
 		}
+		if ws.Dispatchers[p.Name] == nil {
+			delete(ws.Paused, p.Name)
+		}
 		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: ev.Seq}
 	case EvSourceRemoved:
 		delete(ws.Sources, ref.Name)
 	case EvDispatcherRemoved:
 		delete(ws.Dispatchers, ref.Name)
+		delete(ws.Paused, ref.Name)
+	case EvDispatcherPaused:
+		if ws.Paused == nil {
+			ws.Paused = map[string]bool{}
+		}
+		ws.Paused[ref.Name] = true
+	case EvDispatcherResumed:
+		delete(ws.Paused, ref.Name)
 	}
 	return nil
 }
@@ -492,6 +510,65 @@ func (e *Engine) RemoveSource(ctx context.Context, actor, requestID, ws, name st
 
 func (e *Engine) RemoveDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
 	return e.removeLoop(ctx, actor, requestID, ws, name, true)
+}
+
+func dispatcherExists(policy LoopPolicy, ws *Workstream, name string) bool {
+	files, _ := policy.(FileDispatchers)
+	return ws.Dispatchers[name] != nil || (files != nil && files.FileDispatcher(ws.Name, name))
+}
+
+func (e *Engine) PauseDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
+	return e.setDispatcherPaused(ctx, actor, requestID, ws, name, true)
+}
+
+func (e *Engine) ResumeDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
+	return e.setDispatcherPaused(ctx, actor, requestID, ws, name, false)
+}
+
+func (e *Engine) setDispatcherPaused(ctx context.Context, actor, requestID, ws, name string, paused bool) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		if !dispatcherExists(d.cfg.Loops, state, name) && (paused || !state.Paused[name]) {
+			return errUnknown("dispatcher", name)
+		}
+		if state.Paused[name] != paused {
+			kind := EvDispatcherResumed
+			if paused {
+				kind = EvDispatcherPaused
+			}
+			d.emit(kind, loopRef{Workstream: ws, Name: name})
+		}
+		return nil
+	})
+}
+
+type DispatcherStatus struct {
+	Workstream string `json:"workstream"`
+	Name       string `json:"name"`
+	Paused     bool   `json:"paused"`
+	OpenRuns   int    `json:"open_runs"`
+	Drained    bool   `json:"drained"`
+}
+
+func (e *Engine) DispatcherStatus(ws, name string) (DispatcherStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.state.Workstreams[ws]
+	if state == nil {
+		return DispatcherStatus{}, errUnknown("workstream", ws)
+	}
+	status := DispatcherStatus{Workstream: ws, Name: name, Paused: state.Paused[name]}
+	if !status.Paused && !dispatcherExists(e.cfg.Loops, state, name) {
+		return DispatcherStatus{}, errUnknown("dispatcher", name)
+	}
+	now := e.clock()
+	for _, run := range e.state.Runs {
+		ref := run.Dispatcher
+		if ref != nil && ref.Workstream == ws && ref.Name == name && !run.Closed && now.Before(run.LeaseUntil) {
+			status.OpenRuns++
+		}
+	}
+	status.Drained = status.Paused && status.OpenRuns == 0
+	return status, nil
 }
 
 func (e *Engine) removeLoop(ctx context.Context, actor, requestID, ws, name string, dispatch bool) (Result, error) {

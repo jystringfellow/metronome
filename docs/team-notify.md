@@ -69,6 +69,19 @@ without changing legacy eligibility or replay of the legacy notice fields.
 Repo lookup can return a conservative superset before the winning team is known. It may rerun the
 route command for fully told repos, but it does not trigger GitHub PR reads when no receipt is owed.
 
+## Limit to workstreams
+
+Set `team_notify.workstreams` to a nonempty list of unique workstream names, for example `["default"]`.
+Names need not be declared in the instance file. Omit the field to consider every workstream. The same
+filter applies to all teams and routes. Setting `workstreams` alone does not switch to staged mode.
+
+Scope follows the workstream recorded when the PR was last registered (`pr_opened`) or adopted
+(`pr_adopted`), so recording the PR again can move it into or out of scope. The filter applies to repo
+pages, carried PRs, and new candidates before sorting and limits. A PR outside scope does not trigger
+an owning-team lookup, a GitHub read, or a new notice or end record from this loop.
+In staged mode the scope also governs revisits of closed PRs: a PR outside scope is not revisited for
+reopen or terminal stages; receipts already delivered are still recorded.
+
 ## Look up the owning team
 
 Set `team_notify.route_command` to the argv of an operator-provided lookup command and

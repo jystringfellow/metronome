@@ -228,6 +228,10 @@ type Slice struct {
 	CommandTrackGen int               `json:"command_track_gen,omitempty"`
 	ReworkCycle     bool              `json:"rework_cycle,omitempty"`
 
+	ReviewOverflow        []ReviewComment `json:"-"`
+	ReviewOverflowOmitted int             `json:"-"`
+	ReviewOverflowPR      *HistoryPR      `json:"-"`
+
 	keptApproval keptApproval
 }
 
@@ -321,6 +325,10 @@ type SliceHistory struct {
 	ReviewCommands        []HistoryCommand `json:"review_commands"`
 	ReviewCommandsOmitted int              `json:"review_commands_omitted"`
 	ReviewCommentsOmitted int              `json:"review_comments_omitted"`
+
+	ReviewCommentsUnstored int             `json:"review_comments_unstored,omitempty"`
+	ReviewPages            int             `json:"review_pages,omitempty"`
+	Overflow               []ReviewComment `json:"-"`
 }
 
 type HistoryPR struct {
@@ -436,7 +444,15 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	if sl.PR != nil {
 		history.PR = &HistoryPR{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}
 	}
+	if pr := sl.ReviewOverflowPR; pr != nil && sl.MatchesPR(pr.Repo, pr.Number) {
+		history.Overflow = slices.Clone(sl.ReviewOverflow)
+		history.ReviewCommentsUnstored = sl.ReviewOverflowOmitted
+	}
 	sl.addCommandHistory(&history)
+	history.ReviewCommentsOmitted += len(history.Overflow) + history.ReviewCommentsUnstored
+	if len(history.Overflow) > 0 {
+		history.ReviewPages = 2
+	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
 		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview {
@@ -493,6 +509,18 @@ func (sl Slice) MatchesPR(repo string, number int) bool {
 	return sl.PR != nil && sl.PR.Repo == repo && sl.PR.Number == number
 }
 
+func (sl *Slice) clearReviewOverflow() {
+	sl.ReviewOverflow, sl.ReviewOverflowOmitted, sl.ReviewOverflowPR = nil, 0, nil
+}
+
+func (sl *Slice) setReviewOverflow(entries []ReviewComment, omitted int) {
+	sl.clearReviewOverflow()
+	if sl.PR != nil && (len(entries) > 0 || omitted > 0) {
+		sl.ReviewOverflow, sl.ReviewOverflowOmitted = entries, omitted
+		sl.ReviewOverflowPR = &HistoryPR{Repo: sl.PR.Repo, Number: sl.PR.Number}
+	}
+}
+
 func (sl Slice) TracksReviewCommands(repo string, number int) bool {
 	tracking := sl.CommandTracking
 	return sl.MatchesPR(repo, number) && (sl.Status == SliceInReview || sl.ReworkCycle ||
@@ -512,7 +540,7 @@ func (cmd RecordedCommand) Entry() ReviewComment {
 }
 
 func (sl *Slice) addCommandHistory(history *SliceHistory) {
-	const limit = 100
+	const limit = ReviewPageLimit
 	history.ReviewCommands = []HistoryCommand{}
 	var candidates []RecordedCommand
 	excluded := map[string]bool{}
@@ -599,6 +627,13 @@ func (sl *Slice) addCommandHistory(history *SliceHistory) {
 		entries = append(entries, body)
 	}
 	history.ReviewComments = entries
+	if len(history.Overflow) > 0 {
+		pageOne := map[string]bool{}
+		for _, entry := range entries {
+			pageOne[entry.ID] = true
+		}
+		history.Overflow = slices.DeleteFunc(history.Overflow, func(entry ReviewComment) bool { return pageOne[entry.ID] })
+	}
 }
 
 func (sl *Slice) changesRequestedBody(entries map[string]ReviewComment) ReviewComment {
@@ -844,6 +879,7 @@ type Workstream struct {
 	OwnersSeeded bool                         `json:"-"`
 	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
 	Dispatchers  map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
+	Paused       map[string]bool              `json:"-"`
 	Repos        []string                     `json:"repos,omitempty"`
 	RunAs        string                       `json:"run_as,omitempty"`
 	AdoptLabel   string                       `json:"adopt_label,omitempty"`

@@ -193,8 +193,10 @@ type teamNotifyFixture struct {
 	requests     []api.TeamNotifyCandidatesRequest
 	repoRequests []api.TeamNotifyReposRequest
 	wire         []string
+	queryBodies  []string
 	destinations map[string]instance.Team
 	recordCalls  int
+	endedCalls   int
 	failRecord   bool
 	onRecord     func(*http.Request)
 	loopContext  context.Context
@@ -252,17 +254,21 @@ func (fixture *teamNotifyFixture) restart() {
 			fixture.wire = append(fixture.wire, strings.TrimPrefix(req.URL.Path, teamNotifyPath)+" "+string(data))
 			switch req.URL.Path {
 			case teamNotifyPath + "/repos":
+				fixture.queryBodies = append(fixture.queryBodies, string(data))
 				var repos api.TeamNotifyReposRequest
 				if err := json.Unmarshal(data, &repos); err != nil {
 					fixture.t.Fatal(err)
 				}
 				fixture.repoRequests = append(fixture.repoRequests, repos)
 			case teamNotifyPath + "/candidates":
+				fixture.queryBodies = append(fixture.queryBodies, string(data))
 				var candidates api.TeamNotifyCandidatesRequest
 				if err := json.Unmarshal(data, &candidates); err != nil {
 					fixture.t.Fatal(err)
 				}
 				fixture.requests = append(fixture.requests, candidates)
+			case teamNotifyPath + "/ended":
+				fixture.endedCalls++
 			case teamNotifyPath + "/record":
 				fixture.recordCalls++
 				if fixture.onRecord != nil {
@@ -288,12 +294,16 @@ func (fixture *teamNotifyFixture) mode(mode string) {
 }
 
 func (fixture *teamNotifyFixture) add(repo string, number int, draft bool, checks github.Checks) *github.PullRequest {
+	return fixture.addTo("default", repo, number, draft, checks)
+}
+
+func (fixture *teamNotifyFixture) addTo(workstream, repo string, number int, draft bool, checks github.Checks) *github.PullRequest {
 	fixture.t.Helper()
 	key := github.FormatPRRef(repo, number)
 	pr := &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Draft: draft, HeadChecks: checks, Number: number, HeadSHA: testTeamHead}, URL: "https://example.com/pull/" + key}
 	fixture.source.prs[key] = pr
 	if _, err := fixture.engine.AdoptPR(fixture.t.Context(), "instance", "", flow.Adoption{
-		Repo: repo, Number: number, HeadRepo: repo, Branch: fmt.Sprintf("example-%d", number), HeadSHA: testTeamHead, Author: "pat", Title: "Example PR",
+		Workstream: workstream, Repo: repo, Number: number, HeadRepo: repo, Branch: fmt.Sprintf("example-%d", number), HeadSHA: testTeamHead, Author: "pat", Title: "Example PR",
 	}); err != nil {
 		fixture.t.Fatal(err)
 	}
@@ -356,7 +366,7 @@ func (fixture *teamNotifyFixture) round(loop supervise.Loop, wantErr error, want
 		}
 		if notice.ID != flow.TeamNoticeID(idKey) || notice.Team != team.Name || notice.Channel != team.Channel || notice.Mention != team.Mention ||
 			!notice.ObservedAt.Equal(fixture.now) || notice.URL != fixture.source.prs[notice.PR].URL || notice.Number < 1 ||
-			github.FormatPRRef(notice.Repo, notice.Number) != notice.PR || notice.Workstream != "default" || notice.ItemID == "" || notice.Ref == "" || notice.ItemTitle != "Example PR" || notice.SliceID == "" || notice.SliceTitle != "Example PR" {
+			github.FormatPRRef(notice.Repo, notice.Number) != notice.PR || notice.Workstream != fixture.registered(notice.PR).Workstream || notice.ItemID == "" || notice.Ref == "" || notice.ItemTitle != "Example PR" || notice.SliceID == "" || notice.SliceTitle != "Example PR" {
 			fixture.t.Fatalf("bad command input: %+v", notice)
 		}
 	}
@@ -1025,6 +1035,157 @@ func (fixture *teamNotifyFixture) checkRouteAttempt(want ...string) {
 	}
 	if err := os.Remove(path); err != nil {
 		fixture.t.Fatal(err)
+	}
+}
+
+func TestTeamNotifyUnscopedRequestBodies(t *testing.T) {
+	for _, mode := range []string{"file", "route"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 1)
+			fixture.now = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+			fixture.cfg.Teams[0].Since = fixture.now
+			const repoBody = `{"since":"2026-12-03T08:00:00Z","limit":200}`
+			const first = `{"routes":[{"repo":"acme/app","since":"2026-12-03T08:00:00Z"}],"carry":null,"limit":1}`
+			const retry = `{"routes":[{"repo":"acme/app","since":"2026-12-03T08:00:00Z"}],"after":{"repo":"acme/app","number":1},"carry":["acme/app#1"],"limit":1}`
+			want := []string{first, retry}
+			if mode == "route" {
+				fixture.configureRoute()
+				fixture.cfg.TeamNotify.RouteSince = fixture.now
+				fixture.routeReport("ok", fixture.routeEntry("acme/app", time.Time{}))
+				want = []string{repoBody, first, repoBody, retry}
+			}
+			fixture.add("acme/app", 1, false, github.ChecksNone)
+			fixture.add("acme/app", 2, false, github.ChecksNone)
+			loop := fixture.loop()
+			fixture.mode("fail")
+			fixture.round(loop, teamDeliveryErrors.command, "acme/app#1")
+			fixture.mode("ok")
+			fixture.round(loop, nil, "acme/app#1")
+			if !slices.Equal(fixture.queryBodies, want) {
+				t.Fatalf("request bodies:\ngot  %q\nwant %q", fixture.queryBodies, want)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyWorkstreamScope(t *testing.T) {
+	for _, mode := range []string{"file", "route"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 1)
+			fixture.cfg.TeamNotify.Workstreams = []string{"default"}
+			fixture.cfg.Teams[0].Repos = []string{"acme/app", "acme/other", "acme/excluded"}
+			if _, err := fixture.engine.CreateWorkstream(t.Context(), "instance", "", "excluded", flow.PartialLimits{}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "route" {
+				fixture.configureRoute()
+				fixture.routeReport("ok", fixture.routeEntry("acme/app", time.Time{}))
+			}
+			fixture.add("acme/app", 1, false, github.ChecksNone)
+			fixture.addTo("excluded", "acme/excluded", 1, false, github.ChecksNone)
+			fixture.addTo("excluded", "acme/excluded", 2, false, github.ChecksNone).State = github.PRMerged
+			loop := fixture.loop()
+			fixture.mode("fail")
+			fixture.round(loop, teamDeliveryErrors.command, "acme/app#1")
+			if mode == "route" {
+				fixture.checkRouteAttempt("acme/app")
+			}
+			if fixture.recordCalls != 0 || fixture.endedCalls != 0 || len(fixture.source.reads) == 0 {
+				t.Fatalf("unexpected first round: reads %v, records %d, ends %d", fixture.source.reads, fixture.recordCalls, fixture.endedCalls)
+			}
+			for _, key := range fixture.source.reads {
+				if key != "acme/app#1" {
+					t.Fatalf("read out-of-scope PR: %s", key)
+				}
+			}
+			sliceID := fixture.registered("acme/excluded#1").SliceID
+			if _, err := fixture.engine.PROpened(t.Context(), "instance", "", sliceID, "acme/app", 1, "new-head"); err != nil {
+				t.Fatal(err)
+			}
+			if pr := fixture.registered("acme/app#1"); pr.Workstream != "excluded" {
+				t.Fatalf("PR did not change workstreams: %+v", pr)
+			}
+			fixture.add("acme/other", 1, false, github.ChecksNone)
+			if mode == "route" {
+				fixture.routeReport("ok", fixture.routeEntry("acme/other", time.Time{}))
+			}
+			fixture.source.reads = nil
+			fixture.mode("ok")
+			fixture.round(loop, nil, "acme/other#1")
+			carry := fixture.requests[1].Carry
+			if mode == "route" {
+				fixture.checkRouteAttempt("acme/other")
+				if !slices.Equal(fixture.repoRequests[1].Carry, []string{"acme/app#1"}) || len(carry) != 0 {
+					t.Fatalf("carry not filtered before candidates: repos %+v, candidates %v", fixture.repoRequests[1], carry)
+				}
+			} else if !slices.Equal(carry, []string{"acme/app#1"}) {
+				t.Fatalf("missing file-mode carry: %v", carry)
+			}
+			for _, key := range fixture.source.reads {
+				if key != "acme/other#1" {
+					t.Fatalf("read out-of-scope PR: %s", key)
+				}
+			}
+			if fixture.endedCalls != 0 || fixture.recordCalls != 1 {
+				t.Fatalf("unexpected writes: %d ends, %d records", fixture.endedCalls, fixture.recordCalls)
+			}
+			for _, key := range []string{"acme/app#1", "acme/excluded#1", "acme/excluded#2"} {
+				if pr := fixture.registered(key); !pr.EndedAt.IsZero() || !pr.NoticedAt.IsZero() {
+					t.Fatalf("out-of-scope PR was changed: %+v", pr)
+				}
+			}
+		})
+	}
+}
+
+func TestTeamNotifyScopedRouteCursorWraps(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 1)
+	fixture.configureRoute()
+	fixture.cfg.Teams = nil
+	fixture.cfg.TeamNotify.Workstreams = []string{"default"}
+	fixture.flowConfig.Limits.Review = 206
+	fixture.restart()
+	if _, err := fixture.engine.CreateWorkstream(t.Context(), "instance", "", "excluded", flow.PartialLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.addTo("excluded", "acme/z", 1, false, github.ChecksNone)
+	fixture.routeReport("ok")
+	loop := fixture.loop()
+	assertEmptyRound := func() {
+		t.Helper()
+		health := supervise.NewHealth(time.Now, nil)
+		supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{
+			Health: health, Wait: func(context.Context, time.Duration) error { return errors.New("test complete") },
+		})
+		if status := health.Snapshot().Loops[0]; status.Summary != "no PRs to tell" || len(fixture.requests) != 0 || len(fixture.source.reads) != 0 {
+			t.Fatalf("unexpected empty round: %+v", status)
+		}
+		if _, err := os.Stat(filepath.Join(fixture.dir, "route-attempt")); !os.IsNotExist(err) {
+			t.Fatalf("route command attempt was not absent: %v", err)
+		}
+	}
+	assertEmptyRound()
+	var firstPage []string
+	for index := range 201 {
+		repo := fmt.Sprintf("acme/r%03d", index)
+		fixture.add(repo, 1, false, github.ChecksNone)
+		if index < 200 {
+			firstPage = append(firstPage, repo)
+		}
+	}
+	fixture.round(loop, nil)
+	fixture.checkRouteAttempt(firstPage...)
+	sliceID := fixture.registered("acme/z#1").SliceID
+	if _, err := fixture.engine.PROpened(t.Context(), "instance", "", sliceID, "acme/r200", 1, "new-head"); err != nil {
+		t.Fatal(err)
+	}
+	assertEmptyRound()
+	fixture.add("acme/app", 1, false, github.ChecksNone)
+	fixture.routeReport("ok", fixture.routeEntry("acme/app", time.Time{}))
+	fixture.round(loop, nil, "acme/app#1")
+	fixture.checkRouteAttempt(append([]string{"acme/app"}, firstPage...)[:200]...)
+	if fixture.repoRequests[2].After != "acme/r199" || fixture.repoRequests[3].After != "" {
+		t.Fatalf("repo cursor did not wrap: %+v", fixture.repoRequests)
 	}
 }
 

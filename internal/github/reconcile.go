@@ -117,7 +117,22 @@ func ReconcileWith(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings) (
 	return reconcile(sl, snap, settings, flow.DefaultReviewSettings(), false)
 }
 
-func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool) (actions []Action, notes []string) {
+type reconcilePhase int
+
+const (
+	phaseAll reconcilePhase = iota
+	phaseLifecycle
+	phaseVerdicts
+)
+
+const recoveryHold = "checks green again at %s after approval; approval restore held until review data is complete"
+const reviewListHold = "review list incomplete; approval and change requests held"
+
+func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool) ([]Action, []string) {
+	return reconcileInPhase(sl, snap, settings, review, discovered, phaseAll)
+}
+
+func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool, phase reconcilePhase) (actions []Action, notes []string) {
 	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
@@ -127,10 +142,24 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 		return fmt.Sprintf("github:%s:%s:%s", sl.ID, pr, fact)
 	}
 	add := func(event, fact string, req api.GitHubRequest) {
+		verdict := event == "approved" || event == "changes-requested" || (event == "rework-fixed" && req.ReworkEvent != "")
+		if (phase == phaseLifecycle && verdict) || (phase == phaseVerdicts && !verdict) {
+			return
+		}
 		actions = append(actions, Action{Event: event, RequestID: id(fact), Request: req})
 	}
-	note := func(format string, args ...any) {
+	appendNote := func(format string, args ...any) {
 		notes = append(notes, sl.ID+" "+pr+": "+fmt.Sprintf(format, args...))
+	}
+	note := func(format string, args ...any) {
+		if phase != phaseVerdicts {
+			appendNote(format, args...)
+		}
+	}
+	recordVerdicts := func(green bool) {
+		if phase != phaseLifecycle {
+			recordReviews(sl, snap, base, green, review.CanApprove, add, appendNote)
+		}
 	}
 
 	known := sl.PR != nil && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number
@@ -168,22 +197,27 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 			if snap.HeadAuthor == "" {
 				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
 			}
-			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
+			recordVerdicts(true)
 			return actions, notes
 		}
 		if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailed {
 			add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), base)
-			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
+			recordVerdicts(true)
 			return actions, notes
 		}
 		if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailedAfterApproval && sl.ReworkEvent != "" {
+			if phase == phaseLifecycle {
+				return actions, notes
+			}
 			switch {
+			case snap.ReviewsIncomplete:
+				appendNote(recoveryHold, short(snap.HeadSHA))
 			case snap.unknown():
-				note("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))
+				appendNote("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))
 			case snap.conflicting() && settings.OnConflict == "rework":
-				note("checks are green again at %s, but the PR conflicts with its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
+				appendNote("checks are green again at %s, but the PR conflicts with its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
 			case snap.behind() && settings.OnBehind == "rework":
-				note("checks are green again at %s, but the PR is behind its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
+				appendNote("checks are green again at %s, but the PR is behind its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
 			default:
 				req := base
 				req.ReworkEvent = sl.ReworkEvent
@@ -311,11 +345,15 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 	if status != flow.SliceInReview {
 		return actions, notes
 	}
-	recordReviews(sl, snap, base, green, review.CanApprove, add, note)
+	recordVerdicts(green)
 	return actions, notes
 }
 
 func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any)) {
+	if snap.ReviewsIncomplete {
+		note(reviewListHold)
+		return
+	}
 	latest := latestVerdicts(snap.Reviews, sl.Approvers)
 	for _, r := range latest {
 		if r.State == ReviewChangesRequested && r.CommitSHA == snap.HeadSHA {
