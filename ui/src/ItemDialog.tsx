@@ -54,6 +54,11 @@ function Details({ item, lookup, events, selection }: {
   const [command, explanation, alternative, pr, mergeAsk] = nextStep(item, slices, asks, lookup, now);
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
+  const sendBack = `metronome plan send-back ${shellArg(item.id)} --reason TEXT`;
+  const authored = !!item.planned_slices?.length && !item.started;
+  const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
+  const noPR = slices.every(slice => !slice.pr && !slice.adopted);
+  const canWithdraw = untouched && noPR && !authored;
   return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
     <Typography color="text.secondary">{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
       data-key="detail:workstream" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
@@ -62,11 +67,19 @@ function Details({ item, lookup, events, selection }: {
       selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
     {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
     {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
-    {!!item.proposal?.length && <Section title="Proposed plan"><Typography>{proposalText(item)}</Typography></Section>}
-    {item.auto_approval && <Section title="Plan approval">
+    {!!item.proposal?.length && <Section title="Proposed plan">
+      <Typography>{proposalText(item)}</Typography>
+      {!authored && <>
+        <pre><code>metronome plan approve {shellArg(item.id)}</code></pre>
+        <pre><code>{sendBack}</code></pre>
+      </>}
+    </Section>}
+    {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
-      {item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id && !slice.pr && !slice.adopted) &&
-        <code>metronome plan send-back {shellArg(item.id)} --reason TEXT</code>}
+      {canWithdraw && <pre><code>{sendBack}</code></pre>}
+    </Section> : item.plan_approved_by && <Section title="Plan approval">
+      <Typography>Approved by {item.plan_approved_by}.</Typography>
+      {canWithdraw && <pre><code>{sendBack}</code></pre>}
     </Section>}
     {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :
       <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}

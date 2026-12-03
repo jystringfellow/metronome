@@ -133,7 +133,10 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
   block send-back on started items. The next planner receives the reason, and later run proposals require
   human approval. Dropping the plan frees its slot.
+  The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
+  the next step for an open ask.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
+  A slice waiting for rework after failed checks returns to review when the same head turns green on a rerun.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
 - UAT fails: returns to Execute for a defect, or to Plan if the intent was wrong. Frees its Release slot. Decided by the UAT owner.

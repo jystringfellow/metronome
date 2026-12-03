@@ -17,6 +17,7 @@ export type Item = {
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;
   proposal?: { title: string }[]; proposed_by?: string; proposal_runner?: string;
+  planned_slices?: { title: string }[]; plan_approved_by?: string; started?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
   release_signoff?: string; criteria?: string[]; last_plan_run_id?: string; release_attempts?: number;
   release_wait?: ReleaseWait;

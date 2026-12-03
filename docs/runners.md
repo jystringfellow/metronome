@@ -253,6 +253,11 @@ it; it does not block claims. The first slice claim closes any outstanding notic
   backlog item. Its approval ask does not list the commands. Authored slices do not block send-back on
   started items.
 
+Unless the item is unstarted with authored slices, the board's item dialog lists approval and decline
+commands under **Proposed plan**, or the withdrawal command under **Plan approval** if the plan is approved
+and no slice has been claimed or has a PR. These commands appear even when **Next step** shows how to answer
+another open ask.
+
 Run tokens cannot set the gate or send plans back. This setting does not change merge, execution or release gates.
 
 ## Merge readiness
@@ -468,7 +473,10 @@ The runner must not enter GitHub events by hand.
 
 A slice waiting for rework (queued or stalled) whose recorded PR gets a new green head, for example when a
 person pushes a fix, returns to review without a runner and is no longer claimable. The poller records the
-head commit's author as the pusher when available. An open PR still needs the runner to push and submit
+head commit's author as the pusher when available. A slice waiting for rework after failed checks
+(`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
+On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
+does not fetch checks, and refuses `--by`. An open PR still needs the runner to push and submit
 while a rework run is active. If a run closes by drop or lease expiry after pushing a green head, the
 poller may return the slice to review. If a named person merges the recorded PR while the slice is queued,
 stalled or running for rework, the poller records approval by the merger at the merged head, then the merge.
