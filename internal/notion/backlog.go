@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -19,6 +21,7 @@ import (
 
 type ItemsOptions struct {
 	Database, Status, Title, Intent, Criteria, People, Rank, Labels, Owner string
+	After                                                                  string
 	Ready, Done                                                            []string
 	Local                                                                  map[string]flow.ItemStatus
 }
@@ -97,6 +100,16 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 		}
 		props[spec.key] = prop
 	}
+	if settings.After != "" {
+		prop, err := schema.property(settings.After, "relation")
+		if err != nil {
+			return nil, err
+		}
+		if target, ok := ID(prop.Relation.DataSource); !ok || target != sourceID {
+			return nil, fmt.Errorf("Notion property %q must relate to this data source", settings.After)
+		}
+		props["after"] = prop
+	}
 	for _, names := range [][]string{settings.Ready, settings.Done} {
 		if err := statusOptions(status, names); err != nil {
 			return nil, err
@@ -127,7 +140,7 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 		Sorts    []map[string]string         `json:"sorts"`
 		Filter   map[string][]map[string]any `json:"filter,omitempty"`
 		Cursor   string                      `json:"start_cursor,omitempty"`
-	}{PageSize: 100, Sorts: []map[string]string{{"timestamp": "created_time", "direction": "ascending"}}}
+	}{PageSize: c.size(), Sorts: []map[string]string{{"timestamp": "created_time", "direction": "ascending"}}}
 	if len(settings.Done) > 0 {
 		body.Filter = map[string][]map[string]any{"or": append(open, map[string]any{"property": status.ID, status.Type: map[string]bool{"is_empty": true}})}
 	}
@@ -200,6 +213,10 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 		}
 		return cmp.Or(left.created.Compare(right.created), strings.Compare(left.id, right.id))
 	})
+	inResult := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		inResult[row.id] = true
+	}
 	items := make([]flow.BacklogItem, 0, len(rows))
 	for _, row := range rows {
 		item := flow.BacklogItem{Ref: "notion:" + row.id}
@@ -212,7 +229,7 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 				item.ClaimedBy = "status " + row.status.Name
 			}
 		}
-		if err := c.populate(ctx, row.id, props, settings.Owner, row.labels, &item, notes); err != nil {
+		if err := c.populate(ctx, row.id, props, settings.Owner, row.labels, &item, inResult, notes); err != nil {
 			return nil, fmt.Errorf("%s: %w", item.Ref, err)
 		}
 		items = append(items, item)
@@ -220,7 +237,7 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 	return items, nil
 }
 
-func (c Client) populate(ctx context.Context, id string, props map[string]property, owner string, labels []option, item *flow.BacklogItem, notes io.Writer) error {
+func (c Client) populate(ctx context.Context, id string, props map[string]property, owner string, labels []option, item *flow.BacklogItem, inResult map[string]bool, notes io.Writer) error {
 	var names []string
 	for _, label := range labels {
 		names = append(names, label.Name)
@@ -284,6 +301,18 @@ func (c Client) populate(ctx context.Context, id string, props map[string]proper
 			}
 		}
 	}
+	if _, ok := props["intent"]; !ok {
+		item.Intent, err = c.bodyIntent(ctx, id)
+		if err != nil {
+			return fmt.Errorf("reading body: %w", err)
+		}
+	}
+	if prop, ok := props["after"]; ok {
+		item.After, err = c.readAfter(ctx, id, prop, inResult, notes)
+		if err != nil {
+			return fmt.Errorf("reading after: %w", err)
+		}
+	}
 	if item.Title == "" {
 		item.Title = "Untitled"
 	}
@@ -294,6 +323,106 @@ func (c Client) populate(ctx context.Context, id string, props map[string]proper
 		item.Owner, item.OwnerDefaulted = owner, true
 	}
 	return nil
+}
+
+func (c Client) bodyIntent(ctx context.Context, page string) (string, error) {
+	const maxBodyBlocks = 200
+	const maxBodyRunes = 500
+	type block struct {
+		Object, Type string
+		Paragraph    *struct {
+			RichText []struct {
+				Plain *string `json:"plain_text"`
+			} `json:"rich_text"`
+		}
+	}
+	query := url.Values{"page_size": {strconv.Itoa(c.size())}}
+	seen := map[string]bool{}
+	var body strings.Builder
+	read := 0
+	for {
+		var response struct {
+			pagination
+			Object  string
+			Results []block
+		}
+		if err := c.request(ctx, http.MethodGet, "blocks/"+page+"/children", query, nil, &response); err != nil {
+			return "", err
+		}
+		if response.Object != "list" || response.Results == nil {
+			return "", fmt.Errorf("expected a Notion block list")
+		}
+		cursor, err := response.advance(seen)
+		if err != nil {
+			return "", err
+		}
+		for index, block := range response.Results {
+			read++
+			if block.Object != "block" || block.Type == "" {
+				return "", fmt.Errorf("invalid Notion block")
+			}
+			if block.Type == "paragraph" {
+				if block.Paragraph == nil || block.Paragraph.RichText == nil {
+					return "", fmt.Errorf("invalid Notion paragraph block")
+				}
+				var paragraph strings.Builder
+				for _, part := range block.Paragraph.RichText {
+					if part.Plain == nil {
+						return "", fmt.Errorf("invalid Notion paragraph text item")
+					}
+					paragraph.WriteString(*part.Plain)
+				}
+				if paragraph.Len() > 0 {
+					if body.Len() > 0 {
+						body.WriteString("\n\n")
+					}
+					body.WriteString(paragraph.String())
+					if utf8.RuneCountInString(body.String()) > maxBodyRunes {
+						return github.CapIntent(body.String()), nil
+					}
+				}
+			}
+			if read == maxBodyBlocks {
+				if cursor != "" || index+1 < len(response.Results) {
+					body.WriteString("…")
+				}
+				return github.CapIntent(body.String()), nil
+			}
+		}
+		if cursor == "" {
+			return github.CapIntent(body.String()), nil
+		}
+		query.Set("start_cursor", cursor)
+	}
+}
+
+func (c Client) readAfter(ctx context.Context, page string, prop property, inResult map[string]bool, notes io.Writer) ([]string, error) {
+	values, err := c.readProperty(ctx, page, prop)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{page: true}
+	var after []string
+	for _, value := range values {
+		var relation struct{ ID string }
+		if json.Unmarshal(value, &relation) != nil {
+			return nil, fmt.Errorf("invalid Notion relation item")
+		}
+		id, ok := ID(relation.ID)
+		if !ok {
+			return nil, fmt.Errorf("invalid Notion relation item")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if inResult[id] {
+			after = append(after, "notion:"+id)
+		} else {
+			fmt.Fprintf(notes, "notion:%s waits on notion:%s, which is outside the query result\n", page, id)
+		}
+	}
+	return after, nil
 }
 
 func (c Client) personEmail(ctx context.Context, values []json.RawMessage) (string, error) {

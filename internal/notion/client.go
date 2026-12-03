@@ -19,10 +19,18 @@ import (
 const Version = "2025-09-03"
 
 type Client struct {
-	BaseURL string
-	HTTP    *http.Client
-	Token   string
-	Wait    func(context.Context, time.Duration) error
+	BaseURL  string
+	HTTP     *http.Client
+	Token    string
+	Wait     func(context.Context, time.Duration) error
+	pageSize int
+}
+
+func (c Client) size() int {
+	if c.pageSize > 0 {
+		return c.pageSize
+	}
+	return 100
 }
 
 var notionID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
@@ -141,6 +149,9 @@ type option struct{ ID, Name string }
 type property struct {
 	ID, Type       string
 	Status, Select struct{ Options []option }
+	Relation       struct {
+		DataSource string `json:"data_source_id"`
+	}
 }
 
 func (p property) options() []option {
@@ -229,15 +240,15 @@ func propertyID(id string) string {
 }
 
 type propertyItem struct {
-	Object, Type  string
-	Title, People json.RawMessage
-	RichText      json.RawMessage `json:"rich_text"`
+	Object, Type            string
+	Title, People, Relation json.RawMessage
+	RichText                json.RawMessage `json:"rich_text"`
 }
 
 func (c Client) readProperty(ctx context.Context, page string, prop property) ([]json.RawMessage, error) {
 	seen := map[string]bool{}
 	var values []json.RawMessage
-	query := url.Values{"page_size": {"100"}}
+	query := url.Values{"page_size": {strconv.Itoa(c.size())}}
 	segment := url.PathEscape(propertyID(prop.ID))
 	if segment == ".." || segment == "." {
 		return nil, errors.New("invalid Notion property id")
@@ -270,6 +281,8 @@ func (c Client) readProperty(ctx context.Context, page string, prop property) ([
 				value = item.RichText
 			case "people":
 				value = item.People
+			case "relation":
+				value = item.Relation
 			}
 			if len(value) == 0 || bytes.Equal(value, []byte("null")) {
 				return nil, errors.New("missing Notion property item value")

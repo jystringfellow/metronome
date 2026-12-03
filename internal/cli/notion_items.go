@@ -88,6 +88,7 @@ func (a *app) notionItems(ctx context.Context, args []string) error {
 	done := fs.String("done-statuses", "", "")
 	fs.StringVar(&options.Title, "title-property", "Name", "")
 	fs.StringVar(&options.Intent, "intent-property", "", "")
+	fs.StringVar(&options.After, "after-property", "", "")
 	fs.StringVar(&options.Criteria, "criteria-property", "", "")
 	fs.StringVar(&options.People, "owner-property", "", "")
 	fs.StringVar(&options.Rank, "rank-property", "", "")
@@ -136,7 +137,7 @@ func (a *app) notionItems(ctx context.Context, args []string) error {
 		item := &items[index]
 		item.Ref, item.Title, item.Intent = redact(item.Ref), redact(item.Title), redact(item.Intent)
 		item.Owner, item.ClaimedBy = redact(item.Owner), redact(item.ClaimedBy)
-		for _, list := range [][]string{item.Criteria, item.Labels} {
+		for _, list := range [][]string{item.Criteria, item.Labels, item.After} {
 			for index, text := range list {
 				list[index] = redact(text)
 			}

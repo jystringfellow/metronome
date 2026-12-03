@@ -1,0 +1,22 @@
+{
+  "object": "data_source", "id": "00000000-0000-0000-0000-000000000001",
+  "title": [], "description": [], "is_inline": false, "database_type": null,
+  "parent": {"type": "database_id", "database_id": "00000000-0000-0000-0000-000000000010"},
+  "database_parent": {"type": "workspace", "workspace": true},
+  "created_time": "2026-12-03T00:00:00Z", "last_edited_time": "2026-12-03T00:00:00Z",
+  "created_by": {"object": "user", "id": "00000000-0000-0000-0000-000000000019"},
+  "last_edited_by": {"object": "user", "id": "00000000-0000-0000-0000-000000000019"},
+  "in_trash": false, "archived": false, "icon": null, "cover": null,
+  "url": "https://example.com/source", "public_url": null,
+  "properties": {
+    "Status": {"name": "Status", "description": null, "type": "select", "id": "status_id", "select": {"options": [
+      {"id": "ready", "name": "Ready", "color": "default", "description": null},
+      {"id": "done", "name": "Done", "color": "default", "description": null}
+    ]}},
+    "Name": {"name": "Name", "description": null, "type": "title", "id": "title", "title": {}},
+    "Blocked by": {"name": "Blocked by", "description": null, "type": "relation", "id": "after_id", "relation": {
+      "database_id": "00000000-0000-0000-0000-000000000010", "data_source_id": "00000000-0000-0000-0000-000000000001",
+      "limit": null, "type": "dual_property", "dual_property": {"synced_property_id": "blocks_id", "synced_property_name": "Blocks"}
+    }}
+  }
+}

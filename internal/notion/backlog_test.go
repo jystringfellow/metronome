@@ -2,15 +2,18 @@ package notion
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 )
 
 func fixture(t *testing.T, w http.ResponseWriter, name string) {
@@ -53,8 +56,248 @@ func testItems() ItemsOptions {
 	return ItemsOptions{Database: testSource, Status: "Status", Title: "Name", Owner: "fallback", Ready: []string{"Ready"}, Done: []string{"Done"}}
 }
 
+func paragraph(parts ...string) object {
+	text := make([]object, 0, len(parts))
+	for _, part := range parts {
+		text = append(text, object{"plain_text": part})
+	}
+	return object{"object": "block", "type": "paragraph", "paragraph": object{"rich_text": text}}
+}
+
+func more(list object, cursor string) object {
+	list["has_more"], list["next_cursor"] = true, cursor
+	return list
+}
+
+func TestItemsBodyIntent(t *testing.T) {
+	long := strings.Repeat("界", 499)
+	for _, tc := range []struct {
+		name, want     string
+		size, requests int
+	}{
+		{"short", "one\n\ntwo", 100, 1},
+		{"rune-capped", github.CapIntent("one\n\n" + long), 100, 1},
+		{"rune-capped at size one", github.CapIntent("one\n\n" + long), 1, 2},
+		{"heading and bullet ignored", "first paragraph\n\nsecond paragraph", 100, 2},
+		{"block-bounded", "one…", 100, 2},
+		{"block-bounded at size one", "one…", 1, 200},
+		{"exactly 200 blocks", "one", 100, 2},
+		{"intent property set", "property text", 100, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testItems()
+			if tc.requests == 0 {
+				options.Intent = "Intent"
+			}
+			requests := 0
+			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/data_sources/" + testSource:
+					fixture(t, w, "status-schema")
+				case "/data_sources/" + testSource + "/query":
+					testJSON(w, queryList(testRow(testPage, "status", nil)))
+				case "/pages/" + testPage + "/properties/title":
+					testJSON(w, queryList())
+				case "/pages/" + testPage + "/properties/intent_id":
+					testJSON(w, queryList(testProperty("rich_text", object{"plain_text": "property text"})))
+				case "/blocks/" + testPage + "/children":
+					requests++
+					if requests > tc.requests {
+						t.Errorf("unnecessary block request: %s", r.URL)
+						w.WriteHeader(500)
+						return
+					}
+					cursor := ""
+					if requests > 1 {
+						cursor = strconv.Itoa(requests - 1)
+						if tc.name == "heading and bullet ignored" {
+							cursor = "blocks-next"
+						}
+					}
+					if r.Method != "GET" || r.URL.Query().Get("page_size") != strconv.Itoa(tc.size) || r.URL.Query().Get("start_cursor") != cursor {
+						t.Errorf("unexpected block request: %s %s", r.Method, r.URL)
+					}
+					switch tc.name {
+					case "short":
+						testJSON(w, queryList(paragraph("o", "ne"), paragraph(), paragraph("two")))
+					case "rune-capped":
+						testJSON(w, more(queryList(paragraph("one"), paragraph(long)), "1"))
+					case "rune-capped at size one":
+						text := "one"
+						if requests == 2 {
+							text = long
+						}
+						testJSON(w, more(queryList(paragraph(text)), strconv.Itoa(requests)))
+					case "heading and bullet ignored":
+						if requests == 1 {
+							fixture(t, w, "blocks-first")
+						} else {
+							fixture(t, w, "blocks-last")
+						}
+					default:
+						blocks := make([]any, tc.size)
+						for index := range blocks {
+							blocks[index] = object{"object": "block", "type": "heading_2"}
+						}
+						if requests == 1 {
+							blocks[0] = paragraph("one")
+						}
+						response := queryList(blocks...)
+						if tc.name != "exactly 200 blocks" || requests == 1 {
+							more(response, strconv.Itoa(requests))
+						}
+						testJSON(w, response)
+					}
+				default:
+					t.Errorf("unexpected path: %s", r.URL)
+					w.WriteHeader(404)
+				}
+			})
+			if tc.size == 1 {
+				client.pageSize = 1
+			}
+			items, err := client.Items(t.Context(), options, io.Discard)
+			if err != nil || len(items) != 1 || items[0].Intent != tc.want || requests != tc.requests {
+				t.Fatalf("items = %+v, requests = %d, error = %v", items, requests, err)
+			}
+			t.Logf("%d block requests at page size %d", requests, tc.size)
+		})
+	}
+}
+
+func TestItemsPageSize(t *testing.T) {
+	var queryCalls, titleCalls, blockCalls, relationCalls int
+	checkCursor := func(endpoint string, calls int, size, cursor string) {
+		t.Helper()
+		want := ""
+		if calls == 2 {
+			want = endpoint + "-next"
+		}
+		if calls > 2 || size != "1" || cursor != want {
+			t.Errorf("%s request %d: size %q, cursor %q (want %q)", endpoint, calls, size, cursor, want)
+		}
+	}
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		size, cursor := r.URL.Query().Get("page_size"), r.URL.Query().Get("start_cursor")
+		response := queryList()
+		switch r.URL.Path {
+		case "/data_sources/" + testSource:
+			fixture(t, w, "relation-schema")
+			return
+		case "/data_sources/" + testSource + "/query":
+			queryCalls++
+			var body struct {
+				Size   int    `json:"page_size"`
+				Cursor string `json:"start_cursor"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			checkCursor("query", queryCalls, strconv.Itoa(body.Size), body.Cursor)
+			response = queryList(testRow(testID(queryCalls+1), "select", nil))
+			if queryCalls == 1 {
+				more(response, "query-next")
+			}
+		case "/pages/" + testPage + "/properties/title":
+			titleCalls++
+			checkCursor("title", titleCalls, size, cursor)
+			response = queryList(testProperty("title", object{"plain_text": strconv.Itoa(titleCalls)}))
+			if titleCalls == 1 {
+				more(response, "title-next")
+			}
+		case "/blocks/" + testPage + "/children":
+			blockCalls++
+			checkCursor("blocks", blockCalls, size, cursor)
+			response = queryList(paragraph(strconv.Itoa(blockCalls)))
+			if blockCalls == 1 {
+				more(response, "blocks-next")
+			}
+		case "/pages/" + testPage + "/properties/after_id":
+			relationCalls++
+			checkCursor("relation", relationCalls, size, cursor)
+			if relationCalls == 1 {
+				fixture(t, w, "relation-first")
+			} else {
+				fixture(t, w, "relation-last")
+			}
+			return
+		case "/pages/" + testID(3) + "/properties/title", "/pages/" + testID(3) + "/properties/after_id", "/blocks/" + testID(3) + "/children":
+			if size != "1" || cursor != "" {
+				t.Errorf("unexpected second row request: %s", r.URL)
+			}
+		default:
+			t.Errorf("unexpected path: %s", r.URL)
+			w.WriteHeader(404)
+			return
+		}
+		testJSON(w, response)
+	})
+	client.pageSize = 1
+	options := testItems()
+	options.After = "Blocked by"
+	var notes bytes.Buffer
+	items, err := client.Items(t.Context(), options, &notes)
+	wantNote := "notion:" + testPage + " waits on notion:" + testID(5) + ", which is outside the query result\n"
+	if err != nil || len(items) != 2 || items[0].Title != "12" || items[0].Intent != "1\n\n2" || !reflect.DeepEqual(items[0].After, []string{"notion:" + testID(3)}) || notes.String() != wantNote {
+		t.Fatal(items, notes.String(), err)
+	}
+	if queryCalls != 2 || titleCalls != 2 || blockCalls != 2 || relationCalls != 2 {
+		t.Fatal(queryCalls, titleCalls, blockCalls, relationCalls)
+	}
+}
+
+func TestItemsAfterRelation(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/data_sources/" + testSource:
+					fixture(t, w, "relation-schema")
+				case "/data_sources/" + testSource + "/query":
+					data, _ := io.ReadAll(r.Body)
+					if strings.Contains(string(data), `"Done"`) || !strings.Contains(string(data), `"filter"`) {
+						t.Errorf("expected Done to be excluded: %s", data)
+					}
+					testJSON(w, queryList(testRow(testPage, "select", nil), testRow(testID(3), "select", nil), testRow(testID(4), "select", nil)))
+				case "/pages/" + testPage + "/properties/after_id":
+					relation := func(id string) object { return testProperty("relation", object{"id": id}) }
+					if r.URL.Query().Get("start_cursor") == "next" {
+						last := testID(3)
+						if invalid {
+							last = "invalid"
+						}
+						testJSON(w, queryList(relation(testID(4)), relation(testPage), relation(last), relation(testID(5))))
+					} else {
+						testJSON(w, more(queryList(relation(strings.ReplaceAll(testID(4), "-", "")), relation(testID(5))), "next"))
+					}
+				default:
+					testJSON(w, queryList())
+				}
+			})
+			options := testItems()
+			options.After = "Blocked by"
+			var notes bytes.Buffer
+			items, err := client.Items(t.Context(), options, &notes)
+			if invalid {
+				if err == nil || !strings.Contains(err.Error(), "invalid Notion relation item") || items != nil {
+					t.Fatal(items, err)
+				}
+				return
+			}
+			want := []string{"notion:" + testID(4), "notion:" + testID(3)}
+			wantNote := "notion:" + testPage + " waits on notion:" + testID(5) + ", which is outside the query result\n"
+			if err != nil || len(items) != 3 || !reflect.DeepEqual(items[0].After, want) || notes.String() != wantNote {
+				t.Fatal(items, notes.String(), err)
+			}
+		})
+	}
+}
+
 func TestItemsExactQueryAndPropertyPagination(t *testing.T) {
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/pages/") && r.URL.Query().Get("page_size") != "100" {
+			t.Errorf("expected default property page size: %s", r.URL)
+		}
 		switch r.URL.Path {
 		case "/data_sources/" + testSource:
 			fixture(t, w, "status-schema")
@@ -136,7 +379,7 @@ func TestItemsQueryEscapedPropertyIDs(t *testing.T) {
 }
 
 func TestItemsRejectsInvalidSchemaBeforeQuery(t *testing.T) {
-	for _, name := range []string{"missing property", "wrong property", "ready unknown", "done unknown", "overlap", "100 open"} {
+	for _, name := range []string{"missing property", "wrong property", "ready unknown", "done unknown", "overlap", "100 open", "after missing", "after wrong type", "after other source", "after no source"} {
 		t.Run(name, func(t *testing.T) {
 			options := testItems()
 			properties := object{"Name": object{"id": "title", "type": "title"}}
@@ -146,6 +389,18 @@ func TestItemsRejectsInvalidSchemaBeforeQuery(t *testing.T) {
 				options.Rank = "Rank"
 			case "wrong property":
 				options.Rank = "Name"
+			case "after missing":
+				options.After = "Blocked by"
+			case "after wrong type":
+				options.After = "Blocked by"
+				properties[options.After] = object{"id": "after_id", "type": "rich_text"}
+			case "after other source", "after no source":
+				options.After = "Blocked by"
+				relation := object{"database_id": testSource}
+				if name == "after other source" {
+					relation["data_source_id"] = testID(99)
+				}
+				properties[options.After] = object{"id": "after_id", "type": "relation", "relation": relation}
 			case "ready unknown":
 				options.Ready = []string{"Unknown"}
 			case "done unknown":
@@ -253,7 +508,7 @@ func TestItemsPinnedCompletenessCutoff(t *testing.T) {
 				if err == nil || items != nil || reads != 0 {
 					t.Fatal(len(items), err, reads)
 				}
-			} else if err != nil || len(items) != count || reads != count || items[0].Title != "Untitled" {
+			} else if err != nil || len(items) != count || reads != 2*count || items[0].Title != "Untitled" {
 				t.Fatal(len(items), err, reads)
 			}
 		})
@@ -275,6 +530,8 @@ func TestItemsPropertyReadFailuresAndPeopleFallback(t *testing.T) {
 				case "/data_sources/" + testSource + "/query":
 					testJSON(w, queryList(testRow(testPage, "status", nil)))
 				case "/pages/" + testPage + "/properties/title":
+					testJSON(w, queryList())
+				case "/blocks/" + testPage + "/children":
 					testJSON(w, queryList())
 				case "/pages/" + testPage + "/properties/people_id":
 					switch name {

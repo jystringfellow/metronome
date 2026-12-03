@@ -1,0 +1,5 @@
+{
+  "object": "list", "type": "property_item", "has_more": true, "next_cursor": "relation-next",
+  "property_item": {"id": "after_id", "type": "relation", "relation": {}, "next_url": "https://example.com/v1/pages/00000000-0000-0000-0000-000000000002/properties/after_id?start_cursor=relation-next"},
+  "results": [{"object": "property_item", "id": "after_id", "type": "relation", "relation": {"id": "00000000-0000-0000-0000-000000000003"}}]
+}
