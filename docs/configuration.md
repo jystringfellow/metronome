@@ -214,7 +214,7 @@ the text line `NAME from defaults: review.trusted_bots` is a summary of fields i
 Each loop runs immediately and independently, with no overlapping rounds of that loop. On success the
 next round waits the configured interval minus the elapsed round time (at least zero). Errors and panics
 retry after one second, doubling on consecutive failures and capped at the configured interval, except for
-[manager loops](manager.md), which retry at the next scheduled round. Success resets the backoff. Logs include
+[manager loops](manager.md) and `notify-rules` loops, which retry at the next scheduled round. Success resets the backoff. Logs include
 the loop name, round number, elapsed time, status and retry delay if applicable; command output is prefixed
 with its loop name, except that `notify`, `notify-rules`, `team_notify` and `route_command` output is never logged. Metronome does
 not log command arguments or environment, or a team's channel or mention.
