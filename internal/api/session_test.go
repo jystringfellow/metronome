@@ -463,7 +463,11 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				path = wildcard.ReplaceAllString(path, "I1")
 				switch {
 				case !allowed[pattern]:
-					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: "not available to board sessions"})
+					message := "not available to board sessions"
+					if strings.HasSuffix(path, "/remote-task") || strings.HasSuffix(path, "/recoverable-runs") {
+						message = "only available in-process"
+					}
+					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: message})
 				case method == "GET":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 200})
 				}

@@ -47,15 +47,16 @@ func (s *State) planHistory(it *Item) PlanHistory {
 }
 
 type itemClaimed struct {
-	TokenHash  string    `json:"token_hash,omitempty"`
-	RunAs      string    `json:"run_as,omitempty"`
-	AssignedTo string    `json:"assigned_to,omitempty"`
-	AssignedBy string    `json:"assigned_by,omitempty"`
-	Workstream string    `json:"workstream"`
-	RunID      string    `json:"run_id"`
-	ItemID     string    `json:"item_id"`
-	RunnerID   string    `json:"runner_id"`
-	LeaseUntil time.Time `json:"lease_until"`
+	Dispatcher *DispatcherRef `json:"dispatcher,omitempty"`
+	TokenHash  string         `json:"token_hash,omitempty"`
+	RunAs      string         `json:"run_as,omitempty"`
+	AssignedTo string         `json:"assigned_to,omitempty"`
+	AssignedBy string         `json:"assigned_by,omitempty"`
+	Workstream string         `json:"workstream"`
+	RunID      string         `json:"run_id"`
+	ItemID     string         `json:"item_id"`
+	RunnerID   string         `json:"runner_id"`
+	LeaseUntil time.Time      `json:"lease_until"`
 }
 
 type ItemClaim struct {
@@ -228,7 +229,7 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
-		d.emit(EvPlanClaimed, itemClaimed{TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		d.emit(EvPlanClaimed, itemClaimed{Dispatcher: DispatcherFrom(ctx), TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
 		return nil
 	})
 }

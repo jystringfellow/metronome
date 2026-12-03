@@ -16,6 +16,8 @@ import (
 
 const loopEnvPrefix = "METRONOME_PARAM_"
 
+var beforeStoredReconcile = func(context.Context) {}
+
 func withLoopEnv(inherited, params []string) []string {
 	if params == nil {
 		return inherited
@@ -154,7 +156,8 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			return nil
 		}
 		if entry.dispatcher != nil {
-			round = dispatcherRound(entry.ws, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
+			ref := flow.DispatcherRef{Workstream: entry.ws, Name: spec.Name, Origin: "stored", Revision: entry.revision}
+			round = dispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			round = func(ctx context.Context, local *app) error {
@@ -184,6 +187,10 @@ func (s *storedLoops) run(ctx context.Context, eng *flow.Engine, changed <-chan 
 		case <-ctx.Done():
 			return
 		case <-changed:
+			beforeStoredReconcile(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			changed = s.reconcile(eng)
 		}
 	}

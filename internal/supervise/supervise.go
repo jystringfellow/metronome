@@ -2,11 +2,14 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 	"time"
 )
+
+var ErrLoopStopped = errors.New("loop stopped")
 
 type Loop struct {
 	Name, Kind, Workstream, Target, Stage, Origin string
@@ -34,7 +37,7 @@ type Supervisor struct {
 }
 
 type runningLoop struct {
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	done   chan struct{}
 }
 
@@ -64,12 +67,12 @@ func (s *Supervisor) Start(loop Loop) {
 	if h := s.options.Health; h != nil {
 		generation = h.register(loop)
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancelCause(s.ctx)
 	done := make(chan struct{})
 	s.running[loop.Name] = runningLoop{cancel: cancel, done: done}
 	go func() {
 		defer close(done)
-		defer cancel()
+		defer cancel(nil)
 		run(ctx, loop, s.options, &s.output, generation)
 	}()
 }
@@ -78,7 +81,9 @@ func (s *Supervisor) Stop(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if loop, ok := s.running[name]; ok {
-		loop.cancel()
+		if s.ctx.Err() == nil {
+			loop.cancel(ErrLoopStopped)
+		}
 		<-loop.done
 		delete(s.running, name)
 	}

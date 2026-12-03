@@ -117,7 +117,7 @@ func (e *Engine) HandOff(ctx context.Context, actor, requestID, from, to, workst
 			if releaseRunning {
 				for _, run := range runs {
 					if run.RunnerID == from && run.Claimant == actor {
-						d.releaseRun(run, opHandoff, id, itemHandoffID)
+						d.releaseRun(run, opHandoff, id, itemHandoffID, "")
 					}
 				}
 			}

@@ -479,6 +479,9 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	}
 	if old == nil || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
 		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec})
+		if old != nil {
+			d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
+		}
 	}
 	return nil
 }
@@ -503,6 +506,9 @@ func (e *Engine) removeLoop(ctx context.Context, actor, requestID, ws, name stri
 			return errUnknown("source", name)
 		}
 		d.emit(kind, loopRef{Workstream: ws, Name: name})
+		if dispatch {
+			d.releaseDispatcherRuns(ws, name, state.Dispatchers[name].Revision, "dispatcher definition removed")
+		}
 		return nil
 	})
 }

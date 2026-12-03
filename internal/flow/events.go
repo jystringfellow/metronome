@@ -62,6 +62,7 @@ const (
 	EvHeartbeat               = "heartbeat"
 	EvTickRequestBound        = "tick_request_bound"
 	EvRunClosed               = "run_closed"
+	EvRemoteTaskRecorded      = "remote_task_recorded"
 	EvSliceParked             = "slice_parked"
 	EvPROpened                = "pr_opened"
 	EvChecksCompleted         = "checks_completed"
@@ -209,17 +210,18 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
-	TokenHash    string    `json:"token_hash,omitempty"`
-	RunAs        string    `json:"run_as,omitempty"`
-	AssignedTo   string    `json:"assigned_to,omitempty"`
-	AssignedBy   string    `json:"assigned_by,omitempty"`
-	Workstream   string    `json:"workstream,omitempty"`
-	RunID        string    `json:"run_id"`
-	SliceID      string    `json:"slice_id"`
-	RunnerID     string    `json:"runner_id"`
-	LeaseUntil   time.Time `json:"lease_until"`
-	TakesExecute bool      `json:"takes_execute"`
-	TakesReview  bool      `json:"takes_review"`
+	Dispatcher   *DispatcherRef `json:"dispatcher,omitempty"`
+	TokenHash    string         `json:"token_hash,omitempty"`
+	RunAs        string         `json:"run_as,omitempty"`
+	AssignedTo   string         `json:"assigned_to,omitempty"`
+	AssignedBy   string         `json:"assigned_by,omitempty"`
+	Workstream   string         `json:"workstream,omitempty"`
+	RunID        string         `json:"run_id"`
+	SliceID      string         `json:"slice_id"`
+	RunnerID     string         `json:"runner_id"`
+	LeaseUntil   time.Time      `json:"lease_until"`
+	TakesExecute bool           `json:"takes_execute"`
+	TakesReview  bool           `json:"takes_review"`
 }
 
 type heartbeat struct {
@@ -229,6 +231,7 @@ type heartbeat struct {
 }
 
 type runClosed struct {
+	Note      string `json:"note,omitempty"`
 	RunID     string `json:"run_id"`
 	Reason    string `json:"reason"`
 	Branch    string `json:"branch,omitempty"`
@@ -873,7 +876,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		s.Runs[p.RunID] = r
 		if e.Type == EvReleaseClaimed {
 			r.Stage = "release"
@@ -893,7 +896,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true
@@ -928,6 +931,16 @@ func (s *State) apply(e Event) error {
 			return errUnknown("run", p.RunID)
 		}
 		r.LeaseUntil, r.LastNote = p.LeaseUntil, p.Note
+	case EvRemoteTaskRecorded:
+		var p remoteTaskRecorded
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		r := s.Runs[p.RunID]
+		if r == nil {
+			return errUnknown("run", p.RunID)
+		}
+		r.RemoteTask, r.RemoteStatus = p.Task, p.Status
 	case EvRunClosed:
 		var p runClosed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -938,6 +951,9 @@ func (s *State) apply(e Event) error {
 			return errUnknown("run", p.RunID)
 		}
 		r.Closed, r.ClosedReason = true, p.Reason
+		if p.Note != "" {
+			r.LastNote = p.Note
+		}
 		if r.Stage == "release" {
 			r.ClosedAt = e.At
 			it := s.Items[r.ItemID]

@@ -1,0 +1,235 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+type remoteTestWriter func([]byte) (int, error)
+
+func (write remoteTestWriter) Write(data []byte) (int, error) { return write(data) }
+
+func TestRemoteTerminalResultWinsServiceCancellationOnlyWhenRecorded(t *testing.T) {
+	for _, state := range []string{"succeeded", "failed platform failure"} {
+		for _, recorded := range []bool{false, true} {
+			t.Run(state+map[bool]string{true: "/recorded", false: "/unrecorded"}[recorded], func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				local := app{group: true, wait: func(context.Context, time.Duration) error { return nil }, errOut: remoteTestWriter(func(data []byte) (int, error) {
+					if strings.Contains(string(data), "status-exited") {
+						cancel()
+					}
+					return len(data), nil
+				})}
+				task := remoteTask{Task: "T1", Status: []string{"sh", "-c", `printf status-exited >&2; printf '%s\n' "$1"`, "sh", state}}
+				out := local.waitRemote(ctx, task, os.Environ(), time.Second, nil, nil, recorded)
+				if !recorded && !out.stopped || recorded && (out.stopped || out.succeeded != (state == "succeeded") || out.platformState == "" && state != "succeeded") {
+					t.Fatalf("unexpected outcome: %+v", out)
+				}
+			})
+		}
+	}
+}
+
+func TestRemoteTerminalResultAfterLeaseLossIsSuccessOnly(t *testing.T) {
+	for _, state := range []string{"succeeded", "failed platform failure"} {
+		t.Run(state, func(t *testing.T) {
+			leaseDone := make(chan struct{})
+			var pollCtx context.Context
+			local := app{group: true, wait: func(ctx context.Context, _ time.Duration) error { pollCtx = ctx; return nil }, errOut: remoteTestWriter(func(data []byte) (int, error) {
+				if strings.Contains(string(data), "status-exited") {
+					close(leaseDone)
+					<-pollCtx.Done()
+				}
+				return len(data), nil
+			})}
+			task := remoteTask{Task: "T1", Status: []string{"sh", "-c", `printf status-exited >&2; printf '%s\n' "$1"`, "sh", state}}
+			out := local.waitRemote(t.Context(), task, os.Environ(), time.Second, nil, leaseDone, true)
+			if out.succeeded != (state == "succeeded") || out.report || out.stopped {
+				t.Fatalf("unexpected lease-loss outcome: %+v", out)
+			}
+		})
+	}
+}
+
+func TestRemoteTerminalResultClosesDuringServiceShutdown(t *testing.T) {
+	for _, state := range []string{"succeeded", "failed platform failure"} {
+		t.Run(state, func(t *testing.T) {
+			engine := diagnosticEngine(t, time.Now, true)
+			lifetime, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx := flow.WithDispatcher(withServiceLifetime(lifetime), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
+			local := app{group: true, now: time.Now, wait: func(context.Context, time.Duration) error { return nil }, out: io.Discard,
+				client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))},
+				errOut: remoteTestWriter(func(data []byte) (int, error) {
+					if strings.Contains(string(data), "status-exited") {
+						cancel()
+					}
+					return len(data), nil
+				}),
+			}
+			claim, err := local.claimWork(ctx, "execute", "example", "", "default", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := json.Marshal(remoteTask{Task: "T1", Resumable: []byte("true"), Status: []string{"sh", "-ec", `
+				printf '%s\n' example/finished > "$METRONOME_BRANCH_FILE"
+				printf status-exited >&2
+				printf '%s\n' "$1"`, "sh", state}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := runOptions{stage: "execute", runner: "example", every: time.Hour, poll: time.Second, remote: true,
+				args: []string{"sh", "-c", `printf '%s\n' "$1"`, "sh", string(payload)}}
+			result, err := local.runClaim(ctx, claim, options)
+			var run flow.Run
+			engine.View(func(state *flow.State) { run = *state.Runs[claim.Claim.RunID] })
+			if result.leftOpen || run.RemoteTask != "T1" {
+				t.Fatalf("result = %+v, run = %+v", result, run)
+			}
+			if state == "succeeded" {
+				if err != nil || run.ClosedReason != flow.CloseSubmitted || result.branch != "example/finished" {
+					t.Fatalf("result = %+v (%v), run = %+v", result, err, run)
+				}
+			} else if err != exitStatus(1) || run.ClosedReason != flow.CloseReleased || run.LastNote != "remote task T1 failed: platform failure" {
+				t.Fatalf("result = %+v (%v), run = %+v", result, err, run)
+			}
+		})
+	}
+}
+
+func TestResumeRemoteSynchronizesRenewalAndStatusOutput(t *testing.T) {
+	engine := diagnosticEngine(t, time.Now, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"}
+	ctx = flow.WithDispatcher(ctx, ref)
+	transport := api.LocalHTTP(api.Handler(engine)).Transport
+	statusStarted := make(chan struct{})
+	var renewed bool
+	client := &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: &http.Client{
+		Transport: closeSignalTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/heartbeat") {
+				if renewed {
+					defer req.Body.Close()
+					select {
+					case <-statusStarted:
+						return nil, errors.New("example renewal error")
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+				}
+				renewed = true
+			}
+			return transport.RoundTrip(req)
+		}),
+	}}
+	stopStatus := filepath.Join(t.TempDir(), "finish-status")
+	status := []string{"sh", "-ec", `
+		while [ ! -f "$1" ]; do printf '%s\n' 'example status output' >&2; done
+		printf '%s\n' example/finished > "$METRONOME_BRANCH_FILE"
+		printf '%s\n' succeeded`, "sh", stopStatus}
+	seenStatus, renewalErrors := false, 0
+	out, errOut := synchronizedOutputs(io.Discard, remoteTestWriter(func(data []byte) (int, error) {
+		line := string(data)
+		if !seenStatus && strings.Contains(line, "example status output") {
+			seenStatus = true
+			close(statusStarted)
+		}
+		if strings.Contains(line, "example renewal error") {
+			renewalErrors++
+			if renewalErrors == 8 {
+				if err := os.WriteFile(stopStatus, nil, 0600); err != nil {
+					t.Error(err)
+					cancel()
+				}
+			}
+		}
+		return len(data), nil
+	}))
+	local := app{client: client, out: out, errOut: errOut, now: time.Now, wait: waitDelay}
+	claim, err := local.claimWork(ctx, "execute", "example", "", "default", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RecordRemoteTask(ctx, "pat", "", claim.Claim.RunID, "T1", status); err != nil {
+		t.Fatal(err)
+	}
+	records := engine.RecoverableRuns(ref, "pat", time.Now())
+	if len(records) != 1 {
+		t.Fatalf("recoverable run count = %d, want 1", len(records))
+	}
+	record := records[0]
+	result := local.dispatchRun(ctx, record.RunID, func(child *app) (runResult, error) {
+		return child.resumeClaim(ctx, record, runOptions{runner: "example", every: time.Millisecond, poll: time.Millisecond})
+	})
+	if result.err != nil || result.reason != flow.CloseSubmitted || !seenStatus || renewalErrors < 8 {
+		t.Fatalf("resume = %+v, status seen = %v, renewal errors = %d", result, seenStatus, renewalErrors)
+	}
+}
+
+func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
+	const tmp = "/tmp/metronome-run-example"
+	const held = "example-issued-token"
+	const secret = "example-redactor-secret"
+	local := app{group: true, envSecrets: []string{secret}, client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{
+		Transport: closeSignalTransport(func(*http.Request) (*http.Response, error) {
+			t.Error("unsafe request reached the API")
+			return nil, errors.New("unexpected request")
+		}),
+	}}}
+	ctx := flow.WithDispatcher(t.Context(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
+	for _, value := range []string{held, secret, "ghp_" + strings.Repeat("a", 36), flow.RunTokenPrefix + "R1_" + strings.Repeat("a", 43), tmp + "/branch"} {
+		for _, inTask := range []bool{false, true} {
+			var stderr bytes.Buffer
+			local.errOut = &stderr
+			task := remoteTask{Task: "T1", Status: []string{"status"}, Resumable: []byte("true")}
+			if inTask {
+				task.Task = value
+			} else {
+				task.Status = append(task.Status, value)
+			}
+			if local.recordRemoteTask(ctx, brief{runToken: held}, &task, tmp) || !strings.Contains(stderr.String(), "not resumable") || strings.Contains(stderr.String(), value) {
+				t.Fatalf("refusal reported incorrectly (in task: %v): %s", inTask, &stderr)
+			}
+			if inTask && (task.displayRef() != "[REDACTED]" || task.Task != value) || !inTask && task.displayRef() != "T1" {
+				t.Fatalf("incorrect display reference for refused task (in task: %v)", inTask)
+			}
+		}
+	}
+}
+
+func TestRemoteRecordRequiresHostedExecution(t *testing.T) {
+	local := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{
+		Transport: closeSignalTransport(func(*http.Request) (*http.Response, error) {
+			t.Error("run outside hosted execution tried to record")
+			return nil, errors.New("unexpected request")
+		}),
+	}}}
+	hosted := flow.WithDispatcher(t.Context(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
+	task := remoteTask{Task: "T1", Status: []string{"status"}, Resumable: []byte("true")}
+	if local.recordRemoteTask(t.Context(), brief{}, &task, "/tmp/run") {
+		t.Fatal("standalone run recorded")
+	}
+	local.group = true
+	if local.recordRemoteTask(t.Context(), brief{}, &task, "/tmp/run") {
+		t.Fatal("standalone dispatcher recorded")
+	}
+	for _, runBrief := range []api.Brief{{Plan: &api.PlanningBrief{}}, {Release: &api.ReleaseBrief{}}} {
+		if local.recordRemoteTask(hosted, brief{Brief: runBrief}, &task, "/tmp/run") {
+			t.Fatal("non-execution claim recorded")
+		}
+	}
+}

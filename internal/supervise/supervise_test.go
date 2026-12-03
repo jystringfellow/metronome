@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -209,5 +211,69 @@ func TestSuperviseIndependentCancellation(t *testing.T) {
 	}, Options{Out: &out, Err: &errOut, Wait: func(ctx context.Context, _ time.Duration) error { <-healthy; cancel(); return ctx.Err() }})
 	if !strings.Contains(errOut.String(), "bad: round 1 failed") || strings.Contains(errOut.String(), "good:") {
 		t.Fatal(errOut.String())
+	}
+}
+
+func TestSuperviseStopCause(t *testing.T) {
+	parent, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	supervisor := New(parent, Options{})
+	for _, test := range []struct {
+		name  string
+		cause error
+	}{
+		{"loop", ErrLoopStopped},
+		{"service", errors.New("service ended")},
+	} {
+		observed := make(chan error, 1)
+		started := make(chan struct{})
+		supervisor.Start(Loop{Name: test.name, Round: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			observed <- context.Cause(ctx)
+			return ctx.Err()
+		}})
+		<-started
+		if test.name == "service" {
+			cancel(test.cause)
+		}
+		supervisor.Stop(test.name)
+		if got := <-observed; got != test.cause {
+			t.Fatalf("%s cause = %v, want %v", test.name, got, test.cause)
+		}
+	}
+}
+
+func TestSuperviseStopAfterParentDonePreservesCause(t *testing.T) {
+	const count = 32
+	parent, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	supervisor := New(parent, Options{})
+	started := make(chan struct{}, count)
+	observed := make(chan error, count)
+	var stoppers sync.WaitGroup
+	for index := range count {
+		name := "loop-" + strconv.Itoa(index)
+		supervisor.Start(Loop{Name: name, Round: func(ctx context.Context) error {
+			started <- struct{}{}
+			<-ctx.Done()
+			observed <- context.Cause(ctx)
+			return ctx.Err()
+		}})
+		stoppers.Go(func() {
+			<-parent.Done()
+			supervisor.Stop(name)
+		})
+	}
+	for range count {
+		<-started
+	}
+	cause := errors.New("service ended")
+	cancel(cause)
+	stoppers.Wait()
+	for range count {
+		if got := <-observed; got != cause {
+			t.Errorf("loop cause = %v, want %v", got, cause)
+		}
 	}
 }

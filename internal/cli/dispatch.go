@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -291,7 +292,7 @@ func oneLine(text string) string {
 type finishedRun struct {
 	id, reason                        string
 	err                               error
-	closed                            bool
+	closed, leftOpen                  bool
 	stderr, remoteState, remoteReason string
 }
 
@@ -325,15 +326,23 @@ func failureMessages(reporter *supervise.Reporter, redact func(string) string, r
 }
 
 func (a app) dispatchChild(ctx context.Context, b brief, options runOptions) finishedRun {
-	id := b.Claim.RunID
+	return a.dispatchRun(ctx, b.Claim.RunID, func(local *app) (runResult, error) {
+		return local.runClaim(ctx, b, options)
+	})
+}
+
+func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (runResult, error)) finishedRun {
 	out := &prefixedOutput{writer: a.out, prefix: id}
 	errOut := &prefixedOutput{writer: a.errOut, prefix: id}
 	a.out, a.errOut = out, errOut
 	a.requestID = ""
 	a.group = true
-	result, err := a.runClaim(ctx, b, options)
+	result, err := runChild(&a)
 	out.flush()
 	errOut.flush()
+	if result.leftOpen {
+		return finishedRun{id: id, leftOpen: true}
+	}
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
@@ -362,9 +371,23 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		step += min(step, maximum-step)
 		return delay
 	}
-	finished := make(chan finishedRun, config.Concurrency)
+	var adopted []flow.RecoverableRun
+	if ref := flow.DispatcherFrom(ctx); ref != nil && config.Remote && config.Stage == "execute" {
+		path := "/v1/workstreams/" + url.PathEscape(ref.Workstream) + "/dispatchers/" + url.PathEscape(ref.Name) + "/recoverable-runs"
+		if err := a.client.Get(ctx, path, &adopted); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(a.errOut, "metronome dispatch: could not list recoverable runs: %s\n", a.redact(err.Error()))
+		}
+	}
+	finished := make(chan finishedRun, max(config.Concurrency, len(adopted)))
 	unconfirmed := map[string]bool{}
-	running, failures, interrupts := 0, 0, 0
+	running, failures, interrupts := len(adopted), 0, 0
+	for _, record := range adopted {
+		go func(local app) {
+			finished <- local.dispatchRun(children, record.RunID, func(local *app) (runResult, error) {
+				return local.resumeClaim(children, record, options)
+			})
+		}(a)
+	}
 	reporter := supervise.ReporterFrom(ctx)
 	claimHealth := func(summary string) {
 		if failures == 0 {
@@ -407,6 +430,9 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		default:
 		}
 		running--
+		if result.leftOpen {
+			return
+		}
 		if !result.closed {
 			unconfirmed[result.id] = true
 		}
@@ -476,7 +502,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		if stopping && running == 0 {
 			return stopErr
 		}
-		if stopping || running == config.Concurrency || delay > 0 {
+		if stopping || running >= config.Concurrency || delay > 0 {
 			var waited chan error
 			var cancel context.CancelFunc
 			if !stopping && delay > 0 {
