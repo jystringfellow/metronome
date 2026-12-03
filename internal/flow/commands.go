@@ -591,6 +591,9 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, ru
 	if runID != "" {
 		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
 	}
+	if source != proposalBacklog && len(it.PlannedSlices) == 0 {
+		question += fmt.Sprintf(" Approve with: metronome plan approve %s. Decline with: metronome plan send-back %s --reason TEXT.", it.ID, it.ID)
+	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)
 }
 

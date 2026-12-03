@@ -60,6 +60,7 @@ type Assignment struct {
 
 type Item struct {
 	AutoApproval    *AutoApproval    `json:"auto_approval,omitempty"`
+	PlanApprovedBy  string           `json:"plan_approved_by,omitempty"`
 	PlanSentBack    bool             `json:"plan_sent_back,omitempty"`
 	SendBackReason  string           `json:"send_back_reason,omitempty"`
 	ReleaseRunID    string           `json:"release_run,omitempty"`
