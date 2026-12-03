@@ -320,7 +320,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
 	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && snap.readyToMerge(sl.Approvers))) {
-		p.recordMergeReadiness(ctx, sl.ID, snap, res)
+		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, res)
 	}
 }
 
@@ -506,7 +506,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 	return sl
 }
 
-func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, res *PollResult) {
+func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
 	sl, err := p.currentSlice(ctx, sliceID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
@@ -519,12 +519,31 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 	if snap == nil || snap.Repo != req.Repo || snap.Number != req.Number {
 		req.Reason = "PR not found"
 	} else {
-		if snap.State == PROpen && snap.unknown() && snap.reviewBlocker(sl.Approvers) == "" {
-			return
-		}
 		req.HeadSHA, req.URL = snap.HeadSHA, snap.WebURL
 		req.Reason = snap.notReadyReason(sl.Approvers)
-		req.Success = req.Reason == ""
+		unknown := snap.State == PROpen && snap.unknown() && snap.reviewBlocker(sl.Approvers) == ""
+		if unknown || req.Reason == "" {
+			if p.Reviews == nil || (sl.MergeAsk == nil && (unknown || sl.Status != flow.SliceApproved)) {
+				return
+			}
+			p.readActivity(ctx, snap, read)
+			settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+			if err != nil {
+				if !read.reported {
+					res.repoError(snap.Repo, sl.ID, err)
+					read.reported = true
+				}
+				return
+			}
+			switch {
+			case settled.Readiness == ReadinessNotReady:
+				req.Reason = "no longer ready: " + settled.Reason
+			case settled.Readiness == ReadinessReady && !unknown:
+				req.Success = true
+			default:
+				return
+			}
+		}
 	}
 	prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
 	var fact string
@@ -603,6 +622,7 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if err != nil {
 		if !read.reported {
 			res.repoError(snap.Repo, sl.ID, err)
+			read.reported = true
 		}
 		return nil
 	}

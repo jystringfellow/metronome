@@ -228,6 +228,7 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 	if err != nil {
 		if !read.reported {
 			res.repoError(snap.Repo, sl.ID, err)
+			read.reported = true
 		}
 		return
 	}

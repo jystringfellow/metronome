@@ -369,7 +369,7 @@ func TestPollApprovalRecoveryRespectsReadinessAndMergePolicies(t *testing.T) {
 func TestPollMergeAskLifecycle(t *testing.T) {
 	eng, client, snap, _ := pollingApprovedSlice(t)
 	source := fakeGitHub{"acme/app metronome/I1.1": snap}
-	poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}}
+	poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}, Reviews: settledReviews(snap)}
 	poll := func() github.PollResult { return pollMerge(t, poller) }
 	mergeAsk := func() *flow.Flag {
 		var ask *flow.Flag
@@ -502,7 +502,7 @@ func TestPollClosesMergeAskWhenPRStopsBeingReady(t *testing.T) {
 			snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
 			key := "acme/app metronome/I1.1"
 			source := fakeGitHub{key: snap}
-			poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}}
+			poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}, Reviews: settledReviews(snap)}
 			wantRecorded(t, pollMerge(t, poller), "merge-ready")
 			if tc.edit == nil {
 				delete(source, key)
@@ -536,7 +536,7 @@ func TestPollMergeAskWaitsForReviewVerdicts(t *testing.T) {
 	eng, client, snap, _ := pollingApprovedSliceWithApprovers(t, "rev", "other")
 	snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
 	requestChanges(snap)
-	poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}}
+	poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: settledReviews(snap)}
 	poll := func() github.PollResult { return pollMerge(t, poller) }
 	mergeAsk := func() *flow.Flag {
 		var ask *flow.Flag
@@ -577,6 +577,225 @@ func TestPollMergeAskWaitsForReviewVerdicts(t *testing.T) {
 		t.Fatalf("expected a new merge ask after reapproval: %+v", ask)
 	}
 	wantRecorded(t, poll())
+}
+
+func unansweredMergeThread(snap *github.Snapshot) github.Thread {
+	return github.Thread{ID: "T1", Comments: []github.Comment{{
+		ID: "C1", Author: github.Author{Login: "sam", Person: true}, CreatedAt: snap.Reviews[0].SubmittedAt.Add(time.Minute),
+	}}}
+}
+
+func openMergeAsk(eng *flow.Engine) *flow.Flag {
+	var ask *flow.Flag
+	eng.View(func(state *flow.State) { ask = state.SliceView("I1.1").MergeAsk })
+	return ask
+}
+
+func TestPollMergeAskWaitsForTrustedThreads(t *testing.T) {
+	for _, method := range []string{"reply", "resolve"} {
+		t.Run(method, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+			reviews := settledReviews(snap)
+			reviews.activity.Threads = []github.Thread{unansweredMergeThread(snap)}
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			for range 2 {
+				wantRecorded(t, pollMerge(t, poller))
+				if ask := openMergeAsk(eng); ask != nil {
+					t.Fatalf("merge ask with unanswered thread: %+v", ask)
+				}
+			}
+			thread := &reviews.activity.Threads[0]
+			if method == "reply" {
+				thread.Comments = append(thread.Comments, github.Comment{ID: "C2", Author: github.Author{Login: reviews.activity.Viewer, Bot: true}, CreatedAt: thread.Comments[0].CreatedAt.Add(time.Minute)})
+			} else {
+				thread.Resolved = true
+			}
+			wantRecorded(t, pollMerge(t, poller), "merge-ready")
+			if openMergeAsk(eng) == nil {
+				t.Fatalf("no merge ask after %s", method)
+			}
+			wantRecorded(t, pollMerge(t, poller))
+		})
+	}
+}
+
+func TestPollMergeAskClosesOnNewUnansweredThread(t *testing.T) {
+	for _, mergeable := range []string{"MERGEABLE", "UNKNOWN"} {
+		t.Run(mergeable, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+			reviews := settledReviews(snap)
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			wantRecorded(t, pollMerge(t, poller), "merge-ready")
+			ask := openMergeAsk(eng)
+			if ask == nil {
+				t.Fatal("missing merge ask")
+			}
+
+			snap.Mergeable = mergeable
+			reviews.activity.Threads = []github.Thread{unansweredMergeThread(snap)}
+			res := pollMerge(t, poller)
+			wantRecorded(t, res, "merge-ready")
+			req := res.Recorded[0].Request
+			if req.Success || req.Repo != snap.Repo || req.Number != snap.Number || req.HeadSHA != snap.HeadSHA {
+				t.Fatalf("closing request has wrong result or target: %+v", req)
+			}
+			eng.View(func(state *flow.State) {
+				sl := state.SliceView("I1.1")
+				flag := state.Flags[ask.ID]
+				if sl.MergeAsk != nil || flag == nil || !flag.Closed || flag.Answer != "no longer ready: a trusted review thread is unanswered" {
+					t.Fatalf("expected merge ask to close for unanswered thread: %+v", flag)
+				}
+				if sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != snap.HeadSHA {
+					t.Fatalf("review thread withdrew approval: %s, PR = %+v", sl.Status, sl.PR)
+				}
+			})
+			calls := reviews.activityCalls
+			wantRecorded(t, pollMerge(t, poller))
+			if mergeable == "UNKNOWN" && reviews.activityCalls != calls {
+				t.Fatal("read activity at unknown mergeability without an open ask")
+			}
+		})
+	}
+}
+
+func TestPollMergeAskUnchangedOnFailedOrIncompleteRead(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		open        bool
+		unknown     bool
+		pending     bool
+		truncated   bool
+		activityErr error
+		writeErr    error
+		postErr     error
+	}{
+		{name: "activity error blocks raise", activityErr: errors.New("activity failed")},
+		{name: "activity error preserves ask", open: true, activityErr: errors.New("activity failed")},
+		{name: "activity error at unknown mergeability", open: true, unknown: true, activityErr: errors.New("activity failed")},
+		{name: "permission error blocks raise", writeErr: errors.New("permission failed")},
+		{name: "permission error preserves ask", open: true, writeErr: errors.New("permission failed")},
+		{name: "truncated blocks raise", truncated: true},
+		{name: "truncated preserves ask", open: true, truncated: true},
+		{name: "truncated with pending replies preserves ask", open: true, pending: true, truncated: true},
+		{name: "activity error shared with reply posting", open: true, pending: true, activityErr: errors.New("activity failed")},
+		{name: "complete read with pending replies closes ask", open: true, pending: true, postErr: errors.New("reply post failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+			reviews := settledReviews(snap)
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			if tc.open {
+				wantRecorded(t, pollMerge(t, poller), "merge-ready")
+				if openMergeAsk(eng) == nil {
+					t.Fatal("missing merge ask")
+				}
+			}
+			if tc.pending {
+				eng = withPendingMergeReplies(t, eng, snap)
+				poller.Client = mergePollClient(eng)
+			}
+			if tc.unknown {
+				snap.Mergeable = "UNKNOWN"
+			}
+			if tc.writeErr != nil {
+				reviews.activity.Visibility = "PUBLIC"
+				reviews.activity.Threads = []github.Thread{unansweredMergeThread(snap)}
+			}
+			reviews.activityErr, reviews.permissionErr, reviews.activity.Truncated = tc.activityErr, tc.writeErr, tc.truncated
+			reviews.commentErr = tc.postErr
+			before := openMergeAsk(eng)
+			calls := reviews.activityCalls
+			res, err := poller.Once(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCalls := 1
+			if tc.postErr != nil {
+				wantCalls = 2
+			}
+			if reviews.activityCalls != calls+wantCalls {
+				t.Fatalf("activity reads = %d, want %d", reviews.activityCalls-calls, wantCalls)
+			}
+			wantErr := errors.Join(tc.activityErr, tc.writeErr, tc.postErr)
+			if wantErr != nil {
+				if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], wantErr.Error()) {
+					t.Fatalf("poll errors = %v, want one %q", res.Errors, wantErr)
+				}
+			} else if len(res.Errors) != 0 {
+				t.Fatalf("unexpected poll errors: %v", res.Errors)
+			}
+			if tc.postErr != nil {
+				wantRecorded(t, res, "merge-ready")
+				eng.View(func(state *flow.State) {
+					flag := state.Flags[before.ID]
+					if state.SliceView("I1.1").MergeAsk != nil || flag == nil || !flag.Closed || flag.Answer != "no longer ready: review replies are pending" {
+						t.Fatalf("expected merge ask to close for pending replies: %+v", flag)
+					}
+				})
+				return
+			}
+			wantRecorded(t, res)
+			after := openMergeAsk(eng)
+			if (before == nil && after != nil) || (before != nil && (after == nil || after.ID != before.ID)) {
+				t.Fatalf("merge ask changed: before %+v, after %+v", before, after)
+			}
+		})
+	}
+}
+
+func withPendingMergeReplies(t *testing.T, eng *flow.Engine, snap *github.Snapshot) *flow.Engine {
+	t.Helper()
+	data, err := json.Marshal(struct {
+		SliceID string `json:"slice_id"`
+		flow.PendingReplies
+	}{"I1.1", flow.PendingReplies{
+		RunID: "R1", Repo: snap.Repo, Number: snap.Number, Head: snap.HeadSHA, StartHead: "old",
+		Comments: []flow.ReviewComment{{ID: "C1", Kind: "conversation"}},
+		Replies:  []flow.ReviewReply{{Comment: "C1", Addressed: true}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := store.NewMemory()
+	if _, err := memory.Append(t.Context(), append(eng.EventsAfter(0, 0), flow.Event{
+		ID: "pending-merge-reply", Type: flow.EvReviewRepliesSubmitted, At: eng.Now(), Data: data,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := flow.NewEngine(t.Context(), eng.Config(), memory, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return replayed
+}
+
+func TestPollWithoutReviewSourceRaisesNoMergeAsk(t *testing.T) {
+	eng, client, snap, _ := pollingApprovedSlice(t)
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+	poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}}
+	for range 2 {
+		wantRecorded(t, pollMerge(t, poller))
+		if ask := openMergeAsk(eng); ask != nil {
+			t.Fatalf("merge ask without review source: %+v", ask)
+		}
+	}
+	poller.Reviews = settledReviews(snap)
+	wantRecorded(t, pollMerge(t, poller), "merge-ready")
+	if openMergeAsk(eng) == nil {
+		t.Fatal("missing merge ask")
+	}
+	poller.Reviews = nil
+	ignore := "ignore"
+	result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &ignore})
+	must(t, result, err)
+	snap.MergeState = "BEHIND"
+	wantRecorded(t, pollMerge(t, poller), "merge-ready")
+	if ask := openMergeAsk(eng); ask != nil {
+		t.Fatalf("snapshot blocker did not close merge ask: %+v", ask)
+	}
 }
 
 func TestPollUnapprovedMergePolicies(t *testing.T) {

@@ -180,8 +180,9 @@ The board turns off transitions and animations when the browser prefers reduced 
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
   approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
   behind policy of `rework` that applies to the PR, defers restoration. Claimed rework still follows the run
-  protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
-  to restoring that occurrence at the recorded head; a manual restore without one targets the current
+  protocol. A merge ask returns only when the usual readiness gates pass and review activity on the current head
+  is settled: a complete read, no pending replies, and no unanswered trusted review thread. A rework event ID
+  binds a request to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:

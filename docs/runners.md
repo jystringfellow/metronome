@@ -323,8 +323,15 @@ A PR GitHub reports as blocked is not ready.
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
 none are named), there must be an approval on the current head and no Request changes verdict. A later
 Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
-the recorded approval, even when mergeability is unknown. Otherwise unknown mergeability leaves an
-existing ask unchanged.
+the recorded approval, even when mergeability is unknown.
+
+The merge ask also waits for settled review activity on the current head: a complete read, no pending review
+replies, and no unanswered trusted review thread. This uses the same trust rules as the ready-for-review hold;
+a thread holding a recorded `/metronome fix` command does not block. A new unanswered trusted thread or pending
+reply closes an open ask with `no longer ready: <reason>` without withdrawing approval, even when mergeability
+is unknown. Otherwise unknown mergeability leaves an existing ask unchanged. An incomplete or failed activity
+read leaves an open ask unchanged and raises nothing unless a snapshot blocker already closes the ask.
+A poller without a review activity source never raises a merge ask.
 
 The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
 ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
