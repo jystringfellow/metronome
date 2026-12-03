@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -75,6 +76,8 @@ func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int
 type publishOptions struct {
 	repo     string
 	provider string
+	env      []string
+	bearer   string
 }
 
 func (a *app) publishRoute(ctx context.Context, path, owner string, limit int, args []string, options publishOptions) error {
@@ -134,6 +137,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if err != nil {
 		return fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
+	cmd.Env = append(cmd.Env, options.env...)
 	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
 	flushOut, flushErr := stdout.flush(), stderr.flush()
@@ -147,6 +151,9 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	}
 	if a.holds(state) {
 		err = fmt.Errorf("publisher state contains the GitHub App token")
+	}
+	if stateContainsBearer(state, options.bearer) {
+		return fmt.Errorf("publisher state contains the configured bearer token; cursor stays at %d", batch.Cursor)
 	}
 	req := api.PublisherAdvanceRequest{After: batch.Cursor, Seq: batch.Cursor}
 	if err == nil && !bytes.Equal(compact.Bytes(), initial) {
@@ -174,4 +181,23 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	}
 	fmt.Fprintf(a.out, "published %d transition(s) through seq %d\n", len(batch.Transitions), req.Seq)
 	return nil
+}
+
+func stateContainsBearer(state []byte, bearer string) bool {
+	if bearer == "" {
+		return false
+	}
+	if bytes.Contains(state, []byte(bearer)) {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(state))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if text, ok := token.(string); ok && strings.Contains(text, bearer) {
+			return true
+		}
+	}
 }

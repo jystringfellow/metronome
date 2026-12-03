@@ -490,10 +490,6 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if a.auth != nil && a.auth.source != nil {
 		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
-	if err != nil {
-		return err
-	}
 	var cfg instance.Config
 	var branding *brand.Assets
 	if *configPath != "" {
@@ -533,6 +529,16 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: workstream_defaults: %v", *configPath, err)
 	}
+	for _, profile := range cfg.Connectors {
+		if profile.Kind == "notion" && profile.TokenEnv == *dbEnv {
+			return usagef("Notion token_env cannot also be used by --db-env")
+		}
+	}
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	if err != nil {
+		return err
+	}
+	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -632,7 +638,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		}
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
-	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}}
+	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})

@@ -184,6 +184,7 @@ func TestLoopManagementAuthorization(t *testing.T) {
 					{Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}},
 					{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://example.com/acme", Assignee: "owner@example.com", Projects: []string{"team"}},
 					{Name: "feed", Kind: "http", AllowedPrefixes: []string{"https://example.com/feed/"}, TokenEnvs: []string{"EXAMPLE_BEARER"}},
+					{Name: "notion-profile", Kind: "notion", Databases: []string{"00000000000000000000000000000001"}, TokenEnv: "ACME_NOTION_BEARER"},
 				},
 			}).LoopPolicy(nil)
 			if err != nil {
@@ -290,6 +291,7 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				{"/sources/alpha", `{"every":"1m"}`},
 				{"/sources/alpha", `{"command":"feed","params":{"url":"https://example.com/feed/items"}}`},
 				{"/sources/alpha/remove", `{}`},
+				{"/sources", `{"name":"notion","command":"notion-profile","params":{"database":"00000000000000000000000000000001","ready_statuses":"Ready","owner":"owner"}}`},
 				{"/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
 				{"/dispatchers/beta", `{"runner":"team"}`},
 				{"/dispatchers/beta/remove", `{}`},

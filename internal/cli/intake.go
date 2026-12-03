@@ -134,7 +134,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 		return fmt.Errorf("command output contains the GitHub App token")
 	}
 	if options.bearer != "" && bytes.Contains(stdout.Bytes(), []byte(options.bearer)) {
-		return fmt.Errorf("HTTP output contains the configured bearer token")
+		return fmt.Errorf("source output contains the configured bearer token")
 	}
 	if flushErr != nil {
 		return flushErr
@@ -152,18 +152,18 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 	req, err := decodeIntake(&stdout, ws)
 	if err != nil {
 		if options.bearer != "" {
-			return fmt.Errorf("HTTP output is not a valid backlog")
+			return fmt.Errorf("source output is not a valid backlog")
 		}
 		return fmt.Errorf("command output is not a backlog: %w", err)
 	}
 	if options.bearer != "" {
 		encoded, err := json.Marshal(req)
 		if err != nil {
-			return fmt.Errorf("HTTP output is not a valid backlog")
+			return fmt.Errorf("source output is not a valid backlog")
 		}
 		token, _ := json.Marshal(options.bearer)
 		if bytes.Contains(encoded, token[1:len(token)-1]) {
-			return fmt.Errorf("HTTP output contains the configured bearer token")
+			return fmt.Errorf("source output contains the configured bearer token")
 		}
 	}
 	req.Source = options.source
