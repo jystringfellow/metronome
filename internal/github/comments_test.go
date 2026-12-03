@@ -24,6 +24,87 @@ func gapFixtureComment(id, body string, at time.Time) Comment {
 	return Comment{ID: id, Body: body, Author: Author{Login: "pat", Person: true}, CreatedAt: at, URL: "https://example.com/" + id}
 }
 
+func TestCommandsToRecord(t *testing.T) {
+	_, sl, snap := commandGapFixture()
+	sl.PR.Repo, sl.PR.Number = snap.Repo, snap.Number
+	floor := sl.PR.FirstSeenAt.Add(time.Minute)
+	sl.CommandTracking = &flow.CommandTracking{Repo: snap.Repo, Number: snap.Number, Since: floor, Seen: []string{"seen"}}
+	sl.ReviewHandled = []string{"handled"}
+	post := func(id string, offset time.Duration) Comment {
+		return gapFixtureComment(id, "\n /METRONOME FIX\nAddress "+id, floor.Add(offset))
+	}
+	bot := post("untrusted", time.Second)
+	bot.Author = Author{Login: "example[bot]", Bot: true}
+	activity := &Activity{Visibility: "PUBLIC", Truncated: true,
+		Threads: []Thread{
+			{ID: "T1", Path: "app.go", Line: 7, Comments: []Comment{post("B", 2*time.Second), post("A", time.Second)}},
+			{ID: "resolved", Resolved: true, Comments: []Comment{post("resolved-command", time.Second)}},
+		},
+		Conversation: []Comment{post("floor", 0), post("seen", time.Second), post("handled", time.Second), bot,
+			gapFixtureComment("quoted", "Feedback\n/metronome fix", floor.Add(time.Second))},
+	}
+	settings := flow.DefaultReviewSettings()
+	commands, err := commandsToRecord(sl, settings, activity, func(string) (bool, error) { return true, nil })
+	if err != nil || len(commands) != 2 || commands[0].CommandID != "A" || commands[1].CommandID != "B" {
+		t.Fatal(commands, err)
+	}
+	for _, cmd := range commands {
+		if cmd.EntryID != "T1" || cmd.Text != "Address "+cmd.CommandID || cmd.Path != "app.go" || cmd.Line != 7 || cmd.Kind != "thread" {
+			t.Fatal(cmd)
+		}
+	}
+	sl.CommandTracking.Since = sl.PR.FirstSeenAt.Add(-time.Second)
+	activity.Conversation = []Comment{gapFixtureComment("first-seen", "/metronome fix", sl.PR.FirstSeenAt)}
+	commands, err = commandsToRecord(sl, settings, activity, func(string) (bool, error) { return true, nil })
+	if err != nil || len(commands) != 2 {
+		t.Fatal(commands, err)
+	}
+	activity.Conversation = append(activity.Conversation, post("permission-error", time.Second))
+	activity.Conversation[1].Author.Login = "sam"
+	denied := errors.New("permission unavailable")
+	commands, err = commandsToRecord(sl, settings, activity, func(login string) (bool, error) {
+		if login == "sam" {
+			return false, denied
+		}
+		return true, nil
+	})
+	if !errors.Is(err, denied) || len(commands) != 0 {
+		t.Fatal(commands, err)
+	}
+}
+
+func TestRecordedCommandTriggerOwnership(t *testing.T) {
+	_, sl, snap := commandGapFixture()
+	sl.PR.Repo, sl.PR.Number = snap.Repo, snap.Number
+	sl.Version = 4
+	now := sl.PR.HeadSeenAt.Add(time.Minute)
+	owned := gapFixtureComment("owned", "/metronome fix\nOnly for R1", now)
+	sl.ReviewCommands = []flow.RecordedCommand{
+		{Repo: snap.Repo, Number: snap.Number, CarriedBy: "R1", HistoryCommand: flow.HistoryCommand{CommandID: owned.ID, EntryID: owned.ID, Kind: "conversation", CreatedAt: now}},
+		{Repo: snap.Repo, Number: snap.Number, HistoryCommand: flow.HistoryCommand{CommandID: "B", EntryID: "B", Kind: "conversation", Author: "pat", CreatedAt: now.Add(-3 * time.Minute), Text: "Earlier command"}},
+		{Repo: snap.Repo, Number: snap.Number, Bare: true, HistoryCommand: flow.HistoryCommand{CommandID: "C", EntryID: "C", Kind: "review", Author: "sam", CreatedAt: now.Add(-2 * time.Minute)}},
+	}
+	activity := &Activity{Visibility: "PRIVATE", Conversation: []Comment{owned}}
+	settings := flow.DefaultReviewSettings()
+	trigger := func(wantEntry, wantID, wantAuthor string) {
+		t.Helper()
+		action, _, _, err := ReviewTrigger(sl, settings, activity, snap, now, nil)
+		if err != nil || action == nil || action.Request.Trigger != "command" || action.Request.By != wantAuthor ||
+			action.RequestID != "github:I1.1:pr:command:"+wantID+":v4" || len(action.Request.Comments) != 1 || action.Request.Comments[0].ID != wantEntry {
+			t.Fatal(action, err)
+		}
+	}
+	trigger("C", "C", "sam")
+	activity.Conversation = append(activity.Conversation, gapFixtureComment("plain", "More context", now))
+	trigger("plain", "C", "sam")
+	sl.ReviewCommands = sl.ReviewCommands[:1]
+	activity.Conversation = activity.Conversation[:1]
+	action, _, _, err := ReviewTrigger(sl, settings, activity, snap, now, nil)
+	if err != nil || action != nil {
+		t.Fatal(action, err)
+	}
+}
+
 func TestReviewCommandBetweenSubmitAndRecording(t *testing.T) {
 	submitted, sl, snap := commandGapFixture()
 	command := gapFixtureComment("C1", "/metronome fix\nPlease rename", submitted.Add(10*time.Second))

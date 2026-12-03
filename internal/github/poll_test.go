@@ -194,7 +194,7 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 			if len(source.discovered) != 1 || len(source.legacy) != 0 || sl.PR == nil || !sl.PR.CommandsFrom.Equal(submitted) || !sl.PR.FirstSeenAt.Equal(clock) {
 				t.Fatal(source, sl.PR)
 			}
-			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvPRReadyForReview}
+			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvPRReadyForReview, flow.EvReviewCommandsTracked}
 			if test.offset > 0 {
 				wantEvents = append(wantEvents, flow.EvReviewReworkRequested)
 			}
@@ -399,6 +399,7 @@ func TestPollNotesBranchRepoMismatchAndContinues(t *testing.T) {
 
 type fakeReviews struct {
 	activity                                    github.Activity
+	activityCalls                               int
 	threadPosts, conversationPosts, resolutions int
 	now                                         func() time.Time
 	activityErr, permissionErr                  error
@@ -407,6 +408,7 @@ type fakeReviews struct {
 }
 
 func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
+	source.activityCalls++
 	return &source.activity, source.activityErr
 }
 func (source *fakeReviews) CanWrite(context.Context, string, string) (bool, error) {
@@ -509,8 +511,10 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			if !test.command {
 				wantRecorded(t, poll())
 				clock = clock.Add(10 * time.Minute)
+				wantRecorded(t, poll(), "review-rework")
+			} else {
+				wantRecorded(t, poll(), "review-command", "review-rework")
 			}
-			wantRecorded(t, poll(), "review-rework")
 			queued := slice(t, eng)
 			if queued.Status != flow.SliceQueued || len(queued.ReviewComments) != 4 || queued.ReviewComments[0].Path != "app.go" || queued.ReviewComments[0].Line != 7 || queued.ReviewComments[0].Author != "pat" || queued.ReviewComments[0].URL != "https://example.com/1" || !strings.Contains(queued.ReviewComments[0].Text, "Add tests") {
 				t.Fatal(queued)
@@ -763,7 +767,12 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantRecorded(t, res)
+			truncated := reviews.activity.Truncated
+			if truncated {
+				wantRecorded(t, res, "review-command")
+			} else {
+				wantRecorded(t, res)
+			}
 			if len(res.Errors) == 0 || slice(t, eng).Status != flow.SliceInReview {
 				t.Fatal(res, slice(t, eng))
 			}
@@ -774,8 +783,10 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 			}
 			if mode == "bot request" {
 				wantRecorded(t, res)
-			} else {
+			} else if truncated {
 				wantRecorded(t, res, "review-rework")
+			} else {
+				wantRecorded(t, res, "review-command", "review-rework")
 			}
 		})
 	}
@@ -2086,7 +2097,7 @@ func TestPollRecordsQueuedAndRunningReworkMergesAndRecovers(t *testing.T) {
 }
 
 func TestReworkFixedOutsideARun(t *testing.T) {
-	for _, scenario := range []string{"stalled", "queued", "merged between polls", "running"} {
+	for _, scenario := range []string{"stalled", "queued", "merged between polls", "running", "command"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
@@ -2100,6 +2111,10 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 				Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: transport}},
 				Source: fakeGitHub{"acme/app metronome/I1.1": snap},
 			}
+			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE"}}
+			if scenario == "command" {
+				p.Reviews = reviews
+			}
 			poll := func() github.PollResult {
 				t.Helper()
 				res, err := p.Once(ctx)
@@ -2109,7 +2124,10 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 				return res
 			}
 			wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review")
-			if scenario == "queued" {
+			if scenario == "command" {
+				reviews.activity.Conversation = []github.Comment{{ID: "A", Author: github.Author{Login: "rev", Person: true}, Body: "/metronome fix\nUpdate tests", CreatedAt: time.Now()}}
+				wantRecorded(t, poll(), "review-command", "review-rework")
+			} else if scenario == "queued" {
 				snap.Reviews = []github.Review{{ID: "r1", Author: "rev", State: github.ReviewChangesRequested, CommitSHA: "aaa"}}
 				wantRecorded(t, poll(), "changes-requested")
 			} else {

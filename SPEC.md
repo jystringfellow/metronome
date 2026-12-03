@@ -159,9 +159,29 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   A slice waiting for rework after failed checks returns to review when the same head turns green on a rerun.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
+- A trusted reviewer's fix command seen in review or during rework is recorded and carried into a later rework brief (Default).
 - UAT fails: returns to Execute for a defect, or to Plan if the intent was wrong. Frees its Release slot. Decided by the UAT owner.
 - Rollout or monitor breach: rolls back through the expedite lane, becomes a backlog item, and holds its Release slot until rolled back. Decided by on-call.
 - Lease expires: the run is closed and the slice becomes stalled, keeping its Execute slot and Review reservation until another runner claims it or the stall timeout parks it. Automatic.
+
+### Review command tracking
+
+- On the recorded open PR, tracking fixes a floor at the latest of head recording, rework start and entry to review.
+  Capture records trusted commands once, after both that floor and the first PR recording, before actions use the
+  activity read. It does not change status, rework, run or version. Reply writes invalidate the activity read.
+  The first `pr_open`, `approved`, and `pr_open` after approval withdrawal are not capture windows. Approval
+  resets the floor but keeps seen IDs; replacing the PR resets tracking and discards its old uncarried commands.
+- A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
+  the distinct reply entries fit within 100 slots, with the Request changes body reserving the last slot if present.
+  The brief lists carried commands in posting order and puts their entries first. It reports commands left for a
+  later brief and other entries omitted by the cap separately.
+- Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
+  entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
+  clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
+- After Request changes and fresh command triggers, uncarried records can trigger command rework ahead of the
+  quiet period when the command setting is enabled. A green rerun that would restore approval instead queues
+  command rework if the current PR has uncarried commands. The newest uncarried command supplies the author.
+  If none of the waiting commands would have a reply entry, the newest gets a fallback entry so it can be answered.
 
 ## 5. Humans in the loop
 
@@ -391,6 +411,7 @@ Open (decide):
 - Heartbeat and lease length, and the stall timeout.
 - Bundle size budget.
 - Merge order across repos for items with several PRs.
+- Whether plain comments arriving during running rework should trigger again on their own.
 
 Unverified (check):
 

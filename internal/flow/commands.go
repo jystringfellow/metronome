@@ -1248,6 +1248,25 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) er
 	}
 	d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
 	d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+	var latest RecordedCommand
+	hasReplyEntry := false
+	for _, cmd := range sl.ReviewCommands {
+		if !sl.MatchesPR(cmd.Repo, cmd.Number) || cmd.CarriedBy != "" {
+			continue
+		}
+		hasReplyEntry = hasReplyEntry || !cmd.Bare || cmd.Kind == "thread"
+		if latest.CommandID == "" || CompareReviewCommands(cmd, latest) > 0 {
+			latest = cmd
+		}
+	}
+	if latest.CommandID != "" {
+		request := ReviewReworkRequest{SliceID: sl.ID, HeadSHA: headSHA, Trigger: "command", By: latest.Author}
+		if !hasReplyEntry {
+			request.Comments = []ReviewComment{latest.Entry()}
+		}
+		d.emit(EvReviewReworkRequested, request)
+		return nil
+	}
 	d.approve(sl, headSHA, sl.keptApproval.By)
 	return nil
 }

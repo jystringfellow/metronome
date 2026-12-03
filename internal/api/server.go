@@ -216,6 +216,8 @@ type GitHubRequest struct {
 	URL           string               `json:"url,omitempty"`
 	Success       bool                 `json:"success"`
 	By            string               `json:"by"`
+
+	Command *flow.RecordedCommand `json:"command,omitempty"`
 }
 
 type AdoptRequest = flow.Adoption
@@ -478,6 +480,15 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 			return eng.PRChangesRequested(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments)
 		case "review-rework":
 			return eng.ReviewRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments)
+		case "review-commands-tracked":
+			return eng.ReviewCommandsTracked(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
+		case "review-command":
+			if req.Command == nil {
+				return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "missing review command"}
+			}
+			cmd := *req.Command
+			cmd.Repo, cmd.Number = req.Repo, req.Number
+			return eng.ReviewCommandRecorded(ctx, c.actor, c.requestID, req.SliceID, cmd)
 		case "rework-fixed":
 			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
 		case "merged":

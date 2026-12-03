@@ -1,8 +1,11 @@
 package flow
 
 import (
+	"slices"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ItemStatus string
@@ -213,6 +216,11 @@ type Slice struct {
 	ReviewAsks         []Flag           `json:"review_asks,omitempty"`
 	ReviewAskHead      string           `json:"review_ask_head,omitempty"`
 
+	ReviewCommands  []RecordedCommand `json:"review_commands,omitempty"`
+	CommandTracking *CommandTracking  `json:"command_tracking,omitempty"`
+	CommandTrackGen int               `json:"command_track_gen,omitempty"`
+	ReworkCycle     bool              `json:"rework_cycle,omitempty"`
+
 	keptApproval keptApproval
 }
 
@@ -299,6 +307,10 @@ type SliceHistory struct {
 	Branch             string          `json:"branch"`
 	PR                 *HistoryPR      `json:"pr"`
 	Asks               []HistoryAsk    `json:"asks"`
+
+	ReviewCommands        []HistoryCommand `json:"review_commands"`
+	ReviewCommandsOmitted int              `json:"review_commands_omitted"`
+	ReviewCommentsOmitted int              `json:"review_comments_omitted"`
 }
 
 type HistoryPR struct {
@@ -399,6 +411,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	if sl.PR != nil {
 		history.PR = &HistoryPR{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}
 	}
+	sl.addCommandHistory(&history)
 	var flags []*Flag
 	for _, flag := range s.Flags {
 		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview {
@@ -420,6 +433,169 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 			Answer: flag.Answer, AnsweredBy: flag.AnsweredBy, AnsweredAt: flag.AnsweredAt.UTC()})
 	}
 	return history
+}
+
+type HistoryCommand struct {
+	CommandID string    `json:"command_id"`
+	Kind      string    `json:"kind"`
+	EntryID   string    `json:"entry_id"`
+	Author    string    `json:"author"`
+	URL       string    `json:"url"`
+	CreatedAt time.Time `json:"created_at"`
+	Text      string    `json:"text"`
+}
+
+type RecordedCommand struct {
+	HistoryCommand
+	Repo      string `json:"repo"`
+	Number    int    `json:"number"`
+	Bare      bool   `json:"bare"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	CarriedBy string `json:"carried_by,omitempty"`
+	ForRework bool   `json:"for_rework,omitempty"`
+}
+
+type CommandTracking struct {
+	Repo   string    `json:"repo"`
+	Number int       `json:"number"`
+	Since  time.Time `json:"since,omitzero"`
+	Seen   []string  `json:"seen,omitempty"`
+}
+
+func (sl Slice) MatchesPR(repo string, number int) bool {
+	return sl.PR != nil && sl.PR.Repo == repo && sl.PR.Number == number
+}
+
+func (sl Slice) TracksReviewCommands(repo string, number int) bool {
+	return sl.MatchesPR(repo, number) && (sl.Status == SliceInReview || sl.ReworkCycle)
+}
+
+func CompareReviewCommands(left, right RecordedCommand) int {
+	if order := left.CreatedAt.Compare(right.CreatedAt); order != 0 {
+		return order
+	}
+	return strings.Compare(left.CommandID, right.CommandID)
+}
+
+func (cmd RecordedCommand) Entry() ReviewComment {
+	return ReviewComment{ID: cmd.EntryID, Kind: cmd.Kind, Author: cmd.Author, URL: cmd.URL,
+		CreatedAt: cmd.CreatedAt, Text: cmd.Text, Path: cmd.Path, Line: cmd.Line}
+}
+
+func (sl *Slice) addCommandHistory(history *SliceHistory) {
+	const limit = 100
+	history.ReviewCommands = []HistoryCommand{}
+	var candidates []RecordedCommand
+	excluded := map[string]bool{}
+	for _, cmd := range sl.ReviewCommands {
+		if !sl.MatchesPR(cmd.Repo, cmd.Number) {
+			continue
+		}
+		if cmd.CarriedBy == "" {
+			candidates = append(candidates, cmd)
+		} else if cmd.Kind != "thread" {
+			excluded[cmd.EntryID] = true
+		}
+	}
+	if len(candidates) == 0 && len(excluded) == 0 {
+		return
+	}
+	existing := map[string]ReviewComment{}
+	for _, entry := range history.ReviewComments {
+		existing[entry.ID] = entry
+	}
+	body := sl.changesRequestedBody(existing)
+	budget := limit
+	if body.ID != "" {
+		budget--
+		excluded[body.ID] = true
+	}
+	slices.SortFunc(candidates, CompareReviewCommands)
+	selected := make([]RecordedCommand, 0, min(len(candidates), limit))
+	commandEntries := map[string]bool{}
+	for _, cmd := range slices.Backward(candidates) {
+		_, exists := existing[cmd.EntryID]
+		needsEntry := cmd.EntryID != body.ID && !commandEntries[cmd.EntryID] && (exists || !cmd.Bare || cmd.Kind == "thread")
+		if len(selected) == limit || (needsEntry && len(commandEntries) == budget) {
+			if cmd.Kind != "thread" {
+				excluded[cmd.EntryID] = true
+			}
+			continue
+		}
+		selected = append(selected, cmd)
+		if needsEntry {
+			commandEntries[cmd.EntryID] = true
+		}
+	}
+	history.ReviewCommandsOmitted = len(candidates) - len(selected)
+	slices.Reverse(selected)
+	threadText := map[string][]string{}
+	for _, cmd := range selected {
+		if cmd.Kind == "thread" {
+			threadText[cmd.EntryID] = append(threadText[cmd.EntryID], cmd.Author+": "+cmd.Text)
+		}
+	}
+	entries := []ReviewComment{}
+	for _, cmd := range selected {
+		history.ReviewCommands = append(history.ReviewCommands, cmd.HistoryCommand)
+		if !commandEntries[cmd.EntryID] {
+			continue
+		}
+		entry, exists := existing[cmd.EntryID]
+		if !exists {
+			if cmd.Bare && cmd.Kind != "thread" {
+				continue
+			}
+			entry = cmd.Entry()
+			if cmd.Kind == "thread" {
+				entry.Text = CapReviewText(strings.Join(threadText[cmd.EntryID], "\n"))
+			}
+		}
+		entries = append(entries, entry)
+		delete(commandEntries, cmd.EntryID)
+		excluded[cmd.EntryID] = true
+	}
+	for _, entry := range history.ReviewComments {
+		if !excluded[entry.ID] {
+			entries = append(entries, entry)
+		}
+	}
+	isBareFallback := func(entry ReviewComment) bool { return entry.Kind != "thread" && strings.TrimSpace(entry.Text) == "" }
+	if body.ID != "" || slices.ContainsFunc(entries, func(entry ReviewComment) bool { return !isBareFallback(entry) }) {
+		entries = slices.DeleteFunc(entries, isBareFallback)
+	}
+	history.ReviewCommentsOmitted = max(0, len(entries)-budget)
+	entries = entries[:min(len(entries), budget)]
+	if body.ID != "" {
+		entries = append(entries, body)
+	}
+	history.ReviewComments = entries
+}
+
+func (sl *Slice) changesRequestedBody(entries map[string]ReviewComment) ReviewComment {
+	if sl.ReviewTrigger == "changes_requested" && len(sl.ReviewRequestIDs) > 0 {
+		requestID := eventRequestPrefix(sl.ReviewRequestIDs[len(sl.ReviewRequestIDs)-1])
+		if marker := strings.LastIndex(requestID, ":review:"); marker >= 0 {
+			id := requestID[marker+len(":review:"):]
+			if entry := entries[id]; entry.Kind == "review" {
+				return entry
+			}
+		}
+	}
+	return ReviewComment{}
+}
+
+func CapReviewText(text string) string {
+	const suffix = "[truncated]"
+	if len(text) <= 8192 {
+		return text
+	}
+	text = text[:8192-len(suffix)]
+	for !utf8.ValidString(text) {
+		text = text[:len(text)-1]
+	}
+	return text + suffix
 }
 
 type Usage struct {

@@ -876,6 +876,15 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth}
+		carried := map[string]bool{}
+		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
+			carried[cmd.CommandID] = true
+		}
+		for index, cmd := range sl.ReviewCommands {
+			if cmd.CarriedBy == "" && sl.MatchesPR(cmd.Repo, cmd.Number) && carried[cmd.CommandID] {
+				sl.ReviewCommands[index].CarriedBy = p.RunID
+			}
+		}
 		sl.LastRunID = p.RunID
 		sl.Status, sl.RunID, sl.Front, sl.StalledAt = SliceRunning, p.RunID, false, time.Time{}
 		sl.Version++
@@ -953,6 +962,17 @@ func (s *State) apply(e Event) error {
 		sl := s.Slices[r.SliceID]
 		sl.RunID = ""
 		sl.Version++
+		if p.Reason == CloseSubmitted {
+			sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
+				return cmd.CarriedBy == r.ID && !slices.ContainsFunc(r.History.ReviewComments, func(entry ReviewComment) bool { return entry.ID == cmd.EntryID })
+			})
+		} else {
+			for index, cmd := range sl.ReviewCommands {
+				if cmd.CarriedBy == r.ID {
+					sl.ReviewCommands[index].CarriedBy = ""
+				}
+			}
+		}
 		switch p.Reason {
 		case CloseFlagged:
 			sl.Status = SliceFlagged
@@ -1000,6 +1020,19 @@ func (s *State) apply(e Event) error {
 			if sl.PR.HeadSHA == p.HeadSHA {
 				head = sl.PR.HeadSeenAt
 			}
+		} else {
+			sl.CommandTracking = nil
+			oldEntries := map[string]bool{}
+			sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
+				if cmd.CarriedBy == "" && (cmd.Repo != p.Repo || cmd.Number != p.Number) {
+					oldEntries[cmd.EntryID] = true
+					return true
+				}
+				return false
+			})
+			if len(oldEntries) > 0 {
+				sl.ReviewComments = slices.DeleteFunc(slices.Clone(sl.ReviewComments), func(entry ReviewComment) bool { return oldEntries[entry.ID] })
+			}
 		}
 		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom}
 		for index := range sl.PendingReplies {
@@ -1024,6 +1057,7 @@ func (s *State) apply(e Event) error {
 		sl.Version++
 		if !p.Success && (sl.Status == SlicePROpen || sl.Status == SliceSubmitted || sl.Status == SliceInReview) {
 			sl.clearKeptApproval()
+			sl.startReworkCycle()
 			sl.ReworkAt = e.At
 			sl.Status, sl.Rework, sl.StalledAt = SliceStalled, true, e.At
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
@@ -1040,6 +1074,11 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		s.startReviewWait(sl, e)
+		if sl.ReworkReason == ResumeReviewCommand {
+			sl.endReworkCycle(true)
+		} else {
+			sl.resetReworkMarks()
+		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
@@ -1051,6 +1090,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		s.startReviewWait(sl, e)
+		sl.resetReworkMarks()
 		sl.Status, sl.HoldsExecute = SliceInReview, false
 		sl.Version++
 	case EvPRApproved:
@@ -1064,6 +1104,10 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
+		sl.endReworkCycle(false)
+		if sl.CommandTracking != nil {
+			sl.CommandTracking.Since = time.Time{}
+		}
 		sl.Version++
 	case EvApprovalWithdrawn:
 		var p approvalWithdrawn
@@ -1109,6 +1153,7 @@ func (s *State) apply(e Event) error {
 				sl.ReworkEvent = e.ID
 			}
 			sl.PR.ApprovedSHA, sl.PR.ApprovedBy = "", ""
+			sl.startReworkCycle()
 			sl.Status, sl.Rework = SliceQueued, true
 			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
@@ -1128,11 +1173,37 @@ func (s *State) apply(e Event) error {
 		sl.clearKeptApproval()
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeChangesRequested, ResumeChangesRequested
+		sl.startReworkCycle()
 		sl.ChangesRequestedBy, sl.FailedHead = p.By, ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, "changes_requested", p.By
 		sl.ReviewRequestIDs = append(sl.ReviewRequestIDs, e.ID)
 		sl.Version++
+	case EvReviewCommandsTracked:
+		var p reviewCommandsTracked
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		if previous := sl.CommandTracking; previous != nil && previous.Repo == p.Repo && previous.Number == p.Number {
+			p.Seen = previous.Seen
+		}
+		sl.CommandTracking = &p.CommandTracking
+		sl.CommandTrackGen++
+	case EvReviewCommandRecorded:
+		var p reviewCommandRecorded
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil || sl.CommandTracking == nil {
+			return errUnknown("slice command tracking", p.SliceID)
+		}
+		sl.ReviewCommands = append(sl.ReviewCommands, p.RecordedCommand)
+		sl.CommandTracking.Seen = append(sl.CommandTracking.Seen, p.CommandID)
 	case EvReviewReworkRequested:
 		var p ReviewReworkRequest
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1145,6 +1216,7 @@ func (s *State) apply(e Event) error {
 		sl.clearKeptApproval()
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeReviewComments, ResumeReviewComments
+		sl.startReworkCycle()
 		if p.Trigger == "command" {
 			sl.Resume, sl.ReworkReason = ResumeReviewCommand, ResumeReviewCommand
 		}
@@ -1180,6 +1252,9 @@ func (s *State) apply(e Event) error {
 					sl.ReviewHandled = append(sl.ReviewHandled, comment.ID)
 				}
 			}
+			sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
+				return cmd.CarriedBy == p.RunID && slices.ContainsFunc(pending.Comments, func(entry ReviewComment) bool { return entry.ID == cmd.EntryID })
+			})
 			sl.ReviewReplies = append(sl.ReviewReplies, p.Posted...)
 			sl.PendingReplies = slices.Delete(sl.PendingReplies, index, index+1)
 			break
@@ -1209,6 +1284,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		sl.Status = SliceMerged
+		sl.endReworkCycle(false)
 		if sl.PR != nil {
 			pr := *sl.PR
 			pr.MergeCommit, pr.MergedAt = p.MergeCommit, p.MergedAt

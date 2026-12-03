@@ -55,6 +55,8 @@ func (a Action) String() string {
 			return fmt.Sprintf("%s rework requested by %s with %s", r.SliceID, r.By, a.CommandText)
 		}
 		return fmt.Sprintf("%s rework after %d quiet comments", r.SliceID, len(r.Comments))
+	case "review-command":
+		return fmt.Sprintf("%s review command %s by %s recorded", r.SliceID, r.Command.CommandID, r.Command.Author)
 	case "review-replies":
 		return a.ReplyText
 	case "rework-fixed":

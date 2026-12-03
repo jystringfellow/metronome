@@ -100,6 +100,12 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	sl.ReviewCommands = slices.Clone(sl.ReviewCommands)
+	if sl.CommandTracking != nil {
+		tracking := *sl.CommandTracking
+		tracking.Seen = slices.Clone(tracking.Seen)
+		sl.CommandTracking = &tracking
+	}
 	sl.ItemDependencies = s.ItemDependencies(id)
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
