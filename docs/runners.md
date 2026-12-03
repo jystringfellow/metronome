@@ -241,7 +241,7 @@ it; it does not block claims. The first slice claim closes any outstanding notic
   Whoever proposed it by hand or through a run without its token cannot approve or decline it. The ask
   names the proposer and says so. Self-decline on an otherwise eligible plan returns `forbidden` (HTTP 403),
   even if the proposer becomes the owner. If the proposer is also the owner and sole approver, they can
-  replace it with `metronome plan propose`.
+  replace it with `metronome plan propose`, naming another approver.
   The approval ask closes and the item keeps its Plan slot. An open answer ask still blocks the next planning
   claim. Once it is answered, the stall timer restarts and the next planner still sees `sent_back` and the
   decline reason. Eligible approval asks name both `metronome plan approve ITEM` and the send-back command.
@@ -718,9 +718,9 @@ Do not use `--runner`, `METRONOME_RUNNER`, `METRONOME_RUN_TOKEN` or a run token 
 
 | Tool | What you confirm |
 | --- | --- |
-| `answer_ask` | The open ask addressed to you, and the answer you can edit. Answering an auto-approval notice acknowledges it without losing the option to send the plan back. |
+| `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices at the shown revision and tier. |
-| `send_back_plan` | The materialised slices of an unclaimed, automatically approved plan, and the reason you can edit. To send back a pending plan, use `metronome plan send-back` instead. |
+| `send_back_plan` | The materialised slices of an automatically approved plan, and the reason you can edit. The inbox offers it and the tool asks for confirmation only before any slice is claimed or has a PR. To send back a pending plan, use `metronome plan send-back` instead. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 

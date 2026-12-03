@@ -698,7 +698,6 @@ func (s *State) apply(e Event) error {
 		if err := s.checkPlanSendBack(it); err != nil {
 			return err
 		}
-		// Automatic withdrawals historically allowed slice PRs; keep replay compatible with those events.
 		if it.AutoApproval == nil {
 			if err := s.checkNoSlicePR(it); err != nil {
 				return err

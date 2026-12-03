@@ -140,9 +140,9 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
   on an otherwise eligible plan returns `forbidden` (HTTP 403), even if the proposer becomes the owner. If the
-  proposer is also the owner and sole approver, they can replace the proposal. A decline leaves the item
-  in Plan with its slot. The owner or recorded approver can withdraw a person-approved plan; only the
-  owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
+  proposer is also the owner and sole approver, they can replace the proposal with `plan propose`, naming another approver.
+  A decline leaves the item in Plan with its slot. The owner or recorded approver can withdraw a person-approved
+  plan; only the owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
   and no slice has a PR. Withdrawal returns the item to Plan or to the front of Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
@@ -314,7 +314,9 @@ expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `m
 runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
-and flag ID. Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
+if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
+Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the

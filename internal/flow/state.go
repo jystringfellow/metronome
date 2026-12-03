@@ -130,8 +130,6 @@ type Item struct {
 	HandProposer   string `json:"-"`
 }
 
-// backlogAuthored reports whether the item's plan is its authored slices: an unstarted item whose backlog
-// entry lists slices is planned by those slices, so its plan is changed by editing the backlog item.
 func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
 
 func (it *Item) needsRelease() bool {

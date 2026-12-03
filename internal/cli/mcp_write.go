@@ -79,7 +79,7 @@ func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
 		confirmedTool(s, "answer_ask", prepareAnswer, commitAnswer))
 	mcp.AddTool(server, &mcp.Tool{Name: "approve_plan", Description: "Approve a proposed plan at the displayed revision and tier after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "approve_plan", prepareApproval, commitApproval))
-	mcp.AddTool(server, &mcp.Tool{Name: "send_back_plan", Description: "Send back an unclaimed, automatically approved plan after the person confirms.", Annotations: annotations},
+	mcp.AddTool(server, &mcp.Tool{Name: "send_back_plan", Description: "Send back an automatically approved plan before any slice is claimed or has a PR, after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "send_back_plan", prepareSendBack, commitSendBack))
 	mcp.AddTool(server, &mcp.Tool{Name: "sign_off_release", Description: "Sign off the release named by an open ask after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "sign_off_release", prepareSignoff, commitSignoff))
@@ -123,15 +123,18 @@ func writeSlice(message *strings.Builder, index int, title, repo string, criteri
 		index+1, title, repo, criteria, notes, approvers, dependencies)
 }
 
-func materialisedSlices(board api.Board, item *flow.Item, requireUnclaimed bool) (string, error) {
+func materialisedSlices(board api.Board, item *flow.Item, forSendBack bool) (string, error) {
 	var message strings.Builder
 	for index, id := range item.Slices {
 		slice := inboxSlice(board, id)
 		if slice == nil {
 			return "", fmt.Errorf("slice %s is missing from the board", id)
 		}
-		if requireUnclaimed && (slice.Status != flow.SliceQueued || slice.LastRunID != "") {
+		if forSendBack && (slice.Status != flow.SliceQueued || slice.LastRunID != "") {
 			return "", fmt.Errorf("slice %s has been claimed; the plan can no longer be sent back", id)
+		}
+		if forSendBack && (slice.PR != nil || slice.Adopted != nil) {
+			return "", fmt.Errorf("slice %s has a PR; the plan can no longer be sent back", id)
 		}
 		writeSlice(&message, index, slice.Title, slice.Repo, slice.Criteria, slice.Notes, slice.Approvers,
 			fmt.Sprintf("Waits on: %q\nWaits on items: %q", slice.WaitsOn, slice.WaitsOnItems))
@@ -145,7 +148,7 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 		return confirmation[askPin]{}, err
 	}
 	item := inboxItem(board, flag.Subject.ID)
-	tool, _, revision := inboxTools(flag, item)
+	tool, _, revision := inboxTools(board, flag, item)
 	switch tool {
 	case "":
 		return confirmation[askPin]{}, errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")

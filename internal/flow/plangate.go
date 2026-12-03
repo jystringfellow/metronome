@@ -252,7 +252,7 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 		if it.Status == ItemPlanning && len(it.Proposal) > 0 {
 			if (it.ProposalSource == proposalHand && actor == it.HandProposer) ||
 				(it.ProposalSource == proposalClaimant && actor == it.ProposedBy) {
-				return fail(CodeForbidden, "%s proposed this plan and cannot decline it; another approver can, or replace it with plan propose", actor)
+				return fail(CodeForbidden, "%s proposed this plan and cannot decline it; ask another approver to decline it, or replace it with plan propose naming another approver", actor)
 			}
 			if actor != it.Owner && (it.Approver == "" || actor != it.Approver) {
 				return fail(CodeForbidden, "only the item owner or the plan's named approver can decline it")

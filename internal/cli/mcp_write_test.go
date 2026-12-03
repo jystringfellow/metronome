@@ -188,13 +188,16 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		t.Fatal(err)
 	}
 	check(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", planning.RunID, "I1", writeSpec))
+	if tool == "send_back_pr" || tool == "notice_with_pr" {
+		check(eng.PROpened(ctx, "github", "pr-opened", "I1.1", "acme/app", 7, "head"))
+	}
 	item := e.board().Items[0]
 	if item.AutoApproval == nil {
 		t.Fatal(item)
 	}
 	materialised := "\n\nSlice 1: \"Export API\"\nRepo: acme/app\nCriteria: [\"Exports records\"]\nNotes: \"Use CSV\"\nApprovers: [\"rev\"]\nWaits on: []\nWaits on items: [\"ACME-2\"]" +
 		"\n\nSlice 2: \"Docs\"\nRepo: acme/docs\nCriteria: [\"Document CSV\"]\nNotes: \"Include examples\"\nApprovers: [\"sam\"]\nWaits on: [\"I1.1\"]\nWaits on items: []"
-	if tool == "notice" {
+	if tool == "notice" || tool == "notice_with_pr" {
 		flag := e.board().Flags[0]
 		scenario.target, scenario.args, scenario.event, scenario.edit = flag.ID, map[string]any{"ask_id": flag.ID, "answer": "Draft"}, flow.EvFlagResolved, "answer"
 		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: %q\nAutomatically approved plan for \"Export\" (I1), revision %d, tier 2.", flag.ID, flag.Question, item.ProposalRevision) + materialised
@@ -442,6 +445,7 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 			{"answer_ask", "answer_ask", "sam", "not owned"},
 			{"closed", "answer_ask", "pat", "not open"},
 			{"approve_plan", "send_back_plan", "pat", "sending back a pending plan is not supported yet"},
+			{"send_back_pr", "send_back_plan", "pat", "slice I1.1 has a PR"},
 		} {
 			t.Run(version+"/"+test.tool+"/"+test.kind+"/"+test.actor, func(t *testing.T) {
 				kind := test.kind
@@ -458,6 +462,9 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 				args := map[string]any{"ask_id": scenario.target, "answer": "CSV"}
 				if test.tool == "send_back_plan" {
 					args = map[string]any{"item_id": "I1", "reason": "Needs detail"}
+					if test.kind == "send_back_pr" {
+						args = scenario.args
+					}
 				} else if test.kind == "approve_plan" {
 					args["ask_id"] = scenario.env.board().Flags[0].ID
 				}
@@ -597,7 +604,7 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 }
 
 func TestMCPInbox(t *testing.T) {
-	for _, kind := range []string{"answer_ask", "notice", "approve_plan", "sign_off_release", "merge_pr", "review"} {
+	for _, kind := range []string{"answer_ask", "notice", "notice_with_pr", "approve_plan", "sign_off_release", "merge_pr", "review"} {
 		t.Run(kind, func(t *testing.T) {
 			scenario := writeFixture(t, kind)
 			_, err := scenario.engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Not yours", "someone-else")
@@ -627,11 +634,14 @@ func TestMCPInbox(t *testing.T) {
 			tool := kind
 			var other []string
 			var revision int64
-			if kind == "notice" || kind == "approve_plan" {
+			switch kind {
+			case "notice", "approve_plan":
 				other, revision = []string{"send_back_plan"}, board.Items[0].ProposalRevision
 				if kind == "notice" {
 					tool = "answer_ask"
 				}
+			case "notice_with_pr":
+				tool, revision = "answer_ask", board.Items[0].ProposalRevision
 			}
 			sliceID := ""
 			if kind == "merge_pr" || kind == "review" {

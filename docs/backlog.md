@@ -146,9 +146,9 @@ For other plans, the owner or named approver may decline a pending proposal. A h
 who proposed without a run token cannot approve or decline their own proposal; the approval ask names the
 proposer and says so. Self-decline on an otherwise eligible plan returns `forbidden` (HTTP 403), even if
 the proposer becomes the owner. If the proposer is also the owner and sole approver, they can replace the
-proposal with `plan propose`. The owner or recorded approver may withdraw a person-approved plan; only the
-owner may withdraw an automatic approval. In either case, no slice can have been claimed or have a PR. See the
-[Plan gate](runners.md#plan-gate).
+proposal with `plan propose`, naming another approver. The owner or recorded approver may withdraw a
+person-approved plan; only the owner may withdraw an automatic approval. In either case, no slice can have
+been claimed or have a PR. See the [Plan gate](runners.md#plan-gate).
 For a planning run, only its token or its claimant can propose. See [planning work](runners.md#planning-work).
 
 ## Example

@@ -45,9 +45,9 @@ steps as typed tools to a local MCP client over stdio, using the CLI's server an
 lists open asks for the current actor in any session.
 
 Start `metronome mcp --write` without a runner or run token to answer asks, approve plans, send back
-unclaimed auto-approved plans, sign off releases, and merge ready PRs. Each action needs confirmation in
-an MCP client that can show a form; changed details require a fresh confirmation. Merges use your cached
-`gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
+auto-approved plans before any slice is claimed or has a PR, sign off releases, and merge ready PRs.
+Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
+Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.

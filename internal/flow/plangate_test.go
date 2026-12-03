@@ -308,6 +308,9 @@ func TestPlanGateSendBack(t *testing.T) {
 		ask := wantPlanApprovalAsk(h, "sam", "sam", false)
 		result, err := h.eng.SendBackPlan(ctx(), "sam", "", "I1", reason)
 		wantCode(t, err, flow.CodeForbidden)
+		if !strings.Contains(err.Error(), "naming another approver") {
+			t.Fatal(err)
+		}
 		wantEventTypes(t, result)
 		check := func() {
 			if got := h.item("I1"); !reflect.DeepEqual(got, before) {
