@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -23,6 +22,8 @@ import (
 )
 
 var errDispatchStopped = errors.New("failure limit reached")
+
+var dispatchStatusRefresh = 30 * time.Second
 
 func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 	if a.requestID != "" {
@@ -371,9 +372,10 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		step += min(step, maximum-step)
 		return delay
 	}
+	ref := flow.DispatcherFrom(ctx)
 	var adopted []flow.RecoverableRun
-	if ref := flow.DispatcherFrom(ctx); ref != nil && config.Remote && config.Stage == "execute" {
-		path := "/v1/workstreams/" + url.PathEscape(ref.Workstream) + "/dispatchers/" + url.PathEscape(ref.Name) + "/recoverable-runs"
+	if ref != nil && config.Remote && config.Stage == "execute" {
+		path := dispatcherPath(ref.Workstream, ref.Name) + "/recoverable-runs"
 		if err := a.client.Get(ctx, path, &adopted); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(a.errOut, "metronome dispatch: could not list recoverable runs: %s\n", a.redact(err.Error()))
 		}
@@ -389,12 +391,29 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}(a)
 	}
 	reporter := supervise.ReporterFrom(ctx)
+	reportedPaused := false
 	claimHealth := func(summary string) {
+		reportedPaused = false
 		if failures == 0 {
 			reporter.Succeeded(summary)
 		} else {
 			reporter.Ran(summary)
 		}
+	}
+	checkPaused := func() bool {
+		read, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		var status flow.DispatcherStatus
+		if err := a.client.Get(read, dispatcherPath(ref.Workstream, ref.Name)+"/status", &status); err != nil {
+			return false
+		}
+		if status.Paused {
+			claimHealth(fmt.Sprintf("paused; %d open runs", status.OpenRuns))
+		} else if reportedPaused {
+			reporter.Ran(fmt.Sprintf("running %d/%d", running, config.Concurrency))
+		}
+		reportedPaused = status.Paused
+		return status.Paused
 	}
 	stopping := false
 	var stopErr error
@@ -439,7 +458,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		success := result.err == nil && (result.reason == flow.CloseSubmitted || result.reason == flow.CloseProposed || result.reason == flow.CloseFlagged || result.reason == flow.CloseReported)
 		if success {
 			failures = 0
-			reporter.Succeeded(fmt.Sprintf("run %s %s", result.id, result.reason))
+			claimHealth(fmt.Sprintf("run %s %s", result.id, result.reason))
 			fmt.Fprintf(a.errOut, "metronome dispatch: run %s %s\n", result.id, result.reason)
 			return
 		}
@@ -512,21 +531,36 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				go func(d time.Duration) { waited <- a.wait(waitCtx, d) }(delay)
 				delay = 0
 			}
-			select {
-			case <-drain:
-				drainStage()
-			case <-callerDone:
-				stop(stopCaller, ctx.Err().Error(), "")
-				callerDone = nil
-			case <-signals:
-				interrupt()
-			case result := <-finished:
-				complete(result)
-			case err := <-waited:
-				if err != nil {
-					stop(stopCaller, err.Error(), "")
+			var refresh *time.Ticker
+			var refreshTick <-chan time.Time
+			if !stopping && ref != nil {
+				refresh = time.NewTicker(dispatchStatusRefresh)
+				refreshTick = refresh.C
+			}
+			for {
+				select {
+				case <-drain:
+					drainStage()
+				case <-callerDone:
+					stop(stopCaller, ctx.Err().Error(), "")
+					callerDone = nil
+				case <-signals:
+					interrupt()
+				case result := <-finished:
+					complete(result)
+				case err := <-waited:
+					if err != nil {
+						stop(stopCaller, err.Error(), "")
+					}
+					waited = nil
+				case <-refreshTick:
+					checkPaused()
+					continue
 				}
-				waited = nil
+				break
+			}
+			if refresh != nil {
+				refresh.Stop()
 			}
 			if cancel != nil {
 				cancel()
@@ -537,6 +571,11 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 			continue
 		}
 		if requestID == "" {
+			if ref != nil && checkPaused() {
+				delay = backoff()
+				fmt.Fprintf(a.errOut, "metronome dispatch: dispatcher paused; waiting %s\n", delay)
+				continue
+			}
 			if running+len(unconfirmed) >= config.Concurrency {
 				for id := range unconfirmed {
 					var run flow.Run

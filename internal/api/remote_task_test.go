@@ -67,7 +67,7 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 	}
 	checkRedacted := func(body string) {
 		t.Helper()
-		if strings.Contains(body, private) || !strings.Contains(body, `"redacted":true`) || !strings.Contains(body, `"task":"T1"`) {
+		if strings.Contains(body, private) || strings.Contains(body, `"status":`) || !strings.Contains(body, `"redacted":true`) || !strings.Contains(body, `"task":"T1"`) {
 			t.Fatalf("not redacted: %s", body)
 		}
 	}
