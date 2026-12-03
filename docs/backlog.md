@@ -128,6 +128,12 @@ The built-in `metronome github issues` and `metronome ado items` commands produc
 even if they started the plan. A person can replace the proposal with `plan propose`, but a hand proposal
 needs a different actor to approve it. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
 without `--tier`, the predicted tier is confirmed.
+An authored backlog plan cannot be declined or withdrawn with `plan send-back`, whether pending, approved,
+or replaced by a hand proposal. Slices authored in the backlog are not set aside until a rule for updating
+authored plans exists. For other plans, the owner or named approver may decline a pending proposal. The
+owner or the person whose approval was recorded may withdraw a person-approved plan before any slice is
+claimed and while no slice has a PR. Only the owner may withdraw an automatic approval, before any slice
+is claimed. See the [Plan gate](runners.md#plan-gate).
 For a planning run, only its token or its claimant can propose; a proposal made without the token still
 needs a different actor to approve it. See [planning work](runners.md#planning-work).
 
