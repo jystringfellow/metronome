@@ -1222,6 +1222,12 @@ func (b brief) writeText(w io.Writer) error {
 		intent = "none given"
 	}
 	fmt.Fprintf(&text, "intent:    %s\n", strings.ReplaceAll(intent, "\n", "\n           "))
+	if b.Item.Details != "" {
+		fmt.Fprintln(&text, "details:")
+		for _, line := range strings.Split(cleanSourceText(b.Item.Details), "\n") {
+			fmt.Fprintln(&text, "> "+line)
+		}
+	}
 	if len(b.Item.Labels) > 0 {
 		fmt.Fprintf(&text, "labels:    %s\n", strings.Join(b.Item.Labels, ", "))
 	}

@@ -70,6 +70,10 @@ func writeReleaseText(w io.Writer, p releaseBrief) error {
 	quote(p.Item.Ref + " " + p.Item.Title)
 	fmt.Fprintln(&text, "intent:")
 	quote(p.Item.Intent)
+	if p.Item.Details != "" {
+		fmt.Fprintln(&text, "details:")
+		quote(p.Item.Details)
+	}
 	fmt.Fprintln(&text, "criteria:")
 	for _, criterion := range p.Item.Criteria {
 		quote(criterion)

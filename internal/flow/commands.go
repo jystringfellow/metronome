@@ -22,6 +22,7 @@ type BacklogItem struct {
 	Ref            string      `json:"ref"`
 	Title          string      `json:"title"`
 	Intent         string      `json:"intent"`
+	Details        string      `json:"details,omitempty"`
 	Labels         []string    `json:"labels,omitempty"`
 	Owner          string      `json:"owner"`
 	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
@@ -178,6 +179,9 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 		if bi.Ref == "" || bi.Title == "" || bi.Owner == "" {
 			return nil, fail(CodeInvalid, "backlog item %d needs ref, title and owner", i+1)
 		}
+		if !validDetails(bi.Details) {
+			return nil, fail(CodeInvalid, "backlog item %q details must be at most 4000 runes without control characters other than newline and tab", bi.Ref)
+		}
 		if err := checkSourceField(bi.Ref, "started", bi.Started); err != nil {
 			return nil, err
 		}
@@ -251,6 +255,7 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		Source:       source,
 		SourceTarget: d.s.sourceTarget(workstream, source),
 		ItemID:       d.nextItemID(), Ref: bi.Ref, Title: bi.Title, Intent: bi.Intent, Owner: bi.Owner,
+		Details:        bi.Details,
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
@@ -348,8 +353,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					if it.Takeover == nil {
 						takeover = bi.Takeover
 					}
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || it.Details != bi.Details || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -585,6 +590,12 @@ func validateSpecs(slices []SliceSpec) error {
 
 func validNoteText(text string) bool {
 	return len(text) <= 8192 && utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t'
+	}) < 0
+}
+
+func validDetails(text string) bool {
+	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= 4000 && strings.IndexFunc(text, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\t'
 	}) < 0
 }

@@ -13,7 +13,7 @@ export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag
 type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[] };
 export type Item = {
   id: string; workstream: string; ref: string; title: string; owner: string;
-  status: string; intent?: string; rank: number; front?: boolean; holds_release?: boolean;
+  status: string; intent?: string; details?: string; rank: number; front?: boolean; holds_release?: boolean;
   labels?: string[]; assignment?: { runner: string; by?: string; at?: string }; claimed_by?: string; approver?: string;
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;

@@ -146,6 +146,9 @@ func TestGitHubIssuesPrintsABacklogForIntake(t *testing.T) {
 		t.Fatal(out.String(), err)
 	}
 	items := *req.Items
+	if items[0].Details != "Export records." || items[1].Details != "" {
+		t.Fatalf("unexpected issue details: %q, %q", items[0].Details, items[1].Details)
+	}
 	if items[0].Ref != "MET-17" || items[1].Ref != "acme/app#1" || items[0].Owner != "rev" || items[1].Owner != "pat" || items[0].PredictedTier == nil || *items[0].PredictedTier != 0 || !reflect.DeepEqual(items[0].Slices[0].Criteria, []string{"CSV with headers"}) {
 		t.Fatal(items)
 	}
@@ -164,7 +167,7 @@ func TestGitHubIssuesPrintsABacklogForIntake(t *testing.T) {
 		t.Fatal(result)
 	}
 	board := e.board()
-	if len(board.Items) != 2 || board.Items[0].Ref != "MET-17" || board.Items[1].Ref != "acme/app#1" {
+	if len(board.Items) != 2 || board.Items[0].Ref != "MET-17" || board.Items[0].Details != "Export records." || board.Items[1].Ref != "acme/app#1" {
 		t.Fatal(board.Items)
 	}
 }
