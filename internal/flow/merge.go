@@ -247,7 +247,7 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 			return "no longer ready: not every slice of the item is approved"
 		}
 	}
-	if it.Status == ItemAwaitingRelease || (it.needsRelease() && (it.Status != ItemReleasing || !it.HoldsRelease)) {
+	if it.Status == ItemAwaitingRelease || (it.Status == ItemReleasing && !it.HoldsRelease) {
 		return "no longer ready: waiting for a release slot"
 	}
 	return ""

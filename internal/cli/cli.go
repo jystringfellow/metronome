@@ -64,9 +64,10 @@ Workstreams:
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
-  workstream set NAME --release-claim-tiers 2_and_3|all  choose which tiers require release
+  workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
+  workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework
@@ -149,7 +150,8 @@ GitHub:
   github ready-for-review --slice S
   github approved --slice S --head SHA --by WHO
   github changes-requested --slice S --by WHO
-  github merged --slice S [--by WHO] [--merge-commit SHA] [--merged-at TIME]  WHO merged it; before an approval, WHO approves it
+  github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green] [--merge-commit SHA] [--merged-at TIME]
+                         WHO merged it; before approval or during rework of the recorded PR, WHO approves it
   github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO]   a green head pushed outside a run returns rework to review; WHO pushed it
 
 Azure DevOps:
@@ -1405,6 +1407,8 @@ func (a *app) github(ctx context.Context, args []string) error {
 	fs.StringVar(&req.HeadSHA, "head", "", "")
 	fs.StringVar(&req.By, "by", "", "")
 	if event == "merged" {
+		fs.StringVar(&req.PushedBy, "pushed-by", "", "")
+		fs.BoolVar(&req.ChecksGreen, "checks-green", false, "")
 		fs.StringVar(&req.MergeCommit, "merge-commit", "", "")
 		fs.Func("merged-at", "", func(value string) error {
 			var err error
@@ -1577,7 +1581,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
-	var changes, command, quiet, trust, bots, footer, prFooter, releaseTiers, planApproval *string
+	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval *string
+	reviewLists := map[string]**[]string{
+		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
+	}
 	if sub == "set" {
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
@@ -1591,7 +1598,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
 		trust = fs.String("trust", "", "")
-		bots = fs.String("trusted-bots", "", "")
+		for name := range reviewLists {
+			fs.String(name, "", "")
+		}
 		footer = fs.String("reply-footer", "", "")
 		prFooter = fs.String("pr-footer", "", "")
 	}
@@ -1667,12 +1676,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			settings.QuietSeconds = &seconds
 		} else if f.Name == "trust" {
 			settings.Trust = trust
-		} else if f.Name == "trusted-bots" {
+		} else if target := reviewLists[f.Name]; target != nil {
 			values := []string{}
-			if *bots != "" {
-				values = strings.Split(*bots, ",")
+			if raw := f.Value.String(); raw != "" {
+				values = strings.Split(raw, ",")
 			}
-			settings.TrustedBots = &values
+			*target = &values
 		} else if f.Name == "reply-footer" {
 			if !utf8.ValidString(*footer) {
 				reviewErr = usagef("invalid reply footer")
@@ -1744,6 +1753,12 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 	}
 	if len(settings.TrustedBots) > 0 {
 		triggers = append(triggers, "bots:"+strings.Join(settings.TrustedBots, "/"))
+	}
+	if len(settings.RequiredAIReviewers) > 0 {
+		triggers = append(triggers, "ai:"+strings.Join(settings.RequiredAIReviewers, "/"))
+	}
+	if len(settings.FallbackApprovers) > 0 {
+		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
 	}
 	return strings.Join(triggers, ",")
 }

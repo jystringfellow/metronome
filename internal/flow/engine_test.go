@@ -1235,7 +1235,7 @@ func TestAMergeIsRefusedWhileTheSliceIsBeingReworked(t *testing.T) {
 	c := h.claim("laptop")
 	h.toReview(c.SliceID)
 	h.ok(h.eng.PRChangesRequested(ctx(), "github", "", c.SliceID, "rev"))
-	_, err := h.eng.PRMerged(ctx(), "github", "", c.SliceID, "pat")
+	_, err := h.eng.PRMerged(ctx(), "github", "missing-identity", c.SliceID, "pat")
 	wantCode(t, err, flow.CodeConflict)
 }
 
@@ -1451,6 +1451,42 @@ func TestMergeReadinessNeedsAllApprovalsAndReleaseSlot(t *testing.T) {
 	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Release: &one}))
 	if got := open(); len(got.Events) != 1 || got.Events[0].Type != flow.EvFlagRaised {
 		t.Fatal(got)
+	}
+}
+
+func TestMergeReadinessReleasePolicy(t *testing.T) {
+	for _, test := range []struct {
+		name, atApproval, atReadiness string
+		wantAsk                       bool
+	}{
+		{name: "no release", atApproval: "none", atReadiness: "none", wantAsk: true},
+		{name: "awaiting under 2_and_3", atApproval: "2_and_3", atReadiness: "2_and_3"},
+		{name: "awaiting under all", atApproval: "all", atReadiness: "all"},
+		{name: "still awaiting after none", atApproval: "2_and_3", atReadiness: "none"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 0 })
+			h.setReleasePolicy(test.atApproval)
+			h.backlog(1)
+			h.approvedItem("I1", 2)
+			first := h.claimAndApprove()
+			h.claimAndApprove()
+			h.setReleasePolicy(test.atReadiness)
+			if !test.wantAsk && h.item("I1").Status != flow.ItemAwaitingRelease {
+				t.Fatal(h.item("I1"))
+			}
+			result := h.ok(h.eng.MergeReadiness(ctx(), "github", "", first, "acme/app", 10, "sha-"+first, "", true, ""))
+			if test.wantAsk {
+				h.eng.View(func(s *flow.State) {
+					ask := s.SliceView(first).MergeAsk
+					if ask == nil || ask.Ask != flow.AskMerge || !strings.Contains(ask.Question, "ready to merge") {
+						t.Fatal(ask, result)
+					}
+				})
+			} else if len(result.Events) != 0 {
+				t.Fatal(result)
+			}
+		})
 	}
 }
 

@@ -61,8 +61,10 @@ new unresolved review comments after a quiet period can queue rework. The brief 
 after the runner submits, the poller replies with the recorded commit and resolves addressed threads.
 If review activity or required permissions cannot be read in full, the poller defers both approval and review rework.
 It also returns a slice waiting for rework to review
-when its recorded PR gets a new green head outside a run. The same events can still be entered by hand
-(`metronome github …`, including `metronome github rework-fixed`).
+when its recorded PR gets a new green head outside a run. The poller also records a merge of the recorded
+PR by a named person while the slice is queued, stalled or running for rework. The same events can be
+entered by hand with `metronome github rework-fixed` or `metronome github merged` (for a rework merge,
+give `--repo`, `--number`, `--head` and `--by`).
 
 SQLite is the default for a laptop or a single small host and remains fully supported. PostgreSQL is the
 recommended default for hosted instances. Choose a file path or PostgreSQL URL with `serve --db`, or read the
@@ -94,12 +96,16 @@ A person still merges the PR. See [merge readiness](docs/runners.md#merge-readin
 
 Release runners use `next`, `run` or `dispatch --stage release` to claim fully merged items holding a
 Release slot. They report evidence or a failure; the item owner signs off successful tier 2 and 3
-releases. Tiers 0 and 1 still finish at merge unless the workstream opts in. See [release work](docs/runners.md#release-work).
+releases. The default `2_and_3` policy lets tiers 0 and 1 finish at merge; `all` sends every tier through
+Release and `none` lets every tier finish at its last merge. The policy is set for an item at final PR
+approval, so items already in Release keep their path. The `/v1/board` item's `release_wait` line shows
+the open release run, the open verify ask, or that no release runner is dispatching for the workstream.
+See [release work](docs/runners.md#release-work).
 
 A slice may list `after`, the 1-based positions of slices of the same item that must merge first.
 Until they do, claims skip it, and `board` shows what it waits on.
 Items may also list `after` refs, and slices `after_items` refs, of other items in the same workstream
-that must be done first (including release at tiers 2 and 3). See [backlog](docs/backlog.md) and
+that must be done first (including release when required). See [backlog](docs/backlog.md) and
 [intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's

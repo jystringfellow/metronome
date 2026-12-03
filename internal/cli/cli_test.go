@@ -119,6 +119,47 @@ func as(actor string, args ...string) []string {
 	return append([]string{"--server", "http://metronome.test", "--as", actor}, args...)
 }
 
+func TestGitHubMergedSendsPRIdentity(t *testing.T) {
+	e := newEnv(t)
+	deps := e.deps()
+	var calls int
+	deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/github/merged" {
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]any{
+			"slice_id": "S", "repo": "acme/app", "number": float64(7), "head_sha": "abc", "by": "pat",
+			"pushed_by": "sam", "checks_green": true,
+		} {
+			if payload[key] != want {
+				t.Errorf("%s = %v, want %v", key, payload[key], want)
+			}
+		}
+		return handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "{}")
+		})}.RoundTrip(req)
+	})}
+	var output bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), as("pat", "github", "merged", "--slice", "S", "--repo", "acme/app", "--number", "7", "--head", "abc", "--by", "pat", "--pushed-by", "sam", "--checks-green"), &output, &output, deps)
+	if code != 0 || calls != 1 {
+		t.Fatal(code, calls, output.String())
+	}
+	if help := e.ok("pat", "help"); !strings.Contains(help, "github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green]") {
+		t.Fatal("merged help is missing PR identity flags")
+	}
+}
+
 func (e *env) ok(as string, args ...string) string {
 	e.t.Helper()
 	out, code := e.run(as, args...)
@@ -163,6 +204,22 @@ func seedRelease(e *env) {
 	e.ok("builder", "submit", "R1", "--branch", "feature")
 	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "42", "--head", "abc")
 	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat", "--merge-commit", releaseTestCommit, "--merged-at", releaseTestMergeTime)
+}
+
+func TestWorkstreamReleasePolicyNone(t *testing.T) {
+	e := newEnv(t)
+	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "none")
+	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "owner"}
+	var streams []flow.WorkstreamView
+	if err := client.Get(t.Context(), "/v1/workstreams", &streams); err != nil || len(streams) != 1 || streams[0].Release.ClaimTiers != "none" {
+		t.Fatal(streams, err)
+	}
+	if text, code := e.run("operator", "workstream", "set", "default", "--release-claim-tiers", "bogus"); code == 0 || !strings.Contains(text, "2_and_3, all or none") {
+		t.Fatal(code, text)
+	}
+	if text := e.ok("owner", "help"); !strings.Contains(text, "--release-claim-tiers 2_and_3|all|none") {
+		t.Fatal(text)
+	}
 }
 
 func TestNextReleaseBriefAndBoard(t *testing.T) {
@@ -960,6 +1017,36 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 	if out := e.ok("pat", "help"); !strings.Contains(out, "--reply-footer TEXT") {
 		t.Fatal(out)
 	}
+}
+
+func TestWorkstreamAIReviewFlags(t *testing.T) {
+	e := newEnv(t)
+	e.ok("operator", "workstream", "set", "default", "--required-ai-reviewers", "Acme-Reviewer[bot],acme-reviewer", "--fallback-approvers", "sam,pat")
+	checkJSON := func(wantReviewers, wantApprovers []string) {
+		t.Helper()
+		out := e.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 {
+			t.Fatal(out, err)
+		}
+		review := views[0].Review
+		if !reflect.DeepEqual(review.RequiredAIReviewers, wantReviewers) || !reflect.DeepEqual(review.FallbackApprovers, wantApprovers) {
+			t.Fatal(out)
+		}
+	}
+	checkJSON([]string{"acme-reviewer"}, []string{"pat", "sam"})
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ai:acme-reviewer,fallback:pat/sam") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--required-ai-reviewers", "!bad"}, {"--fallback-approvers", " pat"}, {"--fallback-approvers", "pat", "--run-as", "example"}} {
+		if out, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(args, out)
+		}
+	}
+	e.ok("operator", "workstream", "set", "default", "--fallback-approvers", "")
+	checkJSON([]string{"acme-reviewer"}, []string{})
+	e.ok("operator", "workstream", "set", "default", "--required-ai-reviewers", "")
+	checkJSON([]string{}, []string{})
 }
 
 func TestWorkstreamPRFooterFlag(t *testing.T) {

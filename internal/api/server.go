@@ -183,6 +183,8 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
+	PushedBy    string               `json:"pushed_by,omitempty"`
+	ChecksGreen bool                 `json:"checks_green,omitempty"`
 	MergeCommit string               `json:"merge_commit,omitempty"`
 	MergedAt    time.Time            `json:"merged_at,omitzero"`
 	Reason      string               `json:"reason,omitempty"`
@@ -434,7 +436,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 		case "rework-fixed":
 			return eng.ReworkFixed(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By)
 		case "merged":
-			return eng.PRMerged(ctx, c.actor, c.requestID, req.SliceID, req.By, flow.MergeDetails{MergeCommit: req.MergeCommit, MergedAt: req.MergedAt})
+			return eng.PRMergedWith(ctx, c.actor, c.requestID, req.SliceID, req.By,
+				flow.MergedPR{Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, PushedBy: req.PushedBy, ChecksGreen: req.ChecksGreen},
+				flow.MergeDetails{MergeCommit: req.MergeCommit, MergedAt: req.MergedAt})
 		}
 		return flow.Result{}, &flow.Error{Code: flow.CodeNotFound, Message: "unknown GitHub event " + r.PathValue("event")}
 	}))
