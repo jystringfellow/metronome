@@ -11,7 +11,11 @@ import (
 func TestReviewSettled(t *testing.T) {
 	failure := errors.New("unavailable")
 	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
-	trusted := Comment{Author: Author{Login: "sam", Person: true}, CreatedAt: start}
+	trusted := Comment{Author: Author{Login: "sam", Person: true}, Body: "Please add a test", CreatedAt: start}
+	command := trusted
+	command.Body = "/metronome fix\nAddress it"
+	commandReply := command
+	commandReply.CreatedAt = start.Add(time.Second)
 	author := Comment{Author: Author{Login: "PAT[bot]", Bot: true}, CreatedAt: start.Add(time.Second)}
 	viewer := Comment{Author: Author{Login: "EXAMPLE", Bot: true}, CreatedAt: start.Add(time.Second)}
 	pending := flow.PendingReplies{Repo: "acme/app", Number: 7, Head: "earlier"}
@@ -23,7 +27,12 @@ func TestReviewSettled(t *testing.T) {
 		canWrite func(string) (bool, error)
 	}
 	thread := func(f *fixture, comments ...Comment) {
-		f.read.Activity.Threads = []Thread{{Comments: comments}}
+		f.read.Activity.Threads = []Thread{{ID: "T1", Comments: comments}}
+	}
+	recorded := func(f *fixture, kind, entry, repo string, number int, carriedBy string) {
+		thread(f, trusted)
+		f.sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: "X", Kind: kind, EntryID: entry},
+			Repo: repo, Number: number, CarriedBy: carriedBy}}
 	}
 	for _, test := range []struct {
 		name   string
@@ -49,7 +58,32 @@ func TestReviewSettled(t *testing.T) {
 			f.sl.PendingReplies = []flow.PendingReplies{{Repo: pending.Repo, Number: pending.Number},
 				{Repo: "acme/other", Number: pending.Number, Head: pending.Head}, {Repo: pending.Repo, Number: 8, Head: pending.Head}}
 		}, ReadinessReady, "", nil},
-		{"unanswered", func(f *fixture) { thread(f, trusted) }, ReadinessNotReady, "a trusted review thread is unanswered", nil},
+		{"plain feedback thread", func(f *fixture) { thread(f, trusted) }, ReadinessNotReady, "a trusted review thread is unanswered", nil},
+		{"command thread", func(f *fixture) { thread(f, command) }, ReadinessReady, "", nil},
+		{"command reply in a feedback thread", func(f *fixture) { thread(f, trusted, commandReply) }, ReadinessReady, "", nil},
+		{"untrusted command does not exempt", func(f *fixture) {
+			untrusted := commandReply
+			untrusted.Author = Author{Login: "checker[bot]", Bot: true}
+			thread(f, trusted, untrusted)
+		}, ReadinessNotReady, "a trusted review thread is unanswered", nil},
+		{"recorded command thread", func(f *fixture) { recorded(f, "thread", "T1", "acme/app", 7, "") }, ReadinessReady, "", nil},
+		{"recorded command carried", func(f *fixture) { recorded(f, "thread", "T1", "acme/app", 7, "R1") }, ReadinessNotReady, "", nil},
+		{"recorded command other thread", func(f *fixture) { recorded(f, "thread", "T2", "acme/app", 7, "") }, ReadinessNotReady, "", nil},
+		{"recorded command other PR", func(f *fixture) { recorded(f, "thread", "T1", "acme/app", 8, "") }, ReadinessNotReady, "", nil},
+		{"recorded command other repo", func(f *fixture) { recorded(f, "thread", "T1", "acme/other", 7, "") }, ReadinessNotReady, "", nil},
+		{"recorded command other kind", func(f *fixture) { recorded(f, "review", "T1", "acme/app", 7, "") }, ReadinessNotReady, "", nil},
+		{"command disabled", func(f *fixture) {
+			f.settings.Command = ""
+			thread(f, command)
+		}, ReadinessNotReady, "a trusted review thread is unanswered", nil},
+		{"command permission error", func(f *fixture) {
+			f.read.Activity.Visibility = "PUBLIC"
+			f.settings.TrustedBots = []string{"checker"}
+			f.canWrite = func(string) (bool, error) { return false, failure }
+			opener := trusted
+			opener.Author = Author{Login: "checker[bot]", Bot: true}
+			thread(f, opener, commandReply)
+		}, ReadinessUnknown, "review permission unavailable", failure},
 		{"truncated with pending", func(f *fixture) {
 			f.read.Truncated = true
 			f.sl.PendingReplies = []flow.PendingReplies{pending}

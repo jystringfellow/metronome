@@ -63,6 +63,35 @@ func TestHoldReviewCommandsReplaysWithLegacyFloor(t *testing.T) {
 	}
 }
 
+func TestReworkFixedClearsHeld(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("example")
+	id := claim.SliceID
+	h.ok(h.eng.Submit(ctx(), "example", "", claim.RunID, "metronome/I1.1"))
+	h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 7, "head-a"))
+	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", id, "head-a", true, true))
+	h.ok(h.eng.HoldReviewCommands(ctx(), "github", "", id, "acme/app", 7))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "head-a", false))
+	if sl := h.slice(id); sl.Status != flow.SliceStalled || sl.CommandTracking == nil || !sl.CommandTracking.Held {
+		t.Fatal(sl)
+	}
+	result := h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 7, "head-b", "sam"))
+	if len(result.Events) != 3 || result.Events[2].Type != flow.EvReworkFixed {
+		t.Fatal(result.Events)
+	}
+	assertFixed := func() {
+		t.Helper()
+		if sl := h.slice(id); sl.Status != flow.SliceInReview || sl.CommandTracking == nil || sl.CommandTracking.Held {
+			t.Fatal(sl)
+		}
+	}
+	assertFixed()
+	h.eng = h.reload()
+	assertFixed()
+}
+
 func TestReviewCommandSharedOwnership(t *testing.T) {
 	h, sl, command := reviewCommandHarness(t)
 	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number))

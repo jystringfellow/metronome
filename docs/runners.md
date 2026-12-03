@@ -382,8 +382,10 @@ Request changes. A note does not create an event, and a restart can report the c
 The poller waits to record `ready-for-review` until activity is complete for the recorded PR head, the viewer
 is known, and pending replies on that PR are posted. An unresolved thread opened by a trusted commenter other
 than the PR author or poller viewer is answered only when the author or viewer comments in that thread strictly
-later. Required AI reviewer status alone does not make a bot trusted. Missing review access, incomplete or
-wrong-head activity, and failed reads or capture leave the slice in `pr_open`; the poll reports
+later. An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not
+hold review entry: the rework can answer it. Required AI reviewer status alone does not make a bot trusted.
+Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
+`pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
 
 On the slice's recorded, open PR, Metronome captures trusted commands during the hold, in review, or back in

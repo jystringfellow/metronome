@@ -48,6 +48,67 @@ func (test *commandPoll) feedback() github.Comment {
 	return github.Comment{ID: "C1", Author: github.Author{Login: "sam", Person: true}, Body: "Please add a test", CreatedAt: test.clock}
 }
 
+func TestPollCommandThreadDoesNotHoldReviewEntry(t *testing.T) {
+	assertBrief := func(test *commandPoll, result github.PollResult, by, threadID, text string, ids ...string) {
+		test.t.Helper()
+		action := result.Recorded[len(result.Recorded)-1]
+		if action.Event != "review-rework" || action.Request.Trigger != "command" || action.Request.By != by {
+			test.t.Fatal(action)
+		}
+		history := test.brief(test.claim(), ids...)
+		if history.ReviewTrigger != "command" || history.ReworkBy != by || len(history.ReviewComments) != 1 ||
+			history.ReviewComments[0].ID != threadID || strings.Count(history.ReviewComments[0].Text, text) != 1 {
+			test.t.Fatal(history)
+		}
+		test.poll()
+	}
+	for _, name := range []string{"new thread during hold", "reply in held thread"} {
+		t.Run(name, func(t *testing.T) {
+			test := newCommandPoll(t, false)
+			test.snap.HeadChecks = github.ChecksSuccess
+			test.reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{test.feedback()}}}
+			test.heldPoll("a trusted review thread is unanswered", 0, "pr-opened", "checks")
+			command := test.comment("A", "sam", "Address A")
+			threadID := "T1"
+			if name == "new thread during hold" {
+				threadID = "T2"
+				test.reviews.activity.Threads[0].Resolved = true
+				test.reviews.activity.Threads = append(test.reviews.activity.Threads, github.Thread{ID: threadID, Comments: []github.Comment{command}})
+			} else {
+				thread := &test.reviews.activity.Threads[0]
+				thread.Comments = append(thread.Comments, command)
+			}
+			result := test.admit("review-command", "ready-for-review", "review-rework")
+			assertBrief(test, result, "sam", threadID, "Address A", "A")
+		})
+	}
+	t.Run("after submit before green checks", func(t *testing.T) {
+		test := newCommandPoll(t, false)
+		test.poll("pr-opened")
+		test.reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{test.comment("A", "sam", "Address A")}}}
+		test.poll()
+		test.clock = test.clock.Add(time.Minute)
+		test.snap.HeadChecks = github.ChecksSuccess
+		result := test.admit("checks", "ready-for-review", "review-rework")
+		assertBrief(test, result, "sam", "T1", "Address A")
+	})
+	t.Run("during a rework run", func(t *testing.T) {
+		test := newCommandPoll(t, true)
+		test.conflict()
+		test.reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{test.comment("A", "sam", "Address A")}}}
+		test.poll("review-command")
+		first := test.claim()
+		test.brief(first, "A")
+		test.reviews.activity.Threads = append(test.reviews.activity.Threads, github.Thread{ID: "T2", Comments: []github.Comment{test.comment("B", "pat", "Address B")}})
+		test.poll("review-command")
+		test.submit(first, flow.ReviewReply{Comment: "T1", Addressed: true})
+		test.clock = test.clock.Add(time.Minute)
+		test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
+		result := test.admit("pr-opened", "checks", "review-replies", "ready-for-review", "review-rework")
+		assertBrief(test, result, "pat", "T2", "Address B", "B")
+	})
+}
+
 func TestPollReadyForReviewHold(t *testing.T) {
 	failure := errors.New("unavailable")
 	for _, scenario := range []struct {

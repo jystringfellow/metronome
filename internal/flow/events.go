@@ -1102,6 +1102,9 @@ func (s *State) apply(e Event) error {
 		} else {
 			sl.resetReworkMarks()
 		}
+		if sl.CommandTracking != nil {
+			sl.CommandTracking.Held = false
+		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""

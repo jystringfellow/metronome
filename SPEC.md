@@ -204,8 +204,10 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
 - The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
   a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
   counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
-  the PR author or viewer comments in that thread strictly later. Trust uses the usual comment rules; required
-  AI reviewer status alone is not trust. No review source, unreadable, incomplete or wrong-head activity,
+  the PR author or viewer comments in that thread strictly later. An unanswered thread with a live trusted fix
+  command or an uncarried recorded fix command does not hold review entry: command rework can answer it.
+  Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
+  unreadable, incomplete or wrong-head activity,
   failed capture or permission reads, and an unknown viewer fail closed.
 - On first admission and after approval withdrawal, the hold starts command tracking in `pr_open`. Its floor
   is `ReadySince`: the first recorded green, non-draft checks time for the head. If checks were already green

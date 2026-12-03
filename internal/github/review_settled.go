@@ -64,9 +64,36 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, 
 				return unknown("review permission unavailable"), err
 			}
 			if counted {
+				hasCommand, err := holdsFixCommand(thread, settings, sl, snap, activity, canWrite, canAnswer)
+				if err != nil {
+					return unknown("review permission unavailable"), err
+				}
+				if hasCommand {
+					break
+				}
 				return reviewNotReady("a trusted review thread is unanswered"), nil
 			}
 		}
 	}
 	return HumanReviewResult{Readiness: ReadinessReady, Reason: "review activity settled"}, nil
+}
+
+func holdsFixCommand(thread Thread, settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, activity *Activity, canWrite func(string) (bool, error), canAnswer func(Comment) bool) (bool, error) {
+	for _, command := range sl.ReviewCommands {
+		if command.Kind == "thread" && command.EntryID == thread.ID && command.CarriedBy == "" &&
+			command.Repo == snap.Repo && command.Number == snap.Number {
+			return true, nil
+		}
+	}
+	for _, comment := range thread.Comments {
+		matched, _ := commandBody(comment.Body, settings.Command)
+		if !matched || canAnswer(comment) {
+			continue
+		}
+		counted, err := Counted(comment, settings, sl, activity, canWrite)
+		if counted || err != nil {
+			return counted, err
+		}
+	}
+	return false, nil
 }
