@@ -357,6 +357,32 @@ func TestNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestNotifyRulesConfig(t *testing.T) {
+	for _, every := range []string{"1s", "9s"} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"default","notify":{"every":"` + every + `","command":["example"],"rules":true}}]}`))
+		if err != nil || !cfg.Workstreams[0].Notify.Rules || cfg.Workstreams[0].Notify.Interval().String() != every {
+			t.Fatal(cfg, err)
+		}
+	}
+}
+
+func TestNotifyRulesDecisionRecord(t *testing.T) {
+	data, err := os.ReadFile("../../SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(data), "- Personal notify rules (2026-12-03):")
+	if !found {
+		t.Fatal("SPEC.md is missing the dated personal notify rules decision")
+	}
+	decision, _, _ := strings.Cut(rest, "\n\n")
+	for _, required := range []string{"F159(7)", "Moderation remains Open", "proposed tier is 3"} {
+		if !strings.Contains(decision, required) {
+			t.Errorf("personal notify rules decision is missing %q", required)
+		}
+	}
+}
+
 func TestADOConnectorTakeAssigned(t *testing.T) {
 	cfg := Config{Connectors: []Connector{{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://dev.azure.com/example", Projects: []string{"acme"}, Assignee: "team@example.com"}}}
 	policy, err := cfg.LoopPolicy(nil)

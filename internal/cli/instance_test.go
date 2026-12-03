@@ -85,6 +85,27 @@ func (sink flushSink) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func TestInstanceNotifyRulesRegistration(t *testing.T) {
+	local := &app{client: &api.Client{}, out: io.Discard, errOut: io.Discard}
+	for _, rules := range []string{"", `,"rules":false`, `,"rules":true`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"default","notify":{"every":"1s","command":["example"]` + rules + `}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names, kinds []string
+		for _, loop := range local.instanceLoops(cfg) {
+			names, kinds = append(names, loop.Name), append(kinds, loop.Kind)
+		}
+		wantNames, wantKinds := []string{"notify default"}, []string{"notify"}
+		if cfg.Workstreams[0].Notify.Rules {
+			wantNames, wantKinds = append(wantNames, "notify-rules default"), append(wantKinds, "notify_rules")
+		}
+		if !slices.Equal(names, wantNames) || !slices.Equal(kinds, wantKinds) {
+			t.Fatal(rules, names, kinds)
+		}
+	}
+}
+
 func TestBuildLoopIgnoresDeferredFlushErrors(t *testing.T) {
 	roundFailure := errors.New("private-value round failed")
 	for _, tc := range []struct {

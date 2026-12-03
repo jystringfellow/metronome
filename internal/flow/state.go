@@ -379,6 +379,11 @@ type State struct {
 	inReviewAt     map[string]time.Time
 	waitWorkstream map[string]string
 	notified       map[string]time.Time
+	rules          map[string]*Rule
+	liveRules      map[ruleIndex][]string
+	rulePending    map[string]RuleMatch
+	ruleReleased   map[string]string
+	nextRule       int
 	prRegistry     map[string]RegisteredPR
 	seen           map[string]struct{}
 	lastSeq        int64
@@ -404,6 +409,10 @@ func NewState() *State {
 		inReviewAt:     map[string]time.Time{},
 		waitWorkstream: map[string]string{},
 		notified:       map[string]time.Time{},
+		rules:          map[string]*Rule{},
+		liveRules:      map[ruleIndex][]string{},
+		rulePending:    map[string]RuleMatch{},
+		ruleReleased:   map[string]string{},
 		prRegistry:     map[string]RegisteredPR{},
 		seen:           map[string]struct{}{},
 	}
