@@ -1157,7 +1157,15 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 			return fail(CodeConflict, "only the recorded PR can return slice %s to review", sl.ID)
 		}
 		if headSHA == sl.PR.HeadSHA {
-			return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
+			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
+				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
+			}
+			if by != "" {
+				return fail(CodeConflict, "nothing was pushed to %s; a green rerun on the failed head returns slice %s to review without a pusher, so leave out --by", headSHA, sl.ID)
+			}
+			d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
+			d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+			return nil
 		}
 		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})

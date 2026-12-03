@@ -491,6 +491,87 @@ func TestReworkFixedReturnsToReviewAndReplays(t *testing.T) {
 	}
 }
 
+func TestReworkFixedOnAGreenRerunOfTheFailedHead(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	head := h.slice(id).PR.HeadSHA
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+	before := h.slice(id)
+	if before.Status != flow.SliceStalled || before.ReworkReason != flow.ResumeChecksFailed || before.FailedHead != head || before.PR.CommandsFrom.IsZero() {
+		t.Fatalf("slice before rerun = %+v, PR = %+v", before, before.PR)
+	}
+	commandsFrom, headSeenAt := before.PR.CommandsFrom, before.PR.HeadSeenAt
+	h.clock.advance(time.Minute)
+	result := h.ok(h.eng.ReworkFixed(ctx(), "github", "fixed", id, "acme/app", 10, head, ""))
+	if len(result.Events) != 2 || result.Events[0].Type != flow.EvChecksCompleted || result.Events[1].Type != flow.EvReworkFixed {
+		t.Fatal(result)
+	}
+	var checks struct {
+		HeadSHA string `json:"head_sha"`
+		Success bool   `json:"success"`
+	}
+	if err := json.Unmarshal(result.Events[0].Data, &checks); err != nil || checks.HeadSHA != head || !checks.Success {
+		t.Fatalf("checks = %+v, decode error = %v", checks, err)
+	}
+	sl := h.slice(id)
+	if sl.Status != flow.SliceInReview || !sl.HoldsReview || sl.HoldsExecute || sl.Rework || sl.Resume != "" || sl.ReworkReason != "" || sl.FailedHead != "" ||
+		sl.PR.HeadSHA != head || !sl.PR.ChecksGreen || !sl.PR.ChecksRecorded || sl.PR.CommandsFrom != commandsFrom || sl.PR.HeadSeenAt != headSeenAt {
+		t.Fatalf("slice after rerun = %+v, PR = %+v", sl, sl.PR)
+	}
+	h.eng = h.reload()
+	if !reflect.DeepEqual(h.slice(id), sl) {
+		t.Fatal("replayed state differs", h.slice(id))
+	}
+}
+
+func TestReworkFixedOnTheFailedHeadDoesNotReapplyAnOldChangeRequest(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	requestID := "github:I1.1:acme/app#10:review:r1"
+	h.ok(h.eng.PRChangesRequested(ctx(), "github", requestID, id, "rev"))
+	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "ccc", "sam"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "ccc", false))
+	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "ccc", ""))
+	before, count := h.slice(id), len(h.eng.EventsAfter(0, 0))
+	result := h.ok(h.eng.PRChangesRequested(ctx(), "github", requestID, id, "rev"))
+	if !result.Duplicate || !reflect.DeepEqual(h.slice(id), before) || len(h.eng.EventsAfter(0, 0)) != count {
+		t.Fatalf("repeated review changed the slice: %+v, result = %+v", h.slice(id), result)
+	}
+}
+
+func TestReworkFixedOnTheRecordedHeadRefusesInvalidRequests(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	refuse := func(head, by, message string) {
+		t.Helper()
+		before, count := h.slice(id), len(h.eng.EventsAfter(0, 0))
+		_, err := h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, head, by)
+		wantCode(t, err, flow.CodeConflict)
+		if !strings.Contains(err.Error(), message) || !reflect.DeepEqual(h.slice(id), before) || len(h.eng.EventsAfter(0, 0)) != count {
+			t.Fatalf("refused request changed the slice or gave the wrong error: %+v, error = %v", h.slice(id), err)
+		}
+	}
+	h.ok(h.eng.PRChangesRequested(ctx(), "github", "", id, "rev"))
+	refuse(h.slice(id).PR.HeadSHA, "", "sent back for rework")
+	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "bbb", "sam"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "bbb", false))
+	if sl := h.slice(id); sl.Status != flow.SliceStalled || sl.ReworkReason != flow.ResumeChecksFailed || sl.FailedHead != "bbb" {
+		t.Fatal(sl)
+	}
+	refuse("bbb", "sam", "nothing was pushed")
+	h.newHead(id, "ccc")
+	refuse("ccc", "", "sent back for rework")
+}
+
 func TestReworkFixedRefusesInvalidRequests(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
