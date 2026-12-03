@@ -31,6 +31,37 @@ type ReviewReply struct {
 	Note      string `json:"note,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+type ReviewScope struct {
+	Repo, HeadSHA, SliceID      string
+	Number                      int
+	Cutoff, FirstSeenAt         time.Time
+	Approvers, Handled, Replies []string
+	Owned, Stored               []string
+	Settings                    ReviewSettings
+	Live                        bool
+}
+
+func (h SliceHistory) ReviewScope() (ReviewScope, bool) {
+	if h.reviewScope == nil {
+		return ReviewScope{}, false
+	}
+	scope := *h.reviewScope
+	scope.Approvers = slices.Clone(scope.Approvers)
+	scope.Handled = slices.Clone(scope.Handled)
+	scope.Replies = slices.Clone(scope.Replies)
+	scope.Owned = slices.Clone(scope.Owned)
+	scope.Stored = slices.Clone(scope.Stored)
+	scope.Settings = scope.Settings.clone()
+	return scope, true
+}
+
+type LiveReplies struct {
+	Repo    string
+	Number  int
+	Entries []ReviewComment
+}
+
 type PendingReplies struct {
 	RunID     string          `json:"run_id"`
 	Repo      string          `json:"repo,omitempty"`
@@ -73,10 +104,14 @@ func ValidateReplyIDs(replies []ReviewReply, pages ...[]ReviewComment) error {
 			known[comment.ID] = true
 		}
 	}
+	var unknown []string
 	for _, reply := range replies {
 		if !known[reply.Comment] {
-			return fail(CodeInvalid, "reply does not name a brief comment")
+			unknown = append(unknown, reply.Comment)
 		}
+	}
+	if len(unknown) != 0 {
+		return fail(CodeInvalid, "reply does not name a brief comment: %q", unknown)
 	}
 	return nil
 }
@@ -153,7 +188,10 @@ func (s ReviewSettings) CanApprove(login string) bool {
 }
 
 func (ws Workstream) ReviewSettings() ReviewSettings {
-	settings := resolveSettings(reviewFields, DefaultReviewSettings(), ws.settingDefaults().Review, ws.OwnReview)
+	return resolveSettings(reviewFields, DefaultReviewSettings(), ws.settingDefaults().Review, ws.OwnReview).clone()
+}
+
+func (settings ReviewSettings) clone() ReviewSettings {
 	settings.Logins = slices.Clone(settings.Logins)
 	settings.TrustedBots = slices.Clone(settings.TrustedBots)
 	settings.RequiredAIReviewers = slices.Clone(settings.RequiredAIReviewers)
