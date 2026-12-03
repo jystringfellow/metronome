@@ -128,8 +128,12 @@ func DefaultReviewSettings() ReviewSettings {
 	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
+func NormalizeBotLogin(login string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+}
+
 func (s ReviewSettings) CanApprove(login string) bool {
-	login = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+	login = NormalizeBotLogin(login)
 	return !slices.Contains(s.RequiredAIReviewers, login) && !slices.Contains(s.TrustedBots, login)
 }
 
@@ -306,12 +310,20 @@ func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workst
 		if ws == nil {
 			return errUnknown("workstream", workstream)
 		}
-		settings, err := partial.Merge(ws.ReviewSettings())
+		previous := ws.ReviewSettings()
+		settings, err := partial.Merge(previous)
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(settings, ws.ReviewSettings()) {
+		if !reflect.DeepEqual(settings, previous) {
 			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{workstream, settings})
+			if !slices.Equal(settings.RequiredAIReviewers, previous.RequiredAIReviewers) || !slices.Equal(settings.FallbackApprovers, previous.FallbackApprovers) {
+				for _, sl := range sortedSlices(d.s) {
+					if sl.Workstream == workstream {
+						d.closeReviewAsks(sl.ID, "review settings changed")
+					}
+				}
+			}
 		}
 		return nil
 	})
@@ -376,6 +388,7 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 		if err := validateComments(comments); err != nil {
 			return err
 		}
+		d.closeReviewAsks(sl.ID, "review rework requested")
 		d.emit(EvReviewReworkRequested, ReviewReworkRequest{sliceID, headSHA, trigger, by, comments})
 		return nil
 	})

@@ -114,11 +114,11 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 	for _, work := range items {
 		id := ref(work.ID)
 		taken := work.AssignedTo != "" && includesFold(takeAssigned, work.AssignedTo)
-		matched = matched || taken
 		if finished(work.State) {
 			result.Notes = append(result.Notes, fmt.Sprintf("%s is %s; finished, not offered", id, work.State))
 			continue
 		}
+		matched = matched || taken
 		backlog := flow.BacklogItem{Ref: id, Title: work.Title, Owner: work.AssignedTo, ClaimedBy: work.AssignedTo}
 		if taken {
 			person, state := takeoverText(work.AssignedTo), takeoverText(work.State)
@@ -222,7 +222,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				if backlog.ClaimedBy == "" {
 					backlog.ClaimedBy = "too many linked pull requests"
 				}
-				result.Notes = append(result.Notes, fmt.Sprintf("%s has more than 10 linked pull requests; only PR: lines are kept and the item is held; remove extra hyperlinks or add PR: lines", id))
+				result.Notes = append(result.Notes, fmt.Sprintf("%s has more than 10 linked pull requests; only PR: lines are kept and the item is held; remove PR: lines or pull request Hyperlinks until at most 10 remain", id))
 			}
 		}
 		if repo == "" && len(backlog.PRs) > 0 {

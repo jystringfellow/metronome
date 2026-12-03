@@ -479,15 +479,44 @@ func TestBoardPagePlanGate(t *testing.T) {
 
 func TestBoardPagePlanGatePR(t *testing.T) {
 	boardBrowserPath(t)
-	handler, _ := observeBoardRequests(t, api.Handler(planGatePRFixture(t)))
-	page := openBoardBrowser(t, handler)
-	page.open("/items/I1?workstream=example")
-	page.waitFor(`document.querySelector('[role="dialog"] a[href="https://github.com/acme/app/pull/12"]')`)
-	page.check(noBoardWrites + ` && (() => {
-		const section = ` + boardDialogSection("Plan approval") + `;
-		return section?.textContent.includes('Approved automatically') &&
-			!Array.from(section.querySelectorAll('code')).some(code => code.textContent.includes('plan send-back'));
-	})()`)
+	for _, kind := range []string{"opened", "adopted only"} {
+		t.Run(kind, func(t *testing.T) {
+			handler := api.Handler(planGatePRFixture(t))
+			fixture := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if kind != "adopted only" || r.URL.Path != "/v1/board" {
+					handler.ServeHTTP(w, r)
+					return
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, r)
+				var board api.Board
+				if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid board fixture", http.StatusInternalServerError)
+					return
+				}
+				for index := range board.Slices {
+					slice := &board.Slices[index]
+					if slice.ID == "I1.1" {
+						slice.Adopted = &flow.AdoptedPR{Repo: slice.PR.Repo, Number: slice.PR.Number}
+						slice.PR = nil
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(board)
+			})
+			observed, _ := observeBoardRequests(t, fixture)
+			page := openBoardBrowser(t, observed)
+			page.open("/items/I1?workstream=example")
+			if kind == "opened" {
+				page.waitFor(`document.querySelector('[role="dialog"] a[href="https://github.com/acme/app/pull/12"]')`)
+			}
+			page.waitFor(boardDialogSection("Asks") + `?.textContent.includes('pat · verify · I1')`)
+			page.check(noBoardWrites + ` && ` + boardDialogSection("Plan approval") + `?.textContent.includes('Approved automatically') &&
+				` + boardDialogSection("Asks") + `?.textContent.includes('Answer to acknowledge') &&
+				!document.querySelector('[role="dialog"]').textContent.includes('metronome plan send-back I1')`)
+		})
+	}
 }
 
 func TestBoardPagePlanSendBack(t *testing.T) {
@@ -668,6 +697,28 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 	}
 	page.check(`!document.querySelector('[role="dialog"]').innerText.includes('Ready to merge') &&
 		!document.querySelector('[role="dialog"]').innerText.includes('merger is responsible')`)
+}
+
+func TestBoardPageHumanReviewAsk(t *testing.T) {
+	boardBrowserPath(t)
+	eng, req := humanReviewFixture(t)
+	ok := boardRequireResult(t)
+	ok(eng.HumanReviewNeeded(t.Context(), "github", humanReviewKey(req), flow.HumanReviewRaise{
+		SliceID: req.SliceID, Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, URL: req.URL, Reviewers: req.Reviewers,
+	}))
+	handler, _ := observeBoardRequests(t, api.Handler(eng))
+	page := openBoardBrowser(t, handler)
+	page.open("/?workstream=default")
+	page.waitFor(`document.querySelector('#attention')?.innerText.includes('pat · I1.1 ready for human review acme/app#7')`)
+	page.focus(`#card-slice-I1\.1`)
+	page.key("Enter")
+	page.waitFor(boardDialogOpen)
+	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').innerText.includes('Review acme/app#7 on GitHub · pat') &&
+		document.querySelector('[data-key="detail:next:pr"]').href === 'https://example.com/acme/app/pull/7' &&
+		!document.querySelector('[role="dialog"]').innerText.includes('metronome answer')`)
+	ok(eng.PROpened(t.Context(), "github", "new-head", req.SliceID, req.Repo, req.Number, "head-b"))
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('I1.1 review ask closed: PR head changed')`)
 }
 
 func TestBoardPageThemed(t *testing.T) {

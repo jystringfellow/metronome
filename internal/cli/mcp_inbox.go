@@ -49,6 +49,8 @@ func inboxSlice(board api.Board, id string) *flow.Slice {
 
 func inboxTools(flag flow.Flag, item *flow.Item) (string, []string, int64) {
 	switch {
+	case flag.Ask == flow.AskReview:
+		return "", nil, 0
 	case flag.Ask == flow.AskMerge:
 		return "merge_pr", nil, 0
 	case flag.Subject.Kind == flow.SubjectItem && item != nil:
@@ -72,7 +74,7 @@ type inboxAsk struct {
 	RaisedAt         time.Time    `json:"raised_at"`
 	ItemID           string       `json:"item_id"`
 	SliceID          string       `json:"slice_id"`
-	Tool             string       `json:"tool"`
+	Tool             string       `json:"tool,omitempty"`
 	OtherTools       []string     `json:"other_tools,omitempty"`
 	ProposalRevision int64        `json:"proposal_revision,omitempty"`
 }

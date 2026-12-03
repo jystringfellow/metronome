@@ -51,7 +51,7 @@ function Details({ item, lookup, events, selection }: {
   const slices = lookup.itemSlices.get(item.id) ?? [];
   const asks = lookup.itemFlags.get(item.id) ?? [];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
-  const [command, explanation, alternative, pr, mergeAsk] = nextStep(item, slices, asks, lookup, now);
+  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now);
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
   const sendBack = `metronome plan send-back ${shellArg(item.id)} --reason TEXT`;
@@ -102,7 +102,9 @@ function Details({ item, lookup, events, selection }: {
     <Section title="Assignment"><Typography>{item.assignment ?
       `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography></Section>
     <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
-      <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong><Typography>{ask.question}</Typography>
+      <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong>
+      <Typography>{ask.id === item.auto_approval?.notice_id && !canWithdraw ?
+        'Answer to acknowledge the automatic plan approval.' : ask.question}</Typography>
       {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
     </li>)}</ul> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
@@ -111,7 +113,7 @@ function Details({ item, lookup, events, selection }: {
         <Typography color="text.secondary">Older events are not loaded. Run metronome events for the full log.</Typography>}
     </Section>
     <Section title="Next step"><Typography>{explanation}</Typography>
-      {pr && <PRLink pr={pr} ask={mergeAsk} linkKey="detail:next:pr" />}
+      {pr && <PRLink pr={pr} ask={prAsk} linkKey="detail:next:pr" />}
       {command && <Command key={command} command={command} alternative={alternative} release={item.holds_release} />}
     </Section>
   </DialogContent>;

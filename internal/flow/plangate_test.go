@@ -348,10 +348,19 @@ func TestPlanGateSendBack(t *testing.T) {
 		if retargeted.ID != ask.ID || retargeted.Question != ask.Question {
 			t.Fatal(retargeted)
 		}
-		_, err := h.eng.SendBackPlan(ctx(), "lee", "", "I1", reason)
+		before := h.item("I1")
+		result, err := h.eng.SendBackPlan(ctx(), "lee", "", "I1", reason)
 		wantCode(t, err, flow.CodeForbidden)
-		_, err = h.eng.ApprovePlan(ctx(), "lee", "", "I1", nil)
+		wantEventTypes(t, result)
+		result, err = h.eng.ApprovePlan(ctx(), "lee", "", "I1", nil)
 		wantCode(t, err, flow.CodeConflict)
+		wantEventTypes(t, result)
+		if got := h.item("I1"); !reflect.DeepEqual(got, before) {
+			t.Fatal(got)
+		}
+		if got := wantPlanApprovalAsk(h, "lee", "lee", true); !reflect.DeepEqual(got, retargeted) {
+			t.Fatal(got)
+		}
 	})
 	t.Run("automatic approval PR on queued slice", func(t *testing.T) {
 		h := planGateHarness(t, flow.PlanGate{Approval: "never"}, intp(1))
@@ -409,7 +418,7 @@ func TestPlanGateSendBack(t *testing.T) {
 			}
 		})
 	}
-	for _, scenario := range []string{"before claim", "after claim", "after acknowledgement", "open slice ask", "plan full"} {
+	for _, scenario := range []string{"before claim", "after claim", "after claim and drop", "after acknowledgement", "open slice ask", "plan full"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := planGateHarness(t, flow.PlanGate{Approval: "never"}, intp(1))
 			claim := claimGatePlan(h)
@@ -421,10 +430,14 @@ func TestPlanGateSendBack(t *testing.T) {
 			wantCode(t, err, flow.CodeForbidden)
 			proposeWithToken(h, claim)
 			noticeID := h.item("I1").AutoApproval.NoticeID
-			if scenario == "after claim" {
-				h.claim("example")
-				_, err := h.eng.SendBackPlan(ctx(), "pat", "", "I1", reason)
+			if scenario == "after claim" || scenario == "after claim and drop" {
+				execution := h.claim("example")
+				if scenario == "after claim and drop" {
+					h.ok(h.eng.ReleaseRun(ctx(), "example", "", execution.RunID))
+				}
+				result, err := h.eng.SendBackPlan(ctx(), "pat", "", "I1", reason)
 				wantCode(t, err, flow.CodeConflict)
+				wantEventTypes(t, result)
 				h.eng.View(func(state *flow.State) {
 					if flag := state.Flags[noticeID]; !flag.Closed || !strings.Contains(flag.Answer, "a slice was claimed") {
 						t.Fatal(flag)

@@ -13,6 +13,13 @@ import (
 	"testing"
 )
 
+func TestHumanReviewTransitionKnownWithoutDefaultMapping(t *testing.T) {
+	const transition = "human_review_needed"
+	if !KnownTransition(transition) || DefaultMapping()[transition] != "" {
+		t.Fatal("human review transition should be recognized without a default project status")
+	}
+}
+
 func publishPage(status, state, labels, assignees string) string {
 	return fmt.Sprintf(`{"data":{"repositoryOwner":{"projectV2":{"id":"P1","field":{"__typename":"ProjectV2SingleSelectField","id":"F1","options":[{"id":"ready","name":"Ready"},{"id":"progress","name":"In progress"},{"id":"review","name":"In review"},{"id":"done","name":"Done"}]},"items":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"PV1","content":{"__typename":"Issue","number":7,"state":%q,"body":"Metronome: MET-18","repository":{"nameWithOwner":"acme/app"},"assignees":{"nodes":%s},"labels":{"nodes":%s}},"fieldValueByName":{"name":%q}}]}}}}}`, state, assignees, labels, status)
 }

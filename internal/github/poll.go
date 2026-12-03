@@ -2,9 +2,12 @@ package github
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +22,7 @@ type Poller struct {
 	Reviews    ReviewSource
 	Skipped    *SkippedCommands
 	Now        func() time.Time
+	PollID     func() string
 	Client     *api.Client
 	Source     Source
 	Adopt      PRSource
@@ -48,6 +52,7 @@ func (s *SkippedCommands) first(sliceID, commentID string) bool {
 }
 
 type PollResult struct {
+	pollID        string
 	mergeSettings map[string]flow.MergeSettings
 	Recorded      []Action
 	Notes         []string
@@ -83,7 +88,7 @@ func (res *PollResult) repoError(repo, context string, err error) {
 }
 
 func (p Poller) Once(ctx context.Context) (PollResult, error) {
-	res := PollResult{missing: map[string]bool{}}
+	res := p.newPollResult()
 	var b api.Board
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
@@ -126,7 +131,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 
 func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) {
 	var b api.Board
-	res := PollResult{missing: map[string]bool{}}
+	res := p.newPollResult()
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
 	}
@@ -140,6 +145,18 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 	return res, nil
 }
 
+func (p Poller) newPollResult() PollResult {
+	res := PollResult{missing: map[string]bool{}}
+	if p.PollID != nil {
+		res.pollID = p.PollID()
+	} else {
+		var id [8]byte
+		rand.Read(id[:])
+		res.pollID = hex.EncodeToString(id[:])
+	}
+	return res
+}
+
 type dependencyWaiter struct{ sliceID, itemRef string }
 
 func discovers(sl flow.Slice) bool {
@@ -147,6 +164,14 @@ func discovers(sl flow.Slice) bool {
 }
 
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
+	var read ActivityRead
+	target := api.GitHubRequest{SliceID: sl.ID, TargetHead: sl.ReviewAskHead, PollID: res.pollID}
+	if len(sl.ReviewAsks) > 0 && sl.PR != nil {
+		target.TargetRepo, target.TargetNumber = sl.PR.Repo, sl.PR.Number
+		for _, ask := range sl.ReviewAsks {
+			target.AskIDs = append(target.AskIDs, ask.ID)
+		}
+	}
 	var snap *Snapshot
 	var err error
 	var discovered bool
@@ -190,6 +215,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			snap = &pr.Snapshot
 		}
 	}
+	if len(target.AskIDs) > 0 {
+		defer p.withdrawHumanReview(ctx, target, snap, res.settings[sl.Workstream], &read, res)
+	}
 	settings, exists := res.mergeSettings[sl.Workstream]
 	if !exists || settings == (flow.MergeSettings{}) {
 		settings = flow.DefaultMergeSettings()
@@ -226,7 +254,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			}
 			if len(sl.PendingReplies) > 0 {
 				before := len(res.Recorded)
-				p.postReplies(ctx, sl, snap, res)
+				p.postReplies(ctx, sl, snap, &read, res)
 				if len(res.Recorded) > before {
 					current, err := p.currentSlice(ctx, sl.ID)
 					if err != nil {
@@ -237,7 +265,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				}
 			}
 			if snap.State == PROpen && sl.Status == flow.SliceInReview && sl.PR != nil && sl.PR.HeadSHA == snap.HeadSHA && sl.PR.Repo == snap.Repo && sl.PR.Number == snap.Number {
-				p.recordActions(ctx, p.reviewActions(ctx, sl, snap, res), res)
+				reviewActions := p.reviewActions(ctx, sl, snap, &read, res)
+				p.recordActions(ctx, reviewActions, res)
+				if len(reviewActions) == 0 && len(target.AskIDs) == 0 && len(sl.ReviewAsks) == 0 {
+					p.raiseHumanReview(ctx, sl, snap, res.settings[sl.Workstream], &read, res)
+				}
 			}
 		}
 	}
@@ -317,8 +349,16 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 	for _, action := range actions {
 		var out flow.Result
 		if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
+			var status *api.StatusError
+			if action.Event == "human-review" && errors.As(err, &status) && status.Code == http.StatusConflict {
+				res.Notes = append(res.Notes, action.String()+": "+err.Error())
+				continue
+			}
 			res.Errors = append(res.Errors, action.String()+": "+err.Error())
 			return merged, false
+		}
+		if action.Event == "human-review" {
+			res.Notes = append(res.Notes, out.Notes...)
 		}
 		if out.Duplicate && action.Event == "changes-requested" {
 			res.Notes = append(res.Notes, action.Request.SliceID+": the change request from "+action.Request.By+" on this head was already acted on; waiting for them to review again")
@@ -336,7 +376,7 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 	return merged, true
 }
 
-func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) []Action {
+func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) []Action {
 	settings, ok := res.settings[sl.Workstream]
 	if !ok {
 		settings = flow.DefaultReviewSettings()
@@ -345,8 +385,9 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 	if p.Now != nil {
 		now = p.Now()
 	}
-	activity, err := p.Reviews.Activity(ctx, snap.Repo, snap.Number)
-	if err == nil && (activity == nil || activity.Truncated) {
+	p.readActivity(ctx, snap, read)
+	activity, err := read.Activity, read.Err
+	if err == nil && read.Truncated {
 		err = errors.New("incomplete GitHub review activity")
 	}
 	if err != nil {
