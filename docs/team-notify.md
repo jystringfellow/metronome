@@ -8,12 +8,66 @@ recorded in `pr_opened` or `pr_adopted`. It never reads unmapped repos or PRs fi
 the team's `since`. The cutoff is inclusive and uses Metronome's first recording time, not GitHub's
 creation time. Recording a PR again does not reset that time.
 
-Each round reads candidate PRs from GitHub and issues only open, non-draft PRs, even with failing or
+By default (legacy mode), each round reads candidate PRs from GitHub and issues only open, non-draft PRs, even with failing or
 missing checks. Drafts, including PRs that turn back into drafts, are held until a later read finds
 them ready. A replaced PR can still be told if it remains open. A PR observed closed or merged is
 recorded as ended; a merge recorded by Metronome also ends the slice's current PR. Ended is final:
 an ended PR is never issued, even if it is later reopened. Missing or unreadable PRs are skipped
 without adding them to carry; a round in which every candidate read fails reports a failure.
+
+## Stages
+
+Setting `team_notify.stages`, `per_head`, `stages_since`, or any `teams[].stages` opts into staged
+mode. The winning team's entry by name overrides the default `team_notify.stages`, which defaults
+to `["ready"]`. With a `route_command`, add a stage-only entry such as
+`{"name":"example","stages":["checks_green","merged"]}`. It supplies no repo mapping, destination,
+or cutoff and shares the name space with repo teams.
+
+- To ping when a PR is opened for review, set `"stages":["ready"]`.
+- To tell the team when checks go green and again when the PR merges, set
+  `"stages":["checks_green","merged"]`. Add `"per_head":true` to allow another checks notice on a new head.
+
+Lists must be nonempty, without duplicates, with non-terminal stages in the order shown and
+optional `merged` and `closed` after them (in either order):
+
+| Stage | Reached when | Reach time |
+| --- | --- | --- |
+| `ready` | The live PR is open and not a draft | Unknown |
+| `checks_green` | Ready and the live head's check rollup succeeds | Latest completion among the latest rollup runs; unknown if any time is missing |
+| `approved` | Ready and Metronome's current slice PR is approved on the live head | The `pr_approved` event for that approval |
+| `merge_ready` | Approved, with an open merge ask, green live checks, not conflicting, and neither dirty nor behind | When the merge ask was raised |
+| `merged`, `closed` | The live non-draft PR is merged or closed | GitHub's `mergedAt` or `closedAt` |
+
+Approval is Metronome's decision, not GitHub's review decision. The GitHub poller normally raises
+the merge ask after the engine's merge gates pass; live checks and mergeability are still required.
+The rollup uses `completedAt` for check runs and the reported timestamp for status contexts.
+
+The loop considers only the highest configured non-terminal stage that has been reached. It must
+not be passed, and the loop never fills in stages below the highest stage already told to that team.
+With `per_head`, the loop can repeat `checks_green` on a new head, but a previous `checks_green`
+receipt still blocks `ready` on every head, and a previous `approved` or `merge_ready` receipt
+still blocks `checks_green`. Each terminal stage can be told once per PR and team, independently
+of the non-terminal floor. A terminal live read never yields a non-terminal notice.
+
+Use the nonzero RFC 3339 `stages_since` cutoff to skip stages reached before it. When the reach
+time is unknown, the fallback is the PR's first recording time. In particular, a pre-cutoff PR's
+`ready` stage is treated as passed even if it leaves draft after the cutoff. Passed stages do not
+raise the floor. This is separate from the route's `since` cutoff, which still filters identities.
+
+The loop reads each candidate once per visit. It revisits open PRs while a configured receipt may
+still be owed (including for terminal stages or per-head checks). A closed PR stays in rotation while
+a receipt is owed; stages other than `closed` require that the slice still names the PR, the slice
+hasn't merged, and the item hasn't been dropped. Closed drafts are never told `closed`. A live open
+read clears a closed end, including on the same head, and notices resume above the previous floor.
+Recorded PR updates don't reopen a PR. A live or recorded merge can upgrade a closed end; merged
+ends are final and are eligible only for an outstanding `merged` receipt within the cutoff.
+A recorded merge reach takes precedence over the first end observation. If a recorded merge has
+no reach timestamp, the merge event's time (not the earlier close) determines whether it should
+be revisited to read GitHub's `mergedAt`. If that read still has no reach time, the cutoff falls
+back to first recording. Staged discovery also recognizes recorded merges after legacy closes
+without changing legacy eligibility or replay of the legacy notice fields.
+Repo lookup can return a conservative superset before the winning team is known. It may rerun the
+route command for fully told repos, but it does not trigger GitHub PR reads when no receipt is owed.
 
 ## Look up the owning team
 
@@ -48,8 +102,9 @@ the scan wraps after the last page. Carry alone does not advance the PR cursor.
 
 A failed command or invalid report fails the round closed: no PRs are issued or recorded, no
 file fallback is used, and carry and both cursors stay unchanged. Route stdout is never logged
-or stored in events. Only repo and cutoff are sent for candidate filtering; the winning team name
-is recorded on successful delivery, but its channel and mention stay local.
+or stored in events. Legacy candidate filtering sends only repo and cutoff. Staged filtering also
+sends the winning team and its stages. The winning team name is recorded on delivery, but its
+channel and mention stay local.
 
 ## Command input and report
 
@@ -80,7 +135,9 @@ after the command exits. It contains a `notices` array, with one entry per issue
 }
 ```
 
-`pr` is `owner/name#number` with a lowercase repo; `id` is `t-` plus the SHA-256 hex of `pr`.
+`pr` is `owner/name#number` with a lowercase repo; the legacy `id` is `t-` plus the SHA-256 hex of `pr`.
+Stage notices add `stage` and `head_sha`. Their `id` hashes `pr|team|stage|key_head` with the same
+prefix; `key_head` is the live head for per-head `checks_green` and empty otherwise.
 `url` is from GitHub and `observed_at` is when Metronome read that PR. The workstream, item and
 slice fields identify the work associated with the PR. Channel and mention stay local to the
 trusted command and never go into API requests, events, health or logs. Metronome strips inherited
@@ -88,8 +145,11 @@ credentials as it does for the [wait notifier](notify.md), discards stderr, and 
 
 After delivery, exit successfully and write exactly one JSON object to stdout, with only the
 `delivered` field. The array must name every issued `id` exactly once, in any order. Stdout over
-1 MiB kills the command's process group. The loop does not record delivery if the command, report,
-or record request fails. **Deduplicate by `id` in the adapter**, including when it sent a message but
+1 MiB kills the command's process group. The loop records only a successful delivery report. If a
+staged record request fails, it retries those receipts before looking up routes or issuing anything
+new. A staged receipt remains valid if the PR ends or changes after the live read; it stores both
+the receipt's key and the head told on. Pending receipts live in memory. Legacy mode retries delivery
+as before. **Deduplicate by `id` in the adapter**, including when it sent a message but
 Metronome did not record the acknowledgment. Report already-delivered IDs as delivered on retries.
 
 The handoff boundary is each PR's own final GitHub read before the command starts, not the time
@@ -106,5 +166,8 @@ fresh scan can progress. Dropped PRs remain eligible for a later rotation if the
 
 Replay restores the registry, end states and acknowledgments, including for replaced PRs and PRs
 whose slices were removed. Cursor and carry are in-memory; restart scans again but does not reissue
-recorded notices. `pr_ended` and `pr_notices_recorded` are forward-only: an older binary cannot replay
-these events. For rollback, [restore a pre-upgrade backup](operations.md).
+recorded notices. A legacy receipt counts as `ready` for the team in the event; switching back to
+legacy mode does not reissue a PR with a staged receipt. Turning `per_head` off counts any checks
+receipt; turning it on counts an old empty-key receipt only for its recorded head. `pr_ended`,
+`pr_notices_recorded`, `pr_stage_notices_recorded` and `pr_reopened` are forward-only, as are the
+staged fields on `pr_ended`. For rollback, [restore a pre-upgrade backup](operations.md).

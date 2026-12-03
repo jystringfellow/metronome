@@ -54,6 +54,8 @@ type teamNoticeInput struct {
 	ItemTitle  string    `json:"item_title"`
 	SliceID    string    `json:"slice_id"`
 	SliceTitle string    `json:"slice_title"`
+	Stage      string    `json:"stage,omitempty"`
+	HeadSHA    string    `json:"head_sha,omitempty"`
 }
 
 type teamNoticeBatch struct {
@@ -61,6 +63,15 @@ type teamNoticeBatch struct {
 }
 
 func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
+	staged := cfg.TeamStaged()
+	var policy flow.TeamStagesPolicy
+	if staged {
+		policy = flow.TeamStagesPolicy{Stages: cfg.TeamStages(""), PerHead: cfg.TeamNotify.PerHead, StagesSince: cfg.TeamNotify.StagesSince,
+			TeamStages: make(map[string][]string, len(cfg.Teams))}
+		for _, team := range cfg.Teams {
+			policy.TeamStages[team.Name] = cfg.TeamStages(team.Name)
+		}
+	}
 	teams := map[string]instance.Team{}
 	var routes []flow.TeamRoute
 	for _, team := range cfg.Teams {
@@ -73,15 +84,29 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 	var carry []string
 	var cursor *flow.PRCursor
 	var repoAfter string
+	var pending []flow.TeamStageNotice
 	carryRounds := 0
 	routeMode := len(cfg.TeamNotify.RouteCommand) > 0
 	return func(ctx context.Context, local *app) error {
+		var revisit []string
+		if len(pending) > 0 {
+			if err := local.client.Post(ctx, teamNotifyPath+"/record", "", api.TeamNotifyRecordRequest{StageNotices: pending}, nil); err != nil {
+				return errTeamNotifyRecord
+			}
+			for _, receipt := range pending {
+				revisit = append(revisit, receipt.PR)
+			}
+			pending = nil
+		}
 		if local.pullRequests == nil {
 			return errTeamNotifyUnavailable
 		}
 		roundCarry, roundCarryRounds := carry, carryRounds
 		if roundCarryRounds >= maxTeamCarryRounds {
 			roundCarry, roundCarryRounds = nil, 0
+		}
+		if len(revisit) > 0 {
+			roundCarry = revisit
 		}
 		roundRoutes, destinations := routes, teams
 		var repos flow.TeamRepos
@@ -94,7 +119,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 			}
 		}
 		if routeMode {
-			request := api.TeamNotifyReposRequest{Since: cfg.TeamRouteFloor(), After: repoAfter, Limit: 200}
+			request := api.TeamNotifyReposRequest{Since: cfg.TeamRouteFloor(), After: repoAfter, Limit: 200, TeamStagesPolicy: policy}
 			if err := local.client.Post(ctx, teamNotifyPath+"/repos", "", request, &repos); err != nil {
 				return errTeamNotifyRepos
 			}
@@ -110,9 +135,16 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 				return nil
 			}
 		}
+		if staged {
+			roundRoutes = slices.Clone(roundRoutes)
+			for idx, route := range roundRoutes {
+				roundRoutes[idx].Team = destinations[route.Repo].Name
+				roundRoutes[idx].Stages = cfg.TeamStages(roundRoutes[idx].Team)
+			}
+		}
 		carry, carryRounds = roundCarry, roundCarryRounds
 		var page flow.TeamCandidates
-		request := api.TeamNotifyCandidatesRequest{Routes: roundRoutes, After: cursor, Carry: carry, Limit: cfg.TeamNotify.BatchSize()}
+		request := api.TeamNotifyCandidatesRequest{Routes: roundRoutes, After: cursor, Carry: carry, Limit: cfg.TeamNotify.BatchSize(), TeamStagesPolicy: policy}
 		if err := local.client.Post(ctx, teamNotifyPath+"/candidates", "", request, &page); err != nil {
 			return errTeamNotifyCandidates
 		}
@@ -125,11 +157,11 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 		} else if page.Next != nil {
 			cursor = page.Next
 		}
-		if len(carry) > 0 {
+		if len(carry) > 0 && len(revisit) == 0 {
 			carryRounds++
 		}
 		var err error
-		carry, err = tellTeamCandidates(ctx, local, cfg.TeamNotify.Command, page, destinations)
+		carry, err = tellTeamCandidates(ctx, local, cfg, page, destinations, &pending)
 		if len(carry) == 0 {
 			carryRounds = 0
 		}
@@ -190,7 +222,8 @@ func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams ma
 	return routes, destinations, nil
 }
 
-func tellTeamCandidates(ctx context.Context, local *app, command []string, page flow.TeamCandidates, teams map[string]instance.Team) ([]string, error) {
+func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, page flow.TeamCandidates, teams map[string]instance.Team, pending *[]flow.TeamStageNotice) ([]string, error) {
+	staged := cfg.TeamStaged()
 	var carry []string
 	var batch teamNoticeBatch
 	var record api.TeamNotifyRecordRequest
@@ -203,29 +236,74 @@ func tellTeamCandidates(ctx context.Context, local *app, command []string, page 
 			failedReads++
 			continue
 		}
+		var stage, head, keyHead string
+		team := teams[candidate.Repo]
 		switch pr.State {
 		case github.PRClosed, github.PRMerged:
 			ended := api.TeamNotifyEndedRequest{PR: candidate.PR, State: strings.ToLower(string(pr.State))}
+			if staged {
+				if candidate.Ended != nil && candidate.Ended.State == flow.TeamStageMerged && pr.State != github.PRMerged {
+					continue
+				}
+				ended.Staged = true
+				ended.Draft, ended.ReachAt = pr.Draft && pr.State == github.PRClosed, pr.ClosedAt
+				if pr.State == github.PRMerged {
+					ended.ReachAt = pr.MergedAt
+				}
+			}
 			if err := local.client.Post(ctx, teamNotifyPath+"/ended", "", ended, nil); err != nil {
 				endErr = errTeamNotifyEnded
+				continue
+			}
+			if !staged {
+				continue
 			}
 		case github.PROpen:
+			if staged && candidate.Ended != nil {
+				if candidate.Ended.State != flow.TeamStageClosed {
+					continue
+				}
+				if err := local.client.Post(ctx, teamNotifyPath+"/reopened", "", api.TeamNotifyReopenedRequest{PR: candidate.PR}, nil); err != nil {
+					endErr = errTeamNotifyEnded
+					continue
+				}
+			}
 			if pr.Draft {
 				continue
 			}
-			team := teams[candidate.Repo]
-			batch.Notices = append(batch.Notices, teamNoticeInput{
-				ID: candidate.ID, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
-				Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
-				Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
-				SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle,
-			})
-			record.Notices = append(record.Notices, flow.TeamNotice{PR: candidate.PR, Team: team.Name})
-			issued[candidate.ID] = true
-			carry = append(carry, candidate.PR)
 		default:
 			failedReads++
+			continue
 		}
+		id := candidate.ID
+		receipt := flow.TeamNotice{PR: candidate.PR, Team: team.Name}
+		if staged {
+			stage = selectTeamStage(candidate, pr.Snapshot, cfg.TeamStages(team.Name), cfg.TeamNotify.PerHead, cfg.TeamNotify.StagesSince)
+			if stage == "" {
+				continue
+			}
+			head = pr.HeadSHA
+			if !flow.ValidTeamNoticeHead(head) {
+				failedReads++
+				continue
+			}
+			if cfg.TeamNotify.PerHead && stage == flow.TeamStageChecksGreen {
+				keyHead = head
+			}
+			id = flow.TeamNoticeID(strings.Join([]string{candidate.PR, team.Name, stage, keyHead}, "|"))
+			record.StageNotices = append(record.StageNotices, flow.TeamStageNotice{TeamNotice: receipt,
+				TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: head}})
+		} else {
+			record.Notices = append(record.Notices, receipt)
+		}
+		batch.Notices = append(batch.Notices, teamNoticeInput{
+			ID: id, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
+			Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
+			Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
+			SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: head,
+		})
+		issued[id] = true
+		carry = append(carry, candidate.PR)
 	}
 	if len(issued) == 0 {
 		if failedReads > 0 && failedReads == len(page.Candidates) {
@@ -234,14 +312,61 @@ func tellTeamCandidates(ctx context.Context, local *app, command []string, page 
 		supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
 		return nil, endErr
 	}
-	if err := runDeliveryCommand(ctx, command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
+	if err := runDeliveryCommand(ctx, cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
 		return carry, err
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := local.client.Post(commitCtx, teamNotifyPath+"/record", "", record, nil); err != nil {
+		if staged {
+			*pending = record.StageNotices
+			return nil, errTeamNotifyRecord
+		}
 		return carry, errTeamNotifyRecord
 	}
-	supervise.ReporterFrom(ctx).Summarize(fmt.Sprintf("told %d PR(s)", len(record.Notices)))
+	supervise.ReporterFrom(ctx).Summarize(fmt.Sprintf("told %d PR(s)", len(batch.Notices)))
 	return nil, endErr
+}
+
+func selectTeamStage(candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {
+	if pr.Draft {
+		return ""
+	}
+	var stage string
+	var reach time.Time
+	switch pr.State {
+	case github.PRClosed:
+		stage, reach = flow.TeamStageClosed, pr.ClosedAt
+	case github.PRMerged:
+		stage, reach = flow.TeamStageMerged, pr.MergedAt
+	case github.PROpen:
+		green := pr.HeadChecks == github.ChecksSuccess
+		approved := candidate.Current && pr.HeadSHA != "" && candidate.ApprovedSHA == pr.HeadSHA
+		switch {
+		case slices.Contains(stages, flow.TeamStageMergeReady) && approved && candidate.MergeAsk != nil && candidate.MergeAsk.Open && green &&
+			pr.Mergeable != "CONFLICTING" && pr.MergeState != "DIRTY" && pr.MergeState != "BEHIND":
+			stage, reach = flow.TeamStageMergeReady, candidate.MergeAsk.RaisedAt
+		case approved && slices.Contains(stages, flow.TeamStageApproved):
+			stage, reach = flow.TeamStageApproved, candidate.ApprovedAt
+		case green && slices.Contains(stages, flow.TeamStageChecksGreen):
+			stage, reach = flow.TeamStageChecksGreen, pr.ChecksGreenAt
+		default:
+			stage = flow.TeamStageReady
+		}
+	default:
+		return ""
+	}
+	if !slices.Contains(stages, stage) || flow.TeamStagePassed(candidate.FirstSeenAt, reach, since) {
+		return ""
+	}
+	rank := flow.TeamStageRank(stage)
+	if stage == flow.TeamStageReady && candidate.LegacyReady {
+		return ""
+	}
+	for _, ack := range candidate.Acks {
+		if (rank > 0 && flow.TeamStageRank(ack.Stage) > rank) || (ack.Stage == stage && ack.Counts(perHead, pr.HeadSHA)) {
+			return ""
+		}
+	}
+	return stage
 }

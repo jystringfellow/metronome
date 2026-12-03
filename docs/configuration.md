@@ -40,11 +40,12 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   ],
   "github_poll": {"every": "1m", "actor": "github", "adopt_repos": ["acme/app"]},
   "teams": [
-    {"name": "example", "repos": ["acme/app"], "channel": "#example", "mention": "@example", "since": "2026-12-03T07:00:00Z"}
+    {"name": "example", "repos": ["acme/app"], "channel": "#example", "mention": "@example", "since": "2026-12-03T07:00:00Z"},
+    {"name": "platform", "stages": ["checks_green", "merged"]}
   ],
   "team_notify": {
     "every": "1m", "command": ["./notify-team.sh"], "batch": 50,
-    "route_command": ["./route-team.sh"], "route_since": "2026-12-03T07:00:00Z"
+    "route_command": ["./route-team.sh"], "route_since": "2026-12-03T07:00:00Z", "stages": ["ready"]
   }
 }
 ```
@@ -53,19 +54,25 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
-- `teams`: requires `team_notify`; optional when `team_notify.route_command` is set. Each team has a unique `name` using
-  the workstream-name format, a nonempty list of `repos` in `OWNER/NAME` format (lowercased on load),
+- `teams`: requires `team_notify`; optional when `team_notify.route_command` is set. Team names are unique and use
+  the workstream-name format. A repo team has a nonempty list of `repos` in `OWNER/NAME` format (lowercased on load)
   and required `channel`, `mention` and RFC 3339 `since` values. Each repo can appear only once and
   there are at most 1000 repos across all teams. `channel` and `mention` must each be 1–256 UTF-8
   bytes without control characters or surrounding whitespace. Only PRs first recorded at or after
-  their team's `since` are eligible.
+  their team's `since` are eligible. A team may override `stages`. A stage-only team has exactly `name`
+  and `stages`; it requires `route_command` and does not supply a repo mapping, destinations, or cutoff.
 - `team_notify`: optional instance-wide [team notice command](team-notify.md) with a positive duration
   `every`, nonempty `command` argv, optional `actor` (defaults to the instance actor), and optional
   `batch` from 1 to 100 (default 50). Requires at least one file team or a nonempty `route_command`
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
-  without falling back to the file or moving the cursors. See [owning-team lookup](team-notify.md#look-up-the-owning-team).
+  without falling back to the file or moving the cursors. Optional `stages` is a nonempty ordered,
+  duplicate-free subset of `ready`, `checks_green`, `approved`, `merge_ready`, then `merged` and/or
+  `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated checks notices
+  on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
+  to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
+  opts into staged mode; omitting them all keeps legacy behavior. See [team notices](team-notify.md#stages).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
   an owner or operator for later changes.

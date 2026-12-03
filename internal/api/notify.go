@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -46,21 +47,53 @@ type TeamNotifyCandidatesRequest struct {
 	After  *flow.PRCursor   `json:"after,omitempty"`
 	Carry  []string         `json:"carry"`
 	Limit  int              `json:"limit"`
+	flow.TeamStagesPolicy
 }
 
 type TeamNotifyReposRequest struct {
 	Since time.Time `json:"since"`
 	After string    `json:"after,omitempty"`
 	Limit int       `json:"limit"`
+	flow.TeamStagesPolicy
 }
 
 type TeamNotifyEndedRequest struct {
-	PR    string `json:"pr"`
-	State string `json:"state"`
+	PR      string    `json:"pr"`
+	State   string    `json:"state"`
+	Staged  bool      `json:"staged,omitempty"`
+	Draft   bool      `json:"draft,omitempty"`
+	ReachAt time.Time `json:"reach_at,omitzero"`
 }
 
 type TeamNotifyRecordRequest struct {
-	Notices []flow.TeamNotice `json:"notices"`
+	Notices      []flow.TeamNotice      `json:"notices,omitempty"`
+	StageNotices []flow.TeamStageNotice `json:"stage_notices,omitempty"`
+}
+
+func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Notices      json.RawMessage `json:"notices"`
+		StageNotices json.RawMessage `json:"stage_notices"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	if (wire.Notices == nil) == (wire.StageNotices == nil) {
+		return fmt.Errorf("record requires exactly one of notices or stage_notices")
+	}
+	payload, target := wire.Notices, any(&req.Notices)
+	if wire.StageNotices != nil {
+		payload, target = wire.StageNotices, &req.StageNotices
+	}
+	decoder = json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
+}
+
+type TeamNotifyReopenedRequest struct {
+	PR string `json:"pr"`
 }
 
 func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) http.HandlerFunc {
@@ -117,22 +150,35 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 		return eng.RecordWaitsNotified(r.Context(), actor, r.PathValue("name"), req.Waits)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/repos", localNotify(TeamNotifyReposRequest{Limit: 200}, func(_ *http.Request, req TeamNotifyReposRequest) (any, error) {
-		return eng.TeamNotifyRepos(req.Since, req.After, req.Limit)
+		return eng.TeamNotifyRepos(req.Since, req.After, req.Limit, req.TeamStagesPolicy)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
-		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Limit)
+		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Limit, req.TeamStagesPolicy)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/ended", localNotify(TeamNotifyEndedRequest{}, func(r *http.Request, req TeamNotifyEndedRequest) (any, error) {
 		actor := r.Header.Get(HeaderActor)
 		if actor == "" {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
 		}
-		return eng.RecordPREnded(r.Context(), actor, req.PR, req.State)
+		return eng.RecordPREnded(r.Context(), actor, req.PR, req.State, req.Staged, req.Draft, req.ReachAt)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/reopened", localNotify(TeamNotifyReopenedRequest{}, func(r *http.Request, req TeamNotifyReopenedRequest) (any, error) {
+		actor := r.Header.Get(HeaderActor)
+		if actor == "" {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		return eng.RecordPRReopened(r.Context(), actor, req.PR)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/record", localNotify(TeamNotifyRecordRequest{}, func(r *http.Request, req TeamNotifyRecordRequest) (any, error) {
 		actor := r.Header.Get(HeaderActor)
 		if actor == "" {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		if (req.Notices == nil) == (req.StageNotices == nil) {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "record requires exactly one of notices or stage_notices"}
+		}
+		if req.StageNotices != nil {
+			return eng.RecordStageNotices(r.Context(), actor, req.StageNotices)
 		}
 		return eng.RecordTeamNotices(r.Context(), actor, req.Notices)
 	}))

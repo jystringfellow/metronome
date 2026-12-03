@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +92,9 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	if err := client.Post(ctx, path+"/ended", "", ended, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPREnded {
 		t.Fatalf("ended: %+v (%v)", result, err)
 	}
+	if got := string(result.Events[0].Data); got != `{"pr":"acme/app#2","state":"merged"}` {
+		t.Fatalf("legacy pr_ended changed: %s", got)
+	}
 	result = flow.Result{}
 	if err := client.Post(ctx, path+"/ended", "", ended, &result); err != nil || len(result.Events) != 0 {
 		t.Fatalf("repeat end: %+v (%v)", result, err)
@@ -107,6 +111,9 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	if err := client.Post(ctx, path+"/record", "", record, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPRNoticesRecorded || strings.Contains(string(result.Events[0].Data), "acme/app#2") || strings.Count(string(result.Events[0].Data), "acme/app#1") != 1 {
 		t.Fatalf("record: %+v (%v)", result, err)
 	}
+	if got := string(result.Events[0].Data); got != `{"notices":[{"pr":"acme/app#1","team":"example"}]}` {
+		t.Fatalf("legacy pr_notices_recorded changed: %s", got)
+	}
 	result = flow.Result{}
 	if err := client.Post(ctx, path+"/record", "", record, &result); err != nil || len(result.Events) != 0 {
 		t.Fatalf("repeat record: %+v (%v)", result, err)
@@ -115,4 +122,81 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	if err := client.Post(ctx, path+"/candidates", "", request, &page); err != nil || len(page.Candidates) != 0 || !page.Exhausted {
 		t.Fatalf("after recording: %+v (%v)", page, err)
 	}
+}
+
+func TestTeamNotifyStageRoutes(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key, head = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := eng.AdoptPR(ctx, "instance", "", flow.Adoption{Repo: "acme/app", HeadRepo: "acme/app", Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	server := api.NewService()
+	server.Ready(eng, storage)
+	const path = "/v1/team-notify"
+	client := &api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(server), Actor: "instance"}
+	reopen := api.TeamNotifyReopenedRequest{PR: key}
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path+"/reopened", strings.NewReader(`{"pr":"acme/app#1"}`)))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("remote reopen returned %d", response.Code)
+	}
+	withoutActor := *client
+	withoutActor.Actor = ""
+	if err := withoutActor.Post(ctx, path+"/reopened", "", reopen, nil); flow.CodeOf(err) != flow.CodeInvalid {
+		t.Fatalf("reopen without actor returned %v", err)
+	}
+	end := api.TeamNotifyEndedRequest{PR: key, State: "closed", Staged: true, Draft: true, ReachAt: now}
+	if err := client.Post(ctx, path+"/ended", "", end, nil); err != nil {
+		t.Fatal(err)
+	}
+	entry := fmt.Sprintf(`{"pr":%q,"team":"example","stage":"checks_green","key_head":%q,"head":%q}`, key, head, head)
+	for _, bad := range []string{
+		`{}`, `{"notices":null,"stage_notices":[` + entry + `]}`, `{"notices":[],"stage_notices":[` + entry + `]}`,
+		`{"stage_notices":[` + entry + `,` + strings.Replace(entry, `"checks_green"`, `"ready"`, 1) + `]}`,
+		`{"stage_notices":[` + strings.Replace(entry, `"key_head":"`+head+`",`, "", 1) + `]}`,
+		`{"stage_notices":[` + strings.Replace(entry, `"head":"`+head+`"`, `"head":"invalid"`, 1) + `]}`,
+	} {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(bad), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Post(ctx, path+"/record", "", payload, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatalf("bad receipt %s: %v", bad, err)
+		}
+	}
+	var result flow.Result
+	stage := flow.TeamStageNotice{TeamNotice: flow.TeamNotice{PR: key, Team: "example"}, TeamStageAck: flow.TeamStageAck{Stage: "checks_green", KeyHead: head, Head: head}}
+	record := api.TeamNotifyRecordRequest{StageNotices: []flow.TeamStageNotice{stage, stage}}
+	if err := client.Post(ctx, path+"/record", "", record, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPRStageNoticesRecorded || string(result.Events[0].Data) != `{"notices":[`+entry+`]}` {
+		t.Fatalf("record after end: %+v (%v)", result, err)
+	}
+	result = flow.Result{}
+	if err := client.Post(ctx, path+"/record", "", record, &result); err != nil || len(result.Events) != 0 {
+		t.Fatalf("duplicate stage receipt: %+v (%v)", result, err)
+	}
+	if err := client.Post(ctx, path+"/reopened", "", reopen, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPRReopened {
+		t.Fatalf("reopen: %+v (%v)", result, err)
+	}
+	end.Draft = false
+	if err := client.Post(ctx, path+"/ended", "", end, nil); err != nil {
+		t.Fatal(err)
+	}
+	end.State, end.ReachAt = "merged", now.Add(time.Minute)
+	if err := client.Post(ctx, path+"/ended", "", end, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Post(ctx, path+"/reopened", "", reopen, nil); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatalf("merged PR not final: %v", err)
+	}
+	eng.View(func(state *flow.State) {
+		if pr, _ := state.RegisteredPR(key); pr.EndState != "merged" || pr.EndDraft || !pr.EndReachAt.Equal(end.ReachAt) {
+			t.Fatalf("close not upgraded to merged: %+v", pr)
+		}
+	})
 }

@@ -1,12 +1,207 @@
 package flow
 
 import (
+	"bufio"
 	"encoding/json"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestTeamNotifyLegacyEventFixture(t *testing.T) {
+	file, err := os.Open("testdata/team_notify_legacy.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	state := NewState()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var event Event
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.Apply(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	want := RegisteredPR{Repo: "acme/app", Number: 1, FirstSeenAt: start, NoticedAt: start.Add(time.Minute), EndedAt: start.Add(2 * time.Minute),
+		EndState: "closed", Workstream: "default", ItemID: "I1", SliceID: "I1.1", SliceTitle: "Example PR", LegacyTeam: "example",
+		recordedMergeAt: start.Add(4 * time.Minute), recordedMergeReachAt: start.Add(4 * time.Minute)}
+	if len(state.prRegistry) != 1 || !reflect.DeepEqual(state.prRegistry["acme/app#1"], want) {
+		t.Fatalf("legacy replay: got %+v, want %+v", state.prRegistry, want)
+	}
+	routes := map[string]TeamRoute{"acme/app": {Since: start, Team: "example", Stages: []string{"merged"}}}
+	page := state.teamNotifyCandidates(routes, nil, nil, 5, TeamStagesPolicy{Stages: []string{"merged"}, StagesSince: start.Add(3 * time.Minute)})
+	if len(page.Candidates) != 1 || page.Candidates[0].Ended == nil || page.Candidates[0].Ended.State != "merged" ||
+		!page.Candidates[0].Ended.ReachAt.Equal(want.recordedMergeReachAt) {
+		t.Fatalf("staged replay did not discover the recorded merge: %+v", page.Candidates)
+	}
+}
+
+func TestTeamNotifyStagedRegistryReplay(t *testing.T) {
+	first := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	state := NewState()
+	var events []Event
+	apply := func(kind string, payload any) {
+		t.Helper()
+		events = append(events, applyNotifyEvent(t, state, kind, first.Add(time.Duration(len(events))*time.Minute), payload))
+	}
+	const key, head, next = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	apply(EvPRAdopted, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+	apply(EvPREnded, prEnded{PR: key, State: "closed", Draft: true, Staged: true, ReachAt: first})
+	apply(EvPROpened, prOpened{SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+	apply(EvChecksCompleted, checksCompleted{SliceID: "I1.1", HeadSHA: head, Success: true})
+	apply(EvPRApproved, prApproved{SliceID: "I1.1", HeadSHA: head})
+	if pr := state.prRegistry[key]; pr.EndState != "closed" || !pr.EndDraft || !pr.EndReachAt.Equal(first) {
+		t.Fatalf("recorded PR update affected the closed end: %+v", pr)
+	}
+	stage := func(name, keyHead, toldHead string) TeamStageNotice {
+		return TeamStageNotice{TeamNotice: TeamNotice{PR: key, Team: "example"}, TeamStageAck: TeamStageAck{Stage: name, KeyHead: keyHead, Head: toldHead}}
+	}
+	apply(EvPRStageNoticesRecorded, prStageNoticesRecorded{Notices: []TeamStageNotice{stage("checks_green", "", head), stage("checks_green", next, next)}})
+	apply(EvPRReopened, prReopened{PR: key})
+	if pr := state.prRegistry[key]; pr.EndState != "" || pr.EndDraft || !pr.EndReachAt.IsZero() || !pr.EndedAt.IsZero() || !pr.NoticedAt.Equal(events[5].At) {
+		t.Fatalf("bad reopened PR: %+v", pr)
+	}
+	apply(EvPREnded, prEnded{PR: key, State: "closed", Staged: true})
+	apply(EvPRStageNoticesRecorded, prStageNoticesRecorded{Notices: []TeamStageNotice{stage("closed", "", next)}})
+	apply(EvPRMerged, prMerged{SliceID: "I1.1", MergeDetails: MergeDetails{MergedAt: first.Add(time.Hour)}})
+	apply(EvPRStageNoticesRecorded, prStageNoticesRecorded{Notices: []TeamStageNotice{stage("merged", "", next)}})
+	if err := state.Apply(Event{Type: EvPRReopened, Data: json.RawMessage(`{"pr":"acme/app#1"}`)}); err == nil {
+		t.Fatal("merged end was reopened")
+	}
+	pr := state.prRegistry[key]
+	if pr.EndState != "merged" || !pr.EndedAt.Equal(events[7].At) || !pr.EndReachAt.Equal(first.Add(time.Hour)) || len(pr.acks["example"]) != 4 {
+		t.Fatalf("incorrect upgraded end or receipts: %+v", pr)
+	}
+	if ack := pr.acks["example"][stageKey{"checks_green", ""}]; ack.Head != head || !ack.At.Equal(events[5].At) {
+		t.Fatalf("bad empty-key ack: %+v", ack)
+	}
+	replay := NewState()
+	for _, event := range events {
+		if err := replay.Apply(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(replay.prRegistry, state.prRegistry) {
+		t.Fatalf("staged replay mismatch: %+v, want %+v", replay.prRegistry, state.prRegistry)
+	}
+}
+
+func TestTeamNotifyStageCandidacy(t *testing.T) {
+	state := NewState()
+	const key = "acme/app#1"
+	now := time.Now().UTC()
+	applyNotifyEvent(t, state, EvPRAdopted, now, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+	stage := func(team string, want bool, stages ...string) {
+		t.Helper()
+		policy := TeamStagesPolicy{Stages: stages}
+		routes := map[string]TeamRoute{"acme/app": {Since: now, Team: team, Stages: stages}}
+		page := state.teamNotifyCandidates(routes, nil, nil, 5, policy)
+		if got := len(page.Candidates) != 0; got != want {
+			t.Fatalf("%v for %s: candidate = %v, want %v", stages, team, got, want)
+		}
+	}
+	stage("example", true, "ready")
+	applyNotifyEvent(t, state, EvPRNoticesRecorded, now, prNoticesRecorded{Notices: []TeamNotice{{PR: key, Team: "example"}}})
+	stage("example", false, "ready")
+	stage("other", true, "ready")
+	applyNotifyEvent(t, state, EvPREnded, now, prEnded{PR: key, State: "closed", Staged: true})
+	stage("example", true, "ready", "approved")
+	applyNotifyEvent(t, state, EvPROpened, now, prOpened{SliceID: "I1.1", Repo: "acme/app", Number: 2, HeadSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
+	delete(state.prRegistry, "acme/app#2")
+	stage("example", false, "ready", "approved")
+	stage("example", true, "closed")
+}
+
+func TestTeamNotifyCandidacyUsesStageFloor(t *testing.T) {
+	state := NewState()
+	const key, head = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	now := time.Now().UTC()
+	applyNotifyEvent(t, state, EvPRAdopted, now, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+	tell := func(stage string) {
+		t.Helper()
+		applyNotifyEvent(t, state, EvPRStageNoticesRecorded, now, prStageNoticesRecorded{Notices: []TeamStageNotice{{
+			TeamNotice: TeamNotice{PR: key, Team: "example"}, TeamStageAck: TeamStageAck{Stage: stage, Head: head},
+		}}})
+	}
+	check := func(want bool, perHead bool, team string, stages ...string) {
+		t.Helper()
+		policy := TeamStagesPolicy{Stages: stages, PerHead: perHead}
+		route := TeamRoute{Team: team, Since: now, Stages: stages}
+		if got := state.owesTeamAck(state.prRegistry[key], route, policy); got != want {
+			t.Fatalf("owes(%q, %v, per_head=%v) = %v, want %v", team, stages, perHead, got, want)
+		}
+	}
+	tell("checks_green")
+	check(true, true, "example", "ready", "checks_green")
+	check(false, true, "example", "ready")
+	tell("approved")
+	check(false, false, "example", "ready", "checks_green", "approved")
+	check(false, true, "example", "checks_green", "approved")
+	check(true, false, "other", "ready", "approved")
+	check(true, false, "", "ready", "approved")
+	applyNotifyEvent(t, state, EvPREnded, now, prEnded{PR: key, State: "closed", Staged: true})
+	check(true, false, "example", "ready", "approved", "closed")
+	tell("closed")
+	check(false, false, "example", "ready", "approved", "closed")
+}
+
+func TestTeamNotifyEndCutoffCandidacy(t *testing.T) {
+	const key, head = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	first := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	cutoff, later := first.Add(time.Minute), first.Add(2*time.Minute)
+	seed := func(t *testing.T) *State {
+		t.Helper()
+		state := NewState()
+		applyNotifyEvent(t, state, EvPRAdopted, first, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+		return state
+	}
+	check := func(t *testing.T, state *State, stage string, want bool) {
+		t.Helper()
+		policy := TeamStagesPolicy{Stages: []string{stage}, StagesSince: cutoff}
+		route := TeamRoute{Team: "example", Since: first, Stages: policy.Stages}
+		if got := state.owesTeamAck(state.prRegistry[key], route, policy); got != want {
+			t.Fatalf("owes %s = %v, want %v (PR: %+v)", stage, got, want, state.prRegistry[key])
+		}
+	}
+	t.Run("merge reach overrides old close observation", func(t *testing.T) {
+		state := seed(t)
+		applyNotifyEvent(t, state, EvPREnded, first, prEnded{PR: key, State: "closed", Staged: true, ReachAt: first})
+		applyNotifyEvent(t, state, EvPRMerged, later, prMerged{SliceID: "I1.1", MergeDetails: MergeDetails{MergedAt: cutoff}})
+		if !state.prRegistry[key].EndedAt.Equal(first) {
+			t.Fatal("original end observation was lost")
+		}
+		check(t, state, "merged", true)
+	})
+	for _, stage := range []string{"closed", "merged"} {
+		t.Run("unread legacy "+stage, func(t *testing.T) {
+			state := seed(t)
+			applyNotifyEvent(t, state, EvPREnded, later, prEnded{PR: key, State: stage})
+			check(t, state, stage, true)
+			applyNotifyEvent(t, state, EvPREnded, later, prEnded{PR: key, State: stage, Staged: true, ReachAt: first})
+			check(t, state, stage, false)
+		})
+	}
+	t.Run("prior stage ack is not an end read", func(t *testing.T) {
+		state := seed(t)
+		applyNotifyEvent(t, state, EvPRStageNoticesRecorded, first, prStageNoticesRecorded{Notices: []TeamStageNotice{{
+			TeamNotice: TeamNotice{PR: key, Team: "example"}, TeamStageAck: TeamStageAck{Stage: "ready", Head: head},
+		}}})
+		applyNotifyEvent(t, state, EvPRMerged, later, prMerged{SliceID: "I1.1"})
+		check(t, state, "merged", true)
+		applyNotifyEvent(t, state, EvPREnded, later, prEnded{PR: key, State: "merged", Staged: true})
+		check(t, state, "merged", false)
+	})
+}
 
 func TestTeamPRRegistryReplay(t *testing.T) {
 	first := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
@@ -52,7 +247,7 @@ func TestTeamPRRegistryReplay(t *testing.T) {
 		}
 	}
 	for key, want := range state.prRegistry {
-		if got, ok := replayed.RegisteredPR(key); !ok || got != want {
+		if got, ok := replayed.RegisteredPR(key); !ok || !reflect.DeepEqual(got, want) {
 			t.Fatalf("replayed %s = %+v; want %+v", key, got, want)
 		}
 	}
@@ -91,7 +286,7 @@ func TestTeamReposOrderAndCursor(t *testing.T) {
 		{"acme/app", 1, []string{"acme/second"}, ""},
 		{"acme/second", 200, []string{}, ""},
 	} {
-		page := state.teamNotifyRepos(now, test.after, test.limit)
+		page := state.teamNotifyRepos(now, test.after, test.limit, TeamStagesPolicy{})
 		if page.Repos == nil || !slices.Equal(page.Repos, test.want) || page.Exhausted != (test.next == "") ||
 			(page.Next == nil) != (test.next == "") || (page.Next != nil && *page.Next != test.next) {
 			t.Fatalf("after %q limit %d: %+v", test.after, test.limit, page)
@@ -103,7 +298,7 @@ func TestTeamReposOrderAndCursor(t *testing.T) {
 		limit int
 	}{{time.Time{}, "", 200}, {now, "Acme/App", 200}, {now, "", 0}, {now, "", 201}} {
 		engine := &Engine{state: state}
-		if _, err := engine.TeamNotifyRepos(test.since, test.after, test.limit); CodeOf(err) != CodeInvalid {
+		if _, err := engine.TeamNotifyRepos(test.since, test.after, test.limit, TeamStagesPolicy{}); CodeOf(err) != CodeInvalid {
 			t.Fatalf("accepted invalid repos request: %+v (%v)", test, err)
 		}
 	}
@@ -123,12 +318,12 @@ func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 	add("acme/app", 11, now, strings.Repeat("<", NotifyRecordBudget/6+1))
 	carried := add("acme/app", 12, now, "Carry")
 	ended := add("acme/app", 13, now, "Ended")
-	state.endRegisteredPR(ended, "closed", now)
+	state.endRegisteredPR(prEnded{PR: ended, State: "closed"}, now)
 	noticed := add("acme/app", 14, now, "Noticed")
 	applyNotifyEvent(t, state, EvPRNoticesRecorded, now, prNoticesRecorded{Notices: []TeamNotice{{PR: noticed, Team: "example"}}})
 	unmapped := add("acme/unmapped", 1, now, "No route")
-	routes := map[string]time.Time{"acme/app": now}
-	page := state.teamNotifyCandidates(routes, nil, []string{carried, old, ended, noticed, unmapped, carried, "acme/app#99"}, 10)
+	routes := map[string]TeamRoute{"acme/app": {Since: now}}
+	page := state.teamNotifyCandidates(routes, nil, []string{carried, old, ended, noticed, unmapped, carried, "acme/app#99"}, 10, TeamStagesPolicy{})
 	assert := func(page TeamCandidates, want []string, next int, exhausted bool) {
 		t.Helper()
 		var keys []string
@@ -145,6 +340,6 @@ func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 		}
 	}
 	assert(page, []string{carried, first}, 2, false)
-	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, 10), []string{carried, second}, 11, true)
-	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, 1), []string{carried}, 0, false)
+	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, 10, TeamStagesPolicy{}), []string{carried, second}, 11, true)
+	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, 1, TeamStagesPolicy{}), []string{carried}, 0, false)
 }

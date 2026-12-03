@@ -162,9 +162,10 @@ type PR struct {
 	Number         int       `json:"number"`
 	HeadSHA        string    `json:"head_sha"`
 	ApprovedSHA    string    `json:"approved_sha,omitempty"`
-	ApprovedBy     string    `json:"approved_by,omitempty"`
-	ChecksGreen    bool      `json:"checks_green"`
-	ChecksRecorded bool      `json:"checks_recorded"`
+	approvedAt     time.Time
+	ApprovedBy     string `json:"approved_by,omitempty"`
+	ChecksGreen    bool   `json:"checks_green"`
+	ChecksRecorded bool   `json:"checks_recorded"`
 }
 
 type keptApproval struct {

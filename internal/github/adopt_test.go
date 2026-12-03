@@ -5,7 +5,36 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestTeamNoticePRReachTimes(t *testing.T) {
+	const old = `{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-03T08:00:00Z"}`
+	const build = `{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-03T08:02:00Z","completedAt":"2026-12-03T08:04:00Z"}`
+	const status = `{"__typename":"StatusContext","context":"verify","state":"SUCCESS","startedAt":"2026-12-03T08:05:00Z"}`
+	for _, test := range []struct {
+		name, rollup, completion string
+		checks                   Checks
+	}{
+		{"latest completion", status + "," + build + "," + old, "2026-12-03T08:05:00Z", ChecksSuccess},
+		{"check run completion", build + "," + old, "2026-12-03T08:04:00Z", ChecksSuccess},
+		{"missing time", build + `,` + strings.ReplaceAll(status, `,"startedAt":"2026-12-03T08:05:00Z"`, ""), "", ChecksSuccess},
+		{"red", build + `,` + strings.ReplaceAll(status, "SUCCESS", "FAILURE"), "", ChecksFailure},
+		{"pending", build + `,` + strings.ReplaceAll(status, "SUCCESS", "PENDING"), "", ChecksPending},
+		{"empty", "", "", ChecksNone},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pr, err := ParsePR("acme/app", []byte(`{"number":1,"state":"CLOSED","closedAt":"2026-12-03T08:06:00Z","statusCheckRollup":[`+test.rollup+`]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, _ := time.Parse(time.RFC3339, test.completion)
+			if pr.HeadChecks != test.checks || !pr.ChecksGreenAt.Equal(want) || pr.ClosedAt.Format(time.RFC3339) != "2026-12-03T08:06:00Z" {
+				t.Fatalf("unexpected reach times or result: %+v", pr.Snapshot)
+			}
+		})
+	}
+}
 
 func TestPRURLRef(t *testing.T) {
 	for _, suffix := range []string{"", "/", "/files", "/commits", "/checks"} {
