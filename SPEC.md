@@ -134,11 +134,18 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
   and tab). Ready intake mirrors details like intent; the briefs and board show them as source data.
+  Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
+  `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
+  details with an ellipsis when capped.
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
-  500 rows. Without `--intent-property`, intake reads top-level paragraphs, stopping after more than 500 runes,
-  200 blocks, or two block pagination requests per row; intent is capped at 500 runes and ends with an ellipsis
-  if a bound cuts the scan short. `--after-property` reads a paginated
+  500 rows. Without `--intent-property`, top-level paragraphs supply intent (capped at 500 runes). Paragraphs,
+  headings, bulleted and numbered list items, and to-dos supply details (redacted before capping at 4000 runes).
+  The scan stops when both rune bounds are passed, at the end of the children, or after 200 returned blocks:
+  up to two block requests per row with full 100-block pages, and more requests to reach the block bound with
+  shorter returned pages. It can read further than before because it no longer stops at the intent bound or
+  after two requests. Intent and details end with an ellipsis when truncated by their cap or the block bound.
+  Setting `--intent-property` skips block reads and leaves details empty. `--after-property` reads a paginated
   same-data-source relation, carrying only refs in the query result and noting excluded refs on stderr.
   Publishing respects recorded human status edits, persists replay progress and pending writes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for

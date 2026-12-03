@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -210,6 +211,58 @@ func TestNotionItemsCLIBlockCompleteness(t *testing.T) {
 			}
 			if tc.name == "repeated cursor" && blockReads != 2 {
 				t.Fatal(blockReads)
+			}
+		})
+	}
+}
+
+func TestNotionItemsCLIDetailsRedaction(t *testing.T) {
+	const token = "tok-abcd"
+	t.Setenv("NOTION_TOKEN", token)
+	t.Setenv("METRONOME_ITEMS", "")
+	for _, tc := range []struct{ name, text, want string }{
+		{"redaction crosses cap", strings.Repeat(token+" ", 400), strings.TrimSpace(strings.Repeat("[redacted] ", 363)) + "…"},
+		{"token straddles cap", strings.Repeat("界", 3994) + token, strings.Repeat("界", 3994) + "[reda…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var parts []string
+			runes := []rune(tc.text)
+			for start := 0; start < len(runes); start += 1800 {
+				parts = append(parts, fmt.Sprintf(`{"plain_text":%q}`, string(runes[start:min(start+1800, len(runes))])))
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Notion-Version") != "2025-09-03" {
+					t.Error("incorrect Notion request headers")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/data_sources/" + notionSource:
+					fmt.Fprint(w, notionSchema)
+				case "/data_sources/" + notionSource + "/query":
+					fmt.Fprint(w, notionList(notionRow(notionPage, "ready")))
+				case "/pages/" + notionPage + "/properties/title":
+					fmt.Fprint(w, notionList(""))
+				case "/blocks/" + notionPage + "/children":
+					fmt.Fprint(w, notionList(`{"object":"block","type":"heading_1","heading_1":{"rich_text":[`+strings.Join(parts, ",")+`]}}`))
+				default:
+					t.Errorf("unexpected %s", r.URL)
+					w.WriteHeader(404)
+				}
+			}))
+			t.Cleanup(server.Close)
+			args := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "pat", "--token-env", "NOTION_TOKEN"}
+			var out, notes bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{NotionBaseURL: server.URL})
+			if strings.Contains(out.String()+notes.String(), "tok-a") {
+				t.Fatal("Notion token or token prefix leaked")
+			}
+			var result struct{ Items []flow.BacklogItem }
+			if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || len(result.Items) != 1 {
+				t.Fatal(code, notes.String(), err)
+			}
+			details := result.Items[0].Details
+			if details != tc.want || utf8.RuneCountInString(details) > 4000 {
+				t.Fatalf("unexpected capped details (%d runes)", utf8.RuneCountInString(details))
 			}
 		})
 	}

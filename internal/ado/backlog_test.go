@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/github"
 )
 
 func TestBacklogClaimTags(t *testing.T) {
@@ -62,6 +65,28 @@ func TestBacklogMapping(t *testing.T) {
 	result, err = Backlog(items, "pat", []string{"committed", "done"}, "", "")
 	if err != nil || len(result.Items) != 4 || result.Items[3].ClaimedBy != "" || result.Items[0].ClaimedBy != "state New" {
 		t.Fatal(result, err)
+	}
+}
+
+func TestBacklogDetails(t *testing.T) {
+	const directives = "<p>Repo: acme/app</p><p>PR: acme/app#7</p>"
+	long := strings.Repeat("界", 4001)
+	for _, tc := range []struct{ name, description, intent, details string }{
+		{"formatted", "<h2>Problem</h2><p>Exports fail:</p><ul><li>one</li><li>two &#27;x</li></ul>" + directives + "<p>Proposal text</p>", "Exports fail:", "Problem\n\nExports fail:\n\n- one\n\n- two x\n\nProposal text"},
+		{"capped", "<h2>" + long + "</h2>", "", github.CapDetails(long)},
+		{"directives only", directives, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Backlog([]WorkItem{{ID: 1, State: "New", Title: "Export", Description: tc.description, AcceptanceCriteria: "<p>Check output</p>"}}, "pat", []string{"New"}, "", "")
+			if err != nil || len(result.Items) != 1 {
+				t.Fatal(result, err)
+			}
+			item := result.Items[0]
+			if item.Intent != tc.intent || item.Details != tc.details || utf8.RuneCountInString(item.Details) > 4000 ||
+				(tc.name == "capped" && !strings.HasSuffix(item.Details, "…")) {
+				t.Fatalf("intent = %q, details = %q", item.Intent, item.Details)
+			}
+		})
 	}
 }
 

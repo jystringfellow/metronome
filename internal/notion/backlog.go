@@ -302,7 +302,7 @@ func (c Client) populate(ctx context.Context, id string, props map[string]proper
 		}
 	}
 	if _, ok := props["intent"]; !ok {
-		item.Intent, err = c.bodyIntent(ctx, id)
+		item.Intent, item.Details, err = c.bodyText(ctx, id)
 		if err != nil {
 			return fmt.Errorf("reading body: %w", err)
 		}
@@ -325,77 +325,129 @@ func (c Client) populate(ctx context.Context, id string, props map[string]proper
 	return nil
 }
 
-func (c Client) bodyIntent(ctx context.Context, page string) (string, error) {
-	const maxBodyBlocks = 200
-	const maxBodyRequests = 2
-	const maxBodyRunes = 500
-	type block struct {
-		Object, Type string
-		Paragraph    *struct {
-			RichText []struct {
-				Plain *string `json:"plain_text"`
-			} `json:"rich_text"`
-		}
+type blockText struct {
+	RichText []struct {
+		Plain *string `json:"plain_text"`
+	} `json:"rich_text"`
+	Checked *bool `json:"checked"`
+}
+
+type bodyBlock struct {
+	Object, Type     string
+	Paragraph        *blockText `json:"paragraph"`
+	Heading1         *blockText `json:"heading_1"`
+	Heading2         *blockText `json:"heading_2"`
+	Heading3         *blockText `json:"heading_3"`
+	BulletedListItem *blockText `json:"bulleted_list_item"`
+	NumberedListItem *blockText `json:"numbered_list_item"`
+	ToDo             *blockText `json:"to_do"`
+}
+
+func (block bodyBlock) text() (text, prefix string, err error) {
+	if block.Object != "block" || block.Type == "" {
+		return "", "", fmt.Errorf("invalid Notion block")
 	}
+	var payload *blockText
+	switch block.Type {
+	case "paragraph":
+		payload = block.Paragraph
+	case "heading_1":
+		payload = block.Heading1
+	case "heading_2":
+		payload = block.Heading2
+	case "heading_3":
+		payload = block.Heading3
+	case "bulleted_list_item":
+		payload, prefix = block.BulletedListItem, "- "
+	case "numbered_list_item":
+		payload, prefix = block.NumberedListItem, "- "
+	case "to_do":
+		payload, prefix = block.ToDo, "- [ ] "
+		if payload != nil && payload.Checked != nil && *payload.Checked {
+			prefix = "- [x] "
+		}
+	default:
+		return "", "", nil
+	}
+	if payload == nil || payload.RichText == nil || (block.Type == "to_do" && payload.Checked == nil) {
+		return "", "", fmt.Errorf("invalid Notion %s block", block.Type)
+	}
+	var joined strings.Builder
+	for _, part := range payload.RichText {
+		if part.Plain == nil {
+			return "", "", fmt.Errorf("invalid Notion %s text item", block.Type)
+		}
+		joined.WriteString(*part.Plain)
+	}
+	return joined.String(), prefix, nil
+}
+
+// bodyText keeps the last details block whole so the CLI can redact before capping.
+func (c Client) bodyText(ctx context.Context, page string) (string, string, error) {
+	const maxBodyBlocks = 200
+	const maxIntentRunes = 500
+	const maxDetailsRunes = 4000
 	query := url.Values{"page_size": {strconv.Itoa(c.size())}}
 	seen := map[string]bool{}
-	var body strings.Builder
+	var body, details strings.Builder
+	var cleanDetails string
+	var intentDone, detailsDone bool
 	read := 0
-	for request := 1; ; request++ {
+	for {
 		var response struct {
 			pagination
 			Object  string
-			Results []block
+			Results []bodyBlock
 		}
 		if err := c.request(ctx, http.MethodGet, "blocks/"+page+"/children", query, nil, &response); err != nil {
-			return "", err
+			return "", "", err
 		}
 		if response.Object != "list" || response.Results == nil {
-			return "", fmt.Errorf("expected a Notion block list")
+			return "", "", fmt.Errorf("expected a Notion block list")
 		}
 		cursor, err := response.advance(seen)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		for index, block := range response.Results {
 			read++
-			if block.Object != "block" || block.Type == "" {
-				return "", fmt.Errorf("invalid Notion block")
+			text, prefix, err := block.text()
+			if err != nil {
+				return "", "", err
 			}
-			if block.Type == "paragraph" {
-				if block.Paragraph == nil || block.Paragraph.RichText == nil {
-					return "", fmt.Errorf("invalid Notion paragraph block")
+			if !intentDone && block.Type == "paragraph" && text != "" {
+				if body.Len() > 0 {
+					body.WriteString("\n\n")
 				}
-				var paragraph strings.Builder
-				for _, part := range block.Paragraph.RichText {
-					if part.Plain == nil {
-						return "", fmt.Errorf("invalid Notion paragraph text item")
-					}
-					paragraph.WriteString(*part.Plain)
+				body.WriteString(text)
+				intentDone = utf8.RuneCountInString(body.String()) > maxIntentRunes
+			}
+			if !detailsDone && github.CleanDetails(text) != "" {
+				if details.Len() > 0 {
+					details.WriteString("\n\n")
 				}
-				if paragraph.Len() > 0 {
-					if body.Len() > 0 {
-						body.WriteString("\n\n")
-					}
-					body.WriteString(paragraph.String())
-					if utf8.RuneCountInString(body.String()) > maxBodyRunes {
-						return github.CapIntent(body.String()), nil
-					}
-				}
+				details.WriteString(prefix)
+				details.WriteString(text)
+				cleanDetails = github.CleanDetails(details.String())
+				detailsDone = utf8.RuneCountInString(cleanDetails) > maxDetailsRunes
+			}
+			if intentDone && detailsDone {
+				return github.CapIntent(body.String()), cleanDetails, nil
 			}
 			if read == maxBodyBlocks {
 				if cursor != "" || index+1 < len(response.Results) {
-					body.WriteString("…")
+					if !intentDone {
+						body.WriteString("…")
+					}
+					if !detailsDone {
+						cleanDetails += "…"
+					}
 				}
-				return github.CapIntent(body.String()), nil
+				return github.CapIntent(body.String()), cleanDetails, nil
 			}
 		}
 		if cursor == "" {
-			return github.CapIntent(body.String()), nil
-		}
-		if request == maxBodyRequests {
-			body.WriteString("…")
-			return github.CapIntent(body.String()), nil
+			return github.CapIntent(body.String()), cleanDetails, nil
 		}
 		query.Set("start_cursor", cursor)
 	}

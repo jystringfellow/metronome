@@ -267,6 +267,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `ref` | `AB#ID` from `id`. |
 | `title` | `System.Title`. |
 | `intent` | First prose paragraph of `System.Description`, converted from HTML to plain text and capped at 500 runes. |
+| `details` | `System.Description` without `Repo:` and `PR:` directives. Headings, paragraphs and list items (prefixed with `- `) stay in order, separated by blank lines. Control characters other than newlines and tabs are dropped. Capped at 4000 runes, ending in `…` when truncated. |
 | `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. Taken items keep their assignee as owner, even if it equals `--assignee`. When unassigned, use `--owner` with `owner_defaulted: true`. |
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
@@ -369,11 +370,17 @@ filter, so Done pages count toward the 500-row cutoff and non-ready Done pages c
 `--status-property` defaults to `Status` (status or select) and `--title-property` to `Name`.
 Optional `--intent-property` and `--criteria-property` read rich
 text; each nonblank criteria line is one criterion (maximum 50). An empty title becomes `Untitled`.
-Without `--intent-property`, intent comes from the plain text of nonempty top-level paragraphs, joined
-with blank lines. Other block types and nested blocks are ignored. Reading stops after collecting more
-than 500 runes, reading 200 blocks, or making two block pagination requests per row. Intent is
-capped at 500 runes and ends in `…` when a bound cuts the scan short. Setting `--intent-property`
-skips block reads entirely.
+Without `--intent-property`, intent comes only from nonempty top-level paragraphs, joined with blank lines.
+Details include top-level paragraphs, headings (`heading_1`, `heading_2`, `heading_3`), bulleted and numbered
+list items (`- `), and to-dos (`- [ ] ` or `- [x] `), in order and separated by blank lines. Invalid payloads
+for those types fail intake. Other types and nested blocks are ignored.
+
+Reading stops once intent has passed 500 runes and cleaned details have passed 4000 runes, at the end of the
+children, or after 200 returned blocks. That is up to two block requests per row with full 100-block pages.
+Shorter returned pages need more requests to reach the block bound. The scan can now read further than before:
+it no longer stops at the intent bound or after two requests. Intent is capped at 500 runes; details are
+redacted before being capped at 4000 runes. Each ends in `…` when truncated by its cap or when the block
+bound cuts it short. Setting `--intent-property` skips block reads and leaves details empty.
 `--rank-property` reads a number (unranked last, then creation time and page ID break ties), and
 `--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
 normalised, deduplicated, and limited to 20.

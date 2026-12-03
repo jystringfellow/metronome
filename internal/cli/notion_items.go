@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/notion"
 )
@@ -136,6 +137,7 @@ func (a *app) notionItems(ctx context.Context, args []string) error {
 	for index := range items {
 		item := &items[index]
 		item.Ref, item.Title, item.Intent = redact(item.Ref), redact(item.Title), redact(item.Intent)
+		item.Details = github.CapDetails(redact(item.Details))
 		item.Owner, item.ClaimedBy = redact(item.Owner), redact(item.ClaimedBy)
 		for _, list := range [][]string{item.Criteria, item.Labels, item.After} {
 			for index, text := range list {
