@@ -296,9 +296,16 @@ func (e *Engine) InheritWorkstreamSettings(ctx context.Context, actor, requestID
 			return nil
 		}
 		slices.Sort(cleared)
+		after := *ws
+		if err := after.inheritSettings(cleared); err != nil {
+			return err
+		}
 		d.emit(EvWorkstreamSettingsInherited, settingsInherited{Workstream: workstream, Fields: cleared})
+		if reviewAskSettingsChanged(ws.ReviewSettings(), after.ReviewSettings()) {
+			d.closeWorkstreamReviewAsks(workstream, "review settings changed")
+		}
 		if slices.Contains(cleared, "limits.release") {
-			limit := ws.settingDefaults().inheritedLimits().Release
+			limit := after.Limits().Release
 			if limit > ws.Limits().Release {
 				d.fillReleaseSlots(workstream, limit-d.s.StageUsage(workstream).Release)
 			}

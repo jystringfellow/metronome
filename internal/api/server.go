@@ -190,22 +190,31 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
-	PushedBy    string               `json:"pushed_by,omitempty"`
-	ChecksGreen bool                 `json:"checks_green,omitempty"`
-	MergeCommit string               `json:"merge_commit,omitempty"`
-	MergedAt    time.Time            `json:"merged_at,omitzero"`
-	Reason      string               `json:"reason,omitempty"`
-	Detail      string               `json:"detail,omitempty"`
-	FailedAt    time.Time            `json:"failed_at,omitzero"`
-	Trigger     string               `json:"trigger,omitempty"`
-	Comments    []flow.ReviewComment `json:"comments,omitempty"`
-	SliceID     string               `json:"slice_id"`
-	Repo        string               `json:"repo"`
-	Number      int                  `json:"number"`
-	HeadSHA     string               `json:"head_sha"`
-	URL         string               `json:"url,omitempty"`
-	Success     bool                 `json:"success"`
-	By          string               `json:"by"`
+	Reviewers     []string             `json:"reviewers,omitempty"`
+	AfterAskID    string               `json:"after_ask_id,omitempty"`
+	AskIDs        []string             `json:"ask_ids,omitempty"`
+	TargetRepo    string               `json:"target_repo,omitempty"`
+	TargetNumber  int                  `json:"target_number,omitempty"`
+	TargetHead    string               `json:"target_head,omitempty"`
+	ObservedState string               `json:"observed_state,omitempty"`
+	ActivityHead  string               `json:"activity_head,omitempty"`
+	PollID        string               `json:"poll_id,omitempty"`
+	PushedBy      string               `json:"pushed_by,omitempty"`
+	ChecksGreen   bool                 `json:"checks_green,omitempty"`
+	MergeCommit   string               `json:"merge_commit,omitempty"`
+	MergedAt      time.Time            `json:"merged_at,omitzero"`
+	Reason        string               `json:"reason,omitempty"`
+	Detail        string               `json:"detail,omitempty"`
+	FailedAt      time.Time            `json:"failed_at,omitzero"`
+	Trigger       string               `json:"trigger,omitempty"`
+	Comments      []flow.ReviewComment `json:"comments,omitempty"`
+	SliceID       string               `json:"slice_id"`
+	Repo          string               `json:"repo"`
+	Number        int                  `json:"number"`
+	HeadSHA       string               `json:"head_sha"`
+	URL           string               `json:"url,omitempty"`
+	Success       bool                 `json:"success"`
+	By            string               `json:"by"`
 }
 
 type AdoptRequest = flow.Adoption
@@ -423,6 +432,26 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
 		switch r.PathValue("event") {
+		case "human-review":
+			if req.AfterAskID == "none" || slices.ContainsFunc(req.Reviewers, func(login string) bool { return strings.Contains(login, ",") }) ||
+				c.requestID != flow.HumanReviewRaiseID(req.SliceID, req.Repo, req.Number, req.HeadSHA, req.Reviewers, req.AfterAskID) {
+				return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "request ID does not match the human review request"}
+			}
+			return eng.HumanReviewNeeded(ctx, c.actor, c.requestID, flow.HumanReviewRaise{
+				SliceID: req.SliceID, Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, URL: req.URL, Reviewers: req.Reviewers, AfterAskID: req.AfterAskID,
+			})
+		case "human-review-unready":
+			switch req.ObservedState {
+			case "missing", "closed", "merged", "open":
+			default:
+				return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "invalid observed PR state"}
+			}
+			if c.requestID != flow.HumanReviewWithdrawID(req.SliceID, req.AskIDs, req.TargetRepo, req.TargetNumber, req.TargetHead, req.ObservedState, req.Repo, req.Number, req.HeadSHA, req.ActivityHead, req.PollID) {
+				return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "request ID does not match the human review withdrawal"}
+			}
+			return eng.HumanReviewUnready(ctx, c.actor, c.requestID, flow.HumanReviewWithdraw{
+				SliceID: req.SliceID, AskIDs: req.AskIDs, TargetRepo: req.TargetRepo, TargetNumber: req.TargetNumber, TargetHead: req.TargetHead, Reason: req.Reason,
+			})
 		case "merge-ready":
 			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.URL, req.Success, req.Reason)
 		case "branch-update":

@@ -147,6 +147,8 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	item := inboxItem(board, flag.Subject.ID)
 	tool, _, revision := inboxTools(flag, item)
 	switch tool {
+	case "":
+		return confirmation[askPin]{}, errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")
 	case "approve_plan":
 		return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan or send_back_plan")
 	case "merge_pr", "sign_off_release":

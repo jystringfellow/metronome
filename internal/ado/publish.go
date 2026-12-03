@@ -44,6 +44,7 @@ func ProcessMapping(name string) (map[string]string, bool) {
 
 type publishedItem struct {
 	State    string   `json:"state,omitempty"`
+	Baseline string   `json:"baseline,omitempty"`
 	Assigned string   `json:"assigned,omitempty"`
 	Linked   []string `json:"linked,omitempty"`
 	Taken    bool     `json:"taken,omitempty"`
@@ -245,6 +246,7 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 	if !entry.Taken && entry.Assigned == "" && record.Takeover != nil && includesFold(options.TakeAssigned, record.Takeover.Assignee) {
 		entry.Taken = true
 		entry.State = record.Takeover.State
+		entry.Baseline = "takeover"
 	}
 	var ops []patchOp
 	var messages []string
@@ -290,12 +292,23 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 	if target := options.Mapping[record.Transition]; target != "" && !(entry.Taken && claiming) {
 		switch {
 		case entry.State != "" && !strings.EqualFold(item.State, entry.State):
-			fmt.Fprintf(notes, "%s: State is %s, changed since Metronome set %s; left alone\n", id, item.State, entry.State)
+			baseline := "Metronome set " + entry.State
+			if entry.Taken {
+				switch entry.Baseline {
+				case "takeover":
+					baseline = "takeover (" + entry.State + ")"
+				case "metronome":
+				default:
+					baseline = "Metronome recorded " + entry.State
+				}
+			}
+			fmt.Fprintf(notes, "%s: State is %s, changed since %s; left alone\n", id, item.State, baseline)
 		case strings.EqualFold(item.State, target):
 			entry.State = target
 		default:
 			field("State", target)
 			entry.State = target
+			entry.Baseline = "metronome"
 			messages = append(messages, "set "+id+" "+target)
 		}
 	}

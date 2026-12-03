@@ -119,6 +119,25 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	ctx := t.Context()
 	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
 	scenario := writeScenario{env: e, engine: eng}
+	if tool == "review" {
+		e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
+			[]flow.SliceSpec{{Title: "Export", Repo: "acme/app", Approvers: []string{"rev"}}})
+		e.ok("runner", "next", "--runner", "runner")
+		e.ok("runner", "submit", "R1", "--branch", "export")
+		req := flow.HumanReviewRaise{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "head", Reviewers: []string{"ai"}}
+		check(eng.SetReviewSettings(ctx, "operator", "review-settings", "default", flow.PartialReviewSettings{RequiredAIReviewers: &req.Reviewers}))
+		check(eng.PROpened(ctx, "github", "pr-opened", req.SliceID, req.Repo, req.Number, req.HeadSHA))
+		check(eng.ChecksCompleted(ctx, "github", "checks", req.SliceID, req.HeadSHA, true))
+		check(eng.ReadyForReview(ctx, "github", "ready-for-review", req.SliceID))
+		key := flow.HumanReviewRaiseID(req.SliceID, req.Repo, req.Number, req.HeadSHA, req.Reviewers, req.AfterAskID)
+		check(eng.HumanReviewNeeded(ctx, "github", key, req))
+		flags := e.board().Flags
+		if len(flags) != 1 || flags[0].Ask != flow.AskReview {
+			t.Fatal(flags)
+		}
+		scenario.target = flags[0].ID
+		return scenario
+	}
 	if tool == "merge_pr" {
 		scenario.fake = setupFakeMergeGH(t)
 		flag := seedMergeAsk(t, e)
@@ -416,6 +435,7 @@ func TestMCPWriteConflicts(t *testing.T) {
 func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, test := range []struct{ kind, tool, actor, reason string }{
+			{"review", "answer_ask", "pat", "review the PR on GitHub — it closes by itself"},
 			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
 			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
@@ -442,7 +462,15 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 					args["ask_id"] = scenario.env.board().Flags[0].ID
 				}
 				before := scenario.engine.LastSeq()
-				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: version,
+				deps := scenario.env.deps()
+				transport := deps.HTTP.Transport
+				deps.HTTP = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					if request.Method == http.MethodPost {
+						t.Errorf("ineligible write sent POST %s", request.URL.Path)
+					}
+					return transport.RoundTrip(request)
+				})}
+				peer := startMCPWith(t, deps, mcpClientOptions{version: version,
 					elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 						t.Error("ineligible write opened a form")
 						return acceptMCP(ctx, request)
@@ -569,7 +597,7 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 }
 
 func TestMCPInbox(t *testing.T) {
-	for _, kind := range []string{"answer_ask", "notice", "approve_plan", "sign_off_release", "merge_pr"} {
+	for _, kind := range []string{"answer_ask", "notice", "approve_plan", "sign_off_release", "merge_pr", "review"} {
 		t.Run(kind, func(t *testing.T) {
 			scenario := writeFixture(t, kind)
 			_, err := scenario.engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Not yours", "someone-else")
@@ -580,12 +608,13 @@ func TestMCPInbox(t *testing.T) {
 			var output struct {
 				Actor, Notice string
 				Asks          []struct {
-					ID, Type, Question, Tool string
-					Subject                  flow.Subject
-					ItemID                   string   `json:"item_id"`
-					SliceID                  string   `json:"slice_id"`
-					Other                    []string `json:"other_tools"`
-					Revision                 int64    `json:"proposal_revision"`
+					ID, Type, Question string
+					Tool               *string
+					Subject            flow.Subject
+					ItemID             string   `json:"item_id"`
+					SliceID            string   `json:"slice_id"`
+					Other              []string `json:"other_tools"`
+					Revision           int64    `json:"proposal_revision"`
 				}
 			}
 			peer.ok("my_inbox", nil, &output)
@@ -605,10 +634,14 @@ func TestMCPInbox(t *testing.T) {
 				}
 			}
 			sliceID := ""
-			if kind == "merge_pr" {
+			if kind == "merge_pr" || kind == "review" {
 				sliceID = "I1.1"
 			}
-			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != flag.Question || ask.Tool != tool || ask.Revision != revision ||
+			var wantTool *string
+			if kind != "review" {
+				wantTool = &tool
+			}
+			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != flag.Question || !reflect.DeepEqual(ask.Tool, wantTool) || ask.Revision != revision ||
 				ask.ItemID != "I1" || ask.SliceID != sliceID || !reflect.DeepEqual(ask.Other, other) {
 				t.Fatal(ask, flag)
 			}

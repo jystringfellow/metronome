@@ -152,7 +152,11 @@ Humans are a flag and an inbox, not a stage.
 - A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
-- Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
+- Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
+  non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
+  green checks and complete current-head readiness evidence and exists only while that PR is in review.
+  Setting or inheriting review settings closes open review asks when the effective required AI reviewers
+  or fallback approvers change, not when only the source changes.
 
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
@@ -281,7 +285,8 @@ Behavior:
   writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
   inbox actions, not grant them new privileges.
 
-`my_inbox` is available on every local stdio MCP session. Opt in with `metronome mcp --write` to also
+`my_inbox` is available on every local stdio MCP session. It lists human review asks without an action
+tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr`. A session with a
 runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation

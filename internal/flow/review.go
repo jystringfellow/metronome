@@ -127,8 +127,12 @@ func DefaultReviewSettings() ReviewSettings {
 	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
+func NormalizeBotLogin(login string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+}
+
 func (s ReviewSettings) CanApprove(login string) bool {
-	login = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+	login = NormalizeBotLogin(login)
 	return !slices.Contains(s.RequiredAIReviewers, login) && !slices.Contains(s.TrustedBots, login)
 }
 
@@ -311,6 +315,9 @@ func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workst
 		}
 		if own, changed := settingsUpdate(reviewFields, ws.OwnReview, partial, before, settings); changed {
 			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			if reviewAskSettingsChanged(before, settings) {
+				d.closeWorkstreamReviewAsks(workstream, "review settings changed")
+			}
 		}
 		return nil
 	})
@@ -375,6 +382,7 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 		if err := validateComments(comments); err != nil {
 			return err
 		}
+		d.closeReviewAsks(sl.ID, "review rework requested")
 		d.emit(EvReviewReworkRequested, ReviewReworkRequest{sliceID, headSHA, trigger, by, comments})
 		return nil
 	})
