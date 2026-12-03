@@ -101,7 +101,7 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 Pull, never push. A stage starts new work only when the next capped stage is under its limit.
 
 - Defaults (Default): ready backlog 10, Plan 3, Execute 5 slices (local or cloud, never above the free Review slots), Review 8 (pipeline depth), 2 PRs in review per approver, Release 2. Test and Monitor have no cap because they are automated.
-- A claim reserves a Review slot up front and takes an Execute slot. The Execute slot is released when the slice's tests are green and its PR moves into review. The Review slot is held until the PR is approved. So a slice never finishes with no reviewer capacity waiting, and Execute's effective limit is the smaller of its own limit and the free Review slots. Test has no cap of its own.
+- A claim reserves a Review slot up front and takes an Execute slot. The Execute slot is released when the PR moves into review. For poller-driven review entry, checks must be green and review activity settled. The Review slot is held until the PR is approved. So a slice never finishes with no reviewer capacity waiting, and Execute's effective limit is the smaller of its own limit and the free Review slots. Test has no cap of its own.
 - Review is the throttle. A claim succeeds only if a Review slot is free. When Review is full, Execute stops pulling new slices. The Review limit measures pipeline depth, because a reservation is held through Execute and Test.
 - Cloud dispatch means the orchestrator claims a free slot on a runner's behalf. It never pushes work onto a full stage.
 - Backlog refills when Ready is below the workstream's refill threshold: 6 of 10, scaled with the workstream's Ready limit, from the ranked list. Plan pulls when an item leaves planning and Execute has room. Release pulls after review approval and a free slot. Monitor retires watches after the hypothesis window.
@@ -156,7 +156,7 @@ The board turns off transitions and animations when the browser prefers reduced 
   the owner closes the source item and runs `metronome plan drop`. On claim or adoption the publisher tags
   the source item without changing its State or assignment; later mapped writes respect human edits using
   the snapshot's State as the initial baseline and never clear the person's assignment.
-- Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its tests are green and its PR moves into review, and it reserves a Review slot at claim.
+- Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its PR moves into review, and it reserves a Review slot at claim.
 - PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
   approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
@@ -164,7 +164,7 @@ The board turns off transitions and animations when the browser prefers reduced 
   protocol. A merge ask returns only when the usual readiness gates pass. A rework event ID binds a request
   to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
-- Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
+- Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
   - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it unless it is held. A stall that lasts past the stall timeout (Open) parks it.
@@ -194,18 +194,32 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   A slice waiting for rework after failed checks returns to review when the same head turns green on a rerun.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
-- A trusted reviewer's fix command seen in review or during rework is recorded and carried into a later rework brief (Default).
+- A trusted reviewer's fix command seen during a review-entry hold, in review or during rework is recorded and carried into a later rework brief (Default).
 - UAT fails: returns to Execute for a defect, or to Plan if the intent was wrong. Frees its Release slot. Decided by the UAT owner.
 - Rollout or monitor breach: rolls back through the expedite lane, becomes a backlog item, and holds its Release slot until rolled back. Decided by on-call.
 - Lease expires: the run is closed and the slice becomes stalled, keeping its Execute slot and Review reservation until another runner claims it or the stall timeout parks it. Automatic.
 
 ### Review command tracking
 
-- On the recorded open PR, tracking fixes a floor at the latest of head recording, rework start and entry to review.
-  Capture records trusted commands once, after both that floor and the first PR recording, before actions use the
-  activity read. It does not change status, rework, run or version. Reply writes invalidate the activity read.
-  The first `pr_open`, `approved`, and `pr_open` after approval withdrawal are not capture windows. Approval
-  resets the floor but keeps seen IDs; replacing the PR resets tracking and discards its old uncarried commands.
+- The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
+  a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
+  counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
+  the PR author or viewer comments in that thread strictly later. Trust uses the usual comment rules; required
+  AI reviewer status alone is not trust. No review source, unreadable, incomplete or wrong-head activity,
+  failed capture or permission reads, and an unknown viewer fail closed.
+- On first admission and after approval withdrawal, the hold starts command tracking in `pr_open`. Its floor
+  is `ReadySince`: the first recorded green, non-draft checks time for the head. If checks were already green
+  without that timestamp, the poller records the floor before starting the hold; an engine hold without a
+  recorded floor uses its event time. The window does not cover commands posted while a green PR was still
+  a draft before it was first marked ready. A new head on the same PR during a hold preserves live tracking;
+  rework reuses its tracking. Changing back to draft does not pause existing tracking.
+- Outside the hold, tracking normally fixes a floor at the latest of head recording, rework start and entry
+  to review. Capture records trusted commands once, strictly after both the tracking floor and the first PR
+  recording. The held capture pass scans resolved as well as unresolved threads so a command resolved before
+  the next read is not lost. Other capture passes skip resolved threads. Reply writes invalidate the activity
+  read; the poller reads and captures again before admission. Capture does not advance status or version.
+  Approval ends the capture window and resets the floor but keeps seen IDs; replacing the PR resets tracking
+  and discards its old uncarried commands.
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
   the distinct reply entries fit within 100 slots, with the Request changes body reserving the last slot if present.
   The brief lists carried commands in posting order and puts their entries first. It reports commands left for a

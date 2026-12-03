@@ -154,6 +154,7 @@ type PR struct {
 	MergeCommit    string    `json:"merge_commit,omitempty"`
 	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
+	ReadySince     time.Time `json:"ready_since,omitzero"`
 	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
 	CommandsFrom   time.Time `json:"commands_from,omitzero"`
 	Repo           string    `json:"repo"`
@@ -480,6 +481,7 @@ type CommandTracking struct {
 	Number int       `json:"number"`
 	Since  time.Time `json:"since,omitzero"`
 	Seen   []string  `json:"seen,omitempty"`
+	Held   bool      `json:"held,omitempty"`
 }
 
 func (sl Slice) MatchesPR(repo string, number int) bool {
@@ -487,7 +489,9 @@ func (sl Slice) MatchesPR(repo string, number int) bool {
 }
 
 func (sl Slice) TracksReviewCommands(repo string, number int) bool {
-	return sl.MatchesPR(repo, number) && (sl.Status == SliceInReview || sl.ReworkCycle)
+	tracking := sl.CommandTracking
+	return sl.MatchesPR(repo, number) && (sl.Status == SliceInReview || sl.ReworkCycle ||
+		(sl.Status == SlicePROpen && tracking != nil && tracking.Held && tracking.Repo == repo && tracking.Number == number))
 }
 
 func CompareReviewCommands(left, right RecordedCommand) int {

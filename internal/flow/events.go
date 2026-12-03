@@ -253,6 +253,7 @@ type checksCompleted struct {
 	SliceID string `json:"slice_id"`
 	HeadSHA string `json:"head_sha"`
 	Success bool   `json:"success"`
+	Ready   bool   `json:"ready,omitempty"`
 }
 
 type prApproved struct {
@@ -1073,6 +1074,9 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice PR", p.SliceID)
 		}
 		sl.PR.HeadSHA, sl.PR.ChecksGreen, sl.PR.ChecksRecorded = p.HeadSHA, p.Success, true
+		if p.Success && p.Ready && sl.Status == SlicePROpen && sl.PR.ReadySince.IsZero() {
+			sl.PR.ReadySince = e.At
+		}
 		sl.Version++
 		if !p.Success && (sl.Status == SlicePROpen || sl.Status == SliceSubmitted || sl.Status == SliceInReview) {
 			sl.clearKeptApproval()
@@ -1111,6 +1115,9 @@ func (s *State) apply(e Event) error {
 		s.startReviewWait(sl, e)
 		sl.resetReworkMarks()
 		sl.Status, sl.HoldsExecute = SliceInReview, false
+		if sl.CommandTracking != nil {
+			sl.CommandTracking.Held = false
+		}
 		sl.Version++
 	case EvPRApproved:
 		var p prApproved
@@ -1126,6 +1133,7 @@ func (s *State) apply(e Event) error {
 		sl.endReworkCycle(false)
 		if sl.CommandTracking != nil {
 			sl.CommandTracking.Since = time.Time{}
+			sl.CommandTracking.Held = false
 		}
 		sl.Version++
 	case EvApprovalWithdrawn:
