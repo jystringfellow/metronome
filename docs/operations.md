@@ -19,6 +19,10 @@ after a notify loop has recorded delivery or a team notice loop has ended a PR o
 stop the upgraded service and restore a pre-upgrade backup before starting the older binary. Removing
 the loop from configuration does not remove events already written.
 
+An older binary also cannot replay `remote_task_recorded`, written by resumable hosted remote execute
+dispatchers. To roll back after recording one, restore a pre-upgrade backup before starting the older
+binary. Older binaries ignore the new optional `dispatcher` on claims and `note` on run closures.
+
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 

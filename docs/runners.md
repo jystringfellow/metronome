@@ -869,6 +869,7 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
+It leaves recorded resumable remote execute runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
@@ -880,7 +881,8 @@ assignment, concurrency, lease interval, remote polling, backoff and PR flags as
 registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
 As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
 commands to exit; it does not force-kill them.
-Remote work may still need cancellation at its platform. Changing a stopped definition
+The tracker releases recorded runs of the replaced or removed stored revision in the same command,
+with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.
 
 ### Runner profiles
@@ -1052,11 +1054,30 @@ to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference i
 directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
 send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
 
+Hosted remote execute dispatchers can opt in to restart recovery with the JSON literal
+`"resumable":true`. Omitting it or using any other value, including `"true"`, keeps the usual drop
+on shutdown. Planning runs and standalone wrappers do not record recovery information. The service
+stores the task reference and status arguments before polling. The status command must be able to
+run from a fresh run directory with the rebuilt brief and current dispatcher environment. Use the
+new `$METRONOME_BRANCH_FILE` to hand back the branch; do not embed temporary run paths in the task
+reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
+event log and backups contain the private arguments, but API event views and command results omit them.
+If recovery is refused because the task reference contains a credential or run directory, wrapper
+diagnostics hide the reference instead of printing it.
+
 Every `--poll` interval (default `30s`) the wrapper starts the status command in the same directory and
 environment, with `METRONOME_TASK` set and stdin closed to input. Both submit and status receive
 `METRONOME_RUN_TOKEN` when the service URL permits it. The adapter may forward it to the remote task
 as a secret; never put it in a task reference, command arguments or status output. The token dies
-with the lease or when the run closes. Exit zero and write one line:
+with the lease or when the run closes.
+
+After service restart, matching dispatchers adopt recorded, open runs with a live lease before
+claiming more work. The actor, workstream, dispatcher name and origin (file or stored) must match,
+as must the revision for a stored dispatcher. The service renews the lease and polls the same task
+without another submit or a `METRONOME_RUN_TOKEN` in the polling environment. Unmatched runs are
+left for normal lease expiry; if the task was recorded, the close note names it.
+
+For each status call, exit zero and write one line:
 
 | Status | Action | Wrapper exit |
 | --- | --- | --- |
@@ -1072,6 +1093,9 @@ with the lease or when the run closes. Exit zero and write one line:
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
+| Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
+| Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
+| Stored dispatcher is replaced or removed | Release its recorded runs with a note; the remote task is not cancelled. An unchanged set does not release them. | — |
 
 Each status call has one minute to finish, then gets SIGTERM and five seconds before a forced kill.
 Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper

@@ -26,6 +26,13 @@ func TestAuthRouteTable(t *testing.T) {
 		public[asset] = 200
 	}
 	reads := map[string]bool{"/v1/board": true, "/v1/events": true, "/v1/workstreams": true}
+	localOnly := map[string]string{
+		"/v1/runs/sample/remote-task":                                http.MethodPost,
+		"/v1/workstreams/sample/dispatchers/sample/recoverable-runs": http.MethodGet,
+	}
+	localRoute := func(method, target string) bool {
+		return localOnly[target] == method || method == http.MethodHead && localOnly[target] == http.MethodGet
+	}
 	blocked := []string{"/board.js", "/board.css", "/ui-v2/assets/index.js", "/ui-v2/assets/index.css",
 		"/assets/x", "/items/", "/items/I1/extra", "/items/..", "/items/../v1/inbox/pat", "/items/I1%2Fx",
 		"/ui-v2/assets/x", "/ui-v2/items/", "/ui-v2/items/I1/extra", "/ui-v2/items/..",
@@ -113,6 +120,9 @@ func TestAuthRouteTable(t *testing.T) {
 				if anonymous && reads[row.target] && (row.method == http.MethodGet || row.method == http.MethodHead) {
 					want = 200
 				}
+				if localRoute(row.method, row.target) {
+					want = 403
+				}
 				check(row.method, row.target, "", want)
 			}
 			for target := range paths {
@@ -123,10 +133,18 @@ func TestAuthRouteTable(t *testing.T) {
 					want = 200
 				}
 				for _, method := range []string{http.MethodGet, http.MethodHead} {
-					check(method, target, "", want)
+					if localRoute(method, target) {
+						check(method, target, "", 403)
+					} else {
+						check(method, target, "", want)
+					}
 				}
 				for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-					check(method, target, "", 401)
+					if localRoute(method, target) {
+						check(method, target, "", 403)
+					} else {
+						check(method, target, "", 401)
+					}
 				}
 			}
 			for _, target := range []string{sessionStart, sessionPoll, sessionSignOut} {

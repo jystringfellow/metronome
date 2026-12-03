@@ -638,13 +638,14 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		}
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
-	stored := &storedLoops{app: a, registry: registry, super: supervise.New(ctx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
+	loopCtx := withServiceLifetime(ctx)
+	stored := &storedLoops{app: a, registry: registry, super: supervise.New(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
 	go func() {
 		defer close(loopsDone)
-		supervise.Run(ctx, loops, options)
+		supervise.Run(loopCtx, loops, options)
 	}()
 	storedDone := make(chan struct{})
 	go func() {

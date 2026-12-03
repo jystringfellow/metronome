@@ -401,6 +401,12 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
+- Hosted remote Execute dispatchers can record a resumable task and its private status command. On restart,
+  a matching dispatcher adopts live leases before claiming, without resubmitting work or issuing a new run
+  token. Unmatched runs expire normally. Replacing or removing a stored dispatcher releases its recorded
+  runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
+  A task reference that prevents recording because it contains a credential or run directory is omitted
+  from wrapper diagnostics.
 - Supervised dispatch exposes a bounded, whole-line-redacted failure diagnostic in loop health, not command
   stderr in the event log. Diagnostics do not delay lease handling. Loop health follows board read access.
 - A runner profile runs one dispatcher per configured stage. It checks named workstreams against one startup

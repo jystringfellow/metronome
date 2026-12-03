@@ -1010,6 +1010,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
 		d.closePlanGateNotice(d.s.Items[chosen.ItemID], "a slice was claimed; the plan can no longer be sent back")
 		d.emit(EvSliceClaimed, sliceClaimed{
+			Dispatcher: DispatcherFrom(ctx),
 			TokenHash:  d.issueRunToken(runID),
 			RunAs:      runAs,
 			AssignedTo: assignedTo,
@@ -1144,13 +1145,13 @@ func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string)
 		if err != nil {
 			return err
 		}
-		d.releaseRun(r, "", "", "")
+		d.releaseRun(r, "", "", "", "")
 		return nil
 	})
 }
 
-func (d *decider) releaseRun(run *Run, via, itemID, handoffID string) {
-	d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseReleased, Via: via, ItemID: itemID, HandoffID: handoffID})
+func (d *decider) releaseRun(run *Run, via, itemID, handoffID, note string) {
+	d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseReleased, Via: via, ItemID: itemID, HandoffID: handoffID, Note: note})
 }
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {
@@ -1572,7 +1573,7 @@ func (d *decider) tick() {
 		if r.Closed || d.now.Before(r.LeaseUntil) {
 			continue
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseLeaseExpired})
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseLeaseExpired, Note: r.remoteTaskNote("lease expired")})
 		if r.Stage == "release" {
 			continue
 		}

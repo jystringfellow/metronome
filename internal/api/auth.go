@@ -41,6 +41,10 @@ func invalidRunToken(w http.ResponseWriter, err error) {
 }
 
 func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow.Engine) *http.Request {
+	if r.Context().Value(localRequest{}) != true && remoteTaskRoute(r) {
+		writeError(w, remoteTaskForbidden())
+		return nil
+	}
 	auth := r.Header.Values("Authorization")
 	for _, header := range auth {
 		fields := strings.Fields(header)

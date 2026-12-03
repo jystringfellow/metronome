@@ -245,7 +245,9 @@ pair, a clash with its single source name disables both intake and publishing; t
 its own cursor.
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
-the database. File changes take effect on restart; file loops do not live-reload. Removing a file loop stops it
+the database. Recorded [resumable remote execute runs](runners.md#run-on-a-remote-execution-platform) stay
+open and are adopted by a matching dispatcher on restart if their leases are still live. File changes take
+effect on restart; file loops do not live-reload. Removing a file loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.
 
 ## Built-in source profiles
