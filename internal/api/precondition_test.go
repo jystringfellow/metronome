@@ -13,7 +13,7 @@ import (
 )
 
 func TestPlanRevisionPreconditions(t *testing.T) {
-	for _, command := range []string{"approve", "send-back"} {
+	for _, command := range []string{"approve", "send-back", "decline"} {
 		t.Run(command, func(t *testing.T) {
 			ctx := t.Context()
 			config := flow.DefaultConfig()
@@ -88,7 +88,7 @@ func TestPlanRevisionPreconditions(t *testing.T) {
 					t.Fatalf("item changed: %+v → %+v", before, after)
 				}
 				for _, event := range engine.EventsAfter(seq, 0) {
-					if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack {
+					if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvPlanDeclined {
 						var target struct {
 							ItemID string `json:"item_id"`
 						}
@@ -104,6 +104,12 @@ func TestPlanRevisionPreconditions(t *testing.T) {
 			var first, replay flow.Result
 			if err := post("confirmed", revision, &first); err != nil {
 				t.Fatal(err)
+			}
+			if command == "decline" {
+				after := item()
+				if after.Status != flow.ItemPlanning || len(after.Proposal) != 0 || !after.PlanSentBack || after.SendBackReason != "More detail" {
+					t.Fatal(after)
+				}
 			}
 			if err := post("confirmed", revision, &replay); err != nil {
 				t.Fatal(err)

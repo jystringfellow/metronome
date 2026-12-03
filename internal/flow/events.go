@@ -37,6 +37,8 @@ const (
 	EvItemOwnerChanged        = "item_owner_changed"
 	EvItemAssigned            = "item_assigned"
 	EvItemUnassigned          = "item_unassigned"
+	EvItemHandedOff           = "item_handed_off"
+	EvItemHandoffTakenBack    = "item_handoff_taken_back"
 	EvItemShelved             = "item_shelved"
 	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
@@ -99,6 +101,8 @@ type itemAdded struct {
 	Rank           int         `json:"rank"`
 	Slices         []SliceSpec `json:"slices,omitempty"`
 	TierDefaulted  bool        `json:"tier_defaulted,omitempty"`
+	Started        string      `json:"started,omitempty"`
+	Takeover       *Takeover   `json:"takeover,omitempty"`
 }
 
 type itemRef struct {
@@ -120,14 +124,16 @@ type itemOwnerChanged struct {
 }
 
 type itemUpdated struct {
-	Criteria []string `json:"criteria,omitempty"`
-	After    []string `json:"after,omitempty"`
-	PRs      []string `json:"prs,omitempty"`
-	ItemID   string   `json:"item_id"`
-	Rank     int      `json:"rank"`
-	Title    string   `json:"title"`
-	Intent   string   `json:"intent"`
-	Labels   []string `json:"labels,omitempty"`
+	Criteria []string  `json:"criteria,omitempty"`
+	After    []string  `json:"after,omitempty"`
+	PRs      []string  `json:"prs,omitempty"`
+	ItemID   string    `json:"item_id"`
+	Rank     int       `json:"rank"`
+	Title    string    `json:"title"`
+	Intent   string    `json:"intent"`
+	Labels   []string  `json:"labels,omitempty"`
+	Started  string    `json:"started,omitempty"`
+	Takeover *Takeover `json:"takeover,omitempty"`
 }
 
 type itemShelved struct {
@@ -208,9 +214,12 @@ type heartbeat struct {
 }
 
 type runClosed struct {
-	RunID  string `json:"run_id"`
-	Reason string `json:"reason"`
-	Branch string `json:"branch,omitempty"`
+	RunID     string `json:"run_id"`
+	Reason    string `json:"reason"`
+	Branch    string `json:"branch,omitempty"`
+	Via       string `json:"via,omitempty"`
+	ItemID    string `json:"item_id,omitempty"`
+	HandoffID string `json:"handoff_id,omitempty"`
 }
 
 type sliceRef struct {
@@ -314,6 +323,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is not ready", it.ID)
 		}
 		it.Status, it.ConfirmedTier, it.PredictedTier, it.Front = ItemExecuting, p.ConfirmedTier, p.ConfirmedTier, false
+		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
 	case EvPublisherAdvanced:
@@ -335,6 +345,9 @@ func (s *State) apply(e Event) error {
 		}
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
+		}
+		if err := p.Settings.Validate(); err != nil {
+			return err
 		}
 		s.Workstreams[p.Workstream].Release = &p.Settings
 	case EvWorkstreamMergeSet:
@@ -365,6 +378,12 @@ func (s *State) apply(e Event) error {
 		}
 		if s.Workstreams[p.Workstream] == nil {
 			return errUnknown("workstream", p.Workstream)
+		}
+		if p.Settings.RequiredAIReviewers == nil {
+			p.Settings.RequiredAIReviewers = []string{}
+		}
+		if p.Settings.FallbackApprovers == nil {
+			p.Settings.FallbackApprovers = []string{}
 		}
 		s.Workstreams[p.Workstream].Review = &p.Settings
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
@@ -409,6 +428,8 @@ func (s *State) apply(e Event) error {
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
+			Started:     p.Started,
+			Takeover:    p.Takeover,
 			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
@@ -433,13 +454,48 @@ func (s *State) apply(e Event) error {
 		if e.Auth != nil {
 			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
 		}
-		it.Assignment = a
+		it.Assignment, it.HandoffID = a, ""
 	case EvItemUnassigned:
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
 		}
-		it.Assignment = nil
+		it.Assignment, it.HandoffID = nil, ""
+	case EvItemHandedOff:
+		var p itemHandedOff
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		h := s.Handoffs[p.HandoffID]
+		if h == nil {
+			h = &Handoff{ID: p.HandoffID, By: e.Actor, From: p.From, To: p.Runner, Note: p.Note,
+				At: e.At, Workstream: p.Workstream, Previous: map[string]*Assignment{}}
+			s.Handoffs[h.ID] = h
+		}
+		h.Items = append(h.Items, it.ID)
+		h.Previous[it.ID] = p.PreviousAssignment
+		a := &Assignment{Runner: p.Runner, By: e.Actor, At: e.At}
+		if e.Auth != nil {
+			a.Issuer, a.Subject = e.Auth.Issuer, e.Auth.Subject
+		}
+		it.Assignment, it.HandoffID = a, h.ID
+	case EvItemHandoffTakenBack:
+		var p itemHandoffTakenBack
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if it.HandoffID != p.HandoffID {
+			return fail(CodeConflict, "item %s no longer has handoff %s", it.ID, p.HandoffID)
+		}
+		it.Assignment, it.HandoffID = p.Restored, ""
 	case EvItemUpdated, EvItemRestored:
 		var p itemUpdated
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -461,6 +517,10 @@ func (s *State) apply(e Event) error {
 		it.Labels = append([]string{}, p.Labels...)
 		it.PRs = slices.Clone(p.PRs)
 		it.After = slices.Clone(p.After)
+		it.Started = p.Started
+		if e.Type == EvItemRestored || it.Takeover == nil {
+			it.Takeover = p.Takeover
+		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
 	case EvItemShelved:
 		var p itemShelved
@@ -535,6 +595,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
+		it.PlanApprovedBy = e.Actor
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
 		for i, spec := range it.Proposal {
@@ -573,6 +634,24 @@ func (s *State) apply(e Event) error {
 			return fmt.Errorf("automatic plan approval for %s requires an executing item", it.ID)
 		}
 		it.AutoApproval = &AutoApproval{RunID: p.RunID, Gate: p.Gate, Tier: p.Tier, NoticeID: p.NoticeID, At: e.At}
+		it.PlanApprovedBy = ""
+	case EvPlanDeclined:
+		var p planDeclined
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if it.Status != ItemPlanning || len(it.Proposal) == 0 {
+			return fmt.Errorf("decline for %s requires a pending plan", it.ID)
+		}
+		it.Proposal = nil
+		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
+		it.ProposedBy, it.ProposalRun = "", ""
+		it.PlanSentBack, it.SendBackReason = true, p.Reason
+		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 	case EvPlanSentBack:
 		var p planSentBack
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -582,11 +661,16 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		if it.AutoApproval == nil || !slices.Equal(it.Slices, p.SliceIDs) {
-			return fmt.Errorf("send-back for %s does not match an automatically approved plan", it.ID)
+		if (it.AutoApproval == nil && it.PlanApprovedBy == "") || !slices.Equal(it.Slices, p.SliceIDs) {
+			return fmt.Errorf("send-back for %s does not match a withdrawable plan", it.ID)
 		}
 		if err := s.checkPlanSendBack(it); err != nil {
 			return err
+		}
+		if it.AutoApproval == nil {
+			if err := s.checkNoSlicePR(it); err != nil {
+				return err
+			}
 		}
 		var withdrawn []*Flag
 		for _, flag := range s.Flags {
@@ -606,7 +690,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
-		it.AutoApproval = nil
+		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -618,6 +702,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.PlanApprovedBy = ""
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.PlanStalledAt = time.Time{}
 	case EvItemParked:
@@ -674,7 +759,9 @@ func (s *State) apply(e Event) error {
 				it.ReleaseFailure = ""
 			}
 			if it != nil && it.Status == ItemPlanning && f.Ask != AskApprove && it.PlanRunID == "" && len(it.Proposal) == 0 && len(s.openFlagsFor(f.Subject)) == 0 {
-				if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
+				if it.PlanResume == ResumeSentBack {
+					it.PlanStalledAt = e.At
+				} else if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
 					it.PlanResume, it.PlanStalledAt = ResumeAnswered, e.At
 				}
 			}

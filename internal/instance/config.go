@@ -89,20 +89,26 @@ type ReviewConfig struct{ flow.PartialReviewSettings }
 
 func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		ChangesRequested *bool             `json:"changes_requested"`
-		Command          *string           `json:"fix_command"`
-		Quiet            *string           `json:"quiet_period"`
-		Trust            json.RawMessage   `json:"trust"`
-		TrustedBots      *[]string         `json:"trusted_bots"`
-		ReplyFooter      *flow.ReplyFooter `json:"reply_footer"`
-		PRFooter         *flow.ReplyFooter `json:"pr_footer"`
+		ChangesRequested    *bool             `json:"changes_requested"`
+		Command             *string           `json:"fix_command"`
+		Quiet               *string           `json:"quiet_period"`
+		Trust               json.RawMessage   `json:"trust"`
+		TrustedBots         *[]string         `json:"trusted_bots"`
+		RequiredAIReviewers *[]string         `json:"required_ai_reviewers"`
+		FallbackApprovers   *[]string         `json:"fallback_approvers"`
+		ReplyFooter         *flow.ReplyFooter `json:"reply_footer"`
+		PRFooter            *flow.ReplyFooter `json:"pr_footer"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		return err
 	}
-	partial := flow.PartialReviewSettings{ChangesRequested: wire.ChangesRequested, Command: wire.Command, TrustedBots: wire.TrustedBots, ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter}
+	partial := flow.PartialReviewSettings{
+		ChangesRequested: wire.ChangesRequested, Command: wire.Command, TrustedBots: wire.TrustedBots,
+		RequiredAIReviewers: wire.RequiredAIReviewers, FallbackApprovers: wire.FallbackApprovers,
+		ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter,
+	}
 	if wire.Quiet != nil {
 		duration, err := time.ParseDuration(*wire.Quiet)
 		if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {

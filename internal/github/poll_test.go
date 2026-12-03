@@ -590,6 +590,130 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 	}
 }
 
+func TestPollAIReviewerTrustMatrix(t *testing.T) {
+	for _, test := range []struct {
+		name, authorJSON string
+		verdict          github.ReviewState
+		trusted          []string
+		thread, recover  bool
+		want             []string
+		status           flow.SliceStatus
+		note             string
+	}{
+		{name: "required AI change request without trust", authorJSON: `{"login":"acme-reviewer","__typename":"Bot"}`, verdict: github.ReviewChangesRequested, status: flow.SliceInReview, note: "change request from acme-reviewer did not pass review trust"},
+		{name: "required AI thread without trust", authorJSON: `{"login":"acme-reviewer","__typename":"Bot"}`, thread: true, status: flow.SliceInReview},
+		{name: "required AI change request with trust", authorJSON: `{"login":"acme-reviewer","__typename":"Bot"}`, verdict: github.ReviewChangesRequested, trusted: []string{"acme-reviewer"}, want: []string{"changes-requested"}, status: flow.SliceQueued},
+		{name: "required AI approval", authorJSON: `{"login":"acme-reviewer","__typename":"Bot"}`, verdict: github.ReviewApproved, status: flow.SliceInReview},
+		{name: "trusted bot approval", authorJSON: `{"login":"example[bot]","__typename":"Bot"}`, verdict: github.ReviewApproved, trusted: []string{"example"}, status: flow.SliceInReview},
+		{name: "person approval", authorJSON: `{"login":"pat","__typename":"User"}`, verdict: github.ReviewApproved, want: []string{"approved"}, status: flow.SliceApproved},
+		{name: "required AI approval on recovered head", authorJSON: `{"login":"acme-reviewer","__typename":"Bot"}`, verdict: github.ReviewApproved, recover: true, want: []string{"rework-fixed"}, status: flow.SliceInReview},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var author github.Author
+			if err := json.Unmarshal([]byte(test.authorJSON), &author); err != nil {
+				t.Fatal(err)
+			}
+			clock := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+			now := func() time.Time { return clock }
+			reviews := &fakeReviews{activity: github.Activity{Visibility: "PRIVATE"}, now: now}
+			eng, snap, poll := aiReviewPoller(t, now, reviews, test.trusted)
+			if test.recover {
+				queueReviewRework(t, eng, snap)
+			}
+			clock = clock.Add(time.Minute)
+			comment := github.Comment{ID: "PRR_1", Author: author, CreatedAt: clock}
+			if test.thread {
+				comment.ID, comment.Body = "C1", "Add coverage"
+				reviews.activity.Threads = []github.Thread{{ID: "T1", Path: "app.go", Line: 7, Comments: []github.Comment{comment}}}
+				clock = clock.Add(11 * time.Minute)
+			} else {
+				if test.verdict == github.ReviewChangesRequested {
+					comment.Body = "Add coverage"
+				}
+				snap.Reviews = []github.Review{{ID: comment.ID, Author: author.Login, State: test.verdict, CommitSHA: snap.HeadSHA, SubmittedAt: comment.CreatedAt}}
+				reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: comment, State: test.verdict, CommitSHA: snap.HeadSHA}}
+			}
+			result := poll()
+			wantRecorded(t, result, test.want...)
+			if test.note != "" && !strings.Contains(strings.Join(result.Notes, "\n"), test.note) {
+				t.Fatal(result.Notes)
+			}
+			sl := slice(t, eng)
+			if sl.Status != test.status {
+				t.Fatalf("status = %s, want %s", sl.Status, test.status)
+			}
+			if test.status == flow.SliceApproved {
+				if result.Recorded[0].Request.By != "pat" || sl.PR.ApprovedSHA != snap.HeadSHA {
+					t.Fatal(result.Recorded, sl.PR)
+				}
+			} else if sl.PR.ApprovedSHA != "" {
+				t.Fatal(sl.PR)
+			}
+		})
+	}
+}
+
+func TestPollSelectsPersonAfterAIApproval(t *testing.T) {
+	for _, scenario := range []string{"normal", "recovered rework"} {
+		t.Run(scenario, func(t *testing.T) {
+			eng, snap, poll := aiReviewPoller(t, time.Now, nil, nil)
+			var want []string
+			if scenario == "recovered rework" {
+				queueReviewRework(t, eng, snap)
+				want = append(want, "rework-fixed")
+			}
+			now := time.Now()
+			snap.Reviews = []github.Review{
+				{ID: "PRR_1", Author: "acme-reviewer", State: github.ReviewApproved, CommitSHA: snap.HeadSHA, SubmittedAt: now},
+				{ID: "PRR_2", Author: "pat", State: github.ReviewApproved, CommitSHA: snap.HeadSHA, SubmittedAt: now.Add(time.Second)},
+			}
+			result := poll()
+			wantRecorded(t, result, append(want, "approved")...)
+			if sl := slice(t, eng); result.Recorded[len(want)].Request.By != "pat" || sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != snap.HeadSHA {
+				t.Fatal(result.Recorded, sl.Status, sl.PR)
+			}
+		})
+	}
+}
+
+func aiReviewPoller(t *testing.T, now func() time.Time, reviews github.ReviewSource, trusted []string) (*flow.Engine, *github.Snapshot, func() github.PollResult) {
+	t.Helper()
+	ctx := t.Context()
+	eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submittedSliceWithApprovers(t, eng)
+	required := []string{"acme-reviewer"}
+	result, err := eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: &required, TrustedBots: &trusted})
+	must(t, result, err)
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+	poller := github.Poller{
+		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
+		Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews, Now: now,
+	}
+	poll := func() github.PollResult {
+		t.Helper()
+		result, err := poller.Once(ctx)
+		if err != nil || len(result.Errors) != 0 {
+			t.Fatal(result, err)
+		}
+		return result
+	}
+	wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review")
+	return eng, snap, poll
+}
+
+func queueReviewRework(t *testing.T, eng *flow.Engine, snap *github.Snapshot) {
+	t.Helper()
+	result, err := eng.PRChangesRequested(t.Context(), "github", "", "I1.1", "pat")
+	must(t, result, err)
+	if sl := slice(t, eng); sl.Status != flow.SliceQueued || !sl.Rework {
+		t.Fatal(sl)
+	}
+	snap.HeadSHA = "def"
+}
+
 func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 	for _, mode := range []string{"reviewThreads", "comments", "reviews", "graphql", "permission", "bot request"} {
 		t.Run(mode, func(t *testing.T) {

@@ -212,7 +212,7 @@ func assertToolError(t *testing.T, result *mcp.CallToolResult, err error, code s
 func assertNoWrite(t *testing.T, scenario writeScenario, after int64) {
 	t.Helper()
 	for _, event := range scenario.engine.EventsAfter(after, 0) {
-		if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvFlagResolved {
+		if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvPlanDeclined || event.Type == flow.EvFlagResolved {
 			t.Fatalf("unexpected event %s: %s", event.Type, event.Data)
 		}
 	}

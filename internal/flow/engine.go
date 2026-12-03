@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -60,7 +61,7 @@ type Result struct {
 
 var errWorkstreamReplay = fail(CodeForbidden, "request ID belongs to workstream management")
 
-func checkConditionReplay[Payload any](res Result, err error, actor, requestID, eventType string, match func(Payload) bool) (Result, error) {
+func checkConditionReplay[Payload any](res Result, err error, actor, requestID string, eventTypes []string, match func(Payload) bool) (Result, error) {
 	if errors.Is(err, errWorkstreamReplay) {
 		return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
 	}
@@ -69,7 +70,7 @@ func checkConditionReplay[Payload any](res Result, err error, actor, requestID, 
 	}
 	for _, event := range res.Events {
 		var payload Payload
-		if event.Actor == actor && event.Type == eventType && json.Unmarshal(event.Data, &payload) == nil && match(payload) {
+		if event.Actor == actor && slices.Contains(eventTypes, event.Type) && json.Unmarshal(event.Data, &payload) == nil && match(payload) {
 			return res, nil
 		}
 	}
@@ -213,6 +214,11 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 				return Result{}, lifetimeErr
 			}
 			return Result{}, fail(CodeConflict, "request ID was already used outside this run credential")
+		}
+		op, _ := ctx.Value(handoffOpKey{}).(string)
+		priorOp := handoffOp(e.events[i])
+		if op != priorOp || (op != "" && e.events[i].Actor != actor) {
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or handoff actor")
 		}
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {

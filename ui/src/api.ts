@@ -9,6 +9,7 @@ export type Workstream = { name: string; usage: Counts; limits: Counts; plan_gat
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
   running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string };
 export type ItemDependency = { ref: string; status: string; waiting: boolean; reason?: string };
+export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag_id?: string; owner?: string; text: string };
 export type Item = {
   id: string; workstream: string; ref: string; title: string; owner: string;
   status: string; intent?: string; rank: number; front?: boolean; holds_release?: boolean;
@@ -18,6 +19,7 @@ export type Item = {
   proposal?: { title: string }[]; proposed_by?: string; proposal_runner?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
   release_signoff?: string; criteria?: string[]; last_plan_run_id?: string; release_attempts?: number;
+  release_wait?: ReleaseWait;
   last_release?: { outcome: string; reason?: string; summary?: string; evidence?: string };
 };
 export type PR = { repo: string; number: number; checks_recorded: boolean; checks_green: boolean };

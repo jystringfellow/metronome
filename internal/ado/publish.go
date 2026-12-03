@@ -20,6 +20,7 @@ import (
 type PublishOptions struct {
 	Org, Project, Instance, Assignee, StateFile string
 	Mapping                                     map[string]string
+	TakeAssigned                                []string
 }
 
 type Publisher interface {
@@ -45,6 +46,7 @@ type publishedItem struct {
 	State    string   `json:"state,omitempty"`
 	Assigned string   `json:"assigned,omitempty"`
 	Linked   []string `json:"linked,omitempty"`
+	Taken    bool     `json:"taken,omitempty"`
 }
 
 type publishState struct {
@@ -240,18 +242,23 @@ func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, o
 }
 
 func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item WorkItem, entry publishedItem, record flow.Transition, out, notes io.Writer) (WorkItem, publishedItem, error) {
+	if !entry.Taken && entry.Assigned == "" && record.Takeover != nil && includesFold(options.TakeAssigned, record.Takeover.Assignee) {
+		entry.Taken = true
+		entry.State = record.Takeover.State
+	}
 	var ops []patchOp
 	var messages []string
 	var addedLink string
 	field := func(name, value string) { ops = append(ops, patchOp{"add", "/fields/System." + name, value}) }
 	tag := claimPrefix + options.Instance
 	id := record.Ref
-	if record.Transition == "claimed" || record.Transition == "adopted" {
+	claiming := record.Transition == "claimed" || record.Transition == "adopted"
+	if claiming {
 		if !includesFold(item.Tags, tag) {
 			field("Tags", strings.Join(append(slices.Clone(item.Tags), tag), "; "))
 			messages = append(messages, "claimed "+id)
 		}
-		if record.Transition == "claimed" {
+		if !entry.Taken && record.Transition == "claimed" {
 			switch {
 			case entry.Assigned != "" && item.AssignedTo == "":
 				fmt.Fprintf(notes, "%s is unassigned; left alone\n", id)
@@ -280,7 +287,7 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 			entry.Linked = append(entry.Linked, pr)
 		}
 	}
-	if target := options.Mapping[record.Transition]; target != "" {
+	if target := options.Mapping[record.Transition]; target != "" && !(entry.Taken && claiming) {
 		switch {
 		case entry.State != "" && !strings.EqualFold(item.State, entry.State):
 			fmt.Fprintf(notes, "%s: State is %s, changed since Metronome set %s; left alone\n", id, item.State, entry.State)

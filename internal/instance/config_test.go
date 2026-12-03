@@ -49,6 +49,31 @@ func TestNotifyConfig(t *testing.T) {
 	}
 }
 
+func TestADOConnectorTakeAssigned(t *testing.T) {
+	cfg := Config{Connectors: []Connector{{Name: "boards", Kind: "ado", Instance: "hosted", Org: "https://dev.azure.com/example", Projects: []string{"acme"}, Assignee: "team@example.com"}}}
+	policy, err := cfg.LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]string{"project": "acme", "query": "12345678-1234-1234-1234-123456789abc"}
+	legacy, err := policy.ResolveSource("example", "alpha", "boards", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params["take_assigned"] = "pat@example.com,lee@example.com"
+	resolved, err := policy.ResolveSource("example", "alpha", "boards", params)
+	flag := "--take-assigned=" + params["take_assigned"]
+	if err != nil || resolved.Target != legacy.Target || resolved.PublishTarget != legacy.PublishTarget || !slices.Equal(resolved.Intake.Command, append(slices.Clone(legacy.Intake.Command), flag)) || !slices.Equal(resolved.Publish, append(slices.Clone(legacy.Publish), flag)) {
+		t.Fatal(resolved, legacy, err)
+	}
+	for _, invalid := range []string{"a,,b", " ", "a,\tb"} {
+		params["take_assigned"] = invalid
+		if _, err := policy.ResolveSource("example", "alpha", "boards", params); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+}
+
 func TestConnectorProfiles(t *testing.T) {
 	wiql := filepath.Join(t.TempDir(), "ready.wiql")
 	if err := os.WriteFile(wiql, []byte("SELECT [System.Id] FROM WorkItems"), 0600); err != nil {
@@ -454,7 +479,7 @@ func TestDispatcherConfig(t *testing.T) {
 }
 
 func TestReleaseSettingsConfig(t *testing.T) {
-	for _, value := range []string{"all", "2_and_3", "unknown"} {
+	for _, value := range []string{"all", "2_and_3", "none", "unknown"} {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","release":{"claim_tiers":"` + value + `"}}]}`))
 		if value == "unknown" {
 			if err == nil {
@@ -490,7 +515,7 @@ func TestPlanningReposConfig(t *testing.T) {
 
 func TestReviewConfig(t *testing.T) {
 	for _, trust := range []string{`"auto"`, `["Pat","Sam"]`} {
-		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"changes_requested":false,"fix_command":"","quiet_period":"0","trust":` + trust + `,"trusted_bots":["example[bot]"],"reply_footer":"Written by an agent"}}]}`))
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"changes_requested":false,"fix_command":"","quiet_period":"0","trust":` + trust + `,"trusted_bots":["example[bot]"],"required_ai_reviewers":["acme-reviewer[bot]"],"fallback_approvers":["pat"],"reply_footer":"Written by an agent"}}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,12 +523,15 @@ func TestReviewConfig(t *testing.T) {
 		if review == nil || *review.ChangesRequested || *review.Command != "" || *review.QuietSeconds != 0 || len(*review.TrustedBots) != 1 || review.ReplyFooter == nil || *review.ReplyFooter != "Written by an agent" {
 			t.Fatal(review)
 		}
+		if review.RequiredAIReviewers == nil || !slices.Equal(*review.RequiredAIReviewers, []string{"acme-reviewer[bot]"}) || review.FallbackApprovers == nil || !slices.Equal(*review.FallbackApprovers, []string{"pat"}) {
+			t.Fatal(review)
+		}
 	}
 	cleared, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"reply_footer":""}}]}`))
 	if err != nil || cleared.Workstreams[0].Review.ReplyFooter == nil || *cleared.Workstreams[0].Review.ReplyFooter != "" {
 		t.Fatal(cleared, err)
 	}
-	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
+	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"required_ai_reviewers":["!bad"]}`, `{"fallback_approvers":[" pat"]}`, `{"fallback_approvers":[""]}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
 		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}

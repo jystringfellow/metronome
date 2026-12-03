@@ -11,6 +11,7 @@ import (
 const (
 	EvWorkstreamPlanGateSet = "workstream_plan_gate_set"
 	EvPlanAutoApproved      = "plan_auto_approved"
+	EvPlanDeclined          = "plan_declined"
 	EvPlanSentBack          = "plan_sent_back"
 	ResumeSentBack          = "sent_back"
 	planGateActor           = "metronome"
@@ -99,6 +100,12 @@ type AutoApproval struct {
 	Tier     int       `json:"tier"`
 	NoticeID string    `json:"notice_id"`
 	At       time.Time `json:"at"`
+}
+
+type planDeclined struct {
+	ItemID   string `json:"item_id"`
+	Reason   string `json:"reason"`
+	Revision int64  `json:"revision,omitempty"`
 }
 
 type planSentBack struct {
@@ -207,6 +214,15 @@ func (s *State) checkPlanSendBack(it *Item) error {
 	return nil
 }
 
+func (s *State) checkNoSlicePR(it *Item) error {
+	for _, id := range it.Slices {
+		if slice := s.Slices[id]; slice.PR != nil || slice.Adopted != nil {
+			return fail(CodeConflict, "slice %s has a PR; the plan can no longer be sent back", id)
+		}
+	}
+	return nil
+}
+
 func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, reason string) (Result, error) {
 	return e.SendBackPlanAtRevision(ctx, actor, requestID, itemID, reason, nil)
 }
@@ -224,20 +240,45 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 		if err != nil {
 			return err
 		}
-		if it.AutoApproval == nil {
-			return fail(CodeConflict, "the plan for %s was not approved automatically", it.ID)
-		}
-		if actor != it.Owner {
-			return fail(CodeForbidden, "only the item owner can send back an automatically approved plan")
-		}
-		if err := d.s.checkPlanSendBack(it); err != nil {
-			return err
-		}
 		if strings.TrimSpace(reason) == "" {
 			return fail(CodeInvalid, "a send-back reason is required")
 		}
 		if err := ValidateReplyNotes([]ReviewReply{{Note: reason}}); err != nil {
 			return err
+		}
+		if len(it.PlannedSlices) > 0 || it.ProposalSource == proposalBacklog {
+			return fail(CodeConflict, "the plan for %s has slices authored in the backlog; they are not set aside until a rule for updating authored plans exists", it.ID)
+		}
+		if it.Status == ItemPlanning && len(it.Proposal) > 0 {
+			if actor != it.Owner && (it.Approver == "" || actor != it.Approver) {
+				return fail(CodeForbidden, "only the item owner or the plan's named approver can decline it")
+			}
+			if it.PlanRunID != "" {
+				d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
+			}
+			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "closed: the plan was declined")
+			d.emit(EvPlanDeclined, planDeclined{ItemID: it.ID, Reason: reason, Revision: rev})
+			return nil
+		}
+		switch {
+		case it.AutoApproval != nil:
+			if actor != it.Owner {
+				return fail(CodeForbidden, "only the item owner can send back an automatically approved plan")
+			}
+		case it.PlanApprovedBy != "":
+			if actor != it.Owner && actor != it.PlanApprovedBy {
+				return fail(CodeForbidden, "only the item owner or the person who approved the plan can withdraw it")
+			}
+		default:
+			return fail(CodeConflict, "the plan for %s has no recorded approval to withdraw", it.ID)
+		}
+		if err := d.s.checkPlanSendBack(it); err != nil {
+			return err
+		}
+		if it.AutoApproval == nil {
+			if err := d.s.checkNoSlicePR(it); err != nil {
+				return err
+			}
 		}
 		d.closePlanGateNotice(it, reason)
 		for _, id := range it.Slices {
@@ -250,7 +291,11 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 	if revision == nil {
 		return res, err
 	}
-	return checkConditionReplay(res, err, actor, requestID, EvPlanSentBack, func(payload planSentBack) bool {
+	type planRevision struct {
+		ItemID   string `json:"item_id"`
+		Revision int64  `json:"revision"`
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanSentBack, EvPlanDeclined}, func(payload planRevision) bool {
 		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
 }

@@ -11,10 +11,11 @@ import (
 )
 
 type PlanHistory struct {
-	SendBackReason string       `json:"send_back_reason,omitempty"`
-	Reason         string       `json:"reason"`
-	PreviousRun    string       `json:"previous_run"`
-	Asks           []HistoryAsk `json:"asks"`
+	Handoff        *HistoryHandoff `json:"handoff"`
+	SendBackReason string          `json:"send_back_reason,omitempty"`
+	Reason         string          `json:"reason"`
+	PreviousRun    string          `json:"previous_run"`
+	Asks           []HistoryAsk    `json:"asks"`
 }
 
 func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
@@ -25,7 +26,7 @@ func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
 }
 
 func (s *State) planHistory(it *Item) PlanHistory {
-	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason}
+	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason, Handoff: s.historyHandoff(it)}
 	flags := sortedFlags(s)
 	sort.Slice(flags, func(i, j int) bool {
 		left, right := flags[i], flags[j]
@@ -112,7 +113,7 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			if it.Status != ItemReady && it.Status != ItemPlanning {
 				return fail(CodeConflict, "item %s is %s", it.ID, it.Status)
 			}
-			if len(it.Proposal) > 0 || len(it.PlannedSlices) > 0 || len(it.PRs) > 0 {
+			if len(it.Proposal) > 0 || (len(it.PlannedSlices) > 0 && it.Started == "") || len(it.PRs) > 0 {
 				return fail(CodeConflict, "item %s already has a plan or PR", it.ID)
 			}
 			if it.PlanRunID != "" {

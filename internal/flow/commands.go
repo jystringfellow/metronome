@@ -27,6 +27,13 @@ type BacklogItem struct {
 	PredictedTier  *int        `json:"predicted_tier,omitempty"`
 	Slices         []SliceSpec `json:"slices,omitempty"`
 	ClaimedBy      string      `json:"claimed_by,omitempty"`
+	Started        string      `json:"started,omitempty"`
+	Takeover       *Takeover   `json:"takeover,omitempty"`
+}
+
+type Takeover struct {
+	Assignee string `json:"assignee"`
+	State    string `json:"state"`
 }
 
 type workstreamLimits struct {
@@ -167,6 +174,20 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 		if bi.Ref == "" || bi.Title == "" || bi.Owner == "" {
 			return nil, fail(CodeInvalid, "backlog item %d needs ref, title and owner", i+1)
 		}
+		if err := checkSourceField(bi.Ref, "started", bi.Started); err != nil {
+			return nil, err
+		}
+		if takeover := bi.Takeover; takeover != nil {
+			if strings.TrimSpace(takeover.Assignee) == "" || strings.TrimSpace(takeover.State) == "" {
+				return nil, fail(CodeInvalid, "backlog item %q takeover needs assignee and state", bi.Ref)
+			}
+			if err := checkSourceField(bi.Ref, "takeover.assignee", takeover.Assignee); err != nil {
+				return nil, err
+			}
+			if err := checkSourceField(bi.Ref, "takeover.state", takeover.State); err != nil {
+				return nil, err
+			}
+		}
 		if bi.PredictedTier != nil && (*bi.PredictedTier < 0 || *bi.PredictedTier > 3) {
 			return nil, fail(CodeInvalid, "backlog item %q has tier %d, want 0 to 3", bi.Ref, *bi.PredictedTier)
 		}
@@ -204,6 +225,13 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	return items, nil
 }
 
+func checkSourceField(ref, name, value string) error {
+	if utf8.RuneCountInString(value) > 200 || strings.ContainsFunc(value, unicode.IsControl) {
+		return fail(CodeInvalid, "backlog item %q %s must be at most 200 characters without control characters", ref, name)
+	}
+	return nil
+}
+
 func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank int) {
 	tier := 1
 	if bi.PredictedTier != nil {
@@ -219,6 +247,8 @@ func (d *decider) addBacklogItem(workstream, source string, bi BacklogItem, rank
 		OwnerDefaulted: bi.OwnerDefaulted,
 		Labels:         bi.Labels,
 		PRs:            bi.PRs,
+		Started:        bi.Started,
+		Takeover:       bi.Takeover,
 		Value:          bi.Value, PredictedTier: tier, Rank: rank,
 		Slices: bi.Slices, TierDefaulted: bi.PredictedTier == nil,
 	})
@@ -306,8 +336,12 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					d.note("%s (%s) is claimed by %s in the source; shelved", it.Ref, it.ID, bi.ClaimedBy)
 					ready--
 				default:
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
+					var takeover *Takeover
+					if it.Takeover == nil {
+						takeover = bi.Takeover
+					}
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After, Started: bi.Started, Takeover: takeover})
 					}
 					d.noteBacklogDifferences(it, bi)
 				}
@@ -473,7 +507,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
-		if len(it.PlannedSlices) > 0 {
+		if len(it.PlannedSlices) > 0 && it.Started == "" {
 			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
 		}
 		return nil
@@ -556,6 +590,9 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, ru
 	}
 	if runID != "" {
 		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
+	}
+	if source != proposalBacklog && len(it.PlannedSlices) == 0 {
+		question += fmt.Sprintf(" Approve with: metronome plan approve %s. Decline with: metronome plan send-back %s --reason TEXT.", it.ID, it.ID)
 	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)
 }
@@ -676,7 +713,7 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 	if revision == nil {
 		return res, err
 	}
-	return checkConditionReplay(res, err, actor, requestID, EvPlanApproved, func(payload planApproved) bool {
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanApproved}, func(payload planApproved) bool {
 		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
 	})
 }
@@ -789,7 +826,7 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 	if owner == "" {
 		return res, err
 	}
-	return checkConditionReplay(res, err, actor, requestID, EvFlagResolved, func(payload flagResolved) bool {
+	return checkConditionReplay(res, err, actor, requestID, []string{EvFlagResolved}, func(payload flagResolved) bool {
 		return payload.FlagID == flagID && payload.Owner == owner && payload.Resolution == flagAnswered
 	})
 }
@@ -959,21 +996,27 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 				}
 				return fail(CodeInvalid, "planning approval is requested by proposing a plan")
 			}
-			if owner == "" {
-				owner = d.s.Items[r.ItemID].Owner
-			}
+			owner := d.s.runAskOwner(r, r.ItemID, owner)
 			d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
 			d.raiseFlag(Subject{Kind: SubjectItem, ID: r.ItemID}, ask, owner, question)
 			return nil
 		}
 		sl := d.s.Slices[r.SliceID]
-		if owner == "" {
-			owner = d.s.Items[sl.ItemID].Owner
-		}
+		owner := d.s.runAskOwner(r, sl.ItemID, owner)
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, ask, owner, question)
 		return nil
 	})
+}
+
+func (s *State) runAskOwner(run *Run, itemID, owner string) string {
+	if owner != "" {
+		return owner
+	}
+	if run.AssignedBy != "" {
+		return run.AssignedBy
+	}
+	return s.Items[itemID].Owner
 }
 
 func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch string, replyLists ...[]ReviewReply) (Result, error) {
@@ -1045,9 +1088,13 @@ func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string)
 		if err != nil {
 			return err
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReleased})
+		d.releaseRun(r, "", "", "")
 		return nil
 	})
+}
+
+func (d *decider) releaseRun(run *Run, via, itemID, handoffID string) {
+	d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseReleased, Via: via, ItemID: itemID, HandoffID: handoffID})
 }
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {
@@ -1147,6 +1194,13 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 		}
 		if headSHA != sl.PR.HeadSHA {
 			return fail(CodeConflict, "approval is for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
+		}
+		settings := DefaultReviewSettings()
+		if ws := d.s.Workstreams[sl.Workstream]; ws != nil {
+			settings = ws.ReviewSettings()
+		}
+		if !settings.CanApprove(by) {
+			return fail(CodeConflict, "%s is a required AI reviewer or trusted bot; only a person's review approves slice %s", by, sl.ID)
 		}
 		d.approve(sl, headSHA, by)
 		return nil
@@ -1258,7 +1312,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 			return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
 		}
 		it := d.s.Items[sl.ItemID]
-		finishesWithoutRelease := !entersRelease && !it.needsRelease() && it.Status == ItemExecuting
+		finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
 		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {

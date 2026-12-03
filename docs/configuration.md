@@ -17,7 +17,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
-      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework"},
       "intake": {
         "every": "10m",
@@ -90,11 +90,18 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
-- `review`: optional partial settings for review rework. `changes_requested` defaults to true, `fix_command`
+- `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
   to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
+  `required_ai_reviewers` lists GitHub logins expected to review the current head. Like `trusted_bots`, it
+  trims whitespace, lowercases logins, and strips `[bot]`. It grants no rework trust: add a login to
+  `trusted_bots` for that. Reviews from either list never approve a slice. The empty default turns the
+  AI-review signal off; this setting does not yet send review-ready notices.
+  `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
+  defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
+  exact identities. This setting is stored now and will be used when notices are available.
   `reply_footer` lets a project identify automated replies when the poller uses a person's GitHub token.
   `pr_footer` is optional PR attribution with the same validation. `run --open-pr` reads it at PR opening
   time and appends it verbatim; the reply footer is captured on submission instead. Both are supplied by
@@ -108,8 +115,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
   (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
-  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release. The setting is evaluated at
-  final PR approval; omitting `release` leaves the existing setting unmanaged.
+  `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
+  finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
+  reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

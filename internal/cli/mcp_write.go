@@ -186,7 +186,7 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 		return confirmation[planPin]{}, err
 	}
 	if item.Status == flow.ItemPlanning && len(item.Proposal) != 0 {
-		return confirmation[planPin]{}, errors.New("sending back a pending plan is not supported yet; only unclaimed, automatically approved plans can be sent back")
+		return confirmation[planPin]{}, errors.New("sending back a pending plan is not supported yet over MCP; use `metronome plan send-back` or the board")
 	}
 	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
 		return confirmation[planPin]{}, errors.New("only the item owner can send back an executing, automatically approved plan")

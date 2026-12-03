@@ -25,6 +25,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /discover mines feedback, incidents, and metrics. /capture writes intent.md. /prioritize scores and ranks.
 - Context: roadmap and strategy, support and sales signals, Monitor findings, past decisions.
 - Exit gate: the item has intent, a value score, and an owner. A human sets the top of the ranked list.
+- Source metadata (2026-12-03): `started` records the source state of work already in progress, separately
+  from intent and criteria. Ready intake can change or clear it. For started items without PRs, Plan gives the
+  runner any authored slices rather than proposing them automatically. Items with PRs still go to adoption.
 
 ### 2.2 Plan and refine
 
@@ -60,11 +63,18 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
-- Current implementation: final PR approval reserves Release capacity for tiers 2 and 3 (or all tiers
-  for opted-in workstreams). Once all PRs merge, a local runner can claim the item with a renewable lease
+- Current implementation: final PR approval decides the release path. The default `2_and_3` policy
+  reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
+  tier finishes at its last merge. Switching to `none` leaves items in or waiting for Release on their
+  existing path. An open release run can still report and raise its sign-off ask.
+  Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. A person can still record completion with `release-done`.
+  For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
+  the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
+  The board's Release card shows that line. For those items, the drawer's next step is manual completion
+  if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 
 ### 2.7 Monitor
 
@@ -90,6 +100,13 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 ## 4. Work model and backward transitions
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
+- Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
+  update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
+  a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
+- Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
+  owner. Taken items can adopt GitHub PRs from Hyperlinks. On claim or adoption the publisher tags the source
+  item without changing its State or assignment; later mapped writes respect human edits using the snapshot's
+  State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its tests are green and its PR moves into review, and it reserves a Review slot at claim.
 - PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim.
@@ -100,7 +117,7 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
 
-- Plan rejected: returns to Plan and refine, or to the backlog if dropped. It keeps its Plan slot while reworked and frees it on drop. Decided by the plan approver.
+- Plan rejected: the owner or named approver can decline a pending plan with a reason. The item stays in Plan and keeps its slot. The owner or the person who approved a plan can withdraw it if that approval is recorded, no slice has been claimed, and no slice has a PR. Only the owner can withdraw an automatic approval, before any slice is claimed. Withdrawal returns the item to Plan or to the front of Ready if Plan is full. Slices authored in the backlog are not set aside until a rule for updating authored plans exists. The next planner receives the reason, and later run proposals require human approval. Dropping the plan frees its slot.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
@@ -113,6 +130,7 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
 Humans are a flag and an inbox, not a stage.
 
 - Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
+- A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
 - Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
@@ -249,7 +267,8 @@ expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `m
 runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
-and flag ID. Pending-plan send-back is not supported.
+and flag ID. Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
@@ -288,7 +307,10 @@ Rules:
 
 - The orchestrator suggests a route at plan approval. The engineer can override it and the choice is logged.
 - Hard limits beat preferences. Local-only data never goes to cloud. Tier policy can require a human nearby, which forces local.
-- Work can move either way. A stalled cloud run can be taken over locally and a local run can be handed to cloud. Handoff notes and the bundle hash carry the state.
+- Work can move either way. [`metronome handoff`](docs/runners.md#hand-off-to-another-runner) moves a person's
+  Ready, Planning and Executing items by changing assignments, and take-back restores the earlier assignments.
+  With `--release-running`, the person's source claims go through the normal release path: released execution
+  slices stall and, if not reclaimed, park while keeping their branches.
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items

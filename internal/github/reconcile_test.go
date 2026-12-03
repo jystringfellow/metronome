@@ -30,10 +30,11 @@ func submitted() flow.Slice {
 
 func TestDiscoveredPRReconcile(t *testing.T) {
 	settings := flow.DefaultMergeSettings()
+	review := flow.DefaultReviewSettings()
 	sl := submitted()
 	sl.SubmittedAt = t0
 	merged := &Snapshot{Repo: "acme/app", Number: 7, State: PRMerged, HeadSHA: "abc", MergedBy: "pat", MergeCommit: "def", MergedAt: t0.Add(time.Minute)}
-	actions, notes := reconcile(sl, merged, settings, true)
+	actions, notes := reconcile(sl, merged, settings, review, true)
 	if len(notes) != 0 || len(actions) != 2 || actions[0].Event != "pr-opened" || actions[1].Event != "merged" {
 		t.Fatal(actions, notes)
 	}
@@ -52,7 +53,7 @@ func TestDiscoveredPRReconcile(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			submission, candidate := sl, *merged
 			submission.SubmittedAt, candidate.MergedAt = tt.submittedAt, tt.mergedAt
-			actions, notes := reconcile(submission, &candidate, settings, true)
+			actions, notes := reconcile(submission, &candidate, settings, review, true)
 			if len(actions) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "never recorded") {
 				t.Fatal(actions, notes)
 			}
@@ -60,12 +61,12 @@ func TestDiscoveredPRReconcile(t *testing.T) {
 	}
 	withoutMerger := *merged
 	withoutMerger.MergedBy = ""
-	actions, notes = reconcile(sl, &withoutMerger, settings, true)
+	actions, notes = reconcile(sl, &withoutMerger, settings, review, true)
 	if len(actions) != 0 || !strings.Contains(strings.Join(notes, "\n"), "who merged") {
 		t.Fatal(actions, notes)
 	}
 	snap := open("abc", ChecksSuccess)
-	actions, notes = reconcile(sl, snap, settings, true)
+	actions, notes = reconcile(sl, snap, settings, review, true)
 	wantActions, wantNotes := ReconcileWith(sl, snap, settings)
 	if !slices.EqualFunc(actions, wantActions, func(left, right Action) bool {
 		return left.Event == right.Event && left.RequestID == right.RequestID
@@ -76,7 +77,7 @@ func TestDiscoveredPRReconcile(t *testing.T) {
 	for _, status := range []flow.SliceStatus{flow.SliceSubmitted, flow.SliceInReview} {
 		linked.Status = status
 		linked.PR.Number = 8
-		actions, notes = reconcile(linked, merged, settings, true)
+		actions, notes = reconcile(linked, merged, settings, review, true)
 		if len(actions) != 0 || !strings.Contains(strings.Join(notes, "\n"), "never recorded") {
 			t.Fatal(status, actions, notes)
 		}

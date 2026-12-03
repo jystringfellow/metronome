@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -22,7 +23,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		return a.adoPublish(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "items" {
-		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE]")
+		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE] [--take-assigned WHO,...]")
 	}
 	fs := newFlags("ado items")
 	org := fs.String("org", "", "")
@@ -33,6 +34,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	states := fs.String("ready-states", ado.DefaultReadyStates, "")
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
+	takeAssigned := fs.String("take-assigned", "", "")
 	if err := parse(fs, args[1:], 0); err != nil {
 		return err
 	}
@@ -43,12 +45,17 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if *instance != "" && !github.InstanceName.MatchString(*instance) {
 		return usagef("--instance must be a lowercase instance name of 1 to 32 characters")
 	}
-	var fileSet, querySet, assigneeSet bool
+	var fileSet, querySet, assigneeSet, takeAssignedSet bool
 	fs.Visit(func(flagValue *flag.Flag) {
 		fileSet = fileSet || flagValue.Name == "wiql"
 		querySet = querySet || flagValue.Name == "query"
 		assigneeSet = assigneeSet || flagValue.Name == "assignee"
+		takeAssignedSet = takeAssignedSet || flagValue.Name == "take-assigned"
 	})
+	taken, err := parseTakeAssigned(*takeAssigned, takeAssignedSet)
+	if err != nil {
+		return err
+	}
 	if assigneeSet {
 		if *instance == "" {
 			return usagef("--assignee requires --instance")
@@ -95,7 +102,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee))
+	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee), taken...)
 	if err != nil {
 		return err
 	}
@@ -105,6 +112,21 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	return writeJSON(a.out, struct {
 		Items []flow.BacklogItem `json:"items"`
 	}{result.Items})
+}
+
+func parseTakeAssigned(value string, set bool) ([]string, error) {
+	if !set {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	for index, entry := range entries {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || strings.ContainsFunc(entry, unicode.IsControl) || utf8.RuneCountInString(trimmed) > 200 {
+			return nil, usagef("--take-assigned must list nonempty entries without control characters")
+		}
+		entries[index] = trimmed
+	}
+	return entries, nil
 }
 
 func adoTarget(org, project string) (string, string, error) {

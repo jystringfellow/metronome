@@ -359,7 +359,7 @@ type askInput struct {
 	RunID     string `json:"run_id" jsonschema:"a run this session holds"`
 	Type      string `json:"type" jsonschema:"decide, answer, approve or verify"`
 	Question  string `json:"question" jsonschema:"the question for a person"`
-	Owner     string `json:"owner,omitempty" jsonschema:"who should answer; the tracker picks the item owner if empty"`
+	Owner     string `json:"owner,omitempty" jsonschema:"who should answer; if empty, the run's claim-time assigner, or the item owner for an unassigned run"`
 	RequestID string `json:"request_id,omitempty" jsonschema:"makes the call safe to repeat"`
 }
 
