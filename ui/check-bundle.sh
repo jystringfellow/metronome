@@ -11,5 +11,6 @@ check_bundle() {
 }
 
 check_bundle
-npm ci && npm run build
+npm ci
+npm run build
 check_bundle
