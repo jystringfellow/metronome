@@ -156,6 +156,12 @@ or run it once with `metronome manage`. The command files, labels or ranks issue
 overwriting human edits. See the [manager contract](docs/manager.md).
 The built-in [`metronome github follow-ups`](docs/manager.md#filing-decisionsmd-follow-ups) manager files
 explicitly marked Open questions from `DECISIONS.md` as GitHub issues.
+With a GitHub App, managers get a read-only token by default. For a manager that writes, set
+`github_permissions: write` in its configuration or run it with:
+
+```sh
+metronome manage --workstream example --github-permissions write -- ./manage-example.sh
+```
 
 `metronome github issues` is a read-only intake source for open labelled GitHub issues. It uses `gh`,
 optionally ranks issues by a GitHub Project's numeric field, and supplies one pre-planned slice per issue.
@@ -183,6 +189,10 @@ metronome workstream create example
 metronome intake --workstream example --every 10m -- metronome github issues --repo acme/app --project acme/3 --instance laptop-a --assignee pat --owner pat
 metronome publish --workstream example --name board --every 1m -- metronome github publish --project acme/3 --instance laptop-a --assignee pat
 ```
+
+With a GitHub App, intake and custom publishers default to read-only tokens. The direct built-in GitHub
+publisher above keeps the full grant if `metronome` resolves to the running binary. For a custom publisher
+that writes to GitHub, use `metronome publish --workstream example --name board --github-permissions write -- ./publish-example.sh`.
 
 For a shared Azure Boards source, use the same instance name and assignee on both commands:
 

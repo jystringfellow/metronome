@@ -29,11 +29,13 @@ instead of setting the file variable. Do not print the key or put its contents i
 For Helm, use `extraEnv` for the App ID and `secretEnv` for the key contents, or mount an existing Secret
 through `extraVolumes` and `extraVolumeMounts` and set the file variable.
 
-Metronome validates configuration before serving and mints an installation token on demand. Installation
-tokens normally last an hour; Metronome refreshes about ten minutes early (half the lifetime for shorter
-tokens). Transient request failures are retried with backoff. A still-valid cached token with more than a
-minute remaining can be used if refreshing fails. With an App, `gh`, intake, manager and publisher commands receive
-the current token through `GH_TOKEN`, replacing inherited GitHub tokens, and never receive App key settings.
+Metronome validates configuration before serving and mints installation tokens on demand. It caches and
+refreshes the full and read-only tokens independently for each installation. Tokens normally last an hour;
+Metronome refreshes about ten minutes early (half the lifetime for shorter tokens). Transient request failures
+are retried with backoff. If refreshing fails, only a cached token of the same kind with more than a minute
+remaining can be used. Metronome's own `gh` calls use the full installation grant; intake, manager and
+publisher children default to read-only, with the publisher exception below. They receive the selected token
+through `GH_TOKEN`, replacing inherited GitHub tokens, and never receive App key settings.
 Manager children also receive the same installation token as `GITHUB_TOKEN`.
 Runner commands do not receive App settings. With no App configured, existing `gh` authentication works
 as before. Token endpoint failures only report safe categories and HTTP statuses; known issued tokens and
@@ -45,11 +47,15 @@ recognizable token formats are still redacted from diagnostics. Commands must ne
 
 By default Metronome discovers installations with the App JWT, looking up the repository installation or,
 for a Project owner, the organisation installation followed by the user installation on HTTP 404. Successful
-lookups are cached by case-insensitive owner; tokens and refreshes are cached separately by installation ID.
+lookups are cached by case-insensitive owner.
 A missing installation lookup is remembered for five minutes for that repository or owner. A successful
-owner lookup supersedes earlier missing entries. If minting returns 404, Metronome forgets the installation
-and tries discovery again once. A repository without an installation is reported by name once per poll
-round; other repositories continue. A round with errors is still reported as incomplete.
+owner lookup supersedes earlier missing entries. If the installation GET used for a read-only refresh or any
+token mint returns 404, Metronome evicts both token kinds for the installation, clears the resolving owner
+lookup, and tries discovery again once. Neither kind can reuse a token cached before that 404. A mint already
+in flight may still return a newly minted token, and tokens already passed to children are not revoked.
+In limit mode a 404 is an ordinary refresh failure and may use the same-kind fallback. A repository
+without an installation is reported by name once per poll round; other repositories continue. A round
+with errors is still reported as incomplete.
 For an installation limited to selected repositories, an uncovered repository is reported as not installed
 until another repository has cached the owner's installation, after which it fails in `gh` as an ordinary per-slice error.
 
@@ -66,7 +72,8 @@ Azure DevOps or another HTTP source, runs without a GitHub token: the App settin
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
 the round before the child starts. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
-Limit mode and authentication without an App do not require an owner.
+Setting `github_permissions` does not supply an owner. Limit mode and authentication without an App do not
+require an owner; in limit mode a child with no owner can get either token kind for the configured installation.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;
@@ -77,6 +84,26 @@ this configuration has not been verified against a live GHES installation.
 Grant the union of the applicable permissions, restricted to the repositories the installation needs.
 The following permissions are inferred from the API operations used by Metronome; live permission checks
 are still unverified.
+
+Read-only tokens request Contents, Pull requests, Issues, Checks, Actions, Metadata and organisation Projects
+(`organization_projects`) at read, intersected with the installation's grant on each refresh. Metronome
+rejects tokens whose response does not confirm read-only permissions from that set. It never retries a
+scoped mint as a full mint. Read-only minting requires `target_type` to be `Organization` or `User`; other
+account types, including enterprise-account installations, cannot get a read-only token. The exact value
+GitHub returns for enterprise installations is unverified. Commands that need a token for those installations
+must opt in per command with `github_permissions: write` or `--github-permissions write`. There is no
+instance-wide opt-in or connector intake override; use a configurable intake command if it needs write.
+
+Set `github_permissions: write` (CLI: `--github-permissions write`) for writing managers, including
+`github follow-ups` and `github flakes`, and for custom publishers that write. Commands that read commit
+statuses also need `write`: Commit statuses is not in the read set. `write` uses the full installation grant;
+it does not add permissions the installation lacks.
+
+When the setting is unset, a paired-source GitHub publisher or a direct invocation of Metronome's own
+`github publish` automatically gets the full grant. Direct invocations may use global flags before
+`github publish`. A bare `metronome` on `PATH` qualifies only if it resolves to the same file as the running
+binary; a different copy or a shell wrapper does not qualify. Explicit `read` disables this exception for a
+configured publisher. Paired-source GitHub intake remains read-only.
 
 | Feature | Repository permissions | Organisation permissions |
 | --- | --- | --- |

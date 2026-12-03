@@ -12,12 +12,13 @@ import (
 )
 
 type RegisteredCommand struct {
-	Name        string      `json:"name"`
-	Kind        string      `json:"kind"`
-	Command     []string    `json:"command"`
-	Actor       string      `json:"actor"`
-	GitHubOwner string      `json:"github_owner"`
-	Params      []Parameter `json:"params"`
+	Name              string      `json:"name"`
+	Kind              string      `json:"kind"`
+	Command           []string    `json:"command"`
+	Actor             string      `json:"actor"`
+	GitHubOwner       string      `json:"github_owner"`
+	GitHubPermissions string      `json:"github_permissions,omitempty"`
+	Params            []Parameter `json:"params"`
 }
 
 type Parameter struct {
@@ -77,7 +78,10 @@ func (cfg Config) compileCommands() (map[string]registered, error) {
 		if cmd.Kind != "intake" && cmd.GitHubOwner != "" {
 			return nil, fmt.Errorf("registered command %s: github_owner requires intake", cmd.Name)
 		}
-		if err := (Command{Schedule: Schedule{Every: "5m"}, Command: cmd.Command, GitHubOwner: cmd.GitHubOwner}).validate(); err != nil {
+		if cmd.Kind != "intake" && cmd.GitHubPermissions != "" {
+			return nil, fmt.Errorf("registered command %s: github_permissions requires intake", cmd.Name)
+		}
+		if err := (Command{Schedule: Schedule{Every: "5m"}, Command: cmd.Command, GitHubOwner: cmd.GitHubOwner, GitHubPermissions: cmd.GitHubPermissions}).validate(); err != nil {
 			return nil, fmt.Errorf("registered command %s: %w", cmd.Name, err)
 		}
 		entry := registered{RegisteredCommand: cmd, patterns: map[string]*regexp.Regexp{}}

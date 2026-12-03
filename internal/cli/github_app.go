@@ -40,6 +40,10 @@ func (a *app) loadGitHubApp() error {
 }
 
 func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]string, error) {
+	return a.githubEnvFor(ctx, target, githubapp.Full, base)
+}
+
+func (a *app) githubEnvFor(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
@@ -47,10 +51,17 @@ func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]st
 	if a.auth == nil || a.auth.source == nil {
 		return base, nil
 	}
-	return a.auth.source.Environ(ctx, target, base)
+	return a.auth.source.EnvironFor(ctx, target, kind, base)
 }
 
-func (a *app) childEnv(ctx context.Context, owner string, args []string, extra ...string) ([]string, error) {
+func githubKind(setting string) githubapp.Kind {
+	if setting == "write" {
+		return githubapp.Full
+	}
+	return githubapp.ReadOnly
+}
+
+func (a *app) childEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, extra ...string) ([]string, error) {
 	base := withoutMetronomeCredentials(os.Environ())
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
@@ -66,18 +77,18 @@ func (a *app) childEnv(ctx context.Context, owner string, args []string, extra .
 			return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
 		}
 	}
-	env, err := a.githubEnv(ctx, owner, base)
+	env, err := a.githubEnvFor(ctx, owner, kind, base)
 	if err != nil {
 		return nil, fmt.Errorf("github app token: %w", err)
 	}
 	return append(env, extra...), nil
 }
 
-func (a *app) providerChildEnv(ctx context.Context, owner string, args []string, provider string, extra ...string) ([]string, error) {
+func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, extra ...string) ([]string, error) {
 	if provider != "" && provider != "github" {
 		return append(githubapp.WithoutCredentials(withoutMetronomeCredentials(os.Environ())), extra...), nil
 	}
-	return a.childEnv(ctx, owner, args, extra...)
+	return a.childEnv(ctx, owner, kind, args, extra...)
 }
 
 func loopCommand(ctx context.Context, args []string, builtin bool) *exec.Cmd {

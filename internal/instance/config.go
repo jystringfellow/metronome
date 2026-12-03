@@ -213,8 +213,9 @@ func (s Schedule) Interval() time.Duration {
 
 type Command struct {
 	Schedule
-	Command     []string `json:"command"`
-	GitHubOwner string   `json:"github_owner,omitempty"`
+	Command           []string `json:"command"`
+	GitHubOwner       string   `json:"github_owner,omitempty"`
+	GitHubPermissions string   `json:"github_permissions,omitempty"`
 }
 
 type Notify struct {
@@ -512,9 +513,16 @@ func (s Schedule) validate() error {
 	return nil
 }
 
+func ValidGitHubPermissions(setting string) bool {
+	return setting == "" || setting == "read" || setting == "write"
+}
+
 func (c Command) validate() error {
 	if c.GitHubOwner != "" && !githubapp.ValidOwner(c.GitHubOwner) {
 		return fmt.Errorf("invalid github_owner")
+	}
+	if !ValidGitHubPermissions(c.GitHubPermissions) {
+		return fmt.Errorf("invalid github_permissions; use read or write")
 	}
 	if err := c.Schedule.validate(); err != nil {
 		return err

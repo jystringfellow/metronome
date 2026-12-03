@@ -1,5 +1,19 @@
 # Running Metronome as a service
 
+## Upgrading to read-only child tokens
+
+With a GitHub App configured, intake, manager and custom publisher children now default to read-only
+installation tokens. Before upgrading, set `github_permissions: write` on managers that file, label or
+rank issues, including the built-in follow-ups and flakes managers, and on custom publishers that write.
+Commands that read commit statuses also need `write`, because statuses are not included in the read set.
+Use `--github-permissions write` on standalone loops. For enterprise-account installations, any child that
+needs a token must opt into `write` per command: scoped minting accepts only `Organization` or `User`
+installation targets. See [GitHub App permissions](github-app.md#app-permissions) for the scope and limits.
+
+Paired-source GitHub publishers and direct `github publish` invocations of the running Metronome binary
+keep their write access by default. A shell wrapper or another copy of the binary needs the explicit opt-in.
+Metronome's own GitHub operations and setups without a GitHub App are unchanged.
+
 ## Staging and rolling back runtime loop management
 
 Before upgrading an instance, take a database backup (for PostgreSQL, use the operator's backup

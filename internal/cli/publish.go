@@ -19,6 +19,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -30,6 +31,7 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	fs := newFlags("publish")
 	ws := fs.String("workstream", "", "")
 	owner := fs.String("github-owner", "", "")
+	permissions := fs.String("github-permissions", "", "")
 	name := fs.String("name", "", "")
 	every := fs.Duration("every", 0, "")
 	limit := fs.Int("batch", 100, "")
@@ -39,6 +41,9 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	if *owner != "" && !githubapp.ValidOwner(*owner) {
 		return usagef("invalid --github-owner")
 	}
+	if !instance.ValidGitHubPermissions(*permissions) {
+		return usagef("invalid --github-permissions; use read or write")
+	}
 	if *ws == "" || *name == "" {
 		return usagef("--workstream and --name are required")
 	}
@@ -46,7 +51,7 @@ func (a *app) publish(ctx context.Context, args []string) error {
 		return usagef("invalid --every, --batch or --request-id")
 	}
 	round := func(ctx context.Context) error {
-		return a.publishOnce(ctx, *ws, *name, *owner, *limit, args[separator+1:])
+		return a.publishOnce(ctx, *ws, *name, *owner, *permissions, *limit, args[separator+1:])
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -68,9 +73,9 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) publishOnce(ctx context.Context, ws, name, owner string, limit int, args []string) error {
+func (a *app) publishOnce(ctx context.Context, ws, name, owner, permissions string, limit int, args []string) error {
 	path := "/v1/workstreams/" + url.PathEscape(ws) + "/publishers/" + url.PathEscape(name)
-	return a.publishRoute(ctx, path, owner, limit, args, publishOptions{})
+	return a.publishRoute(ctx, path, owner, permissions, limit, args, publishOptions{})
 }
 
 type publishOptions struct {
@@ -80,7 +85,7 @@ type publishOptions struct {
 	bearer   string
 }
 
-func (a *app) publishRoute(ctx context.Context, path, owner string, limit int, args []string, options publishOptions) error {
+func (a *app) publishRoute(ctx context.Context, path, owner, permissions string, limit int, args []string, options publishOptions) error {
 	published := 0
 	for {
 		var batch api.PublishBatch
@@ -90,7 +95,7 @@ func (a *app) publishRoute(ctx context.Context, path, owner string, limit int, a
 		if len(batch.Transitions) == 0 {
 			break
 		}
-		if err := a.publishBatch(ctx, path, batch, owner, args, options); err != nil {
+		if err := a.publishBatch(ctx, path, batch, owner, permissions, args, options); err != nil {
 			return err
 		}
 		published += len(batch.Transitions)
@@ -108,7 +113,40 @@ func (a *app) publishRoute(ctx context.Context, path, owner string, limit int, a
 	return nil
 }
 
-func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner string, args []string, options publishOptions) error {
+func (a *app) builtinPublisher(args []string, options publishOptions) bool {
+	if options.provider == "github" {
+		return true
+	}
+	var rest []string
+	switch {
+	case len(a.self) > 0 && len(args) >= len(a.self) && slices.Equal(args[:len(a.self)], a.self):
+		rest = args[len(a.self):]
+	case len(a.self) == 1 && len(args) > 0:
+		path, err := exec.LookPath(args[0])
+		if err != nil {
+			return false
+		}
+		command, commandErr := os.Stat(path)
+		self, selfErr := os.Stat(a.self[0])
+		if commandErr != nil || selfErr != nil || !os.SameFile(command, self) {
+			return false
+		}
+		rest = args[1:]
+	default:
+		return false
+	}
+	global := newFlags("metronome")
+	global.String("server", "", "")
+	global.String("as", "", "")
+	global.String("request-id", "", "")
+	if global.Parse(rest) != nil {
+		return false
+	}
+	rest = global.Args()
+	return len(rest) >= 2 && rest[0] == "github" && rest[1] == "publish"
+}
+
+func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) error {
 	dir, err := os.MkdirTemp("", "metronome-publisher-*")
 	if err != nil {
 		return err
@@ -133,7 +171,11 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	stdout := &redactingOutput{writer: a.out, redact: a.redact}
 	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = &input, stdout, stderr
-	cmd.Env, err = a.providerChildEnv(ctx, owner, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
+	kind := githubKind(permissions)
+	if permissions == "" && a.builtinPublisher(args, options) {
+		kind = githubapp.Full
+	}
+	cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
 	if err != nil {
 		return fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}

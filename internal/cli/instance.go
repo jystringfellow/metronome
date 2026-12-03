@@ -245,7 +245,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	for _, ws := range cfg.Workstreams {
 		if ws.Intake != nil {
 			add(supervise.Loop{Name: "intake " + ws.Name, Kind: "intake", Workstream: ws.Name}, ws.Intake.Schedule, func(ctx context.Context, local *app) error {
-				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.Command, intakeOptions{}); err != nil {
+				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.GitHubPermissions, ws.Intake.Command, intakeOptions{}); err != nil {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
@@ -254,7 +254,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		if manager := ws.Manager; manager != nil {
 			failures := 0
 			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name, RetryOnSchedule: true}, manager.Schedule, func(ctx context.Context, local *app) error {
-				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.Command.Command, nil)
+				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.GitHubPermissions, manager.Command.Command, nil)
 				if err == nil {
 					failures = 0
 				} else if ctx.Err() == nil {
@@ -285,7 +285,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 		for _, pub := range ws.Publish {
 			add(supervise.Loop{Name: "publish " + ws.Name + "/" + pub.Name, Kind: "publish", Workstream: ws.Name, Target: pub.Name}, pub.Schedule, func(ctx context.Context, local *app) error {
-				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.BatchSize(), pub.Command.Command)
+				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.GitHubPermissions, pub.BatchSize(), pub.Command.Command)
 			})
 		}
 	}

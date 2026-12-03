@@ -11,7 +11,9 @@ reads the resulting backlog, and normal rules still govern planning and approval
 Set one `manager` per workstream in the [instance configuration](configuration.md). `every` is a
 required positive Go duration and `command` is a nonempty argument array executed directly.
 `actor` defaults to the instance actor for tracker reads. Optional `github_owner` selects the GitHub
-App installation in discovery mode. `max_failures` is a positive integer and defaults to 3.
+App installation in discovery mode. App tokens are read-only by default; managers that write or read commit
+statuses must set `github_permissions: write` or pass `--github-permissions write` when run once.
+`max_failures` is a positive integer and defaults to 3.
 
 ```json
 {
@@ -27,7 +29,7 @@ App installation in discovery mode. `max_failures` is a positive integer and def
 ```
 
 ```text
-metronome manage --workstream NAME [--github-owner OWNER] [--force] -- CMD [ARGS...]
+metronome manage --workstream NAME [--github-owner OWNER] [--github-permissions read|write] [--force] -- CMD [ARGS...]
 ```
 
 `manage` runs one round against the selected service, prints any nonempty summary and notes, and
@@ -85,10 +87,14 @@ metronome github follow-ups --repo OWNER/NAME --project OWNER/N --assignee LOGIN
 ```
 
 Run this command only under `metronome manage` or a scheduled manager; it refuses to run without
-`METRONOME_CONTEXT`. For example, set the workstream's `manager.command` to:
+`METRONOME_CONTEXT`. With an App, set `github_permissions` to `write`. For example:
 
 ```json
-["metronome", "github", "follow-ups", "--repo", "acme/app", "--project", "acme/3", "--assignee", "pat"]
+{
+  "every": "30m",
+  "github_permissions": "write",
+  "command": ["metronome", "github", "follow-ups", "--repo", "acme/app", "--project", "acme/3", "--assignee", "pat"]
+}
 ```
 
 The command reads `DECISIONS.md` at the default branch's head commit, not from a local checkout.
@@ -134,10 +140,14 @@ repository and Project name different owners; the selected installation must hav
 metronome github flakes --repo OWNER/NAME --assignee LOGIN [--project OWNER/N] [--min-flips 2] [--days 7] [--exclude-workflow release]...
 ```
 
-Run this only under `metronome manage` or a scheduled manager. For example, set `manager.command` to:
+Run this only under `metronome manage` or a scheduled manager. With an App, set `github_permissions` to `write`:
 
 ```json
-["metronome", "github", "flakes", "--repo", "acme/app", "--assignee", "pat"]
+{
+  "every": "30m",
+  "github_permissions": "write",
+  "command": ["metronome", "github", "flakes", "--repo", "acme/app", "--assignee", "pat"]
+}
 ```
 
 The command looks back 7 days by default, filtering workflow runs by creation date in UTC. It excludes
@@ -186,10 +196,11 @@ that keep failing do not qualify. Later flips are not recorded while the issue i
 stop future reruns or their cost. Non-Actions checks (including other apps' checks and commit statuses),
 cross-run comparison, test-level keys, and actively rerunning jobs to look for flakes are not covered.
 
-To run both filing commands in one manager, merge their JSON output into one result:
+To run both filing commands in one manager, merge their JSON output into one result. For a scheduled wrapper,
+set `"github_permissions": "write"`:
 
 ```sh
-metronome manage --workstream example -- sh -ec '
+metronome manage --workstream example --github-permissions write -- sh -ec '
   followups=$(metronome github follow-ups --repo acme/app --project acme/3 --assignee pat)
   flakes=$(metronome github flakes --repo acme/app --project acme/3 --assignee pat)
   printf "%s\n" "$followups" "$flakes" |

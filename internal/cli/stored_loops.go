@@ -163,7 +163,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		}
 		loop.Redact = s.app.loopRedactor(redactArgs, spec.Params, bearer)
 		round := func(ctx context.Context, local *app) error {
-			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider}); err != nil {
+			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider}); err != nil {
 				return fmt.Errorf("%w; nothing synced", err)
 			}
 			return nil
@@ -173,7 +173,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			round = func(ctx context.Context, local *app) error {
-				return local.publishRoute(ctx, path, cmd.GitHubOwner, 100, cmd.Command, publishOptions{
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, publishOptions{
 					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer,
 				})
 			}
