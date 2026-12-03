@@ -101,6 +101,8 @@ type itemAdded struct {
 	Rank           int         `json:"rank"`
 	Slices         []SliceSpec `json:"slices,omitempty"`
 	TierDefaulted  bool        `json:"tier_defaulted,omitempty"`
+	Started        string      `json:"started,omitempty"`
+	Takeover       *Takeover   `json:"takeover,omitempty"`
 }
 
 type itemRef struct {
@@ -122,14 +124,16 @@ type itemOwnerChanged struct {
 }
 
 type itemUpdated struct {
-	Criteria []string `json:"criteria,omitempty"`
-	After    []string `json:"after,omitempty"`
-	PRs      []string `json:"prs,omitempty"`
-	ItemID   string   `json:"item_id"`
-	Rank     int      `json:"rank"`
-	Title    string   `json:"title"`
-	Intent   string   `json:"intent"`
-	Labels   []string `json:"labels,omitempty"`
+	Criteria []string  `json:"criteria,omitempty"`
+	After    []string  `json:"after,omitempty"`
+	PRs      []string  `json:"prs,omitempty"`
+	ItemID   string    `json:"item_id"`
+	Rank     int       `json:"rank"`
+	Title    string    `json:"title"`
+	Intent   string    `json:"intent"`
+	Labels   []string  `json:"labels,omitempty"`
+	Started  string    `json:"started,omitempty"`
+	Takeover *Takeover `json:"takeover,omitempty"`
 }
 
 type itemShelved struct {
@@ -421,6 +425,8 @@ func (s *State) apply(e Event) error {
 			SourceOwner: sourceOwner,
 			Labels:      append([]string{}, p.Labels...),
 			PRs:         slices.Clone(p.PRs),
+			Started:     p.Started,
+			Takeover:    p.Takeover,
 			Value:       p.Value, PredictedTier: p.PredictedTier, Rank: p.Rank,
 			PlannedSlices: p.Slices, TierDefaulted: p.TierDefaulted,
 			Status: ItemReady, AddedAt: e.At, Slices: []string{},
@@ -508,6 +514,10 @@ func (s *State) apply(e Event) error {
 		it.Labels = append([]string{}, p.Labels...)
 		it.PRs = slices.Clone(p.PRs)
 		it.After = slices.Clone(p.After)
+		it.Started = p.Started
+		if e.Type == EvItemRestored || it.Takeover == nil {
+			it.Takeover = p.Takeover
+		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
 	case EvItemShelved:
 		var p itemShelved

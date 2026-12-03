@@ -88,6 +88,8 @@ type Item struct {
 	After           []string         `json:"after,omitempty"`
 	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
 	PRs             []string         `json:"prs,omitempty"`
+	Started         string           `json:"started,omitempty"`
+	Takeover        *Takeover        `json:"takeover,omitempty"`
 	Workstream      string           `json:"workstream"`
 	ID              string           `json:"id"`
 	Ref             string           `json:"ref"`
