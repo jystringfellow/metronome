@@ -28,6 +28,8 @@ type Source interface {
 	WorkItems(ctx context.Context, org, project string, ids []int) ([]WorkItem, error)
 }
 
+type Hyperlink struct{ URL, Comment string }
+
 type WorkItem struct {
 	LinkedPRs                                                 int
 	ID                                                        int
@@ -38,6 +40,7 @@ type WorkItem struct {
 	Rev                                                       int
 	Project                                                   string
 	Links                                                     []string
+	Hyperlinks                                                []Hyperlink
 }
 
 func runAZ(ctx context.Context, args ...string) ([]byte, error) {
@@ -152,7 +155,7 @@ type rawWorkItem struct {
 	} `json:"fields"`
 	Relations []struct {
 		Rel, URL   string
-		Attributes struct{ Name string }
+		Attributes struct{ Name, Comment string }
 	} `json:"relations"`
 }
 
@@ -205,6 +208,7 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 	for _, rel := range raw.Relations {
 		if rel.Rel == "Hyperlink" {
 			item.Links = append(item.Links, rel.URL)
+			item.Hyperlinks = append(item.Hyperlinks, Hyperlink{URL: rel.URL, Comment: rel.Attributes.Comment})
 		}
 		if rel.Rel == "ArtifactLink" && (rel.Attributes.Name == "GitHub Pull Request" || rel.Attributes.Name == "Pull Request") {
 			item.LinkedPRs++
