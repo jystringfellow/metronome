@@ -70,6 +70,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
         `${actor} approved the plan for ${name} at tier ${data.confirmed_tier}: ${data.slice_ids.join(', ')}`; break;
       case 'plan_auto_approved': text = `Plan for ${name} approved automatically by the workstream's plan gate (${planGateText(data.gate)}) at tier ${data.tier}`; break;
       case 'plan_sent_back': text = `${actor} sent the plan for ${name} back to planning: “${data.reason}”`; break;
+      case 'plan_declined': text = `${actor} declined the plan for ${name}: “${data.reason}”`; break;
       case 'plan_dropped': text = `${actor} dropped the plan for ${name}`; break;
       case 'item_parked': text = `${name} went back to the front of Ready`; break;
       case 'item_awaits_release': text = `${name} is awaiting release`; break;
