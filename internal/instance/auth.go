@@ -2,6 +2,7 @@ package instance
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 
@@ -17,6 +18,7 @@ type Auth struct {
 	CLIToken       string   `json:"cli_token"`
 	Scopes         []string `json:"scopes"`
 	AnonymousReads bool     `json:"anonymous_reads"`
+	BoardOrigin    string   `json:"board_origin,omitempty"`
 }
 
 func (a *Auth) Validate() error {
@@ -25,6 +27,15 @@ func (a *Auth) Validate() error {
 	}
 	if strings.TrimSpace(a.Audience) == "" || strings.TrimSpace(a.ActorClaim) == "" {
 		return fmt.Errorf("auth requires audience and actor_claim")
+	}
+	if a.BoardOrigin != "" {
+		if strings.TrimSpace(a.ClientID) == "" {
+			return fmt.Errorf("auth board_origin requires client_id")
+		}
+		origin, err := url.Parse(a.BoardOrigin)
+		if err != nil || !oidc.SecureURL(a.BoardOrigin) || a.BoardOrigin != origin.Scheme+"://"+origin.Host {
+			return fmt.Errorf("auth board_origin must be an HTTPS origin without a path (HTTP allowed on loopback)")
+		}
 	}
 	if strings.ContainsAny(a.ActorDomain, "@/\\:?#") || strings.ContainsFunc(a.ActorDomain, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return fmt.Errorf("auth actor_domain must be a bare domain")

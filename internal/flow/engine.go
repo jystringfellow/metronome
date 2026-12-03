@@ -218,6 +218,9 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		actor = grant.Actor
 	}
 	if i, ok := e.requestStart(requestID); ok {
+		if auth := AuthFrom(ctx); auth != nil && auth.Request != "" && !e.sessionReplay(i, requestID, actor, *auth) {
+			return Result{}, fail(CodeConflict, "request ID %s was used for a different command or sign-in", requestID)
+		}
 		if scoped && !grant.ownsEvent(e.events[i]) {
 			if lifetimeErr != nil {
 				return Result{}, lifetimeErr
@@ -281,8 +284,26 @@ func (e *Engine) requestStart(requestID string) (int, bool) {
 
 type authContextKey struct{}
 
+func (e *Engine) sessionReplay(start int, requestID, actor string, auth EventAuth) bool {
+	matched := false
+	for i := start; i < len(e.events) && e.events[i].ID == eventID(requestID, i-start); i++ {
+		event := e.events[i]
+		if event.Auth != nil {
+			if *event.Auth != auth || event.Actor != actor {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
+}
+
 func WithAuth(ctx context.Context, issuer, subject string) context.Context {
 	return context.WithValue(ctx, authContextKey{}, &EventAuth{Issuer: issuer, Subject: subject})
+}
+
+func WithSessionAuth(ctx context.Context, issuer, subject, request string) context.Context {
+	return context.WithValue(ctx, authContextKey{}, &EventAuth{Issuer: issuer, Subject: subject, Request: request})
 }
 
 func AuthFrom(ctx context.Context) *EventAuth {

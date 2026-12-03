@@ -247,6 +247,19 @@ before confirming and requires `y` or `yes` on a terminal, or `--yes` to skip th
 records and pending proposals whose pins are not on the board. See [proposed actions](docs/proposals.md)
 for permissions and audit visibility.
 
+An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
+(no serve flag). The server checks startup readiness, run-token and trusted local requests first,
+then disabled board mode and public reads. Enabled session routes and marked POSTs require the
+configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
+credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
+protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
+Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
+and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
+the existing command rules. Plan approval requires the displayed proposal revision. Event-writing
+requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
+CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
+replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:

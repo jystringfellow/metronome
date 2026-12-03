@@ -145,9 +145,18 @@ the existing image entrypoint.
 To use Metronome OIDC, put `auth` in the instance configuration. You may set
 `ingress.allowWithoutProxy: true` when Metronome enforces authentication itself. Keep anonymous reads
 off unless the data is intended to be public or the proxy and network policy protect those reads.
-With a browser sign-in proxy, pass `Authorization: Bearer` through unchanged or bypass the browser
-sign-in for `/v1/`, including `/v1/auth/config`. Metronome authenticates API requests itself;
-probes stay open. A proxy session alone does not authenticate requests to Metronome.
+With a browser sign-in proxy, forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization`
+unchanged on `/v1/`, including `/v1/auth/config`. If necessary, bypass the proxy's browser sign-in
+redirect for API calls. Metronome authenticates API requests itself; probes stay open. A proxy
+session and proxy identity headers are not Metronome credentials.
+
+To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
+HTTPS origin, not the internal service address. The chart runs one replica: a pod restart drops
+board sessions, so users must sign in again. Enable the setting on staging first. Use the real
+ingress to verify device sign-in, a revision-pinned approval and its audit identity, and a CLI bearer
+command. Rehearse rollback by removing `auth.board_origin` and restarting: `/v1/session/*` must
+return `404` and the board and CLI must load as before. Enable production only after staging and
+review gates pass.
 For auth-off deployments, follow the [trusted actor header requirements](authentication.md#workstream-management).
 
 The optional sidecar is proxy-neutral. Supply a pinned proxy image that accepts the configured arguments

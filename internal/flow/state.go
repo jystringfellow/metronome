@@ -127,6 +127,7 @@ type Item struct {
 	AddedAt         time.Time        `json:"added_at"`
 
 	ProposalRevision int64 `json:"proposal_revision,omitempty"`
+	ApprovedRevision int64 `json:"-"`
 
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`

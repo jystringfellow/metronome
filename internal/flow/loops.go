@@ -270,6 +270,20 @@ func (e *Engine) canManage(ws *Workstream, actor string) bool {
 	return ws != nil && (slices.Contains(ws.Owners, actor) || slices.Contains(e.cfg.Operators, actor))
 }
 
+func (e *Engine) BoardActor(actor string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if slices.Contains(e.cfg.Operators, actor) {
+		return true
+	}
+	for _, ws := range e.state.Workstreams {
+		if slices.Contains(ws.Owners, actor) {
+			return true
+		}
+	}
+	return false
+}
+
 type instanceConfigKey struct{}
 
 func WithInstanceConfig(ctx context.Context) context.Context {

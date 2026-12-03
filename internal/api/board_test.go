@@ -7,16 +7,41 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+func checkLegacyBoard(t *testing.T, response boardResponse, board api.Board) {
+	t.Helper()
+	type previousBoard struct {
+		ReleaseRuns  []flow.Run             `json:"release_runs,omitempty"`
+		PlanRuns     []flow.Run             `json:"plan_runs,omitempty"`
+		LeaseSeconds int64                  `json:"lease_seconds"`
+		Workstreams  []flow.WorkstreamView  `json:"workstreams"`
+		Limits       flow.Limits            `json:"limits"`
+		Usage        flow.Usage             `json:"usage"`
+		Items        []flow.Item            `json:"items"`
+		Slices       []flow.Slice           `json:"slices"`
+		Runs         []flow.Run             `json:"runs"`
+		Flags        []flow.Flag            `json:"flags"`
+		Loops        []supervise.LoopStatus `json:"loops"`
+		LoopsSince   *time.Time             `json:"loops_since,omitempty"`
+	}
+	previous := boardDecode[previousBoard](t, response)
+	if len(previous.Items) != 1 || !reflect.DeepEqual(previous.Items, board.Items) {
+		t.Fatal("legacy board decoder did not receive identical items")
+	}
+}
 
 const boardPageCSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 

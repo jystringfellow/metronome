@@ -24,6 +24,7 @@ type EventAuth struct {
 	Issuer   string `json:"issuer"`
 	Subject  string `json:"subject"`
 	RunToken string `json:"run_token,omitempty"`
+	Request  string `json:"request,omitempty"`
 }
 
 const (
@@ -612,6 +613,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.ProposalRevision = e.Seq
+		it.ApprovedRevision = 0
 		it.ProposalFlag = ""
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
@@ -648,6 +650,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
 		it.PlanApprovedBy = e.Actor
+		it.ApprovedRevision = it.ProposalRevision
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
 		for i, spec := range it.Proposal {
@@ -700,6 +703,7 @@ func (s *State) apply(e Event) error {
 			return fmt.Errorf("decline for %s requires a pending plan", it.ID)
 		}
 		it.Proposal = nil
+		it.ApprovedRevision = 0
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.ProposedBy, it.ProposalRun = "", ""
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
@@ -743,6 +747,7 @@ func (s *State) apply(e Event) error {
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
+		it.ApprovedRevision = 0
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -756,6 +761,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
 		it.PlanApprovedBy = ""
+		it.ApprovedRevision = 0
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.PlanStalledAt = time.Time{}
 	case EvItemParked:
@@ -764,6 +770,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Front, it.Proposal = ItemReady, false, true, nil
+		it.ApprovedRevision = 0
 		it.resetPRCheck()
 		if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged && it.PlanStalledAt.IsZero() {
 			it.PlanResume = ResumeAskTimedOut
