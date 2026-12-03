@@ -2,7 +2,7 @@ import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, Ca
 import { useContext } from 'react';
 import { stages, type Ask, type Board, type Item, type PR, type Run, type Slice, type Workstream } from './api';
 import { useNow } from './clock';
-import { duration, leaseState, validRepo, type Lookup } from './derive';
+import { capacity, capacityState, duration, leaseState, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, workstreamLoops } from './Health';
 import { proposalText } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
@@ -12,6 +12,12 @@ import type { Tone } from './theme';
 
 export function statusText(status: string) {
   return status.replaceAll('_', ' ');
+}
+
+export function CapacityChip({ stream, stage, named }: { stream: Workstream; stage: Stage; named?: boolean }) {
+  const { state, tone } = capacityState(stream, stage);
+  return <Chip size="small" data-capacity={stage.toLowerCase()} data-tone={tone}
+    label={[named && stage, capacity(stream, stage), state].filter(Boolean).join(' · ')} />;
 }
 
 export function RelativeTime({ at }: { at: string }) {
@@ -75,6 +81,13 @@ export function SliceState({ slice, lookup, claimed }: { slice: Slice; lookup: L
   </>;
 }
 
+function prChips(pr: PR, mergeAsk?: Ask) {
+  const chips: { label: string; tone: Tone }[] = [!pr.checks_recorded ? { label: 'Checks not recorded', tone: 'info' } :
+    pr.checks_green ? { label: 'Checks passed', tone: 'ok' } : { label: 'Checks failed', tone: 'danger' }];
+  if (mergeAsk) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  return chips;
+}
+
 function badges(slices: Slice[], askCount: number, now: number, slice?: Slice) {
   const chips: { label: string; tone: Tone }[] = [];
   const add = (label: string, tone: Tone) => chips.push({ label, tone });
@@ -84,12 +97,7 @@ function badges(slices: Slice[], askCount: number, now: number, slice?: Slice) {
     add(slice.stalled_at ? `Stalled ${duration((now - Date.parse(slice.stalled_at)) / 1000)} ago` : 'Stalled', 'warn');
   }
   if (slice?.rework) add(slice.rework_reason ? `Rework: ${statusText(slice.rework_reason)}` : 'Rework', 'warn');
-  if (slice?.pr) {
-    if (!slice.pr.checks_recorded) add('Checks not recorded', 'info');
-    else if (slice.pr.checks_green) add('Checks passed', 'ok');
-    else add('Checks failed', 'danger');
-    if (slice.merge_ask) add('Ready to merge', 'ok');
-  }
+  if (slice?.pr) chips.push(...prChips(slice.pr, slice.merge_ask));
   return chips;
 }
 
@@ -152,10 +160,11 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
           selection={{ ...selection, workstream: item.workstream, item: undefined, label }}>{label}</BoardLink>)}
       </Stack>}
       {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
-        {prParts.map(part => <Typography key={part.id} variant="body2">
+        {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
           <PRLink pr={part.pr!} ask={part.merge_ask} />
-          {!slice && part.merge_ask && ` · Ready to merge · for @${part.merge_ask.owner}`}
-        </Typography>)}
+          {!slice && prChips(part.pr!, part.merge_ask).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
+          {!slice && part.merge_ask && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
+        </Stack>)}
       </Stack>}
     </Card>;
 }
@@ -192,7 +201,6 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       const key = stage.toLowerCase() as Lowercase<typeof stage>;
       const used = workstream.usage[key];
       const limit = workstream.limits[key];
-      const state = used > limit ? 'Over limit' : limit === 0 ? 'No capacity' : used === limit ? 'Full' : '';
       const [primary, secondary] = groups[index];
       const [allPrimary, allSecondary] = totals[index];
       const shown = stage === 'Ready' ? primary.slice(0, 20) : primary;
@@ -201,9 +209,8 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
           '@media (max-width: 767px)': { flexBasis: 'auto' } }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center">
           <Typography id={`stage-${key}`} component="h2" variant="h6">{stage}</Typography>
-          <Typography variant="body2" color="text.secondary">{used}/{limit}</Typography>
+          <CapacityChip stream={workstream} stage={stage} />
         </Stack>
-        {state && <Typography variant="body2" color="text.secondary">{state}</Typography>}
         <Stack spacing={1} mt={1}>
           {(selection.label || selection.filter === 'mine') && <Typography color="text.secondary">
             Showing {primary.length + secondary.length} of {allPrimary.length + allSecondary.length}

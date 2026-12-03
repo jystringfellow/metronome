@@ -87,6 +87,12 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 - Limits are tuned in a monthly retro using review cycle time and blocked-item age. Raise a limit only after a stage stays idle.
 - Scope: stage limits are set per workstream. A workstream is a board with a backlog: one team's board, or an initiative that spans teams. Two caps protect one person across every workstream they touch, and are ceilings, not capacity. The per-approver cap (Default 2) is the number of PRs ready for review that wait on one named approver. Because a Review slot is reserved at claim, it is what measures reviewer attention. A PR whose approvers are all at their cap stays a draft until one frees. The local runner cap is how many claims one person's runners may hold. Cloud Execute capacity is a workstream budget.
 
+The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
+a positive limit is Full (warning); other stages show the counts without a state word (info).
+Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
+when a merge ask is open.
+
 ## 4. Work model and backward transitions
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.

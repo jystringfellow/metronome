@@ -3,8 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'r
 import { stages, useBoard, type Item, type Workstream } from './api';
 import { Attention } from './Attention';
 import { ClockContext } from './clock';
-import { Columns, ItemCard, RelativeTime } from './Columns';
-import { active, capacity, lookupBoard, mineItems, planGateText, scopedBoard, type Lookup } from './derive';
+import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
+import { active, lookupBoard, mineItems, planGateText, scopedBoard, type Lookup } from './derive';
 import { eventPlacement, eventSentence, type BoardEvent } from './events';
 import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
@@ -33,7 +33,7 @@ function Brand({ home }: { home: () => void }) {
 
 function Capacity({ stream }: { stream: Workstream }) {
   return <Stack direction="row" gap={1} flexWrap="wrap" aria-label="Capacity">
-    {stages.map(stage => <Chip key={stage} label={`${stage} · ${capacity(stream, stage)}`} size="small" data-tone="info" />)}
+    {stages.map(stage => <CapacityChip key={stage} stream={stream} stage={stage} named />)}
   </Stack>;
 }
 

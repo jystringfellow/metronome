@@ -1,6 +1,7 @@
 import type { Board, Gate, Item, Run, Slice, Subject, Workstream } from './api';
 import type { BoardEvent, EventState } from './events';
 import type { Selection } from './route';
+import type { Tone } from './theme';
 
 export const stages = ['Ready', 'Plan', 'Execute', 'Review', 'Release'] as const;
 export type Stage = typeof stages[number];
@@ -72,6 +73,16 @@ export function scopedBoard(board: Board, selection: Selection, lookup: Lookup, 
 export function capacity(stream: Workstream | undefined, stage: Stage) {
   const key = stage.toLowerCase() as Lowercase<Stage>;
   return `${stream?.usage[key] ?? 0}/${stream?.limits[key] ?? 0}`;
+}
+
+export function capacityState(stream: Workstream | undefined, stage: Stage): { state: '' | 'Over limit' | 'No capacity' | 'Full'; tone: Tone } {
+  const key = stage.toLowerCase() as Lowercase<Stage>;
+  const used = stream?.usage[key] ?? 0;
+  const limit = stream?.limits[key] ?? 0;
+  if (used > limit) return { state: 'Over limit', tone: 'danger' };
+  if (limit === 0) return { state: 'No capacity', tone: 'warn' };
+  if (used === limit) return { state: 'Full', tone: 'warn' };
+  return { state: '', tone: 'info' };
 }
 
 export function stageFull(stream: Workstream | undefined, stage: Stage) {

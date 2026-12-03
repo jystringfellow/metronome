@@ -268,6 +268,79 @@ func TestBoardPageColumns(t *testing.T) {
 	page.waitFor(`document.querySelector('[role="group"][aria-label="Ready: 1 of 0 used"]')?.innerText.includes('Over limit')`)
 }
 
+func TestBoardPageCapacity(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok := boardRequireResult(t)
+	ctx := t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+		{Ref: "EX-1", Title: "Planning work", Owner: "pat"},
+		{Ref: "EX-2", Title: "Ready work", Owner: "pat"},
+		{Ref: "EX-3", Title: "More ready work", Owner: "pat"},
+	}))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	zero, one, three := 0, 1, 3
+	ok(eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Ready: &one, Plan: &one, Execute: &zero, Review: &three}))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/")
+	const overview = `.overview-card[data-workstream="default"]`
+	const header = `[aria-label="Capacity"]`
+	const plainChips = `!document.querySelector('[data-capacity][data-stage], [data-capacity][role], [data-capacity][aria-label], .pip, .pips')`
+	stages := []struct{ name, used, limit, state, tone string }{
+		{"Ready", "2", "1", "Over limit", "danger"}, {"Plan", "1", "1", "Full", "warn"},
+		{"Execute", "0", "0", "No capacity", "warn"}, {"Review", "0", "3", "", "info"},
+		{"Release", "0", "2", "", "info"},
+	}
+	checkChip := func(surface, stage, label, tone string) {
+		t.Helper()
+		page.waitFor(fmt.Sprintf(`(() => {
+			const chip = document.querySelector(%q);
+			if (!chip || chip.textContent !== %q || chip.dataset.tone !== %q) return false;
+			const probe = document.createElement('span');
+			probe.style.color = 'var(--%s)';
+			probe.style.backgroundColor = 'var(--%s-bg)';
+			document.body.append(probe);
+			const actual = getComputedStyle(chip), expected = getComputedStyle(probe);
+			const matches = actual.color === expected.color && actual.backgroundColor === expected.backgroundColor;
+			probe.remove();
+			return matches;
+		})()`, surface+` [data-capacity="`+stage+`"]`, label, tone, tone, tone))
+	}
+	for _, scheme := range []string{"light", "dark"} {
+		boardSetView(page, "/")
+		page.media(scheme)
+		page.waitFor(`document.querySelectorAll('` + overview + ` [data-capacity]').length === 5 && ` + plainChips)
+		for _, stage := range stages {
+			label := stage.name + " · " + stage.used + "/" + stage.limit
+			if stage.state != "" {
+				label += " · " + stage.state
+			}
+			checkChip(overview, strings.ToLower(stage.name), label, stage.tone)
+		}
+		boardSetView(page, "/?workstream=default")
+		page.waitFor(`document.querySelectorAll('` + header + ` [data-capacity]').length === 5 &&
+			document.querySelectorAll('[data-stage] [data-capacity]').length === 5 && ` + plainChips)
+		for _, stage := range stages {
+			key := strings.ToLower(stage.name)
+			label := stage.used + "/" + stage.limit
+			if stage.state != "" {
+				label += " · " + stage.state
+			}
+			checkChip(header, key, stage.name+" · "+label, stage.tone)
+			checkChip(fmt.Sprintf(`[data-stage="%s"][role="group"][aria-label="%s: %s of %s used"]`,
+				key, stage.name, stage.used, stage.limit), key, label, stage.tone)
+		}
+	}
+	fixture, _, _, _, _ := boardPageFixture(t)
+	example := openBoardBrowser(t, api.Handler(fixture))
+	example.open("/")
+	example.check(`(() => {
+		const card = document.querySelector('.overview-card[data-workstream="example"]');
+		return card.querySelector('[data-capacity="execute"]').textContent === 'Execute · 1/5' &&
+			card.querySelector('[data-capacity="ready"]').textContent === 'Ready · 30/35';
+	})()`)
+}
+
 func boardBadgeBoard() api.Board {
 	now := time.Now()
 	merge := flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I5.2"}, Question: "Merge this change", Owner: "pat"}
@@ -364,12 +437,22 @@ func TestBoardPageBadges(t *testing.T) {
 			return cards.map(card => card.dataset.id).join(',') === %q && cards.every(card => card.dataset.kind === %q);
 		})()`, `[data-stage="`+stage.name+`"] [data-card]`, stage.ids, stage.kind))
 	}
+	for _, scheme := range []string{"light", "dark"} {
+		page.media(scheme)
+		checkBoardToneContrast(page, scheme)
+	}
 	page.focus("#me")
 	page.typeText("pat")
 	page.key("Enter")
 	page.waitFor(`localStorage.getItem('metronome.me') === 'pat'`)
 	boardSetView(page, "/?filter=mine")
 	page.waitFor(`document.querySelector('.my-work [data-id="I4"]')?.textContent.includes('claimed by team-runner · R1')`)
+	page.check(`(() => {
+		const article = document.querySelector('.my-work [data-id="I5"]').closest('article');
+		const chips = [...article.querySelectorAll('[data-tone]:not([data-card] [data-tone])')];
+		return chips.map(chip => chip.dataset.tone + ':' + chip.textContent).join(',') ===
+			'info:Checks not recorded,ok:Checks passed,ok:Ready to merge,danger:Checks failed' && article.innerText.includes('for @pat');
+	})()`)
 }
 
 func TestBoardPageLiveUpdates(t *testing.T) {
