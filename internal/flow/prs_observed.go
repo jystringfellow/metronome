@@ -33,8 +33,6 @@ type prsObserved struct {
 	Unknown  bool            `json:"unknown,omitempty"`
 }
 
-// resetPRCheck fences observations on add, PR coverage changes, shelving, restore,
-// queued send-back, park and the first unknown marker. New Ready transitions must call it.
 func (it *Item) resetPRCheck() {
 	it.PRCheck++
 	it.PRObserved, it.PRUnknown = nil, false

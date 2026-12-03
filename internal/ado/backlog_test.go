@@ -73,7 +73,7 @@ func TestBacklogCarriesFinishedPredecessors(t *testing.T) {
 	}
 	items[1].Description = "PR: acme/app#7"
 	result, err = Backlog(items, "pat", []string{"New"}, "", "")
-	if err != nil || len(result.Items) != 1 || len(result.Items[0].After) != 0 || !slices.Equal(result.Items[0].PRs, []string{"acme/app#7"}) || strings.Count(strings.Join(result.Notes, "\n"), "AB#2 names PRs for adoption; after AB#1 is not carried") != 1 {
+	if err != nil || len(result.Items) != 1 || len(result.Items[0].After) != 0 || !slices.Equal(result.Items[0].PRs, []string{"acme/app#7"}) || strings.Count(strings.Join(result.Notes, "\n"), "AB#2 names PRs; after AB#1 is not carried") != 1 {
 		t.Fatal(result, err)
 	}
 }
@@ -81,7 +81,7 @@ func TestBacklogCarriesFinishedPredecessors(t *testing.T) {
 func TestBacklogOmitsPredecessorsForAdoption(t *testing.T) {
 	items := []WorkItem{{ID: 1, Title: "Predecessor", State: "New"}, {ID: 2, Title: "Adoption", State: "New", Description: "<p>PR: acme/app#7</p>", LinkedPRs: 1, Predecessors: []int{1, 1}}, {ID: 3, Title: "Other work", State: "New"}}
 	result, err := Backlog(items, "pat", []string{"New"}, "", "")
-	if err != nil || len(result.Items) != 3 || len(result.Items[1].After) != 0 || !slices.Equal(result.Items[1].PRs, []string{"acme/app#7"}) || !slices.Equal(result.Predecessors["AB#2"], []string{"AB#1", "AB#1"}) || strings.Count(strings.Join(result.Notes, "\n"), "AB#2 names PRs for adoption; after AB#1 is not carried") != 1 {
+	if err != nil || len(result.Items) != 3 || len(result.Items[1].After) != 0 || !slices.Equal(result.Items[1].PRs, []string{"acme/app#7"}) || !slices.Equal(result.Predecessors["AB#2"], []string{"AB#1", "AB#1"}) || strings.Count(strings.Join(result.Notes, "\n"), "AB#2 names PRs; after AB#1 is not carried") != 1 {
 		t.Fatal(result, err)
 	}
 }

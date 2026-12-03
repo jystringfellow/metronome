@@ -112,7 +112,9 @@ when a merge ask is open.
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
 - Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
   owner. Taken items can adopt GitHub PRs from Hyperlinks. If intake marks the PR list complete, a Ready
-  item is offered for planning once the poller records every PR as merged or closed. The brief includes
+  item is offered for planning once the poller records every PR as merged or closed. A linked PR that
+  GitHub cannot resolve blocks the offer and is named in a note, but does not prevent adoption of a
+  single open sibling under the usual rules. The brief includes
   `earlier_prs` and any authored slices as quoted input, not an automatic proposal. A reopen observed while
   Ready blocks the offer; observations do not unwind a started plan. Approval follows the usual gate rules,
   and send-back stays refused when the item has authored slices. If nothing remains, the planner asks;

@@ -39,6 +39,8 @@ have at most one pre-planned slice, with no dependencies. Its title, criteria an
 the chosen PR determines the repository. `github poll` adopts a single open PR, preferring the only non-draft
 when several are open; otherwise it reports ambiguity. A Ready item with `prs_complete` is offered for
 planning instead if all its PRs are observed merged or closed. The brief includes them as `earlier_prs`.
+If GitHub cannot resolve a linked PR, the poller names it in a note and blocks the earlier-work offer,
+but can still adopt a single open sibling under the usual adoption rules.
 Without that evidence, `started` does not make a PR item eligible for planning.
 
 **Source metadata:** `started`, `takeover.assignee` and `takeover.state` are each limited to 200 Unicode

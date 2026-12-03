@@ -288,7 +288,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 			} else if !seenAfter[pred] {
 				seenAfter[pred] = true
 				if len(backlog.PRs) > 0 {
-					result.Notes = append(result.Notes, fmt.Sprintf("%s names PRs for adoption; after %s is not carried", id, pred))
+					result.Notes = append(result.Notes, fmt.Sprintf("%s names PRs; after %s is not carried", id, pred))
 				} else {
 					backlog.After = append(backlog.After, pred)
 				}

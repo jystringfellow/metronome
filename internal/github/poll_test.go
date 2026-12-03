@@ -1121,7 +1121,7 @@ func TestPollObservesCompleteTakenItems(t *testing.T) {
 }
 
 func TestPollObservationConflictAndMissing(t *testing.T) {
-	for _, scenario := range []string{"retry", "twice", "missing", "failed", "stale open", "concurrent close"} {
+	for _, scenario := range []string{"retry", "twice", "shelved", "missing", "missing with open sibling", "missing with terminal sibling", "failed", "stale open", "concurrent close"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), nil)
@@ -1129,6 +1129,12 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 				t.Fatal(err)
 			}
 			item := flow.BacklogItem{Ref: "AB#12", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12"}, PRsComplete: true, Takeover: &flow.Takeover{Assignee: "pat", State: "Active"}}
+			missing := strings.HasPrefix(scenario, "missing")
+			openSibling := scenario == "missing with open sibling"
+			terminalSibling := scenario == "missing with terminal sibling"
+			if openSibling || terminalSibling {
+				item.PRs = append(item.PRs, "acme/app#13")
+			}
 			result, err := eng.IntakeBacklog(ctx, "pat", "", "default", []flow.BacklogItem{item})
 			must(t, result, err)
 			pr := openAdoptionPR(12)
@@ -1139,15 +1145,23 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 					Observations: []flow.PRObservation{{Ref: "acme/app#12", State: "MERGED", UpdatedAt: pr.UpdatedAt.Add(time.Minute)}}})
 				must(t, result, err)
 			}
-			if scenario == "missing" {
+			if missing {
 				delete(source.prs, 12)
+			}
+			if openSibling || terminalSibling {
+				sibling := openAdoptionPR(13)
+				sibling.UpdatedAt = pr.UpdatedAt
+				if terminalSibling {
+					sibling.State = github.PRMerged
+				}
+				source.prs[13] = sibling
 			}
 			if scenario == "failed" {
 				source.errs = map[int]error{12: errors.New("lookup failed")}
 			}
 			handler := api.Handler(eng)
-			var checks []int64
-			var boards, adopts int
+			var checks, adoptChecks []int64
+			var boards int
 			transport := handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/board":
@@ -1160,6 +1174,13 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 						return
 					}
 					checks = append(checks, req.Check)
+					if missing && (!req.Unknown || len(req.Observations) != 0) {
+						t.Error("expected an unknown marker without observations", req)
+					}
+					if scenario == "shelved" && len(checks) == 1 {
+						result, err := eng.IntakeBacklog(r.Context(), "pat", "", "default", nil)
+						must(t, result, err)
+					}
 					if len(checks) == 1 && (scenario == "retry" || scenario == "twice") {
 						_, err := eng.ObservePRs(r.Context(), "other-poller", "", flow.PRObservationRequest{ItemID: "I1", Check: req.Check, Unknown: true})
 						if err != nil {
@@ -1174,7 +1195,15 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 					encoded, _ := json.Marshal(req)
 					r.Body = io.NopCloser(bytes.NewReader(encoded))
 				case "/v1/github/adopt":
-					adopts++
+					var req api.AdoptRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					adoptChecks = append(adoptChecks, req.PRCheck)
+					encoded, _ := json.Marshal(req)
+					r.Body = io.NopCloser(bytes.NewReader(encoded))
 					if scenario == "concurrent close" {
 						_, err := eng.ObservePRs(r.Context(), "other-poller", "", flow.PRObservationRequest{ItemID: "I1", Check: 1,
 							Observations: []flow.PRObservation{{Ref: "acme/app#12", State: "CLOSED", UpdatedAt: pr.UpdatedAt.Add(time.Minute)}}})
@@ -1191,24 +1220,41 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 				t.Fatal(res, err)
 			}
 			wantChecks := []int64{1}
-			wantBoards, wantAdopts := 1, 0
+			var wantAdoptChecks []int64
+			wantBoards := 1
+			wantStatus := flow.ItemReady
 			if scenario == "retry" || scenario == "twice" {
 				wantChecks, wantBoards = []int64{1, 2}, 2
 			}
-			if scenario == "retry" {
-				wantAdopts, wantBoards = 1, 3
-			} else if scenario == "stale open" || scenario == "concurrent close" {
-				wantAdopts = 1
+			switch scenario {
+			case "retry":
+				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 3, flow.ItemExecuting
+			case "missing with open sibling":
+				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 2, flow.ItemExecuting
+			case "stale open", "concurrent close":
+				wantAdoptChecks = []int64{1}
+			case "shelved":
+				wantBoards, wantStatus = 2, flow.ItemShelved
 			}
-			if !slices.Equal(checks, wantChecks) || boards != wantBoards || adopts != wantAdopts ||
-				strings.Contains(strings.Join(res.Notes, "\n"), "PR observation conflicted twice; adoption skipped this round") != (scenario == "twice") {
-				t.Fatal(res, checks, boards, adopts)
+			notes := strings.Join(res.Notes, "\n")
+			if !slices.Equal(checks, wantChecks) || boards != wantBoards || !slices.Equal(adoptChecks, wantAdoptChecks) ||
+				strings.Contains(notes, "conflicted twice; adoption skipped this round") != (scenario == "twice") ||
+				strings.Contains(notes, "conflicted and the item is no longer Ready") != (scenario == "shelved") ||
+				strings.Contains(notes, "could not resolve acme/app#12") != missing ||
+				(missing && (strings.Contains(notes, "none of its PRs is open") || strings.Contains(notes, "conflicted"))) {
+				t.Fatal(res, checks, boards, adoptChecks)
 			}
 			eng.View(func(s *flow.State) {
 				got := s.ItemView("I1")
-				if (got.Status == flow.ItemExecuting) != (scenario == "retry") || got.EarlierWork != (scenario == "stale open" || scenario == "concurrent close") ||
-					got.PRUnknown != (scenario == "missing" || scenario == "failed" || scenario == "twice") {
+				if got.Status != wantStatus || got.EarlierWork != (scenario == "stale open" || scenario == "concurrent close") ||
+					got.PRUnknown != (missing || scenario == "failed" || scenario == "twice") {
 					t.Fatal(got)
+				}
+				if openSibling {
+					slice := s.Slices["I1.1"]
+					if slice == nil || slice.PR == nil || slice.PR.Number != 13 {
+						t.Fatal(slice)
+					}
 				}
 			})
 		})

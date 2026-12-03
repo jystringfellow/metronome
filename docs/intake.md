@@ -182,7 +182,7 @@ Intake also defers new or restored successors until a returning, unclaimed, prev
 has itself been restored. Cycle checks ignore edits to held items and unapplied pre-planned slices.
 On a Ready or restored item, removing a link to a still-listed predecessor clears that `after` ref.
 If the predecessor itself disappears, intake keeps the stored ref while the predecessor is held in Plan,
-Execute or Release, unless the successor now names PRs for adoption, in which case the ref is omitted
+Execute or Release, unless the successor now names PRs, in which case the ref is omitted
 with a note. An omitted ref to an absent Ready or claimed-shelved predecessor is cleared in the same
 round. Cycle checks ignore the old item-level `after` of Ready items being shelved in that round.
 On held items, neither an omitted link to an absent predecessor nor a ref
