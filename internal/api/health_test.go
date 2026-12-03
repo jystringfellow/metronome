@@ -6,13 +6,52 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestHealthReportsBuild(t *testing.T) {
+	for _, state := range []string{"starting", "ready", "authenticated service"} {
+		t.Run(state, func(t *testing.T) {
+			svc := api.NewService()
+			if state == "authenticated service" {
+				svc = api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}})
+			}
+			if state != "starting" {
+				db := store.NewMemory()
+				eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc.Ready(eng, db)
+			}
+			server := httptest.NewServer(svc)
+			defer server.Close()
+			body := checkProbe(t, server, "/healthz", 200, `"status":"ok"`)
+			var info buildinfo.Info
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(body, &info) != nil || json.Unmarshal(body, &fields) != nil || !reflect.DeepEqual(info, buildinfo.Get()) {
+				t.Fatalf("incorrect build body: %s", body)
+			}
+			for _, key := range []string{"version", "commit", "modified"} {
+				if fields[key] == nil {
+					t.Errorf("missing %s in %s", key, body)
+				}
+			}
+			resp, body := request(t, server, http.MethodHead, "/healthz")
+			if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" || len(body) != 0 {
+				t.Fatalf("HEAD: status=%d headers=%v body=%s", resp.StatusCode, resp.Header, body)
+			}
+		})
+	}
+}
 
 func checkProbe(t *testing.T, server *httptest.Server, path string, code int, want string) []byte {
 	t.Helper()

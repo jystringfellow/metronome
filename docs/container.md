@@ -132,6 +132,21 @@ docker buildx build --platform linux/amd64,linux/arm64 .
 
 The latter needs a builder supporting both target platforms (for example with emulation).
 
+To stamp the build from the current checkout, pass its version, commit and working tree state:
+
+```sh
+version=$(git describe --tags --always) && commit=$(git rev-parse HEAD) &&
+status=$(git status --porcelain) &&
+docker build --build-arg VERSION="$version" --build-arg COMMIT="$commit" \
+  --build-arg MODIFIED="$(test -z "$status" && echo false || echo true)" \
+  -t metronome .
+```
+
+The build context excludes `.git`. With no build args the binary reports `version: "devel"`,
+`commit: ""`, and `modified: null`. Published images built with this Dockerfile but without a stamping
+workflow also report an empty commit and unknown modified state. Stamping begins with the first image
+published by the updated workflow.
+
 To exercise the native image export and the two-platform OCI export with SBOM and provenance,
 run `METRONOME_TEST_IMAGE_BUILD=1 go test -count=1 -timeout=30m -run '^TestContainerBuild$' ./cmd/metronome`.
 This needs registry access and an OCI-capable builder. Both archives are temporary; neither is pushed.

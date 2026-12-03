@@ -80,6 +80,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
   if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
+- `/healthz` reports the answering process's version, commit and modified state; a null modified state
+  is unknown, not clean. `metronome version` reports the CLI and server builds without sending Metronome
+  credentials or following redirects. A runner can compare a verified clean revision with the merged
+  commits of this repository, but must verify each required replica separately.
 
 ### 2.7 Monitor
 

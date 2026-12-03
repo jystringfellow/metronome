@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -118,20 +118,13 @@ func (a *app) mcp(ctx context.Context, args []string) error {
 		diagnosticsMu.Unlock()
 	}()
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "metronome", Version: buildVersion()}, &mcp.ServerOptions{Instructions: mcpInstructions})
+	server := mcp.NewServer(&mcp.Implementation{Name: "metronome", Version: buildinfo.Get().Version}, &mcp.ServerOptions{Instructions: mcpInstructions})
 	s.register(server)
 	err := server.Run(ctx, &mcp.IOTransport{Reader: io.NopCloser(a.stdin), Writer: nopWriteCloser{a.out}})
 	if err == nil || ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, mcp.ErrConnectionClosed) {
 		return nil
 	}
 	return err
-}
-
-func buildVersion() string {
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		return info.Main.Version
-	}
-	return "devel"
 }
 
 // stopAll stops renewal for every held run. It neither drops nor reports the runs: their leases expire.

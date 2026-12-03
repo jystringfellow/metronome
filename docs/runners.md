@@ -1200,6 +1200,42 @@ unrelated or release-failure ask does not replace the line; failure details rema
 The board's Release card shows this line, and the drawer lists `release-done` as the next step while
 a release run is open, even if an unrelated ask is also open.
 
+### Checking which Metronome build is running
+
+Use this check only if the brief's `merged` list is non-empty and every PR in it has
+`repo: "jystringfellow/metronome"`. Metronome's build does not verify another repository's deployment.
+Work in a local clone of `jystringfellow/metronome` whose `origin` points to that repository. Run
+`git fetch origin main` or fetch the intended release tag. If the clone is shallow, fetch enough history
+to resolve the deployed commit, every recorded merge commit, and their ancestry.
+
+Probe the intended deployment by its explicit service URL, not `METRONOME_URL` unless that tracker URL
+is the deployment being verified. Use a URL without userinfo or embedded credentials:
+
+```sh
+metronome --server "$DEPLOYMENT_URL" version --json
+```
+
+This sends no Metronome credentials and does not follow redirects. Exit zero alone is not evidence:
+require an empty `server_error` and a non-null `server` with a known version, a non-empty `commit`, and
+`modified: false`. The command only accepts HTTP 200 with a Metronome `status: "ok"` JSON body.
+If the command is unavailable, use the explicit `/healthz` URL without userinfo, credentials, query or
+fragment, and require curl success, HTTP 200 and the same JSON fields:
+
+```sh
+curl -q --globoff --noproxy '*' --proto '=http,https' --max-redirs 0 -sS --max-time 10 \
+  -o health.json -w '%{http_code}\n' -- "$HEALTH_URL"
+```
+
+`-q` disables curl's startup config. Do not add redirect, authentication, netrc or header options.
+For every `merge_commit` in the brief, require it to be non-empty, confirm both object IDs name commits
+in the fetched repository, and require `git merge-base --is-ancestor "$merge_commit" "$commit"` to succeed.
+
+Evidence covers only the process that answered. Probe every required replica directly; a service or
+ingress may route to just one. A redirect, sign-in proxy, blocked or unreachable probe, partial rollout,
+unknown version (including a status-only body), empty commit, dirty or unknown modified state, empty
+`merge_commit`, or unverifiable ancestry means **unverified**. Report failure or ask rather than reporting
+`released`.
+
 ## Rules for agents
 
 - Planners claim planning work and propose only; no run token can approve a plan. When a token-verified

@@ -54,6 +54,7 @@ Sign-in:
   METRONOME_RUN_TOKEN                  set by run and dispatch for report, ask --run, submit, drop and plan propose --run
 
 Looking:
+  version [--json]                show this CLI and the server's /healthz build without sending credentials
   board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
   inbox OWNER                     open asks for one person, oldest first
   events [--after SEQ]            the event log
@@ -381,6 +382,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	switch cmd {
 	case "login", "logout":
 		return a.signIn(ctx, args, cmd == "logout")
+	case "version":
+		return a.version(ctx, args)
 	case "serve":
 		return a.serve(ctx, args)
 	case "backup":
