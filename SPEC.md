@@ -95,6 +95,7 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   suspected Actions checks per round, prioritizing the most distinct head commits with a failure that passed on
   a later attempt of the same run, then breaking ties by check key. Checks held back remain eligible in later
   rounds while their evidence is in the configured window. Filing does not trigger retries or change Ready limits.
+  With a GitHub App, the manager must set `github_permissions: write` to file issues.
 
 ## 3. Orchestrator and WIP limits
 
@@ -469,6 +470,13 @@ Assembly rules:
 - Small layers are inline. Large ones are references fetched on demand within a size budget (Open). Repo guidance is read at the default branch tip.
 - Every reference is pinned by commit SHA or content hash at claim time. Each claim stores a bundle hash that includes the pins, so any result can be traced and replayed with the same bytes.
 - Secrets never enter the bundle. Text from tickets, comments, and web pages is fenced as untrusted and cannot change constraints.
+
+**Child-token scope.** With a GitHub App, intake, manager and publisher children get a read-only token
+scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
+can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
+invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
+`github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
+always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
 ## 10. Local connector and tool adapters
 

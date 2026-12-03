@@ -48,6 +48,15 @@ type connectorRound struct {
 }
 
 func pairedMetronome(args []string) (int, error) {
+	if os.Getenv("EXAMPLE_CHECK_APP_SCOPE") != "" && args[0] == "github" {
+		want := "app-read-fixture"
+		if args[1] == "publish" {
+			want = "app-fixture"
+		}
+		if os.Getenv("GH_TOKEN") != want {
+			return 0, fmt.Errorf("unexpected token scope")
+		}
+	}
 	round := connectorRound{Kind: args[1], Target: connectorArg(args, "--repo=")}
 	assignee := "team"
 	if args[0] == "ado" {
@@ -465,6 +474,8 @@ func TestServeLegacyPairedSourceUpgrade(t *testing.T) {
 }
 
 func TestServePairedSources(t *testing.T) {
+	projectReads := appFixture(t)
+	t.Setenv("EXAMPLE_CHECK_APP_SCOPE", "1")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
@@ -598,6 +609,9 @@ func TestServePairedSources(t *testing.T) {
 				})
 		})
 	})
+	if projectReads.Load() == 0 {
+		t.Fatal("GitHub project intake did not request organization_projects: read")
+	}
 	for _, item := range board().Items {
 		if item.Source == "gh" && (item.Status != flow.ItemReady || item.SourceTargetID != items[item.Ref].SourceTargetID) {
 			t.Fatalf("enabling publishing changed Ready work: %+v", item)

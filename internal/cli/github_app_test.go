@@ -25,7 +25,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func appFixture(t *testing.T) {
+func appFixture(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -36,15 +36,37 @@ func appFixture(t *testing.T) {
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", "")
 	t.Setenv("GH_TOKEN", "operator-fixture")
+	var projectReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app/installations/2" && r.Method == "GET" {
+			fmt.Fprint(w, `{"target_type":"Organization","permissions":{"contents":"write","organization_projects":"write"}}`)
+			return
+		}
 		if r.URL.Path != "/app/installations/2/access_tokens" || r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Error("unexpected token request")
 		}
-		w.WriteHeader(201)
-		json.NewEncoder(w).Encode(map[string]any{"token": "app-fixture", "expires_at": time.Now().Add(time.Hour)})
+		if mintFixture(t, w, r, "app-fixture", "app-read-fixture")["organization_projects"] == "read" {
+			projectReads.Add(1)
+		}
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
+	return &projectReads
+}
+
+func mintFixture(t *testing.T, w http.ResponseWriter, r *http.Request, full, read string) map[string]string {
+	t.Helper()
+	result := map[string]any{"token": full, "expires_at": time.Now().Add(time.Hour)}
+	var body struct{ Permissions map[string]string }
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Permissions) == 0 {
+			t.Error("expected scoped token request", err)
+		}
+		result["token"], result["permissions"] = read, body.Permissions
+	}
+	w.WriteHeader(201)
+	json.NewEncoder(w).Encode(result)
+	return body.Permissions
 }
 
 func TestGitHubAppIntakeAndPublish(t *testing.T) {
@@ -53,8 +75,8 @@ func TestGitHubAppIntakeAndPublish(t *testing.T) {
 	appFixture(t)
 	base := []string{"intake", "--workstream", "example", "--", "sh", "-c"}
 	shape := "ghs_" + strings.Repeat("x", 20) + " eyJexample.payload.signature"
-	output := e.ok("pat", append(base, `test "$GH_TOKEN" = app-fixture && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; echo "$GH_TOKEN" >&2; printf '{"items":[{"ref":"ACME-1","title":"%s","owner":"pat"}]}' "$1"`, "sh", shape)...)
-	if strings.Contains(output, "app-fixture") || !strings.Contains(output, "[redacted]") {
+	output := e.ok("pat", append(base, `test "$GH_TOKEN" = app-read-fixture && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; echo "$GH_TOKEN" >&2; printf '{"items":[{"ref":"ACME-1","title":"%s","owner":"pat"}]}' "$1"`, "sh", shape)...)
+	if strings.Contains(output, "app-read-fixture") || !strings.Contains(output, "[redacted]") {
 		t.Fatal("intake output leaked or missing redaction")
 	}
 	if items := e.board().Items; len(items) != 1 || items[0].Title != shape {
@@ -62,21 +84,23 @@ func TestGitHubAppIntakeAndPublish(t *testing.T) {
 	}
 	before := e.ok("pat", "events")
 	output, code := e.run("pat", append(base, `printf '{"items":[{"ref":"ACME-2","title":"%s","owner":"pat"}]}' "$GH_TOKEN"`)...)
-	if code != 1 || strings.Contains(output, "app-fixture") || !strings.Contains(output, "nothing synced") || e.ok("pat", "events") != before {
+	if code != 1 || strings.Contains(output, "app-read-fixture") || !strings.Contains(output, "nothing synced") || e.ok("pat", "events") != before {
 		t.Fatal("intake accepted secret output")
 	}
 	e.ok("pat", "plan", "start", "--workstream", "example")
 	publish := []string{"publish", "--workstream", "example", "--name", "board", "--", "sh", "-c"}
-	output, code = e.run("pat", append(publish, `test "$GH_TOKEN" = app-fixture && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s' "$GH_TOKEN" >&2; printf '"%s"' "$GH_TOKEN" > "$METRONOME_PUBLISHER_STATE"`)...)
-	if code != 1 || strings.Contains(output, "app-fixture") || !strings.Contains(output, "cursor stays") || !strings.Contains(output, "[redacted]") {
+	output, code = e.run("pat", append(publish, `test "$GH_TOKEN" = app-read-fixture && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s' "$GH_TOKEN" >&2; printf '"%s"' "$GH_TOKEN" > "$METRONOME_PUBLISHER_STATE"`)...)
+	if code != 1 || strings.Contains(output, "app-read-fixture") || !strings.Contains(output, "cursor stays") || !strings.Contains(output, "[redacted]") {
 		t.Fatal("publisher accepted secret state or leaked output")
 	}
 	var batch api.PublishBatch
 	client := api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: e.http}
-	if err := client.Get(context.Background(), "/v1/workstreams/example/publishers/board/batch?limit=100", &batch); err != nil || batch.Cursor != 0 || len(batch.Transitions) == 0 || bytes.Contains(batch.State, []byte("app-fixture")) {
+	if err := client.Get(context.Background(), "/v1/workstreams/example/publishers/board/batch?limit=100", &batch); err != nil || batch.Cursor != 0 || len(batch.Transitions) == 0 || bytes.Contains(batch.State, []byte("app-read-fixture")) {
 		t.Fatal("publisher state or cursor changed", err)
 	}
-	e.ok("pat", append(publish, `test "$GH_TOKEN" = app-fixture && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset && cat >/dev/null`)...)
+	e.ok("pat", append(publish, `test "$GH_TOKEN" = app-read-fixture && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset && cat >/dev/null`)...)
+	e.ok("pat", "intake", "--workstream", "example", "--github-permissions", "write", "--", "sh", "-ec", `test "$GH_TOKEN" = app-fixture; printf '%s' '{"items":[]}'`)
+	e.ok("pat", "publish", "--workstream", "example", "--name", "writer", "--github-permissions", "write", "--", "sh", "-ec", `test "$GH_TOKEN" = app-fixture; cat >/dev/null`)
 	for _, name := range []string{"ID", "INSTALLATION_ID", "PRIVATE_KEY", "PRIVATE_KEY_FILE"} {
 		t.Setenv("METRONOME_GITHUB_APP_"+name, "")
 	}
@@ -88,13 +112,14 @@ func TestGitHubAppManage(t *testing.T) {
 	e := newEnv(t)
 	appFixture(t)
 	base := []string{"manage", "--workstream", "default", "--", "sh", "-ec"}
-	e.ok("pat", append(slices.Clone(base), `test "$GH_TOKEN" = app-fixture; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`)...)
+	e.ok("pat", append(slices.Clone(base), `test "$GH_TOKEN" = app-read-fixture; test "$GITHUB_TOKEN" = app-read-fixture; test "$GH_ENTERPRISE_TOKEN" = app-read-fixture; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`)...)
+	e.ok("pat", "manage", "--workstream", "default", "--github-permissions", "write", "--", "sh", "-ec", `test "$GH_TOKEN" = app-fixture; test "$GITHUB_TOKEN" = app-fixture`)
 	for _, script := range []string{
 		`printf '{"summary":"%s"}' "$GH_TOKEN"`,
-		`test "$GH_TOKEN" = app-fixture; printf '%s' '{"notes":["\u0061pp-fixture"]}'`,
+		`test "$GH_TOKEN" = app-read-fixture; printf '%s' '{"notes":["\u0061pp-read-fixture"]}'`,
 	} {
 		output, code := e.run("pat", append(slices.Clone(base), script)...)
-		if code != 1 || strings.Contains(output, "app-fixture") || !strings.Contains(output, "command output contains the GitHub App token") {
+		if code != 1 || strings.Contains(output, "app-read-fixture") || !strings.Contains(output, "command output contains the GitHub App token") {
 			t.Fatal("manager accepted secret output or leaked a token")
 		}
 	}
@@ -107,7 +132,7 @@ func TestGitHubAppManagerDiscovery(t *testing.T) {
 	server, _ := discoveryServer(t)
 	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
 	script := `test "$GH_TOKEN" = "$1"; test "$GITHUB_TOKEN" = "$1"; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`
-	scheduled := scheduledManager("example", "1h", 3, script, "fixture-acme")
+	scheduled := scheduledManager("example", "1h", 3, script, "fixture-acme-read")
 	scheduled["manager"].(map[string]any)["github_owner"] = "acme"
 	client, log := startManagerServe(t, ":memory:", scheduled)
 	var board api.Board
@@ -120,8 +145,10 @@ func TestGitHubAppManagerDiscovery(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"--github-owner", "example", "--", "sh", "-ec", script, "sh", "fixture-example"},
+		{"--github-owner", "example", "--", "sh", "-ec", script, "sh", "fixture-example-read"},
 		{"--", "sh", "-ec", `test "${GH_TOKEN-unset}" = unset; test "${GITHUB_TOKEN-unset}" = unset`},
+		{"--github-permissions", "write", "--", "sh", "-ec", `test "${GH_TOKEN-unset}" = unset; test "${GITHUB_TOKEN-unset}" = unset`},
+		{"--github-owner", "example", "--github-permissions", "write", "--", "sh", "-ec", script, "sh", "fixture-example-full"},
 	} {
 		var out, errOut bytes.Buffer
 		base := []string{"--server", client.BaseURL, "--as", "pat", "manage", "--workstream", "default"}
@@ -146,13 +173,14 @@ func discoveryServer(t *testing.T) (*httptest.Server, func() []string) {
 			json.NewEncoder(w).Encode(map[string]int{"id": 22})
 		case "/orgs/nobody/installation", "/users/nobody/installation":
 			w.WriteHeader(404)
+		case "/app/installations/11", "/app/installations/22":
+			fmt.Fprint(w, `{"target_type":"Organization","permissions":{"contents":"write"}}`)
 		case "/app/installations/11/access_tokens", "/app/installations/22/access_tokens":
-			token := "fixture-acme"
+			token := "fixture-acme-read"
 			if strings.Contains(r.URL.Path, "/22/") {
-				token = "fixture-example"
+				token = "fixture-example-read"
 			}
-			w.WriteHeader(201)
-			json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour)})
+			mintFixture(t, w, r, strings.TrimSuffix(token, "-read")+"-full", token)
 		default:
 			t.Error("unexpected discovery path", r.URL.Path)
 			w.WriteHeader(400)
@@ -175,11 +203,11 @@ func TestGitHubAppDiscoveryChildren(t *testing.T) {
 	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
 	script := `test "$GH_TOKEN" = "$1" && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s\n' "$GH_TOKEN" >&2; printf '%s' '{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}'`
 	for _, args := range [][]string{
-		{"intake", "--workstream", "example", "--", "sh", "-c", script, "sh", "fixture-acme", "--repo=ACME/app"},
-		{"intake", "--workstream", "example", "--github-owner", "example", "--", "sh", "-c", script, "sh", "fixture-example"},
+		{"intake", "--workstream", "example", "--", "sh", "-c", script, "sh", "fixture-acme-read", "--repo=ACME/app"},
+		{"intake", "--workstream", "example", "--github-owner", "example", "--", "sh", "-c", script, "sh", "fixture-example-read"},
 	} {
 		output := e.ok("pat", args...)
-		if !strings.Contains(output, "[redacted]") || strings.Contains(output, "fixture-acme") || strings.Contains(output, "fixture-example") {
+		if !strings.Contains(output, "[redacted]") || strings.Contains(output, "fixture-acme-read") || strings.Contains(output, "fixture-example-read") {
 			t.Fatal("child output leaked")
 		}
 	}
@@ -207,19 +235,35 @@ func TestGitHubAppDiscoveryChildren(t *testing.T) {
 	if code != 1 || !strings.Contains(output, "cursor stays at 0") {
 		t.Fatal("bad publish failure", output, code)
 	}
-	e.ok("pat", "publish", "--workstream", "example", "--name", "board", "--", "sh", "-c", `test "$GH_TOKEN" = fixture-example && cat >/dev/null`, "sh", "--project", "example/3")
+	e.ok("pat", "publish", "--workstream", "example", "--name", "board", "--", "sh", "-c", `test "$GH_TOKEN" = fixture-example-read && cat >/dev/null`, "sh", "--project", "example/3")
 }
 
 func TestGitHubAppDiscoveryServe(t *testing.T) {
+	for _, permissions := range []string{"read", "write"} {
+		t.Run(permissions, func(t *testing.T) {
+			setting := permissions
+			if setting == "read" {
+				setting = ""
+			}
+			testGitHubAppDiscoveryServe(t, setting, permissions)
+		})
+	}
+}
+
+func testGitHubAppDiscoveryServe(t *testing.T, setting, suffix string) {
 	appFixture(t)
 	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
 	server, discoveryPaths := discoveryServer(t)
 	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
 	dir := t.TempDir()
 	db, config, published := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json"), filepath.Join(dir, "published")
-	intake, _ := json.Marshal([]string{"sh", "-c", `test "$GH_TOKEN" = fixture-acme && test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset || exit 9; printf '%s' '{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}'`})
-	publish, _ := json.Marshal([]string{"sh", "-c", `test "$GH_TOKEN" = fixture-example || exit 9; cat >> "$1"`, "sh", published})
-	text := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","intake":{"every":"10ms","github_owner":"acme","command":%s},"publish":[{"name":"board","every":"10ms","github_owner":"example","command":%s}]}]}`, intake, publish)
+	if suffix == "write" {
+		suffix = "full"
+	}
+	intake, _ := json.Marshal([]string{"sh", "-ec", `test "$GH_TOKEN" = "fixture-acme-$1"; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset; printf '%s' '{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}'`, "sh", suffix})
+	manager, _ := json.Marshal([]string{"sh", "-ec", `test "$GH_TOKEN" = "fixture-acme-$1"; test "$GITHUB_TOKEN" = "$GH_TOKEN"; touch "$2"`, "sh", suffix, published + ".manager"})
+	publish, _ := json.Marshal([]string{"sh", "-ec", `test "$GH_TOKEN" = "fixture-example-$2"; cat >> "$1"`, "sh", published, suffix})
+	text := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"example","intake":{"every":"10ms","github_owner":"acme","github_permissions":%q,"command":%s},"manager":{"every":"10ms","github_owner":"acme","github_permissions":%q,"command":%s},"publish":[{"name":"board","every":"10ms","github_owner":"example","github_permissions":%q,"command":%s}]}]}`, setting, intake, setting, manager, setting, publish)
 	if err := os.WriteFile(config, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -269,8 +313,12 @@ func TestGitHubAppDiscoveryServe(t *testing.T) {
 			data, _ := os.ReadFile(published)
 			return strings.Contains(string(data), `"ref":"ACME-1"`) && strings.Contains(string(data), `"transition":"planning"`)
 		})
+		waitFor("manager did not receive the requested token", func() bool {
+			_, err := os.Stat(published + ".manager")
+			return err == nil
+		})
 	}()
-	if logs := out.String() + errOut.String(); strings.Contains(logs, "fixture-acme") || strings.Contains(logs, "fixture-example") {
+	if logs := out.String() + errOut.String(); strings.Contains(logs, "fixture-acme-"+suffix) || strings.Contains(logs, "fixture-example-"+suffix) {
 		t.Fatal("serve output leaked a token")
 	}
 	if logs := errOut.String(); strings.Contains(logs, "cannot tell which GitHub owner") || strings.Contains(logs, "round 1 failed") {
@@ -280,6 +328,100 @@ func TestGitHubAppDiscoveryServe(t *testing.T) {
 	for _, path := range []string{"/orgs/acme/installation", "/orgs/example/installation"} {
 		if !slices.Contains(paths, path) {
 			t.Fatalf("missing discovery path %q: %v", path, paths)
+		}
+	}
+}
+
+func TestGitHubAppRegisteredIntake(t *testing.T) {
+	appFixture(t)
+	dir := t.TempDir()
+	var commands []any
+	for _, setting := range []string{"", "write"} {
+		name, want := "reader", "app-read-fixture"
+		if setting == "write" {
+			name, want = "writer", "app-fixture"
+		}
+		commands = append(commands, map[string]any{"name": name, "kind": "intake", "github_permissions": setting,
+			"command": []string{"sh", "-ec", `test "$GH_TOKEN" = "$1"; touch "$2"; printf '%s' '{"items":[]}'`, "sh", want, filepath.Join(dir, name)}})
+	}
+	data := map[string]any{"version": 1, "actor": "operator", "commands": commands,
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}}}
+	client, _, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "instance.json"), data, cli.Deps{})
+	for _, name := range []string{"reader", "writer"} {
+		runLoopCLI(t, client, 0, "source", "add", "default", name, "--command", name, "--every", "1h")
+		waitFor(t, func() bool {
+			_, err := os.Stat(filepath.Join(dir, name))
+			return err == nil
+		})
+	}
+}
+
+func TestGitHubAppBuiltinPublisherIdentity(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "intake", "--workstream", "example", "--", "printf", "%s", `{"items":[{"ref":"ACME-1","title":"example","owner":"pat"}]}`)
+	e.ok("pat", "plan", "start", "--workstream", "example")
+	appFixture(t)
+	dir := t.TempDir()
+	self := filepath.Join(dir, "self")
+	other := filepath.Join(dir, "other")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{self, filepath.Join(other, "metronome")} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\ntest \"$GH_TOKEN\" = \"$WANT_TOKEN\"\ncat >/dev/null\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(self, filepath.Join(dir, "metronome")); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	for _, tc := range []struct {
+		name, dir, permissions string
+		self, command          []string
+		full                   bool
+	}{
+		{"prefix", dir, "", []string{self, "helper"}, []string{self, "helper", "github", "publish"}, true},
+		{"global", dir, "", []string{self, "helper"}, []string{self, "helper", "--server", "http://example.com", "--as=pat", "--request-id", "request", "github", "publish"}, true},
+		{"bare", dir, "", []string{self}, []string{"metronome", "github", "publish"}, true},
+		{"different", other, "", []string{self}, []string{"metronome", "github", "publish"}, false},
+		{"partial", dir, "", []string{self, "helper"}, []string{self, "github", "publish"}, false},
+		{"shell", dir, "", []string{self}, []string{"sh", "-c", "metronome github publish"}, false},
+		{"explicit", dir, "read", []string{self}, []string{self, "github", "publish"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.dir+string(os.PathListSeparator)+path)
+			want := "app-read-fixture"
+			if tc.full {
+				want = "app-fixture"
+			}
+			t.Setenv("WANT_TOKEN", want)
+			deps := e.deps()
+			deps.Self = tc.self
+			args := []string{"--server", e.serverURL(), "--as", "pat", "publish", "--workstream", "example", "--name", tc.name, "--github-permissions=" + tc.permissions, "--"}
+			var out bytes.Buffer
+			if code := cli.RunWithDeps(t.Context(), append(args, tc.command...), &out, &out, deps); code != 0 {
+				t.Fatalf("publisher exited %d: %s", code, out.String())
+			}
+		})
+	}
+	for _, command := range []string{"follow-ups", "flakes"} {
+		t.Setenv("WANT_TOKEN", "app-read-fixture")
+		deps := e.deps()
+		deps.Self = []string{self}
+		var out bytes.Buffer
+		if code := cli.RunWithDeps(t.Context(), as("pat", "manage", "--workstream", "example", "--", self, "github", command), &out, &out, deps); code != 0 {
+			t.Fatalf("manager exited %d: %s", code, out.String())
+		}
+	}
+}
+
+func TestGitHubPermissionsFlagValidation(t *testing.T) {
+	for _, command := range []string{"intake", "manage", "publish"} {
+		var out bytes.Buffer
+		if code := cli.Run(t.Context(), []string{command, "--workstream", "default", "--github-permissions", "admin", "--", "true"}, &out, &out); code != 2 || !strings.Contains(out.String(), "invalid --github-permissions") {
+			t.Errorf("%s: code %d, %s", command, code, out.String())
 		}
 	}
 }

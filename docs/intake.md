@@ -12,6 +12,11 @@ With [GitHub App discovery](github-app.md), intake and publish each give their c
 The owner is inferred from the child's `--repo` or `--project`, or explicitly selected with the parent's
 `--github-owner OWNER` flag. Split commands that need multiple owners.
 
+Intake children receive read-only App tokens by default, including organisation Projects read access
+(`organization_projects`) when the installation has that grant. To use the full grant, set
+`github_permissions: write` on a workstream or registered intake command, or pass `--github-permissions write`
+to `metronome intake`. There is no write opt-in on a connector's intake.
+
 The workstream must already exist. With a positive `--every`, intake runs immediately, then periodically,
 one round at a time, until interrupted (Ctrl-C or SIGTERM). Without it, or with `--every 0`, it runs once.
 Do not use `--request-id`: each round is idempotent by content rather than by reusing a request ID.
@@ -528,6 +533,8 @@ done
 
 An actual source adapter should exit nonzero on a failed write, keep its own last-written values in the state
 file, and use repeat-safe source operations. Do not acknowledge partial work as complete.
+Custom publishers using a GitHub App get read-only tokens by default; publishers that write must set
+`github_permissions: write` or pass `--github-permissions write`.
 
 ## Built in: GitHub Project publisher
 
@@ -537,6 +544,8 @@ metronome publish --workstream example --name board --every 1m -- metronome gith
 
 The command uses `gh` and requires project write access (`gh auth refresh -s project`) and issue write access.
 For a [GitHub App](github-app.md), grant the publisher permissions and give `--assignee LOGIN` explicitly.
+This direct built-in invocation gets the full installation token automatically when `metronome` resolves to
+the running binary. A shell wrapper or a different binary needs an explicit write opt-in.
 It resolves issues by `OWNER/NAME#N` or by a unique `Metronome: REF` line in a project issue's body. Unmatched
 or ambiguous body refs are reported and skipped. An issue addressed directly outside the project can still
 receive claims, PR comments and closure, but its Status is skipped. Failed reads or writes and missing project

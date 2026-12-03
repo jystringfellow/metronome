@@ -82,7 +82,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` applies only to intake. Optional `params` entries have a lowercase `name`, a Go regex
+  `github_owner` and `github_permissions` apply only to intake. Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
@@ -162,16 +162,19 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
-- `manager`: optional single backlog manager, with `every`, `command`, `actor` and `github_owner` as for
+  `github_permissions` accepts `read`, `write`, or an empty string (the same as omitting it) and defaults to
+  read-only. Use `write` to pass the full installation grant.
+- `manager`: optional single backlog manager, with `every`, `command`, `actor`, `github_owner` and `github_permissions` as for
   intake. `max_failures` is positive and defaults to 3. See the [manager contract](manager.md).
 - `notify`: optional single [wait notification command](notify.md) per workstream. Set `every` to a positive
   Go duration and `command` to an argument array. Optional `actor` inherits the instance actor and `batch`
   defaults to 100 (range 1–1000). Optional `rules` (default `false`) starts a separate loop using the
   same command for [personal rule matches](notify.md#personal-rules). Only operators who control the
   instance file can configure or disable delivery; there is no HTTP management or suppression route.
-  `github_owner` is not accepted.
-- `publish`: optional list of publishers, each with `every`, `command` and optional `actor` and `github_owner` as for intake,
+  `github_owner` and `github_permissions` are not accepted.
+- `publish`: optional list of publishers, each with `every`, `command` and optional `actor`, `github_owner` and `github_permissions` as for intake,
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
+  With `github_permissions` unset, a recognized built-in GitHub publisher gets the full grant; explicit `read` overrides it.
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty).
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
@@ -188,7 +191,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
 Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
-tokens through `GH_TOKEN`. Dispatch runner commands do not receive App private key settings or minted App tokens;
+tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
+connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
+commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
 Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
 the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed

@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,27 @@ var ownerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 
 func ValidOwner(owner string) bool { return ownerPattern.MatchString(owner) }
 
+type Kind uint8
+
+const (
+	Full Kind = iota
+	ReadOnly
+)
+
+func (kind Kind) String() string {
+	if kind == ReadOnly {
+		return "read-only"
+	}
+	return "full"
+}
+
+var readPermissions = []string{"actions", "checks", "contents", "issues", "metadata", "organization_projects", "pull_requests"}
+
+type installationKey struct {
+	id   string
+	kind Kind
+}
+
 type installationState struct {
 	lock                 chan struct{}
 	token                string
@@ -59,7 +81,7 @@ type Source struct {
 	mu                            sync.RWMutex
 	logMu                         sync.Mutex
 	issued                        map[string]time.Time
-	installations                 map[string]*installationState
+	installations                 map[installationKey]*installationState
 	owners                        map[string]*ownerLookup
 	Now                           func() time.Time
 	Wait                          func(context.Context, time.Duration) error
@@ -116,7 +138,7 @@ func Load(getenv func(string) string, readFile func(string) ([]byte, error)) (*S
 	if installation != "" {
 		installation = strconv.FormatUint(number, 10)
 	}
-	return &Source{appID: id, installationID: installation, apiURL: strings.TrimRight(base, "/"), key: private, enterprise: !strings.EqualFold(parsed.Hostname(), "api.github.com"), installations: make(map[string]*installationState), owners: make(map[string]*ownerLookup), issued: make(map[string]time.Time), Now: time.Now, Wait: wait, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Source{appID: id, installationID: installation, apiURL: strings.TrimRight(base, "/"), key: private, enterprise: !strings.EqualFold(parsed.Hostname(), "api.github.com"), installations: make(map[installationKey]*installationState), owners: make(map[string]*ownerLookup), issued: make(map[string]time.Time), Now: time.Now, Wait: wait, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func loopback(host string) bool {
@@ -179,17 +201,27 @@ type statusError struct {
 func (e *statusError) Error() string {
 	return fmt.Sprintf("%s returned HTTP %d", e.operation, e.status)
 }
-func is404(err error) bool {
+func hasStatus(err error, code int) bool {
 	var status *statusError
-	return errors.As(err, &status) && status.status == http.StatusNotFound
+	return errors.As(err, &status) && status.status == code
 }
 
-func (s *Source) request(ctx context.Context, method, path, operation string, expected int) ([]byte, bool, error) {
+func is404(err error) bool { return hasStatus(err, http.StatusNotFound) }
+
+func (s *Source) request(ctx context.Context, method, path, operation string, expected int, body any) ([]byte, bool, error) {
 	jwt, err := s.jwt()
 	if err != nil {
 		return nil, false, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.apiURL+path, nil)
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, false, fmt.Errorf("cannot encode %s request", operation)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.apiURL+path, reader)
 	if err != nil {
 		return nil, false, fmt.Errorf("cannot create %s request", operation)
 	}
@@ -197,6 +229,9 @@ func (s *Source) request(ctx context.Context, method, path, operation string, ex
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "metronome")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
 		return nil, true, fmt.Errorf("%s request failed", operation)
@@ -212,19 +247,92 @@ func (s *Source) request(ctx context.Context, method, path, operation string, ex
 	return data, false, nil
 }
 
-func (s *Source) mint(ctx context.Context, id string) (string, time.Time, bool, error) {
-	data, retry, err := s.request(ctx, http.MethodPost, "/app/installations/"+id+"/access_tokens", "installation token endpoint", http.StatusCreated)
+func (s *Source) mint(ctx context.Context, id string, kind Kind, body any) (string, time.Time, bool, error) {
+	data, retry, err := s.request(ctx, http.MethodPost, "/app/installations/"+id+"/access_tokens", "installation token endpoint", http.StatusCreated, body)
 	if err != nil {
 		return "", time.Time{}, retry, err
 	}
 	var result struct {
-		Token   string    `json:"token"`
-		Expires time.Time `json:"expires_at"`
+		Token       string          `json:"token"`
+		Expires     time.Time       `json:"expires_at"`
+		Permissions json.RawMessage `json:"permissions"`
 	}
 	if json.Unmarshal(data, &result) != nil || result.Token == "" || !result.Expires.After(s.Now()) || strings.ContainsAny(result.Token, "\x00\r\n") {
 		return "", time.Time{}, false, fmt.Errorf("invalid installation token response")
 	}
+	if kind == ReadOnly {
+		var granted map[string]string
+		if json.Unmarshal(result.Permissions, &granted) != nil || len(granted) == 0 {
+			return "", time.Time{}, false, fmt.Errorf("invalid read-only installation token permissions")
+		}
+		for name, level := range granted {
+			if level != "read" || !slices.Contains(readPermissions, name) {
+				return "", time.Time{}, false, fmt.Errorf("invalid read-only installation token permissions")
+			}
+		}
+	}
 	return result.Token, result.Expires, false, nil
+}
+
+func (s *Source) installationPermissions(ctx context.Context, id string) (map[string]string, error) {
+	var result struct {
+		Target      string            `json:"target_type"`
+		Permissions map[string]string `json:"permissions"`
+	}
+	err := s.withRetry(ctx, func() (bool, error) {
+		data, retry, err := s.request(ctx, http.MethodGet, "/app/installations/"+id, "installation lookup", http.StatusOK, nil)
+		if err != nil {
+			return retry, err
+		}
+		if json.Unmarshal(data, &result) != nil {
+			return false, fmt.Errorf("invalid installation response")
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Target != "Organization" && result.Target != "User" {
+		return nil, fmt.Errorf("installation account type cannot get read-only tokens; set github_permissions to write for this command")
+	}
+	want := make(map[string]string)
+	for _, name := range readPermissions {
+		if result.Permissions[name] != "" {
+			want[name] = "read"
+		}
+	}
+	if len(want) == 0 {
+		return nil, fmt.Errorf("installation holds none of the read-only permissions")
+	}
+	return want, nil
+}
+
+func (s *Source) refresh(ctx context.Context, id string, kind Kind) (string, time.Time, error) {
+	var body any
+	if kind == ReadOnly {
+		want, err := s.installationPermissions(ctx, id)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		body = map[string]any{"permissions": want}
+	}
+	var token string
+	var expiry time.Time
+	err := s.withRetry(ctx, func() (bool, error) {
+		var retry bool
+		var mintErr error
+		token, expiry, retry, mintErr = s.mint(ctx, id, kind, body)
+		return retry, mintErr
+	})
+	if kind == ReadOnly && hasStatus(err, http.StatusUnprocessableEntity) {
+		want, err := s.installationPermissions(ctx, id)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		token, expiry, _, err := s.mint(ctx, id, kind, map[string]any{"permissions": want})
+		return token, expiry, err
+	}
+	return token, expiry, err
 }
 
 func (s *Source) withRetry(ctx context.Context, attemptRequest func() (bool, error)) error {
@@ -255,7 +363,7 @@ func (s *Source) lookup(ctx context.Context, path string) (string, error) {
 		ID uint64 `json:"id"`
 	}
 	err := s.withRetry(ctx, func() (bool, error) {
-		data, retry, err := s.request(ctx, http.MethodGet, path, "installation lookup", http.StatusOK)
+		data, retry, err := s.request(ctx, http.MethodGet, path, "installation lookup", http.StatusOK, nil)
 		if err != nil {
 			return retry, err
 		}
@@ -297,9 +405,12 @@ func (s *Source) discover(ctx context.Context, target, owner string, entry *owne
 	return id, err
 }
 
-func (s *Source) Token(ctx context.Context, target string) (string, error) {
+func (s *Source) Token(ctx context.Context, target string, kind Kind) (string, error) {
+	if kind != Full && kind != ReadOnly {
+		return "", fmt.Errorf("invalid GitHub App token kind")
+	}
 	if !s.Discovering() {
-		return s.installationToken(ctx, s.installationID)
+		return s.installationToken(ctx, s.installationID, kind)
 	}
 	owner, _, _ := strings.Cut(target, "/")
 	if !ValidOwner(owner) {
@@ -324,7 +435,7 @@ func (s *Source) Token(ctx context.Context, target string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		token, err := s.installationToken(ctx, id)
+		token, err := s.installationToken(ctx, id, kind)
 		if !is404(err) {
 			return token, err
 		}
@@ -344,12 +455,13 @@ func (s *Source) Token(ctx context.Context, target string) (string, error) {
 	return "", fmt.Errorf("installation unavailable")
 }
 
-func (s *Source) installationToken(ctx context.Context, id string) (string, error) {
+func (s *Source) installationToken(ctx context.Context, id string, kind Kind) (string, error) {
+	key := installationKey{id, kind}
 	s.mu.Lock()
-	state := s.installations[id]
+	state := s.installations[key]
 	if state == nil {
 		state = &installationState{lock: make(chan struct{}, 1)}
-		s.installations[id] = state
+		s.installations[key] = state
 	}
 	s.mu.Unlock()
 	select {
@@ -361,17 +473,17 @@ func (s *Source) installationToken(ctx context.Context, id string) (string, erro
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if s.Now().Before(state.refreshAt) {
+	s.mu.RLock()
+	current := s.installations[key] == state
+	fresh := s.Now().Before(state.refreshAt)
+	s.mu.RUnlock()
+	if !current {
+		return "", &statusError{"installation cache invalidated", http.StatusNotFound}
+	}
+	if fresh {
 		return state.token, nil
 	}
-	var token string
-	var expiry time.Time
-	last := s.withRetry(ctx, func() (bool, error) {
-		var retry bool
-		var err error
-		token, expiry, retry, err = s.mint(ctx, id)
-		return retry, err
-	})
+	token, expiry, last := s.refresh(ctx, id, kind)
 	if last == nil {
 		now := s.Now()
 		state.token, state.expiresAt = token, expiry
@@ -391,17 +503,24 @@ func (s *Source) installationToken(ctx context.Context, id string) (string, erro
 	}
 	if s.Discovering() && is404(last) {
 		s.mu.Lock()
-		if s.installations[id] == state {
-			delete(s.installations, id)
+		if s.installations[key] == state {
+			delete(s.installations, installationKey{id, Full})
+			delete(s.installations, installationKey{id, ReadOnly})
 		}
 		s.mu.Unlock()
 		return "", last
+	}
+	s.mu.RLock()
+	current = s.installations[key] == state
+	s.mu.RUnlock()
+	if !current {
+		return "", &statusError{"installation cache invalidated", http.StatusNotFound}
 	}
 	if state.token != "" && state.expiresAt.After(s.Now().Add(time.Minute)) {
 		if s.Log != nil {
 			message := s.Redact(last.Error())
 			s.logMu.Lock()
-			fmt.Fprintf(s.Log, "github app: installation %s token refresh failed; using the current token until %s: %s\n", id, state.expiresAt.Format(time.RFC3339), message)
+			fmt.Fprintf(s.Log, "github app: installation %s %s token refresh failed; using the current token until %s: %s\n", id, kind, state.expiresAt.Format(time.RFC3339), message)
 			s.logMu.Unlock()
 		}
 		return state.token, nil
@@ -441,7 +560,11 @@ func Environ(base []string, token string, enterprise bool) []string {
 }
 
 func (s *Source) Environ(ctx context.Context, target string, base []string) ([]string, error) {
-	token, err := s.Token(ctx, target)
+	return s.EnvironFor(ctx, target, Full, base)
+}
+
+func (s *Source) EnvironFor(ctx context.Context, target string, kind Kind, base []string) ([]string, error) {
+	token, err := s.Token(ctx, target, kind)
 	if err != nil {
 		return nil, err
 	}

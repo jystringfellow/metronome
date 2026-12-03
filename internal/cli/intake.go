@@ -19,6 +19,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -41,12 +42,16 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	fs := newFlags("intake")
 	ws := fs.String("workstream", "", "")
 	owner := fs.String("github-owner", "", "")
+	permissions := fs.String("github-permissions", "", "")
 	every := fs.Duration("every", 0, "")
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
 	}
 	if *owner != "" && !githubapp.ValidOwner(*owner) {
 		return usagef("invalid --github-owner")
+	}
+	if !instance.ValidGitHubPermissions(*permissions) {
+		return usagef("invalid --github-permissions; use read or write")
 	}
 	if *ws == "" {
 		return usagef("--workstream NAME is required")
@@ -59,7 +64,7 @@ func (a *app) intake(ctx context.Context, args []string) error {
 	}
 	command := args[separator+1:]
 	round := func(ctx context.Context) error {
-		if err := a.intakeOnce(ctx, *ws, *owner, command, intakeOptions{}); err != nil {
+		if err := a.intakeOnce(ctx, *ws, *owner, *permissions, command, intakeOptions{}); err != nil {
 			return fmt.Errorf("%w; nothing synced", err)
 		}
 		return nil
@@ -92,7 +97,7 @@ type intakeOptions struct {
 	env      []string
 }
 
-func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, options intakeOptions) error {
+func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, args []string, options intakeOptions) error {
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board?workstream="+url.QueryEscape(ws), &board); err != nil {
 		return err
@@ -120,7 +125,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner string, args []string, o
 	}
 	var stdout bytes.Buffer
 	cmd := loopCommand(ctx, args, options.provider != "")
-	cmd.Env, err = a.providerChildEnv(ctx, owner, args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
+	cmd.Env, err = a.providerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
 	if err != nil {
 		return err
 	}

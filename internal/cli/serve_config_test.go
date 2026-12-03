@@ -1811,7 +1811,7 @@ func TestServeConfigManagerOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, secret := range []string{token, "app-fixture"} {
+		for _, secret := range []string{token, "app-fixture", "app-read-fixture"} {
 			if bytes.Contains(data, []byte(secret)) || strings.Contains(log.String(), secret) {
 				t.Fatal("manager leaked a token")
 			}

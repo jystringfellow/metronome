@@ -1064,3 +1064,38 @@ func TestGitHubOwner(t *testing.T) {
 		t.Fatal("invalid owner accepted", err)
 	}
 }
+
+func TestGitHubPermissions(t *testing.T) {
+	for _, entry := range []string{
+		`"intake":{"every":"1s","command":["cat"],"github_permissions":%q}`,
+		`"manager":{"every":"1s","command":["cat"],"github_permissions":%q}`,
+		`"publish":[{"name":"board","every":"1s","command":["cat"],"github_permissions":%q}]`,
+	} {
+		for _, setting := range []string{"", "read", "write", "admin"} {
+			input := fmt.Sprintf(`{"version":1,"workstreams":[{"name":"example",%s}]}`, fmt.Sprintf(entry, setting))
+			if _, err := Parse(strings.NewReader(input)); (err != nil) != (setting == "admin") {
+				t.Errorf("%s: %v", input, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		kind, setting string
+		valid         bool
+	}{
+		{"intake", "", true}, {"intake", "read", true}, {"intake", "write", true}, {"intake", "admin", false},
+		{"dispatch", "read", false}, {"dispatch", "write", false},
+	} {
+		input := fmt.Sprintf(`{"version":1,"commands":[{"name":"example","kind":%q,"command":["cat"],"github_permissions":%q}]}`, tc.kind, tc.setting)
+		if _, err := Parse(strings.NewReader(input)); (err == nil) != tc.valid {
+			t.Errorf("%s: %v", input, err)
+		}
+	}
+	for _, input := range []string{
+		`{"version":1,"workstreams":[{"name":"example","notify":{"every":"1s","command":["cat"],"github_permissions":"write"}}]}`,
+		`{"version":1,"connectors":[{"name":"example","kind":"github","repos":["acme/app"],"github_permissions":"write"}]}`,
+	} {
+		if _, err := Parse(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "github_permissions") {
+			t.Errorf("%s: %v", input, err)
+		}
+	}
+}
