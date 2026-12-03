@@ -205,6 +205,9 @@ Review and Release. Open a card for its slices, PRs, runs, assignment, asks, rec
 The finder and workstream view show supervised loop health, so an empty column can distinguish missing
 work from a failing loop.
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
+Capacity chips on each overview card, workstream header and column show used/limit. Over limit uses the danger
+tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
+Item cards show PR check results and merge readiness as chips.
 Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs
 you. Stars and identity stay in your browser and do not authenticate you.
 
