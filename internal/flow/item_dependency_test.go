@@ -217,7 +217,7 @@ func TestAdoptingSuccessorDoesNotFailOnAbsentHeldPredecessor(t *testing.T) {
 			if successor := h.item("I2"); successor.Status != flow.ItemReady || len(successor.After) != 0 || !reflect.DeepEqual(successor.PRs, items[1].PRs) {
 				t.Fatal(successor)
 			}
-			wantNote(t, result, "ACME-2 names PRs for adoption; after ACME-1 is not kept")
+			wantNote(t, result, "ACME-2 names PRs; after ACME-1 is not kept")
 		})
 	}
 }

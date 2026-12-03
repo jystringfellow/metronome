@@ -188,6 +188,184 @@ func mergePollClient(eng *flow.Engine) *api.Client {
 	return &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
 }
 
+func TestPollRestoresApprovalAcrossTwoSameHeadReruns(t *testing.T) {
+	for _, policy := range []string{"rework", "rerun_then_rework"} {
+		t.Run(policy, func(t *testing.T) {
+			ctx := t.Context()
+			frozen := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+			now := func() time.Time { return frozen }
+			eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			submittedSlice(t, eng)
+			result, err := eng.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{OnRedAfterApproval: &policy})
+			must(t, result, err)
+			snap := &github.Snapshot{
+				Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess,
+				Mergeable: "MERGEABLE", MergeState: "CLEAN",
+				Reviews: []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: frozen}},
+			}
+			merges := &fakeMerges{}
+			client := mergePollClient(eng)
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: merges, Now: now}
+			poll := func() github.PollResult { return pollMerge(t, poller) }
+			current := func() flow.Slice {
+				var sl flow.Slice
+				eng.View(func(s *flow.State) { sl = s.SliceView("I1.1") })
+				return sl
+			}
+			wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review", "approved", "merge-ready")
+			lastAsk := current().MergeAsk.ID
+			var previousRework, previousEvent, previousRestore string
+			for cycle := range 2 {
+				snap.HeadChecks, snap.MergeState = github.ChecksFailure, "UNSTABLE"
+				snap.FailedAt = frozen.Add(time.Duration(cycle*2) * time.Second)
+				red := poll()
+				if policy == "rerun_then_rework" && cycle == 0 {
+					if merges.reruns != 1 || current().Status != flow.SliceApproved {
+						t.Fatal(red, merges.calls)
+					}
+					snap.FailedAt = snap.FailedAt.Add(time.Second)
+					red = poll()
+				}
+				waiting := current()
+				if waiting.Status != flow.SliceQueued || waiting.ReworkReason != flow.ResumeChecksFailedAfterApproval || waiting.ReworkEvent == "" || waiting.MergeAsk != nil || waiting.ReworkEvent == previousEvent {
+					t.Fatal(waiting, red)
+				}
+				var reworkID string
+				for _, action := range red.Recorded {
+					if action.Event == "pr-rework" {
+						reworkID = action.RequestID
+					}
+				}
+				if reworkID == "" || reworkID == previousRework {
+					t.Fatal(red)
+				}
+				wantRecorded(t, poll())
+				if cycle != 0 {
+					_, err := eng.ReworkFixedWith(ctx, "github", "stale-restore", "I1.1", "acme/app", 7, "aaa", "", previousEvent)
+					if flow.CodeOf(err) != flow.CodeConflict {
+						t.Fatalf("stale restore: %v", err)
+					}
+				}
+				snap.HeadChecks, snap.MergeState = github.ChecksSuccess, "CLEAN"
+				green := poll()
+				wantRecorded(t, green, "rework-fixed", "merge-ready")
+				restore := green.Recorded[0]
+				if restore.RequestID == previousRestore || restore.Request.ReworkEvent != waiting.ReworkEvent || !strings.Contains(restore.String(), "approval restored") {
+					t.Fatal(restore)
+				}
+				approved := current()
+				if approved.Status != flow.SliceApproved || approved.PR.ApprovedBy != "rev" || approved.MergeAsk == nil || approved.MergeAsk.ID == lastAsk {
+					t.Fatal(approved)
+				}
+				count := len(eng.EventsAfter(0, 0))
+				var duplicate flow.Result
+				if err := client.Post(ctx, "/v1/github/rework-fixed", restore.RequestID, restore.Request, &duplicate); err != nil || !duplicate.Duplicate {
+					t.Fatal(duplicate, err)
+				}
+				wantRecorded(t, poll())
+				if len(eng.EventsAfter(0, 0)) != count {
+					t.Fatal("duplicate or unchanged poll appended events")
+				}
+				previousRework, previousEvent, previousRestore, lastAsk = reworkID, waiting.ReworkEvent, restore.RequestID, approved.MergeAsk.ID
+			}
+			if want := map[string]int{"rework": 0, "rerun_then_rework": 1}[policy]; merges.reruns != want {
+				t.Fatal(merges.calls)
+			}
+		})
+	}
+}
+
+func TestPollApprovalRecoveryRespectsReadinessAndMergePolicies(t *testing.T) {
+	for _, test := range []struct {
+		name, mergeable, state, note string
+		verdict                      github.ReviewState
+	}{
+		{name: "dismissed", verdict: github.ReviewDismissed},
+		{name: "changes requested", verdict: github.ReviewChangesRequested},
+		{name: "sibling"},
+		{name: "no release slot"},
+		{name: "unknown", mergeable: "UNKNOWN", note: "still computing mergeability"},
+		{name: "conflict rework", mergeable: "CONFLICTING", state: "DIRTY", note: "conflicts with its base"},
+		{name: "behind rework", mergeable: "MERGEABLE", state: "BEHIND", note: "behind its base"},
+		{name: "conflict ignored", mergeable: "CONFLICTING", state: "DIRTY"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			eng, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.name == "sibling" {
+				specs := []flow.SliceSpec{{Title: "API", Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "UI", Repo: "acme/web"}}
+				result, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Add export", Owner: "pat"}})
+				must(t, result, err)
+				result, err = eng.StartPlan(ctx, "agent", "", "", "I1")
+				must(t, result, err)
+				result, err = eng.ProposePlan(ctx, "agent", "", "I1", specs, "")
+				must(t, result, err)
+				result, err = eng.ApprovePlan(ctx, "pat", "", "I1", intp(2))
+				must(t, result, err)
+				result, err = eng.Claim(ctx, "laptop", "", "laptop", "", "I1.1")
+				must(t, result, err)
+				result, err = eng.Submit(ctx, "laptop", "", "R1", "metronome/I1.1")
+				must(t, result, err)
+			} else {
+				submittedSlice(t, eng)
+			}
+			rework, ignore := "rework", "ignore"
+			settings := flow.PartialMergeSettings{OnRedAfterApproval: &rework, OnBehind: &rework}
+			if test.name == "conflict ignored" {
+				settings.OnConflict = &ignore
+			}
+			result, err := eng.SetMergeSettings(ctx, "operator", "", "default", settings)
+			must(t, result, err)
+			snap := &github.Snapshot{
+				Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen, HeadChecks: github.ChecksSuccess,
+				Mergeable: "MERGEABLE", MergeState: "CLEAN",
+				Reviews: []github.Review{{ID: "review-1", Author: "rev", State: github.ReviewApproved, CommitSHA: "aaa", SubmittedAt: time.Now()}},
+			}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Merges: &fakeMerges{}}
+			pollMerge(t, poller)
+			snap.HeadChecks, snap.MergeState = github.ChecksFailure, "UNSTABLE"
+			pollMerge(t, poller)
+			wantMergeRework(t, eng, flow.ResumeChecksFailedAfterApproval, "")
+			if test.name == "no release slot" {
+				result, err := eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Release: intp(0)})
+				must(t, result, err)
+			}
+			snap.HeadChecks, snap.MergeState = github.ChecksSuccess, "CLEAN"
+			if test.mergeable != "" {
+				snap.Mergeable, snap.MergeState = test.mergeable, test.state
+			}
+			if test.verdict != "" {
+				snap.Reviews[0].State = test.verdict
+			}
+			count := len(eng.EventsAfter(0, 0))
+			res := pollMerge(t, poller)
+			if test.note != "" {
+				wantRecorded(t, res)
+				wantMergeRework(t, eng, flow.ResumeChecksFailedAfterApproval, "")
+				if !strings.Contains(strings.Join(res.Notes, "\n"), test.note) || len(eng.EventsAfter(0, 0)) != count {
+					t.Fatal(res)
+				}
+				return
+			}
+			wantRecorded(t, res, "rework-fixed")
+			eng.View(func(s *flow.State) {
+				if sl := s.SliceView("I1.1"); sl.Status != flow.SliceApproved || sl.PR.ApprovedBy != "rev" || sl.MergeAsk != nil {
+					t.Fatal(sl)
+				}
+				if test.name == "no release slot" && s.Items["I1"].Status != flow.ItemAwaitingRelease {
+					t.Fatal(s.Items["I1"])
+				}
+			})
+		})
+	}
+}
+
 func TestPollMergeAskLifecycle(t *testing.T) {
 	eng, client, snap, _ := pollingApprovedSlice(t)
 	source := fakeGitHub{"acme/app metronome/I1.1": snap}

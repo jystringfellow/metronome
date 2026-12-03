@@ -24,6 +24,7 @@ type Adoption struct {
 	Intent     string   `json:"intent"`
 	Criteria   []string `json:"criteria"`
 	Tier       *int     `json:"tier"`
+	PRCheck    int64    `json:"pr_check,omitempty"`
 }
 
 type AdoptedPR struct {
@@ -131,6 +132,14 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			}
 			if p.Workstream != "" && p.Workstream != it.Workstream {
 				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
+			}
+			if a.PRCheck != 0 {
+				if err := it.checkPRObservation(it.ID, a.PRCheck); err != nil {
+					return err
+				}
+				if it.PRUnknown || !slices.ContainsFunc(it.PRObserved, func(obs PRObservation) bool { return obs.Ref == ref && !obs.Terminal() }) {
+					return fail(CodeConflict, "item %s no longer has a current non-terminal observation for %s", it.ID, ref)
+				}
 			}
 			p.Workstream, p.ConfirmedTier, p.SliceTitle = it.Workstream, it.PredictedTier, it.Title
 			p.Owner = it.Owner

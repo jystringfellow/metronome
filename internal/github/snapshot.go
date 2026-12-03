@@ -66,6 +66,7 @@ type Snapshot struct {
 	MergedBy       string
 	MergeCommit    string
 	MergedAt       time.Time
+	UpdatedAt      time.Time
 }
 
 type Source interface {
@@ -180,7 +181,7 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
-	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, ReviewDecision: p.ReviewDecision}
+	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, ReviewDecision: p.ReviewDecision, UpdatedAt: p.UpdatedAt}
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}

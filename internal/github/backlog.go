@@ -149,7 +149,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 				}
 				seenAfter[ref] = true
 				if len(items[index].PRs) > 0 {
-					notes = append(notes, fmt.Sprintf("%s names PRs for adoption; after %s is not carried", items[index].Ref, ref))
+					notes = append(notes, fmt.Sprintf("%s names PRs; after %s is not carried", items[index].Ref, ref))
 				} else {
 					items[index].After = append(items[index].After, ref)
 				}

@@ -56,7 +56,7 @@ func TestIssueBacklogCarriesClosedIssues(t *testing.T) {
 	}
 	issues[0].Body += "\nPR: acme/app#7"
 	items, notes, err = IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", nil)
-	if err != nil || len(items) != 1 || len(items[0].After) != 0 || !slices.Equal(notes, []string{"acme/app#1 names PRs for adoption; after acme/app#5 is not carried", "acme/app#1 names PRs for adoption; after acme/app#6 is not carried"}) {
+	if err != nil || len(items) != 1 || len(items[0].After) != 0 || !slices.Equal(notes, []string{"acme/app#1 names PRs; after acme/app#5 is not carried", "acme/app#1 names PRs; after acme/app#6 is not carried"}) {
 		t.Fatal(items, notes, err)
 	}
 }
@@ -79,7 +79,7 @@ func TestIssueBacklogOmitsDependenciesForAdoption(t *testing.T) {
 			linked = map[int][]string{2: {"acme/app#7"}}
 		}
 		items, notes, err := IssueBacklogWithNotes("acme/app", "pat", issues, nil, "", "", linked)
-		if err != nil || len(items) != 3 || len(items[1].After) != 0 || !slices.Equal(items[1].PRs, []string{"acme/app#7"}) || !slices.Equal(notes, []string{"acme/app#2 names PRs for adoption; after acme/app#1 is not carried"}) {
+		if err != nil || len(items) != 3 || len(items[1].After) != 0 || !slices.Equal(items[1].PRs, []string{"acme/app#7"}) || !slices.Equal(notes, []string{"acme/app#2 names PRs; after acme/app#1 is not carried"}) {
 			t.Fatal(items, notes, err)
 		}
 	}
