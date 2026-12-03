@@ -80,6 +80,19 @@ func prBlocks(blocks []block, refs *[]string) ([]block, error) {
 	return out, nil
 }
 
+func descriptionDetails(blocks []block) string {
+	var parts []string
+	for _, entry := range blocks {
+		switch entry.kind {
+		case heading, paragraph:
+			parts = append(parts, entry.text)
+		case item:
+			parts = append(parts, "- "+entry.text)
+		}
+	}
+	return github.CapDetails(strings.Join(parts, "\n\n"))
+}
+
 const maxLabels = 20
 
 const claimPrefix = "metronome:claimed:"
@@ -266,6 +279,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				break
 			}
 		}
+		backlog.Details = descriptionDetails(description)
 		if repo != "" {
 			checks := []string{}
 			kind := paragraph
