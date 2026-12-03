@@ -486,8 +486,6 @@ type reviewEntry struct {
 	top     bool
 }
 
-const reviewBriefLimit = 100
-
 func startedByRequiredAI(thread Thread, logins []string) bool {
 	if len(thread.Comments) == 0 || len(logins) == 0 {
 		return false
@@ -521,10 +519,10 @@ func rankReviewEntries(entries []reviewEntry) {
 	})
 }
 
-func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewComment) ([]flow.ReviewComment, int) {
-	var comments []flow.ReviewComment
-	var omitted int
-	limit := reviewBriefLimit
+func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewComment) ([]flow.ReviewComment, []flow.ReviewComment, int) {
+	var comments, overflow []flow.ReviewComment
+	var unstored int
+	limit := flow.ReviewPageLimit
 	seen := map[string]bool{}
 	if last != nil {
 		limit--
@@ -535,16 +533,21 @@ func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewCommen
 			continue
 		}
 		seen[entry.comment.ID] = true
-		if len(comments) == limit {
-			omitted++
-		} else {
+		switch {
+		case len(comments) < limit:
 			comments = append(comments, entry.comment)
+		case len(overflow) < flow.ReviewOverflowLimit:
+			comment := entry.comment
+			comment.Text = flow.CapOverflowText(comment.Text)
+			overflow = append(overflow, comment)
+		default:
+			unstored++
 		}
 	}
 	if last != nil {
 		comments = append(comments, *last)
 	}
-	return comments, omitted
+	return comments, overflow, unstored
 }
 
 func reviewNotes(omitted int, notes []string) []string {
@@ -681,8 +684,12 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 	}
 	rankReviewEntries(entries)
 	var notes []string
-	comments, omitted := reviewBrief(entries, false, nil)
-	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA, Comments: comments}
+	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA}
+	setPages := func(includeGap bool, last *flow.ReviewComment) {
+		request.Comments, request.Overflow, request.OverflowOmitted = reviewBrief(entries, includeGap, last)
+	}
+	omissionNotes := func() []string { return reviewNotes(len(request.Overflow)+request.OverflowOmitted, notes) }
+	setPages(false, nil)
 	for _, verdict := range latestVerdicts(snap.Reviews, sl.Approvers) {
 		if verdict.State != ReviewChangesRequested || verdict.CommitSHA != snap.HeadSHA {
 			continue
@@ -707,39 +714,39 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			if ok {
 				if strings.TrimSpace(review.Body) != "" && !owned[review.ID] && !slices.Contains(sl.ReviewHandled, review.ID) {
 					entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: flow.CapReviewText(review.Body)}
-					request.Comments, omitted = reviewBrief(entries, false, &entry)
+					setPages(false, &entry)
 				}
 				request.By = verdict.Author
 				skipped = slices.DeleteFunc(skipped, func(command SkippedCommand) bool { return command.ID == verdict.ID })
-				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, reviewNotes(omitted, notes), skipped, nil
+				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, omissionNotes(), skipped, nil
 			}
 		}
 		notes = append(notes, "change request from "+verdict.Author+" did not pass review trust")
 	}
 	if command.ID != "" {
-		request.Comments, omitted = reviewBrief(entries, true, nil)
+		setPages(true, nil)
 		if len(request.Comments) == 0 && bareCommand.ID == command.ID {
 			request.Comments = []flow.ReviewComment{bareCommand}
 		}
 		request.Trigger = "command"
 		request.By = command.Author.Login
-		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, reviewNotes(omitted, notes), skipped, nil
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
 	if latest.CommandID != "" && settings.Command != "" {
-		request.Comments, omitted = reviewBrief(entries, true, nil)
+		setPages(true, nil)
 		if len(request.Comments) == 0 {
 			request.Comments = []flow.ReviewComment{latest.Entry()}
 		}
 		request.Trigger, request.By = "command", latest.Author
-		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, latest.CommandID, sl.Version), Request: request, CommandText: settings.Command}, reviewNotes(omitted, notes), skipped, nil
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, latest.CommandID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
 	if settings.QuietSeconds > 0 && count > 0 {
 		deadline := newest.CreatedAt.Add(time.Duration(settings.QuietSeconds) * time.Second)
 		if !now.Before(deadline) {
 			request.Trigger = "comments"
-			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, reviewNotes(omitted, notes), skipped, nil
+			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, omissionNotes(), skipped, nil
 		}
 		notes = append(notes, fmt.Sprintf("%d new comments; rework at %s unless more arrive", count, deadline.Format("15:04")))
 	}
-	return nil, reviewNotes(omitted, notes), skipped, nil
+	return nil, omissionNotes(), skipped, nil
 }

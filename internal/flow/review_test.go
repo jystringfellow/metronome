@@ -73,6 +73,134 @@ func TestReviewReworkAndRepliesReplay(t *testing.T) {
 	}
 }
 
+func TestReviewOverflowValidation(t *testing.T) {
+	h, sl, _ := reviewCommandHarness(t)
+	comments := []flow.ReviewComment{{Kind: "conversation", ID: "first"}}
+	valid := flow.ReviewComment{Kind: "thread", ID: "next"}
+	tooMany := make([]flow.ReviewComment, flow.ReviewOverflowLimit+1)
+	for index := range tooMany {
+		tooMany[index] = flow.ReviewComment{Kind: "thread", ID: fmt.Sprintf("T%d", index)}
+	}
+	bad := "\xff"
+	for _, test := range []struct {
+		name string
+		data flow.ReviewOverflow
+	}{
+		{"too many", flow.ReviewOverflow{Entries: tooMany}},
+		{"long text", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: "next", Text: strings.Repeat("界", 1001)}}}},
+		{"bad text", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: "next", Text: bad}}}},
+		{"bad author", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: "next", Author: bad}}}},
+		{"bad path", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: "next", Path: bad}}}},
+		{"bad URL", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: "next", URL: bad}}}},
+		{"bad ID", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: bad}}}},
+		{"bad kind", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "unknown", ID: "next"}}}},
+		{"empty ID", flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread"}}}},
+		{"duplicate ID", flow.ReviewOverflow{Entries: []flow.ReviewComment{valid, valid}}},
+		{"page one ID", flow.ReviewOverflow{Entries: comments}},
+		{"negative omitted", flow.ReviewOverflow{Omitted: -1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before, err := h.store.Load(ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev", comments, test.data)
+			wantCode(t, err, flow.CodeInvalid)
+			if len(result.Events) != 0 {
+				t.Fatal(result.Events)
+			}
+			result, err = h.eng.PRChangesRequestedWith(ctx(), "github", "", sl.ID, "rev", comments, test.data)
+			wantCode(t, err, flow.CodeInvalid)
+			after, err := h.store.Load(ctx())
+			if err != nil || len(result.Events) != 0 || len(after) != len(before) {
+				t.Fatal(result.Events, len(before), len(after), err)
+			}
+		})
+	}
+}
+
+func TestReviewOverflowCountsAndCommandPromotion(t *testing.T) {
+	h, sl, command := reviewCommandHarness(t)
+	const unstored = 3
+	comments := []flow.ReviewComment{{Kind: "conversation", ID: "page-one"}}
+	overflow := []flow.ReviewComment{{Kind: "conversation", ID: "A", Text: "Original feedback"}, {Kind: "thread", ID: "T"}}
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number))
+	h.ok(h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev", comments, flow.ReviewOverflow{Entries: overflow, Omitted: unstored}))
+	h.clock.advance(time.Second)
+	command.CreatedAt = h.clock.Now()
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, command))
+	h.clock.advance(time.Second)
+	command.EntryID, command.CommandID, command.CreatedAt = "unstored", "unstored", h.clock.Now()
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, command))
+	run := h.claim("example")
+	history := h.history(run.RunID)
+	if !reflect.DeepEqual(history.Overflow, overflow[1:]) || history.ReviewPages != 2 || history.ReviewComments[0].ID != "A" || history.ReviewComments[1].ID != "unstored" {
+		t.Fatal(history)
+	}
+	actualLeftOffPageOne := len(history.Overflow) + unstored - 1
+	if history.ReviewCommentsUnstored != unstored || history.ReviewCommentsOmitted != actualLeftOffPageOne+1 {
+		t.Fatal(history)
+	}
+	h.eng = h.reload()
+	if !reflect.DeepEqual(history, h.history(run.RunID)) {
+		t.Fatal("claim overflow changed on replay")
+	}
+}
+
+func TestReviewOverflowDoesNotFollowReplacementPR(t *testing.T) {
+	h, sl, _ := reviewCommandHarness(t)
+	comments := []flow.ReviewComment{{Kind: "conversation", ID: "first"}}
+	overflow := flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "thread", ID: "old-thread"}, {Kind: "conversation", ID: "old-comment"}}, Omitted: 12}
+	h.ok(h.eng.PRChangesRequestedWith(ctx(), "github", "", sl.ID, "rev", comments, overflow))
+	h.ok(h.eng.PROpened(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number+1, "replacement"))
+	run := h.claim("example")
+	history := h.history(run.RunID)
+	if history.ReviewPages != 0 || history.ReviewCommentsUnstored != 0 || len(history.Overflow) != 0 || h.slice(sl.ID).ReviewOverflowPR != nil {
+		t.Fatal(history)
+	}
+	for _, entry := range overflow.Entries {
+		res, err := h.eng.Submit(ctx(), "example", "", run.RunID, history.Branch, []flow.ReviewReply{{Comment: entry.ID}})
+		wantCode(t, err, flow.CodeInvalid)
+		if len(res.Events) != 0 || h.slice(sl.ID).Status != flow.SliceRunning {
+			t.Fatal(res)
+		}
+	}
+}
+
+func TestLegacyReworkEventsKeepHistoryJSON(t *testing.T) {
+	for _, test := range []struct {
+		event, data, trigger, reason, requester string
+	}{
+		{flow.EvReviewReworkRequested, `{"slice_id":"I1.1","head_sha":"sha-I1.1","trigger":"comments","by":"rev","comments":[{"kind":"thread","id":"T1","text":"Legacy note"}]}`, "comments", "review_comments", ""},
+		{flow.EvPRChangesRequested, `{"slice_id":"I1.1","by":"rev","comments":[{"kind":"thread","id":"T1","text":"Legacy note"}]}`, "changes_requested", "changes_requested", "rev"},
+	} {
+		t.Run(test.event, func(t *testing.T) {
+			h, _, _ := reviewCommandHarness(t)
+			legacy := flow.Event{ID: "legacy/0", Type: test.event, Data: json.RawMessage(test.data), At: h.clock.Now(), Actor: "github"}
+			if _, err := h.store.Append(ctx(), []flow.Event{legacy}); err != nil {
+				t.Fatal(err)
+			}
+			h.eng = h.reload()
+			claim := h.claim("example")
+			want := fmt.Sprintf(`{"handoff":null,"review_trigger":%q,"rework_by":"rev","review_comments":[{"kind":"thread","id":"T1","author":"","path":"","line":0,"outdated":false,"url":"","created_at":"0001-01-01T00:00:00Z","text":"Legacy note"}],"reason":%q,"rework":true,"rework_reason":%q,"failed_head":"","changes_requested_by":%q,"previous_run":"R1","branch":"metronome/I1.1","pr":{"repo":"acme/app","number":10,"head_sha":"sha-I1.1"},"asks":[],"review_commands":[],"review_commands_omitted":0,"review_comments_omitted":0}`+"\n", test.trigger, test.reason, test.reason, test.requester)
+			var before *flow.State
+			h.eng.View(func(state *flow.State) { before = state })
+			for _, engine := range []*flow.Engine{h.eng, h.reload()} {
+				engine.View(func(state *flow.State) {
+					if !reflect.DeepEqual(state, before) {
+						t.Fatal("legacy rework state changed on replay")
+					}
+				})
+				response := httptest.NewRecorder()
+				api.Handler(engine).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/runs/"+claim.RunID+"/history", nil))
+				if response.Code != http.StatusOK || response.Body.String() != want {
+					t.Fatalf("history changed: %d %s", response.Code, response.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestReviewSettingsMergeAndReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	trust := "Pat,pat,Sam"

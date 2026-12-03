@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -116,6 +117,96 @@ func (test *commandPoll) submit(claim flow.Claim, replies ...flow.ReviewReply) {
 	test.clock = test.clock.Add(time.Minute)
 	result, err := test.engine.Submit(test.t.Context(), "runner", "", claim.RunID, "metronome/I1.1", replies)
 	must(test.t, result, err)
+}
+
+func TestPollRankedReviewOverflow(t *testing.T) {
+	for _, scenario := range []struct {
+		eligible int
+		verdict  bool
+		sameHead bool
+	}{{150, false, false}, {150, false, true}, {350, false, false}, {350, true, false}} {
+		t.Run(fmt.Sprintf("%d/verdict=%t/same-head=%t", scenario.eligible, scenario.verdict, scenario.sameHead), func(t *testing.T) {
+			test := newCommandPoll(t, true)
+			test.clock = test.clock.Add(time.Minute)
+			entryID := func(rank int) string { return fmt.Sprintf("entry-%03d", rank) }
+			for rank := 1; rank <= scenario.eligible; rank++ {
+				id := entryID(rank)
+				comment := github.Comment{ID: id, Author: github.Author{Login: "rev", Person: true},
+					URL: "https://example.com/" + id, Body: "Review note", CreatedAt: test.clock.Add(-time.Duration(rank) * time.Millisecond)}
+				if rank == 1 || rank == 101 {
+					comment.Body = strings.Repeat("界", 3000)
+				}
+				if rank == 101 || rank == 102 {
+					test.reviews.activity.Threads = append(test.reviews.activity.Threads, github.Thread{ID: id, Path: "app.go", Line: rank, Comments: []github.Comment{comment}})
+				} else {
+					test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, comment)
+				}
+			}
+			pageOneEntries, event := 100, "review-rework"
+			if scenario.verdict {
+				pageOneEntries, event = 99, "changes-requested"
+				test.snap.Reviews = []github.Review{{ID: "verdict", Author: "rev", State: github.ReviewChangesRequested, CommitSHA: test.snap.HeadSHA, SubmittedAt: test.clock}}
+				test.reviews.activity.ReviewBodies = []github.ReviewBody{{State: github.ReviewChangesRequested, CommitSHA: test.snap.HeadSHA,
+					Comment: github.Comment{ID: "verdict", Author: github.Author{Login: "rev", Person: true}, CreatedAt: test.clock, Body: "Request changes"}}}
+			}
+			test.clock = test.clock.Add(11 * time.Minute)
+			result := test.poll(event)
+			request := result.Recorded[len(result.Recorded)-1].Request
+			omitted := scenario.eligible - pageOneEntries
+			if len(request.Comments) != 100 || len(request.Overflow) != min(100, omitted) || request.OverflowOmitted != max(0, omitted-100) ||
+				!strings.Contains(strings.Join(result.Notes, "\n"), fmt.Sprintf("%d additional review comments omitted", omitted)) {
+				t.Fatalf("page one %d, page two %d, unstored %d, notes %v", len(request.Comments), len(request.Overflow), request.OverflowOmitted, result.Notes)
+			}
+			if scenario.verdict && request.Comments[99].ID != "verdict" {
+				t.Fatal("verdict did not reserve the last slot")
+			}
+			for index, entry := range request.Overflow {
+				if entry.ID != entryID(pageOneEntries+index+1) {
+					t.Fatalf("wrong overflow ID at index %d: %s", index, entry.ID)
+				}
+			}
+			truncated := request.Overflow[100-pageOneEntries].Text
+			if utf8.RuneCountInString(truncated) != 1000 || !strings.HasSuffix(truncated, "[truncated]") || len(request.Comments[0].Text) <= len(truncated) || len(request.Comments[0].Text) > 8192 {
+				t.Fatal("wrong truncation budget")
+			}
+			claim := test.claim()
+			if brief := test.brief(claim); brief.ReviewPages != 2 || brief.ReviewCommentsOmitted != omitted || brief.ReviewCommentsUnstored != request.OverflowOmitted {
+				t.Fatal("server did not retain overflow counts")
+			}
+			if scenario.eligible != 150 {
+				return
+			}
+			threadID, conversationID := entryID(101), entryID(103)
+			test.submit(claim, flow.ReviewReply{Comment: threadID, Addressed: true}, flow.ReviewReply{Comment: conversationID, Addressed: true})
+			submitted := slice(t, test.engine)
+			if submitted.ReviewOverflowPR != nil || len(submitted.ReviewOverflow) != 0 || submitted.ReviewOverflowOmitted != 0 {
+				t.Fatal("submit did not clear slice overflow")
+			}
+			pending := submitted.PendingReplies[0]
+			if len(pending.Comments) != 102 || pending.Comments[100] != (flow.ReviewComment{ID: threadID, Kind: "thread", URL: "https://example.com/" + threadID, Path: "app.go", Line: 101}) ||
+				pending.Comments[101] != (flow.ReviewComment{ID: conversationID, Kind: "conversation", URL: "https://example.com/" + conversationID}) {
+				t.Fatal("pending overflow replies did not preserve only addressing metadata")
+			}
+			if !scenario.sameHead {
+				test.snap.HeadSHA = "head-b"
+			}
+			test.poll("pr-opened", "checks", "review-replies")
+			bodies := strings.Join(test.reviews.conversationBodies, "\n")
+			if test.reviews.threadPosts != 1 || test.reviews.activity.Threads[1].Resolved ||
+				!strings.Contains(bodies, " "+conversationID+" -->") || strings.Contains(bodies, " "+entryID(104)+" -->") || len(slice(t, test.engine).PendingReplies) != 0 {
+				t.Fatal("poller did not post only the reported overflow replies")
+			}
+			if scenario.sameHead {
+				if test.reviews.resolutions != 0 || test.reviews.activity.Threads[0].Resolved ||
+					!strings.Contains(test.reviews.threadBodies[0], "run pushed no new commit") ||
+					!strings.Contains(bodies, "run pushed no new commit. Leaving this open for a person.\n\n<!-- metronome:reply "+claim.RunID+" "+conversationID+" -->") {
+					t.Fatal("same-head submission must report the selected overflow entries as unaddressed without resolving")
+				}
+			} else if test.reviews.resolutions != 1 || !test.reviews.activity.Threads[0].Resolved {
+				t.Fatal("new-head submission did not resolve the addressed overflow thread")
+			}
+		})
+	}
 }
 
 func TestPollSuccessiveReviewCommands(t *testing.T) {

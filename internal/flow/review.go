@@ -20,6 +20,9 @@ const (
 	EvReviewCommandRecorded  = "review_command_recorded"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
+	ReviewPageLimit          = 100
+	ReviewOverflowLimit      = 100
+	ReviewOverflowTextRunes  = 1000
 )
 
 type ReviewReply struct {
@@ -49,17 +52,28 @@ type ReviewRepliesRequest struct {
 	Posted  []string `json:"posted"`
 }
 
-func ValidateReplyIDs(replies []ReviewReply, comments []ReviewComment) error {
-	known := map[string]bool{}
-	for _, comment := range comments {
-		known[comment.ID] = true
-	}
+func ValidateReplyShape(replies []ReviewReply) error {
 	seen := map[string]bool{}
 	for _, reply := range replies {
 		if reply.Comment == "" || seen[reply.Comment] {
 			return fail(CodeInvalid, "missing or duplicate reply comment ID")
 		}
 		seen[reply.Comment] = true
+	}
+	return nil
+}
+
+func ValidateReplyIDs(replies []ReviewReply, pages ...[]ReviewComment) error {
+	if err := ValidateReplyShape(replies); err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, page := range pages {
+		for _, comment := range page {
+			known[comment.ID] = true
+		}
+	}
+	for _, reply := range replies {
 		if !known[reply.Comment] {
 			return fail(CodeInvalid, "reply does not name a brief comment")
 		}
@@ -338,11 +352,18 @@ type ReviewComment struct {
 }
 
 type ReviewReworkRequest struct {
-	SliceID  string          `json:"slice_id"`
-	HeadSHA  string          `json:"head_sha"`
-	Trigger  string          `json:"trigger"`
-	By       string          `json:"by"`
-	Comments []ReviewComment `json:"comments"`
+	SliceID         string          `json:"slice_id"`
+	HeadSHA         string          `json:"head_sha"`
+	Trigger         string          `json:"trigger"`
+	By              string          `json:"by"`
+	Comments        []ReviewComment `json:"comments"`
+	Overflow        []ReviewComment `json:"overflow,omitempty"`
+	OverflowOmitted int             `json:"overflow_omitted,omitempty"`
+}
+
+type ReviewOverflow struct {
+	Entries []ReviewComment
+	Omitted int
 }
 
 type reviewCommandsTracked struct {
@@ -448,7 +469,7 @@ func (sl *Slice) resetReworkMarks() {
 }
 
 func validateComments(comments []ReviewComment) error {
-	if len(comments) > 100 {
+	if len(comments) > ReviewPageLimit {
 		return fail(CodeInvalid, "too many review comments")
 	}
 	ids := map[string]bool{}
@@ -471,7 +492,38 @@ func validateComments(comments []ReviewComment) error {
 	return nil
 }
 
+func validateOverflow(comments, overflow []ReviewComment, omitted int) error {
+	if len(overflow) > ReviewOverflowLimit || omitted < 0 {
+		return fail(CodeInvalid, "invalid review overflow count")
+	}
+	if err := validateComments(overflow); err != nil {
+		return err
+	}
+	ids := map[string]bool{}
+	for _, comment := range comments {
+		ids[comment.ID] = true
+	}
+	for _, entry := range overflow {
+		if ids[entry.ID] || utf8.RuneCountInString(entry.Text) > ReviewOverflowTextRunes {
+			return fail(CodeInvalid, "invalid review overflow entry")
+		}
+	}
+	return nil
+}
+
+func CapOverflowText(text string) string {
+	const suffix = "[truncated]"
+	if utf8.RuneCountInString(text) <= ReviewOverflowTextRunes {
+		return text
+	}
+	return string([]rune(text)[:ReviewOverflowTextRunes-len(suffix)]) + suffix
+}
+
 func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment) (Result, error) {
+	return e.ReviewReworkWith(ctx, actor, requestID, sliceID, headSHA, trigger, by, comments, ReviewOverflow{})
+}
+
+func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -486,8 +538,12 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 		if err := validateComments(comments); err != nil {
 			return err
 		}
+		if err := validateOverflow(comments, overflow.Entries, overflow.Omitted); err != nil {
+			return err
+		}
 		d.closeReviewAsks(sl.ID, "review rework requested")
-		d.emit(EvReviewReworkRequested, ReviewReworkRequest{sliceID, headSHA, trigger, by, comments})
+		d.emit(EvReviewReworkRequested, ReviewReworkRequest{SliceID: sliceID, HeadSHA: headSHA, Trigger: trigger, By: by,
+			Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
 	})
 }

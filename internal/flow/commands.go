@@ -1101,7 +1101,12 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		if len(replyLists) > 0 {
 			replies = replyLists[0]
 		}
-		if err := ValidateReplyIDs(replies, r.History.ReviewComments); err != nil {
+		var overflow []ReviewComment
+		sl := d.s.Slices[r.SliceID]
+		if pr := r.History.PR; pr != nil && sl.MatchesPR(pr.Repo, pr.Number) {
+			overflow = r.History.Overflow
+		}
+		if err := ValidateReplyIDs(replies, r.History.ReviewComments, overflow); err != nil {
 			return err
 		}
 		if err := ValidateReplyNotes(replies); err != nil {
@@ -1117,7 +1122,8 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 			}
 			known[reply.Comment] = reply
 		}
-		pending := PendingReplies{RunID: r.ID, Comments: r.History.ReviewComments}
+		comments := r.History.ReviewComments
+		pending := PendingReplies{RunID: r.ID, Comments: comments[:len(comments):len(comments)]}
 		if ws := d.s.Workstreams[d.s.Slices[r.SliceID].Workstream]; ws != nil {
 			pending.Footer = ws.ReviewSettings().ReplyFooter
 		}
@@ -1127,6 +1133,12 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 		}
 		for _, comment := range pending.Comments {
 			pending.Replies = append(pending.Replies, known[comment.ID])
+		}
+		for _, entry := range overflow {
+			if reply, ok := known[entry.ID]; ok {
+				pending.Comments = append(pending.Comments, ReviewComment{Kind: entry.Kind, ID: entry.ID, URL: entry.URL, Path: entry.Path, Line: entry.Line})
+				pending.Replies = append(pending.Replies, reply)
+			}
 		}
 		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason)) && r.History.Branch != "" && branch != r.History.Branch {
 			return fail(CodeConflict, "rework must be submitted on the recorded PR branch")
@@ -1348,6 +1360,14 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 }
 
 func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, sliceID, by string, commentLists ...[]ReviewComment) (Result, error) {
+	var comments []ReviewComment
+	if len(commentLists) > 0 {
+		comments = commentLists[0]
+	}
+	return e.PRChangesRequestedWith(ctx, actor, requestID, sliceID, by, comments, ReviewOverflow{})
+}
+
+func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, sliceID, by string, comments []ReviewComment, overflow ReviewOverflow) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1356,15 +1376,15 @@ func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, slice
 		if sl.Status != SliceInReview {
 			return fail(CodeConflict, "slice %s is %s, not in review", sl.ID, sl.Status)
 		}
-		var comments []ReviewComment
-		if len(commentLists) > 0 {
-			comments = commentLists[0]
-		}
 		if err := validateComments(comments); err != nil {
 			return err
 		}
+		if err := validateOverflow(comments, overflow.Entries, overflow.Omitted); err != nil {
+			return err
+		}
 		d.closeReviewAsks(sl.ID, "PR changes requested")
-		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments})
+		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments,
+			Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
 	})
 }

@@ -258,7 +258,9 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   The brief lists carried commands in posting order and puts their entries first. Among other entries, current-head
   entries and threads opened by required AI reviewers come first. Within each group, entries sort by newest
   counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
-  by the cap separately.
+  by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
+  using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
+  submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -446,6 +448,9 @@ Every runner receives the same bundle from one resolver, wherever work starts. T
 Bundle layers (kind, resolver rank in parentheses):
 
 - Work item: id, title, intent, optional details (at most 4000 runes), owner, predicted tier. Authored, context only. Source: tracker.
+- Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
+  at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
+  remainder, which runners read live on the PR. Only stored entries can receive replies through Metronome.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
@@ -563,12 +568,14 @@ Default (validate):
 - Rework outranks new pulls. Watch whether new work starves.
 - A claim reserves a Review slot. Watch for Execute capacity idling while reviews are slow.
 - Tier to policy mapping is a draft. Check against real rules files.
+- Review-feedback size budget: 100 entries × 8 KiB on page one, 100 entries × 1,000 runes in overflow;
+  the rest is read live on the PR. The overall bundle size budget is still open.
 
 Open (decide):
 
 - Tier 0 hold length before auto-merge.
 - Heartbeat and lease length, and the stall timeout.
-- Bundle size budget.
+- Bundle size budget for layers other than review feedback.
 - Merge order across repos for items with several PRs.
 - Whether plain comments arriving during running rework should trigger again on their own.
 - Whether and how operators should moderate another person's notification rules. Removal is owner-only for now.
