@@ -76,7 +76,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated checks notices
   on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
-  opts into staged mode; omitting them all keeps legacy behavior. See [team notices](team-notify.md#stages).
+  opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or
+  `2` (also opts into staged mode, array of receipt objects with optional thread handles).
+  Without any staged setting, delivery keeps legacy behavior. See [team notices](team-notify.md#stages).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
   an owner or operator for later changes.
