@@ -47,6 +47,8 @@ runner it only lists work and reads briefs; it has no approval or merge tools. S
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
+Use `metronome handoff --from laptop --to cloud` to move your work in one step, and `metronome handoff take-back H1`
+to restore its previous assignments. See [runner handoff](docs/runners.md#hand-off-to-another-runner).
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
@@ -113,8 +115,9 @@ that must be done first (including release when required). See [backlog](docs/ba
 [intake](docs/intake.md) for the contract and source mappings.
 
 Backlog items may carry pre-planned slices. `plan start` proposes them automatically and asks the item's
-owner to approve, even in workstreams that opt in to automatic approval for run-backed plans. If the backlog
-supplies no predicted tier, tier 1 is proposed for confirmation and the plan always needs a person.
+owner to approve, even in workstreams that opt in to automatic approval for run-backed plans. For items marked
+`started`, the planner gets those slices in its brief instead. If the backlog supplies no predicted tier,
+tier 1 is proposed for confirmation and the plan always needs a person.
 
 `metronome intake` runs a source command once or on a schedule and mirrors its ranked backlog into a
 workstream's Ready queue. The command owns source access and reports claims held by other instances.

@@ -78,6 +78,7 @@ func (s *State) applyOwnerChange(p itemOwnerChanged) error {
 	}
 	if p.Owner != p.Previous {
 		it.PreviousOwner, it.Owner = p.Previous, p.Owner
+		it.HandoffID = ""
 	}
 	if p.Source {
 		it.SourceOwner = p.Owner

@@ -174,6 +174,7 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	if p.Claim.AssignedTo != "" {
 		fmt.Fprintf(&text, "assigned:  %s by %s\n", metadata(p.Claim.AssignedTo), metadata(p.Claim.AssignedBy))
 	}
+	writeHandoffHistory(&text, p.History.Handoff)
 	tier := fmt.Sprint(p.Item.PredictedTier)
 	if p.Item.TierDefaulted {
 		tier += " (defaulted)"
@@ -208,6 +209,22 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	}
 	for _, dep := range p.Item.Dependencies {
 		quote(dep.Ref + " (" + dependencyStatus(dep) + ")")
+	}
+	if p.Item.Started != "" {
+		fmt.Fprintln(&text, "started (source state):")
+		quote(p.Item.Started)
+	}
+	if len(p.Item.Slices) > 0 {
+		fmt.Fprintln(&text, "authored slices:")
+		for index, spec := range p.Item.Slices {
+			quote(fmt.Sprintf("%d. %s: %s", index+1, spec.Repo, spec.Title))
+			if spec.Notes != "" {
+				quote("notes: " + spec.Notes)
+			}
+			for _, criterion := range spec.Criteria {
+				quote("- " + criterion)
+			}
+		}
 	}
 	resume := p.History.Reason
 	if resume == "" {

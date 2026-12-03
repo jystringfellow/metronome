@@ -24,6 +24,7 @@ type Transition struct {
 	Runner       string         `json:"runner,omitempty"`
 	Branch       string         `json:"branch,omitempty"`
 	Ask          *TransitionAsk `json:"ask,omitempty"`
+	Takeover     *Takeover      `json:"takeover,omitempty"`
 	releaseClaim bool
 }
 
@@ -87,7 +88,16 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 	}
 	if e.Type == EvPRAdopted {
 		it = s.Items[p.ItemID]
-		base := Transition{Seq: e.Seq, At: e.At, Workstream: it.Workstream, ItemID: it.ID, Ref: it.Ref, Actor: e.Actor}
+	}
+	if it == nil {
+		return nil, nil
+	}
+	base := Transition{Seq: e.Seq, At: e.At, Workstream: it.Workstream, ItemID: it.ID, Ref: it.Ref, Actor: e.Actor}
+	if it.Takeover != nil {
+		takeover := *it.Takeover
+		base.Takeover = &takeover
+	}
+	if e.Type == EvPRAdopted {
 		sl := s.Slices[p.SliceID]
 		adopted := base
 		adopted.Transition, adopted.SliceID, adopted.Branch = "adopted", sl.ID, sl.Branch
@@ -95,10 +105,6 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 		base.From, base.Transition = string(before), string(ItemExecuting)
 		return []Transition{adopted, base}, nil
 	}
-	if it == nil {
-		return nil, nil
-	}
-	base := Transition{Seq: e.Seq, At: e.At, Workstream: it.Workstream, ItemID: it.ID, Ref: it.Ref, Actor: e.Actor}
 	withSlice := func(t Transition, id string) Transition {
 		t.SliceID = id
 		if sl := s.Slices[id]; sl != nil && sl.PR != nil {

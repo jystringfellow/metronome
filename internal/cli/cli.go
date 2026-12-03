@@ -95,6 +95,7 @@ Backlog and plan:
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N]
   plan send-back ITEM --reason TEXT
+                         decline a pending plan (owner or named approver), or withdraw an approved plan before any slice is claimed
   plan drop ITEM
 
 Runners (the connector operations):
@@ -126,6 +127,8 @@ Runners (the connector operations):
 People:
   assign ITEM --runner NAME       run planning and every slice of ITEM on NAME, as you
   unassign ITEM                   clear the runner assignment
+  handoff [--from F] --to R [--workstream W] [--note T] [--release-running]  move your work to another runner
+  handoff take-back H             restore the previous assignments from handoff H
   owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
   answer FLAG TEXT
   release-done ITEM               finish a release by hand
@@ -378,6 +381,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.board(ctx, args)
 	case "assign", "unassign":
 		return a.assign(ctx, cmd, args)
+	case "handoff":
+		return a.handoff(ctx, args)
 	case "owner":
 		return a.owner(ctx, args)
 	case "inbox":
@@ -1144,6 +1149,7 @@ func (b brief) writeText(w io.Writer) error {
 	if b.Claim.AssignedTo != "" {
 		fmt.Fprintf(&text, "assigned:  %s by %s\n", b.Claim.AssignedTo, b.Claim.AssignedBy)
 	}
+	writeHandoffHistory(&text, b.History.Handoff)
 	fmt.Fprintf(&text, "slice:     %s %s\nrepo:      %s\n", b.Slice.ID, b.Slice.Title, b.Slice.Repo)
 	if len(b.Slice.ItemDependencies) > 0 {
 		var names []string

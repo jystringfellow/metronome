@@ -27,6 +27,8 @@ an [intake command](intake.md).
 | `slices` | array of slices | No | empty | Pre-planned slices. Absent, `null` or `[]` means the plan must be proposed in Plan. |
 | `labels` | array of strings | No | empty | Source labels saved with the item and shown in board JSON; each must be nonempty. |
 | `claimed_by` | string | No | `""` | Nonempty when the source reports a claim held by someone other than this Metronome instance. The source command recognises its own claims. |
+| `started` | string | No | `""` | Source state of work already in progress. Intake can update or clear it on Ready items. Plan includes any authored slices in the planner's brief instead of proposing them automatically. |
+| `takeover` | object | No | absent | Snapshot with nonblank `assignee` and `state` strings. Captured on add or the first Ready update that supplies it, and copied onto every transition. Only a restore can replace or clear it. |
 | `prs` | array of strings | No | empty | Existing GitHub PR references, `OWNER/NAME#N`, for adoption instead of planning. |
 | `after` | array of strings | No | empty | Refs of items in the same workstream that must be done before any slice of this item is claimed. |
 
@@ -34,7 +36,12 @@ an [intake command](intake.md).
 distinct references are allowed. Invalid references refuse the whole sync or intake. Items naming PRs may
 have at most one pre-planned slice, with no dependencies. Its title, criteria and approvers are used, but
 the chosen PR determines the repository. `github poll` adopts a single open PR, preferring the only non-draft
-when several are open; otherwise it reports ambiguity. Such Ready items are not eligible for `plan start`.
+when several are open; otherwise it reports ambiguity. Such Ready items are not eligible for planning, even
+with `started` set.
+
+**Source metadata:** `started`, `takeover.assignee` and `takeover.state` are each limited to 200 Unicode
+characters and cannot contain control characters. Their values are not trimmed. Invalid values refuse the
+whole sync or intake.
 
 **Labels:** absent, `null` and `[]` all mean no labels. Each label is trimmed, internal whitespace runs
 are collapsed to a single space, and the result is lowercased. Labels are de-duplicated and sorted.
@@ -128,6 +135,12 @@ The built-in `metronome github issues` and `metronome ado items` commands produc
 even if they started the plan. A person can replace the proposal with `plan propose`, but a hand proposal
 needs a different actor to approve it. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
 without `--tier`, the predicted tier is confirmed.
+An authored backlog plan cannot be declined or withdrawn with `plan send-back`, whether pending, approved,
+or replaced by a hand proposal. Slices authored in the backlog are not set aside until a rule for updating
+authored plans exists. For other plans, the owner or named approver may decline a pending proposal. The
+owner or the person whose approval was recorded may withdraw a person-approved plan before any slice is
+claimed and while no slice has a PR. Only the owner may withdraw an automatic approval, before any slice
+is claimed. See the [Plan gate](runners.md#plan-gate).
 For a planning run, only its token or its claimant can propose; a proposal made without the token still
 needs a different actor to approve it. See [planning work](runners.md#planning-work).
 

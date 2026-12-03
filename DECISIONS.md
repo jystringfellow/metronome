@@ -846,8 +846,8 @@ the close diagnostic. No event or replay changes.
 - **No directory groups.** A workstream's settings list its members and their roles (owner or member). Owners
   change its limits and settings.
 - **Who is accountable for automatic cloud dispatch is a workstream setting:** a named service identity or the
-  item's owner. A slice can be moved from cloud to local and back by command. A move hands over the lease and
-  keeps the slice's slots, so it never frees or takes capacity.
+  item's owner. A runner handoff only changes assignments and, with `--release-running`, releases the
+  person's running claims through the existing release path, leaving their branches.
 - **Execution starts local only.** Runners on people's machines claim work through the CLI, the MCP server or
   the API, from one shared, hosted record. Authentication for cloud runners is deferred. The preferred design is
   a cloud runner platform that issues tokens with Metronome as their audience, bound to the run.
