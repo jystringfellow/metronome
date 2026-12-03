@@ -1,0 +1,1 @@
+{"object":"list","type":"property_item","property_item":{"id":"people_id","type":"people","people":{}},"has_more":false,"next_cursor":null,"results":[{"object":"property_item","id":"people_id","type":"people","people":{"object":"user","id":"00000000-0000-0000-0000-000000000003"}}]}

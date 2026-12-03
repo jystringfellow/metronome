@@ -348,6 +348,39 @@ The source is read-only and does not contact the Metronome service; use `ado pub
 Failures report the operation and exit status without including az output. The az invoke
 resource names and response shapes have been tested against fixtures, not a live Azure DevOps organisation.
 
+## Built in: Notion
+
+Use one standalone feed per Notion data source. This connector writes no claim marker and does not
+coordinate shared intake across instances. Share the source with the integration and put its token in
+an environment variable such as `NOTION_TOKEN`. Both Notion commands pin API version `2025-09-03`
+and refuse redirects. `--database` takes a data source ID or a database with exactly one data source.
+
+Start read-only by running `notion items` on its own and checking the output before wiring it to
+`metronome intake`. Set `--ready-statuses` to the comma-separated names the tracker may offer and
+`--done-statuses` to the names to exclude. `--status-property` defaults to `Status` (status or select)
+and `--title-property` to `Name`. Optional `--intent-property` and `--criteria-property` read rich
+text; each nonblank criteria line is one criterion (maximum 50). An empty title becomes `Untitled`.
+`--rank-property` reads a number (unranked last, then creation time and page ID break ties), and
+`--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
+normalised, deduplicated, and limited to 20.
+
+`--owner-property` reads the email of the first person, skipping bots. The integration needs the
+**Read user information including email addresses** capability. With no person, `--owner` supplies
+the fallback; without a people property it is required. The owner is not a claim: a page in a Ready
+status stays Ready even if it has a person assigned. An unset status, or another open status that
+does not correspond to an active local item, is emitted as a foreign claim. Notion refs are
+`notion:<lowercase dashed page ID>`.
+
+To guard against truncated reads, the query uses at most 99 open status options plus the empty
+status condition when done statuses are excluded. At **500 rows or more** intake fails even if the
+last response says there is no next page and omits the completeness marker. Any response with a
+`request_status` marker must say `complete`, including the final response. Broken cursors, partial
+or trashed pages, invalid inline properties and incomplete property-item reads also fail with no
+backlog JSON. A complete empty result prints `{"items":[]}` and can shelf missing Ready items.
+The [pinned fixture checks](../internal/notion/testdata/2025-09-03/README.md) cover the 499/500
+boundary and incomplete markers separately; live captures or a maintainer waiver are required to
+close the wire verification.
+
 ## Example: writing another source command
 
 This Bash command reads issues in the `ready` list. It assumes `pat` is responsible for the work and that
@@ -558,3 +591,41 @@ removed after the call. Failed reads or writes fail the round; errors omit az st
 transition keys and last-written fields are saved in publisher state for retries. Without the state file,
 the command warns that these values will not persist. The PATCH resource, revision test and empty-string
 unassignment have been tested against recorded-shape fixtures, not a live Azure DevOps organisation.
+
+## Built in: Notion publisher
+
+Run `metronome publish --workstream example --name notion -- metronome notion publish ...`, using
+the same data source as intake. Keep `--name` stable: the parent commits the cursor and publisher
+state under that name, including state from a failed round. Running the child on its own does not
+persist state. The integration needs update permissions only when enabling writes. For a read-only
+publisher smoke test, use a Notion integration without update capability and run the child with no
+transition input to validate the schema and mapping before scheduling any writes.
+
+The default mapping sets `In progress` for `claimed`, `adopted`, `submitted`, `pr_open`, `rework`,
+`in_review`, and `approved`, and `Done` for `done`. Repeat `--map TRANSITION=STATUS` to override;
+`--map TRANSITION=` disables a mapping. Targets must already be options. Mapping `planning` also
+requires mapping `ready` so a return to Ready restores a status that intake recognises as ready.
+For example, use `--map 'planning=In progress' --map ready=Ready` and configure `Ready` in the intake
+command's `--ready-statuses`. The publisher only writes status/select by property and option ID and
+never changes the people property.
+
+A full page belonging to another data source is noted and acknowledged without writes. Unexpected
+pages, invalid status properties or failed reads and writes halt the round. Inspect the named page
+or fix access before retrying; `--skip-page ID` explicitly acknowledges the page without requesting
+it, logs the skip and allows the cursor to advance. Repeat the flag for multiple pages. Pending
+writes for skipped pages are converted into a recorded target so later human edits remain protected.
+
+On replay of a committed pending write, a live value equal to the target is adopted without
+another write; a live value equal to the saved base retries the write. Any third value is treated
+as a human edit and left alone, including on later mapped transitions while the baseline is retained.
+Otherwise a recorded baseline differing from live always wins the guard check, even when live
+already equals the requested target. If a write was lost from state but an older baseline remains,
+the live value is left alone. With no committed baseline, live already equal to the target is
+adopted and a different live value is written. These safeguards apply to retained state, not
+concurrent edits between GET and PATCH; the state retains at most 1,000 pages.
+
+`--links-property` names an optional rich-text property for PR links. An exact existing URL is
+not appended again. Otherwise the publisher preserves existing text, links and annotations and
+adds a newline when needed, then the link. A non-text element such as a mention, or 99 or more
+existing elements, leaves links unchanged with a note without preventing the status write. A links
+error fails the round; when status was already saved, a retry does not write status again.

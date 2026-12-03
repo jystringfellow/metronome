@@ -188,6 +188,17 @@ metronome publish --workstream example --name board --every 1m -- metronome ado 
 
 See [Azure DevOps publisher](docs/intake.md#built-in-azure-devops-publisher) for process presets and overrides.
 
+For a standalone Notion source, put the integration token in `NOTION_TOKEN`, set `NOTION_DATABASE`
+to the database or data source ID, and try [Notion intake](docs/intake.md#built-in-notion) directly
+before scheduling the two loops. Use one feed per data source:
+
+```sh
+metronome intake --workstream example --every 10m -- metronome notion items --database "$NOTION_DATABASE" --token-env NOTION_TOKEN --ready-statuses Ready --done-statuses Done --owner pat
+metronome publish --workstream example --name notion --every 1m -- metronome notion publish --database "$NOTION_DATABASE" --token-env NOTION_TOKEN
+```
+
+See [Notion publisher](docs/intake.md#built-in-notion-publisher) for status mapping, PR links and retries.
+
 ```sh
 go build -o metronome ./cmd/metronome
 export PATH="$PWD:$PATH"

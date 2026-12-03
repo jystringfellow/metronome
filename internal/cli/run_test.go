@@ -52,6 +52,8 @@ func runHelper(args []string) (int, error) {
 		switch args[0] {
 		case "metronome":
 			return cli.Run(context.Background(), args[1:], os.Stdout, os.Stderr), nil
+		case "notion-metronome":
+			return cli.RunWithDeps(context.Background(), args[1:], os.Stdout, os.Stderr, cli.Deps{NotionBaseURL: os.Getenv("METRONOME_TEST_NOTION_URL")}), nil
 		case "paired-metronome":
 			return pairedMetronome(args[1:])
 		case "fake-gh", "fake-az":

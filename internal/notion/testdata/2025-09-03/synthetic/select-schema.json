@@ -1,0 +1,10 @@
+{
+  "object": "data_source",
+  "id": "00000000-0000-0000-0000-000000000001",
+  "properties": {
+    "Status": {"type": "select", "id": "status_id", "select": {"options": [
+      {"id": "ready", "name": "Ready"}, {"id": "progress", "name": "In progress"}, {"id": "done", "name": "Done"}
+    ]}},
+    "Name": {"type": "title", "id": "title", "title": {}}
+  }
+}

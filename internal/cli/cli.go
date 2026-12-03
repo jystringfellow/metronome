@@ -170,6 +170,12 @@ Azure DevOps:
   ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE] [--take-assigned WHO,...]
                          read transitions and update work item state, assignee, claim tag and PR links
 
+Notion:
+  notion items --database ID --token-env NAME --ready-statuses S,... [--owner WHO | --owner-property NAME]
+                         print backlog JSON from a Notion data source; see docs/intake.md
+  notion publish --database ID --token-env NAME [--map TRANSITION=STATUS] [--links-property NAME] [--skip-page ID]
+                         read transitions and update Notion status and PR links
+
 HTTP:
   http items --url URL [--token-env NAME] --allow-prefix PREFIX ...
                          fetch backlog JSON from an allowed endpoint, for intake
@@ -202,6 +208,7 @@ type app struct {
 	issues       github.IssueSource
 	boards       ado.Source
 	adoPublisher ado.Publisher
+	notionBase   string
 	projects     github.ProjectBoard
 	gh           github.GH
 	stdin        io.Reader
@@ -212,23 +219,24 @@ type app struct {
 }
 
 type Deps struct {
-	Self         []string
-	ConfigDir    string
-	PROpener     github.PROpener
-	OpenBrowser  func(url string) error
-	Random       func() float64
-	Getenv       func(string) string
-	HTTP         *http.Client
-	GitHub       github.Source
-	PullRequests github.PRSource
-	Issues       github.IssueSource
-	Boards       ado.Source
-	ADOPublisher ado.Publisher
-	Projects     github.ProjectBoard
-	Stdin        io.Reader
-	Terminal     func() bool
-	Now          func() time.Time
-	Wait         func(context.Context, time.Duration) error
+	Self          []string
+	ConfigDir     string
+	PROpener      github.PROpener
+	OpenBrowser   func(url string) error
+	Random        func() float64
+	Getenv        func(string) string
+	HTTP          *http.Client
+	GitHub        github.Source
+	PullRequests  github.PRSource
+	Issues        github.IssueSource
+	Boards        ado.Source
+	ADOPublisher  ado.Publisher
+	NotionBaseURL string
+	Projects      github.ProjectBoard
+	Stdin         io.Reader
+	Terminal      func() bool
+	Now           func() time.Time
+	Wait          func(context.Context, time.Duration) error
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -316,6 +324,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		return a.credentials.token(ctx, *server)
 	}
 	a.adoPublisher = deps.ADOPublisher
+	a.notionBase = deps.NotionBaseURL
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	a.gh = gh
 	a.prOpener = deps.PROpener
@@ -440,6 +449,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.github(ctx, args)
 	case "ado":
 		return a.ado(ctx, args)
+	case "notion":
+		return a.notion(ctx, args)
 	case "http":
 		return a.httpItems(ctx, args)
 	case "tick":

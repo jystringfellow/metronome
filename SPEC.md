@@ -123,6 +123,12 @@ when a merge ask is open.
 ## 4. Work model and backward transitions
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
+- Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
+  page is its owner, not a claim. Intake rejects incomplete query or property reads and any query reaching
+  500 rows. Publishing respects recorded human status edits, persists replay progress and pending writes
+  under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
+  `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
+  The integration writes no claim marker or assignment. See [Notion intake and publishing](docs/intake.md#built-in-notion).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
