@@ -66,7 +66,11 @@ replays it. `metronome github poll` reads each submitted slice's PR through `gh`
 the PR opening, checks on its head, review and merge. Request changes, a `/metronome fix` command and
 new unresolved review comments after a quiet period can queue rework. The brief carries quoted feedback;
 after the runner submits, the poller replies with the recorded commit and resolves addressed threads.
-If review activity or required permissions cannot be read in full, the poller defers both approval and review rework.
+The poller pages review threads, comments and reviews, with 50 GraphQL calls per read by default
+(`--review-page-budget`). On tracked PRs it captures trusted first-page commands before recording PR opening,
+checks and conflict or behind rework. Later-page commands follow those events. Review entry waits for complete,
+settled activity. Incomplete review data holds verdicts, same-head approval recovery and new review or merge
+asks; definite blockers still withdraw existing asks.
 It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.

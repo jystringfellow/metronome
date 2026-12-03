@@ -180,7 +180,13 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   a unique `name` within its workstream (same naming rule), and `batch` (default 100, range 1–1000).
   With `github_permissions` unset, a recognized built-in GitHub publisher gets the full grant; explicit `read` overrides it.
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
-  (an array of repositories in `OWNER/NAME` form, default empty).
+  (an array of repositories in `OWNER/NAME` form, default empty). Optional `review_page_budget` defaults
+  to 50 and must be at least 1. It caps GraphQL calls per PR activity read and separately per bounded
+  snapshot review read, including each read's first page. The per-round required-check read does not count
+  against this budget. PR opening, checks and conflict or behind rework do not wait for follow-up pages.
+  On tracked PRs, first-page commands precede those events and later-page commands follow them. Review
+  entry waits for complete, settled activity; incomplete review data holds review verdicts and is reported
+  as a poll error.
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
   `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan` or `release`);
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can

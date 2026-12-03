@@ -73,8 +73,8 @@ func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview,
 	if snap.State == PROpen {
 		_ = g.requiredChecks(ctx, target.Host, snap)
 	}
-	if reason := snap.notReadyReason(target.Approvers); reason != "" {
-		return MergePreview{}, errors.New(reason)
+	if readiness := snap.mergeReadiness(target.Approvers); readiness.Readiness != ReadinessReady {
+		return MergePreview{}, errors.New(readiness.Reason)
 	}
 	method, err := g.mergeMethod(ctx, target, pr.Base)
 	if err != nil {

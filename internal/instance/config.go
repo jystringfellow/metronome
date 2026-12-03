@@ -281,7 +281,15 @@ func (p Publisher) BatchSize() int {
 
 type Poll struct {
 	Schedule
-	AdoptRepos []string `json:"adopt_repos"`
+	AdoptRepos       []string `json:"adopt_repos"`
+	ReviewPageBudget *int     `json:"review_page_budget"`
+}
+
+func (poll Poll) Budget() int {
+	if poll.ReviewPageBudget == nil {
+		return github.DefaultReviewPageBudget
+	}
+	return *poll.ReviewPageBudget
 }
 
 func Load(path string, override ...func(*Config)) (Config, error) {
@@ -494,6 +502,9 @@ func (cfg Config) validate() error {
 		}
 	}
 	if cfg.GitHubPoll != nil {
+		if cfg.GitHubPoll.Budget() < 1 {
+			return fmt.Errorf("github_poll: review_page_budget must be at least 1")
+		}
 		if err := cfg.GitHubPoll.Schedule.validate(); err != nil {
 			return fmt.Errorf("github_poll: %w", err)
 		}

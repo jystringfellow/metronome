@@ -122,9 +122,9 @@ func TestPollReadyForReviewHold(t *testing.T) {
 		}, func(test *commandPoll) { test.reviews.activity.Threads[0].Resolved = true }},
 		{"no source", "no review source", 0, func(test *commandPoll) { test.poller.Reviews = nil }, func(test *commandPoll) { test.poller.Reviews = test.reviews }},
 		{"read error", "review activity unavailable", 1, func(test *commandPoll) { test.reviews.activityErr = failure }, func(test *commandPoll) { test.reviews.activityErr = nil }},
-		{"truncated", "review activity incomplete", 0, func(test *commandPoll) { test.reviews.activity.Truncated = true }, func(test *commandPoll) { test.reviews.activity.Truncated = false }},
+		{"truncated", "review activity incomplete", 1, func(test *commandPoll) { test.reviews.activity.Truncated = true }, func(test *commandPoll) { test.reviews.activity.Truncated = false }},
 		{"empty viewer", "viewer unknown", 0, func(test *commandPoll) { test.reviews.activity.Viewer = "" }, func(test *commandPoll) { test.reviews.activity.Viewer = "example[bot]" }},
-		{"other head", "review activity is not for the current head", 0, func(test *commandPoll) { test.reviews.head = func() string { return "other" } }, func(test *commandPoll) { test.reviews.head = func() string { return test.snap.HeadSHA } }},
+		{"other head", "review activity is not for the current head", 1, func(test *commandPoll) { test.reviews.head = func() string { return "other" } }, func(test *commandPoll) { test.reviews.head = func() string { return test.snap.HeadSHA } }},
 		{"empty head", "review activity is not for the current head", 0, func(test *commandPoll) { test.reviews.head = nil }, func(test *commandPoll) { test.reviews.head = func() string { return test.snap.HeadSHA } }},
 		{"thread permission error", "review permission unavailable", 1, func(test *commandPoll) {
 			test.reviews.activity.Visibility, test.reviews.permissionErr = "PUBLIC", failure
@@ -191,7 +191,7 @@ func TestPollReadyForReviewWaitsForPendingReplies(t *testing.T) {
 	test.submit(run, flow.ReviewReply{Comment: "A", Addressed: true})
 	test.snap.HeadSHA = "head-b"
 	test.reviews.activity.HeadSHA, test.reviews.head = "head-a", nil
-	test.heldPoll("review activity is not for the current head", 0, "pr-opened", "checks")
+	test.heldPoll("review activity is not for the current head", 1, "pr-opened", "checks")
 	if test.reviews.conversationPosts != 0 {
 		t.Fatal(test.reviews)
 	}

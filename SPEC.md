@@ -238,8 +238,8 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   the PR author or viewer comments in that thread strictly later. An unanswered thread with a live trusted fix
   command or an uncarried recorded fix command does not hold review entry: command rework can answer it.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
-  unreadable, incomplete or wrong-head activity,
-  failed capture or permission reads, and an unknown viewer fail closed.
+  unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
+  fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
 - On first admission and after approval withdrawal, the hold starts command tracking in `pr_open`. Its floor
   is `ReadySince`: the first recorded green, non-draft checks time for the head. If checks were already green
   without that timestamp, the poller records the floor before starting the hold; an engine hold without a
@@ -248,9 +248,13 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   rework reuses its tracking. Changing back to draft does not pause existing tracking.
 - Outside the hold, tracking normally fixes a floor at the latest of head recording, rework start and entry
   to review. Capture records trusted commands once, strictly after both the tracking floor and the first PR
-  recording. The held capture pass scans resolved as well as unresolved threads so a command resolved before
-  the next read is not lost. Other capture passes skip resolved threads. Reply writes invalidate the activity
-  read; the poller reads and captures again before admission. Capture does not advance status or version.
+  recording. On an already tracked PR, first-page commands are captured before lifecycle recording (PR opening,
+  checks, conflict or behind rework, and merge or closure observations). Later-page commands follow those
+  observations and precede verdicts. `ready-for-review` is separate and waits for complete, settled activity.
+  The held capture pass runs over the full paged read and scans resolved as well as unresolved threads so a
+  command resolved before the next
+  read is not lost. Other capture passes skip resolved threads. Reply writes invalidate the activity read;
+  admission and verdicts use a fresh full read. Capture does not advance status or version.
   Approval ends the capture window and resets the floor but keeps seen IDs; replacing the PR resets tracking
   and discards its old uncarried commands.
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
@@ -268,6 +272,17 @@ Backward transitions (Decided). Rework outranks new pulls for the next free Exec
   quiet period when the command setting is enabled. A green rerun that would restore approval instead queues
   command rework if the current PR has uncarried commands. The newest uncarried command supplies the author.
   If none of the waiting commands would have a reply entry, the newest gets a fallback entry so it can be answered.
+- Polling pages review threads, thread comments, conversation comments and reviews. PR opening, checks and
+  conflict or behind rework do not wait for follow-up pages. Each activity read and each bounded snapshot
+  review read allows 50 GraphQL calls by default,
+  including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
+  Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
+  Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
+  withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an
+  unanswered trusted thread) even when the snapshot review list is incomplete. Visible trusted commands can
+  still be captured from partial activity. A merged or closed PR gets no verdicts or snapshot review-list
+  completion. Pending replies still use bounded activity to find existing markers, post replies and resolve
+  addressed threads.
 
 ## 5. Humans in the loop
 

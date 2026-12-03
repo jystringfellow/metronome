@@ -31,6 +31,40 @@ func TestMergeSnapshot(t *testing.T) {
 	}
 }
 
+func TestMergeReadinessMatrix(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*Snapshot)
+		want Readiness
+	}{
+		{"unknown mergeability", func(snap *Snapshot) { snap.Mergeable = "UNKNOWN" }, ReadinessUnknown},
+		{"unknown with failed checks", func(snap *Snapshot) { snap.Mergeable, snap.HeadChecks = "UNKNOWN", ChecksFailure }, ReadinessNotReady},
+		{"unknown with pending checks", func(snap *Snapshot) { snap.Mergeable, snap.HeadChecks = "UNKNOWN", ChecksPending }, ReadinessNotReady},
+		{"unknown draft", func(snap *Snapshot) { snap.Mergeable, snap.Draft = "UNKNOWN", true }, ReadinessNotReady},
+		{"unknown conflict", func(snap *Snapshot) { snap.Mergeable, snap.MergeState = "UNKNOWN", "DIRTY" }, ReadinessNotReady},
+		{"unknown blocked", func(snap *Snapshot) { snap.Mergeable, snap.MergeState = "UNKNOWN", "BLOCKED" }, ReadinessNotReady},
+		{"unknown with changes", func(snap *Snapshot) { snap.Mergeable, snap.Reviews[0].State = "UNKNOWN", ReviewChangesRequested }, ReadinessNotReady},
+		{"unknown with stale approval", func(snap *Snapshot) { snap.Mergeable, snap.Reviews[0].CommitSHA = "UNKNOWN", "stale" }, ReadinessNotReady},
+		{"incomplete", func(snap *Snapshot) { snap.ReviewsIncomplete = true }, ReadinessUnknown},
+		{"incomplete with checks failure", func(snap *Snapshot) { snap.ReviewsIncomplete, snap.HeadChecks = true, ChecksFailure }, ReadinessNotReady},
+		{"unavailable merge state", func(snap *Snapshot) { snap.MergeState = "" }, ReadinessNotReady},
+		{"not mergeable", func(snap *Snapshot) { snap.Mergeable = "" }, ReadinessNotReady},
+		{"clean", func(*Snapshot) {}, ReadinessReady},
+		{"hooks", func(snap *Snapshot) { snap.MergeState = "HAS_HOOKS" }, ReadinessReady},
+		{"unstable", func(snap *Snapshot) { snap.MergeState = "UNSTABLE" }, ReadinessReady},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snap := Snapshot{State: PROpen, HeadSHA: "head", HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN",
+				Reviews: []Review{{Author: "pat", State: ReviewApproved, CommitSHA: "head"}}}
+			test.edit(&snap)
+			result := snap.mergeReadiness(nil)
+			if result.Readiness != test.want || snap.readyToMerge(nil) != (test.want == ReadinessReady) {
+				t.Fatal(result, test.want)
+			}
+		})
+	}
+}
+
 func TestMergeReconcile(t *testing.T) {
 	for _, test := range []struct {
 		name                                    string

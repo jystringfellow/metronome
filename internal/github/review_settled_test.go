@@ -49,7 +49,7 @@ func TestReviewSettled(t *testing.T) {
 		{"read error", func(f *fixture) { f.read.Err = failure }, ReadinessUnknown, "", failure},
 		{"truncated read", func(f *fixture) { f.read.Truncated = true }, ReadinessUnknown, "", nil},
 		{"truncated activity", func(f *fixture) { f.read.Activity.Truncated = true }, ReadinessUnknown, "", nil},
-		{"failed capture", func(f *fixture) { f.read.captureAttempted = true }, ReadinessUnknown, "", nil},
+		{"failed capture", func(f *fixture) { f.read.capturedStage = readFull }, ReadinessUnknown, "", nil},
 		{"empty viewer", func(f *fixture) { f.read.Activity.Viewer = "" }, ReadinessUnknown, "", nil},
 		{"empty head", func(f *fixture) { f.read.Activity.HeadSHA = "" }, ReadinessUnknown, "", nil},
 		{"wrong head", func(f *fixture) { f.read.Activity.HeadSHA = "other" }, ReadinessUnknown, "", nil},
