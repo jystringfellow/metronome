@@ -1,0 +1,117 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func inboxActor(ctx context.Context, client api.Client) (string, error) {
+	var who api.Identity
+	if err := client.Get(ctx, "/v1/whoami", &who); err != nil {
+		return "", err
+	}
+	if who.Actor == "" {
+		return "", errors.New("actor is unknown; sign in or set --as for a local tracker")
+	}
+	return who.Actor, nil
+}
+
+func inboxPath(actor string) string {
+	if actor == "." || actor == ".." {
+		return "/v1/inbox/" + strings.Repeat("%2E", len(actor))
+	}
+	return "/v1/inbox/" + url.PathEscape(actor)
+}
+
+func inboxItem(board api.Board, id string) *flow.Item {
+	index := slices.IndexFunc(board.Items, func(item flow.Item) bool { return item.ID == id })
+	if index < 0 {
+		return nil
+	}
+	return &board.Items[index]
+}
+
+func inboxSlice(board api.Board, id string) *flow.Slice {
+	index := slices.IndexFunc(board.Slices, func(slice flow.Slice) bool { return slice.ID == id })
+	if index < 0 {
+		return nil
+	}
+	return &board.Slices[index]
+}
+
+func inboxTools(flag flow.Flag, item *flow.Item) (string, []string, int64) {
+	switch {
+	case flag.Ask == flow.AskMerge:
+		return "merge_pr", nil, 0
+	case flag.Subject.Kind == flow.SubjectItem && item != nil:
+		switch {
+		case item.ReleaseSignoff == flag.ID:
+			return "sign_off_release", nil, 0
+		case flag.Ask == flow.AskApprove:
+			return "approve_plan", []string{"send_back_plan"}, item.ProposalRevision
+		case item.AutoApproval != nil && item.AutoApproval.NoticeID == flag.ID:
+			return "answer_ask", []string{"send_back_plan"}, item.ProposalRevision
+		}
+	}
+	return "answer_ask", nil, 0
+}
+
+type inboxAsk struct {
+	ID               string       `json:"id"`
+	Type             flow.AskType `json:"type"`
+	Subject          flow.Subject `json:"subject"`
+	Question         string       `json:"question"`
+	RaisedAt         time.Time    `json:"raised_at"`
+	ItemID           string       `json:"item_id"`
+	SliceID          string       `json:"slice_id"`
+	Tool             string       `json:"tool"`
+	OtherTools       []string     `json:"other_tools,omitempty"`
+	ProposalRevision int64        `json:"proposal_revision,omitempty"`
+}
+
+func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	client := *s.app.client
+	actor, err := inboxActor(ctx, client)
+	if err != nil {
+		return s.fail(err)
+	}
+	var flags []flow.Flag
+	if err := client.Get(ctx, inboxPath(actor), &flags); err != nil {
+		return s.fail(err)
+	}
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil {
+		return s.fail(err)
+	}
+	asks := make([]inboxAsk, 0, len(flags))
+	for _, flag := range flags {
+		if flag.Closed || flag.Owner != actor {
+			continue
+		}
+		ask := inboxAsk{ID: flag.ID, Type: flag.Ask, Subject: flag.Subject, Question: flag.Question, RaisedAt: flag.RaisedAt}
+		switch flag.Subject.Kind {
+		case flow.SubjectItem:
+			ask.ItemID = flag.Subject.ID
+		case flow.SubjectSlice:
+			ask.SliceID = flag.Subject.ID
+			if slice := inboxSlice(board, ask.SliceID); slice != nil {
+				ask.ItemID = slice.ItemID
+			}
+		}
+		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(flag, inboxItem(board, ask.ItemID))
+		asks = append(asks, ask)
+	}
+	notice := "Inbox actions require your confirmation in this MCP client."
+	if !s.write {
+		notice = "To use the suggested inbox tools, start metronome mcp --write without a runner or run token."
+	}
+	return s.reply(map[string]any{"actor": actor, "asks": asks, "notice": notice})
+}

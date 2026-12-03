@@ -1,0 +1,209 @@
+package cli_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const mcpMergeHead = "c93d9229bbee5cda699d19a474b5eaaef95f77d3"
+
+type fakeMergeGH struct{ dir string }
+
+func setupFakeMergeGH(t *testing.T) *fakeMergeGH {
+	t.Helper()
+	dir := t.TempDir()
+	const gh = `#!/bin/sh
+{
+  printf '<%s>|' "$@"
+  printf '\n'
+} >> "$GH_FIXTURE_DIR/calls"
+env | awk '/^(GH_HOST|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|METRONOME_[A-Z0-9_]*|HOME|PATH)=/' >> "$GH_FIXTURE_DIR/child-env"
+case "$*" in
+  'pr view '*) fixture=pr_view ;;
+  'api graphql '*) fixture=graphql_merge_flags ;;
+  *'/rules/branches/'*) fixture=rules_branches ;;
+  *'/branches/'*) fixture=branches ;;
+  *' -X PUT '*) fixture=merge_put ;;
+  *) printf 'unexpected gh args\n' >&2; exit 1 ;;
+esac
+cat "$GH_FIXTURE_DIR/$fixture.json"
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []string{"pr_view", "graphql_merge_flags", "rules_branches", "branches", "merge_put"} {
+		data, err := os.ReadFile(filepath.Join("..", "github", "testdata", "merge", fixture+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fixture+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_FIXTURE_DIR", dir)
+	t.Setenv("GH_HOST", "")
+	return &fakeMergeGH{dir: dir}
+}
+
+func (fake *fakeMergeGH) log(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fake.dir, "calls"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (fake *fakeMergeGH) replace(fixture, old, new string) error {
+	path := filepath.Join(fake.dir, fixture+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(data), old) {
+		return fmt.Errorf("fixture %s does not contain %s", fixture, old)
+	}
+	return os.WriteFile(path, []byte(strings.ReplaceAll(string(data), old, new)), 0o600)
+}
+
+func seedMergeAsk(t *testing.T, e *env) flow.Flag {
+	t.Helper()
+	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
+		[]flow.SliceSpec{{Title: "Export", Repo: "acme/app", Approvers: []string{"rev"}}})
+	e.ok("runner", "next", "--runner", "runner")
+	e.ok("runner", "submit", "R1", "--branch", "export")
+	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "github"}
+	pr := api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: mcpMergeHead, Success: true, By: "rev", URL: "https://hostile.example.com/acme/app/pull/7"}
+	for _, event := range []string{"pr-opened", "checks", "ready-for-review", "approved", "merge-ready"} {
+		if err := client.Post(t.Context(), "/v1/github/"+event, "", pr, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flags := e.board().Flags
+	if len(flags) != 1 || flags[0].Ask != flow.AskMerge || !strings.Contains(flags[0].Question, "https://hostile.example.com/") {
+		t.Fatal(flags)
+	}
+	return flags[0]
+}
+
+func TestMCPMergePinsLiveDetails(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, test := range []struct{ name, fixture, from, to string }{
+			{"base", "pr_view", `"trunk"`, `"release/v1"`},
+			{"method", "graphql_merge_flags", `"mergeCommitAllowed":true`, `"mergeCommitAllowed":false`},
+			{"title", "pr_view", `"Export records"`, `"Other change"`},
+			{"head", "pr_view", mcpMergeHead, strings.Repeat("c", 40)},
+		} {
+			t.Run(version+"/"+test.name, func(t *testing.T) {
+				scenario := writeFixture(t, "merge_pr")
+				before := scenario.engine.LastSeq()
+				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: version,
+					elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+						if err := scenario.fake.replace(test.fixture, test.from, test.to); err != nil {
+							return nil, err
+						}
+						return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+					}}, mcpArgs("pat", "--write")...)
+				out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "merge_pr", Arguments: scenario.args})
+				assertToolError(t, out, err, "conflict", 409)
+				assertNoWrite(t, scenario, before)
+				if test.name == "base" && !strings.Contains(scenario.fake.log(t), "<repos/acme/app/rules/branches/release%2Fv1>") {
+					t.Fatal("base branch was not escaped")
+				}
+			})
+		}
+	}
+}
+
+func TestMCPMergeEnvironment(t *testing.T) {
+	for _, host := range []string{"", "github.example.com"} {
+		t.Run("host="+host, func(t *testing.T) {
+			scenario := writeFixture(t, "merge_pr")
+			t.Setenv("GH_HOST", host)
+			if host == "" {
+				host = "github.com"
+			}
+			keys := []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "METRONOME_GITHUB_APP_ID", "METRONOME_SERVER_EXAMPLE", "METRONOME_TOKEN"}
+			for _, key := range keys {
+				t.Setenv(key, "secret-for-"+key)
+			}
+			args := mcpArgs("pat", "--write")
+			args[1] = "http://127.0.0.1"
+			before := scenario.engine.LastSeq()
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: acceptMCP}, args...)
+			var output map[string]any
+			peer.ok("merge_pr", scenario.args, &output)
+			assertConfirmedWrite(t, scenario, "merge_pr", before, output)
+			for _, line := range strings.Split(strings.TrimSpace(scenario.fake.log(t)), "\n") {
+				if strings.Contains(line, "hostile.example.com") || (!strings.Contains(line, "<--hostname>|<"+host+">") && !strings.Contains(line, "<--repo>|<"+host+"/acme/app>")) {
+					t.Fatalf("gh invocation has an unpinned host: %s", line)
+				}
+			}
+			data, err := os.ReadFile(filepath.Join(scenario.fake.dir, "child-env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			environment := string(data)
+			for _, key := range keys {
+				if strings.Contains(environment, key+"=") || strings.Contains(environment, "secret-for-"+key) {
+					t.Errorf("gh received %s", key)
+				}
+			}
+			if strings.Contains(environment, "\nMETRONOME_") || strings.HasPrefix(environment, "METRONOME_") || !strings.Contains(environment, "GH_HOST="+host+"\n") || !strings.Contains(environment, "PATH=") || !strings.Contains(environment, "HOME=") {
+				t.Fatal("gh environment does not preserve cached-login setup or contains Metronome variables")
+			}
+		})
+	}
+}
+
+func acceptMCP(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+}
+
+func TestMCPMergeAskRefusals(t *testing.T) {
+	for _, test := range []string{"other owner", "closed", "passed head"} {
+		t.Run(test, func(t *testing.T) {
+			scenario := writeFixture(t, "merge_pr")
+			actor := "pat"
+			switch test {
+			case "other owner":
+				actor = "sam"
+			case "closed":
+				client := api.Client{BaseURL: scenario.env.serverURL(), HTTP: scenario.env.http, Actor: "github"}
+				if err := client.Post(t.Context(), "/v1/github/merge-ready", "", api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: mcpMergeHead}, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "passed head":
+				scenario.args["head_sha"] = strings.Repeat("c", 40)
+			}
+			before := scenario.engine.LastSeq()
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: acceptMCP}, mcpArgs(actor, "--write")...)
+			peer.fails("merge_pr", scenario.args)
+			assertNoWrite(t, scenario, before)
+			if scenario.fake.log(t) != "" {
+				t.Fatal("ineligible merge accessed GitHub")
+			}
+		})
+	}
+}
+
+func TestMCPMergeUnknownOutcome(t *testing.T) {
+	scenario := writeFixture(t, "merge_pr")
+	if err := os.Remove(filepath.Join(scenario.fake.dir, "merge_put.json")); err != nil {
+		t.Fatal(err)
+	}
+	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: acceptMCP}, mcpArgs("pat", "--write")...)
+	peer.fails("merge_pr", scenario.args, "outcome unknown", "check the PR")
+	if count := strings.Count(scenario.fake.log(t), "<-X>|<PUT>"); count != 1 {
+		t.Fatalf("want a single PUT, got %d", count)
+	}
+}

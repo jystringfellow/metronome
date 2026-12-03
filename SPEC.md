@@ -141,6 +141,8 @@ Humans are a flag and an inbox, not a stage.
 - The inbox is a query per person, oldest first, not a column.
 - Every ask has a timeout: remind, then reassign, then park. Nothing waits silently.
 
+The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
+
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:
 
 - Backlog, Decide: the human sets the top of the ranked list and kills items. The agent keeps discovering and scoring. The queue stays as ranked.
@@ -262,7 +264,22 @@ Behavior:
 - One protocol, two doors: an MCP server where a tool supports it, and a CLI everywhere else. Both call the same tracker API.
 - Identity: the engineer signs in once and the connector holds a person token for next_work and my_inbox, which run before any claim. On claim it swaps to a token scoped to the claimed item only. Each session gets a runner id and a lease. Lease and heartbeat length are Open.
 - Offline: events queue locally with ids and replay on reconnect. The tracker ignores duplicates and trusts git and CI events over late reports.
-- Least privilege: the connector cannot approve, merge, or change limits. Those stay with the tracker and humans.
+- Least privilege: runner sessions cannot approve, merge, or change limits. The tracker still decides
+  writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
+  inbox actions, not grant them new privileges.
+
+`my_inbox` is available on every local stdio MCP session. Opt in with `metronome mcp --write` to also
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr`. A session with a
+runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
+the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
+does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
+and flag ID. Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+
+Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
+person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
+Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
+the tracker directly; its usual GitHub observation records the result.
 
 Adapter anatomy:
 
