@@ -77,12 +77,24 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
   fields; `--auth-scopes` accepts comma-separated values. See [authentication](authentication.md).
+- `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
+  the same fields and validation as workstream entries. Unknown fields are refused, including inside
+  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
+  `adopt_label` and `repos` are not allowed. Each field resolves from the workstream's own value, then
+  the instance default, then the built-in value. This applies to file-declared and runtime-created
+  workstreams, including `default`. The service loads canonical values (for example, it lowercases,
+  sorts and deduplicates bot logins and strips their `[bot]` suffix). For example:
+
+  ```json
+  {"version": 1, "workstream_defaults": {"review": {"trusted_bots": ["example-bot"]}}}
+  ```
+
 - `workstreams`: defaults to an empty array. Each `name` is unique and follows the workstream naming rule
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
 - `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
   list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
-- `limits`: optional nonnegative integers, including zero. On creation the defaults are Ready 10, Plan 3,
-  Execute 5, Review 8 and Release 2. Omitted limits on existing streams are left alone.
+- `limits`: optional nonnegative integers, including zero. The built-in defaults are Ready 10, Plan 3,
+  Execute 5, Review 8 and Release 2. Omitted limits leave existing overrides alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
   ignoring case and surrounding whitespace, at most 50 characters, with no comma.
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
@@ -118,6 +130,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
   reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
+- `plan_gate`: optional plan approval policy, for example `{"approval":"human_from_tier","human_from_tier":2}`.
+  `approval` can also be `always` or `never`; omit `human_from_tier` for those modes. With
+  `human_from_tier` approval, the tier must be 1–3. Omitting `plan_gate` leaves the existing override alone.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
@@ -155,11 +170,23 @@ Treat the configuration as trusted operator input, not a file supplied by an unt
 
 ## Startup and supervision
 
-The file is validated before opening the database. After replay, the service creates missing workstreams
-and updates declared limits and labels through normal tracker commands. Undeclared workstreams and publisher
-cursors are not removed. Changes use existing events; restarting unchanged adds no workstream events.
+The file is validated before opening the database or listening. After replay, the service creates missing
+workstreams and applies their declared settings through normal tracker commands. Undeclared workstreams
+and publisher cursors are not removed. Workstream changes use existing events; restarting unchanged adds
+no workstream events. Release slots are not taken while the file is being applied. Waiting items can
+take slots at the first tick after startup completes: a scheduled tick, an explicit `metronome tick`,
+or the implicit tick before a command such as a Release claim.
 If applying a setting fails, the service exits without starting any loops. Earlier settings may have been
 applied; the next start can converge after the configuration is corrected.
+
+Instance defaults take effect on restart. They have no runtime API or events, and changing only defaults
+does not write events during startup application. Use `metronome workstream set NAME --inherit FIELD` to
+clear a workstream's override and fall back to the instance default or built-in value. A field still
+declared in the file becomes the workstream's own value again on restart, even after `--inherit`.
+To keep inheriting, remove the field from the file and clear the override with `--inherit`.
+An explicit `"trusted_bots": []` on a workstream owns the empty list and blocks the instance default.
+`metronome workstream list --json` is the complete view of effective settings and their `sources`;
+the text line `NAME from defaults: review.trusted_bots` is a summary of fields inherited from the instance.
 
 Each loop runs immediately and independently, with no overlapping rounds of that loop. On success the
 next round waits the configured interval minus the elapsed round time (at least zero). Errors and panics

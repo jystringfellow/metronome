@@ -1445,7 +1445,7 @@ func (d *decider) fillReleaseSlot(ws string) {
 }
 
 func (d *decider) fillReleaseSlots(ws string, free int) {
-	if free <= 0 {
+	if d.holdRelease || free <= 0 {
 		return
 	}
 	var waiting []*Item

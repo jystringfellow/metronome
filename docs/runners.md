@@ -16,7 +16,8 @@ add an `operators` entry to the [instance configuration](configuration.md) to al
 
 Review, merge, Release, plan approval and stage limits resolve field by field: first the workstream's own
 value, then the instance default if provided, then the built-in value. This also applies to runtime-created
-workstreams and `default`. Setting a field makes it an override even if the effective value is unchanged.
+workstreams and `default`. Set instance defaults in the [instance file](configuration.md#file-contract).
+Setting a field makes it an override even if the effective value is unchanged.
 To resume inheriting, run `metronome workstream set NAME --inherit review.trusted_bots,limits.ready`, or
 `POST /v1/workstreams/{name}/inherit` with `{"fields":["review.trusted_bots","limits.ready"]}`. Do not
 combine `--inherit` with other settings flags. Clearing an already inherited field has no effect.
@@ -1143,9 +1144,11 @@ through Release too; they finish on a successful release report without sign-off
 items at their last merge. Final PR approval fixes the path: switching to `none` leaves items already
 in or waiting for Release on that path. Open release runs can still report and raise the owner's sign-off
 ask at tiers 2 and 3. Switching away from `none` does not reroute items approved under it.
-Each tick fills free Release slots from items already awaiting Release, ordered by rank and then item ID.
-Raising a workstream's Release limit explicitly, including by inheriting a higher limit, fills slots in
-that command. Lowering the limit does not revoke slots already held.
+A tick fills free Release slots from items already awaiting Release, ordered by rank and then item ID.
+Startup application holds admission until the first tick after startup completes, whether scheduled,
+explicit, or implicit before a command such as a claim. At runtime, raising a workstream's Release limit
+explicitly, including by inheriting a higher limit, fills slots in that command. Lowering the limit does
+not revoke slots already held.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping

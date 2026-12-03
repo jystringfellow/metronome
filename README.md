@@ -224,6 +224,9 @@ metronome intake --workstream default -- metronome ado items --org https://dev.a
 
 Run `metronome help` for every command.
 
+Set `workstream_defaults` in the [instance file](docs/configuration.md#file-contract) to provide defaults
+for every workstream, including those created at runtime and `default`.
+
 A hand proposal needs a different actor to approve it. A token-verified run proposal needs the item owner's
 approval in a separate request, even when the owner launched the planner. Without the run token only the
 claimant can propose through the run, and a different actor must approve.

@@ -8,7 +8,124 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestParseWorkstreamDefaults(t *testing.T) {
+	for _, trust := range []string{`["Team", "acme", "team"]`, `"Team,acme,team"`} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{
+			"review":{"trusted_bots":[" Team-Bot[bot] ","acme-bot","team-bot"],"trust":` + trust + `,
+				"quiet_period":"2m","reply_footer":"Example reply.","pr_footer":"Example PR."},
+			"merge":{"on_conflict":"ignore"},"release":{"claim_tiers":"none"},
+			"plan_gate":{"approval":"human_from_tier","human_from_tier":2},"limits":{"review":0}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		review := cfg.WorkstreamDefaults.Review
+		if !slices.Equal(*review.TrustedBots, []string{"acme-bot", "team-bot"}) || *review.Trust != "logins" ||
+			!slices.Equal(*review.Logins, []string{"acme", "team"}) || *review.QuietSeconds != 120 ||
+			*review.ReplyFooter != "Example reply." || *review.PRFooter != "Example PR." {
+			t.Fatalf("unexpected review defaults: %+v", review)
+		}
+		settings, err := cfg.WorkstreamDefaults.Flow()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *settings.Merge.OnConflict != "ignore" || settings.Release.ClaimTiers != "none" ||
+			*settings.PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) || *settings.Limits.Review != 0 {
+			t.Fatalf("unexpected defaults: %+v", settings)
+		}
+		engineConfig := flow.DefaultConfig()
+		engineConfig.WorkstreamDefaults = settings
+		if _, err := flow.NewEngine(t.Context(), engineConfig, store.NewMemory(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWorkstreamDefaultsUnknownFields(t *testing.T) {
+	for _, test := range []struct{ field, block string }{
+		{"run_as", `{"run_as":"team"}`},
+		{"owners", `{"owners":[]}`},
+		{"name", `{"name":"team"}`},
+		{"adopt_label", `{"adopt_label":"team"}`},
+		{"repos", `{"repos":[]}`},
+		{"reveiw", `{"reveiw":{}}`},
+		{"trusted_bot", `{"review":{"trusted_bot":[]}}`},
+		{"on_conficts", `{"merge":{"on_conficts":"ignore"}}`},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			_, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":` + test.block + `}`))
+			if err == nil || !strings.Contains(err.Error(), "workstream_defaults:") || !strings.Contains(err.Error(), `unknown field "`+test.field+`"`) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestWorkstreamDefaultsInvalid(t *testing.T) {
+	for _, test := range []struct{ name, fields string }{
+		{"conflict", `"merge":{"on_conflict":"bad"}`},
+		{"claim tiers", `"release":{"claim_tiers":"bad"}`},
+		{"plan tier", `"plan_gate":{"approval":"human_from_tier","human_from_tier":4}`},
+		{"missing tier", `"plan_gate":{"approval":"human_from_tier"}`},
+		{"unexpected tier", `"plan_gate":{"approval":"always","human_from_tier":2}`},
+		{"limit", `"limits":{"review":-1}`},
+		{"bot", `"review":{"trusted_bots":["example_bot"]}`},
+		{"trust", `"review":{"trust":[]}`},
+		{"footer comment", `"review":{"reply_footer":"<!--"}`},
+		{"footer whitespace", `"review":{"pr_footer":" trailing space "}`},
+		{"footer UTF-8", "\"review\":{\"reply_footer\":\"\xff\"}"},
+		{"quiet period", `"review":{"quiet_period":"bad"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(`{"version":1,"workstream_defaults":{`+test.fields+`}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "workstream_defaults:") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestParseEmptyWorkstreamDefaults(t *testing.T) {
+	for _, block := range []string{"", `,"workstream_defaults":null`, `,"workstream_defaults":{}`} {
+		cfg, err := Parse(strings.NewReader(`{"version":1` + block + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := cfg.WorkstreamDefaults.Flow(); err != nil || !reflect.DeepEqual(got, flow.WorkstreamDefaults{}) {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+func TestParseWorkstreamPlanGate(t *testing.T) {
+	for _, test := range []struct {
+		gate string
+		ok   bool
+	}{
+		{`{"approval":"human_from_tier","human_from_tier":2}`, true},
+		{`{"approval":"human_from_tier","human_from_tier":4}`, false},
+		{`{"approval":"bad"}`, false},
+		{`{"approval":"never","extra":true}`, false},
+	} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"plan_gate":` + test.gate + `,"name":"team"}]}`))
+		if !test.ok {
+			if err == nil || !strings.Contains(err.Error(), "workstream team") {
+				t.Fatal(test.gate, err)
+			}
+			continue
+		}
+		if err != nil || *cfg.Workstreams[0].PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) {
+			t.Fatal(cfg, err)
+		}
+	}
+}
 
 func TestNotifyConfig(t *testing.T) {
 	for _, test := range []struct {

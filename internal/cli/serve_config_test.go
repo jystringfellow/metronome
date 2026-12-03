@@ -96,6 +96,12 @@ func TestReleaseServiceEnvIsReady(t *testing.T) {
 
 func startConfiguredReleaseService(t *testing.T, db, config string) (api.Client, func()) {
 	t.Helper()
+	client, _, stop := startConfiguredService(t, db, config)
+	return client, stop
+}
+
+func startConfiguredService(t *testing.T, db, config string) (api.Client, *runOutputBuffer, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	started, done := make(chan string, 1), make(chan int, 1)
 	var log runOutputBuffer
@@ -126,7 +132,244 @@ func startConfiguredReleaseService(t *testing.T, db, config string) (api.Client,
 		var readiness struct{ Status string }
 		return client.Get(probe, "/readyz", &readiness) == nil && readiness.Status == "ready"
 	})
-	return client, stop
+	return client, &log, stop
+}
+
+func writeServeConfig(t *testing.T, path, config string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func workstreamViews(t *testing.T, client api.Client) []flow.WorkstreamView {
+	t.Helper()
+	var views []flow.WorkstreamView
+	if err := client.Get(t.Context(), "/v1/workstreams", &views); err != nil {
+		t.Fatal(err)
+	}
+	return views
+}
+
+func workstreamList(t *testing.T, client api.Client, flags ...string) string {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	args := append([]string{"--server", client.BaseURL, "--as", client.Actor, "workstream", "list"}, flags...)
+	if code := cli.Run(t.Context(), args, &out, &errOut); code != 0 {
+		t.Fatalf("workstream list exited %d: %s", code, errOut.String())
+	}
+	return out.String()
+}
+
+func createRuntimeWorkstream(t *testing.T, client api.Client) {
+	t.Helper()
+	if err := client.Post(t.Context(), "/v1/workstreams", "", api.WorkstreamCreateRequest{Name: "runtime"}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeInvalidWorkstreamDefaults(t *testing.T) {
+	for _, test := range []struct{ config, diagnostic string }{
+		{`"workstream_defaults":{"merge":{"on_conflict":"bad"}}`, "workstream_defaults:"},
+		{`"workstream_defaults":{"review":{"trust":[]}}`, "workstream_defaults:"},
+		{`"workstream_defaults":{"plan_gate":{"approval":"human_from_tier","human_from_tier":4}}`, "workstream_defaults:"},
+		{`"workstreams":[{"name":"team","plan_gate":{"approval":"human_from_tier","human_from_tier":4}}]`, "workstream team:"},
+	} {
+		dir := t.TempDir()
+		config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+		writeServeConfig(t, config, `{"version":1,`+test.config+`}`)
+		var out, errOut bytes.Buffer
+		if code := cli.Run(t.Context(), []string{"serve", "--config", config, "--db", db, "--addr", "127.0.0.1:0"}, &out, &errOut); code != 2 ||
+			!strings.Contains(errOut.String(), test.diagnostic) {
+			t.Fatal(code, errOut.String())
+		}
+		if _, err := os.Stat(db); !os.IsNotExist(err) || out.Len() != 0 {
+			t.Fatalf("invalid config must not open the database or serve: %v, %q", err, out.String())
+		}
+	}
+}
+
+func TestServeWorkstreamDefaultsTrustedBots(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+	writeServeConfig(t, config, `{"version":1,"actor":"owner","workstream_defaults":{"review":{"trusted_bots":["Example-Bot[bot]"]}},
+		"workstreams":[{"name":"team"},{"name":"acme","review":{"trusted_bots":["other-bot"]}},
+		{"name":"example","review":{"trusted_bots":[]}}]}`)
+	client, stop := startConfiguredReleaseService(t, db, config)
+	defer stop()
+	createRuntimeWorkstream(t, client)
+	var board api.Board
+	if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+		t.Fatal(err)
+	}
+	var listed []flow.WorkstreamView
+	if err := json.Unmarshal([]byte(workstreamList(t, client, "--json")), &listed); err != nil {
+		t.Fatal(err)
+	}
+	text := workstreamList(t, client)
+	for _, view := range []struct {
+		name    string
+		streams []flow.WorkstreamView
+	}{{"workstreams", workstreamViews(t, client)}, {"board", board.Workstreams}, {"list", listed}} {
+		if len(view.streams) != 5 {
+			t.Fatalf("%s: %+v", view.name, view.streams)
+		}
+		for _, ws := range view.streams {
+			wantBots, wantSource := []string{"example-bot"}, flow.SettingSourceDefaults
+			switch ws.Name {
+			case "acme":
+				wantBots, wantSource = []string{"other-bot"}, flow.SettingSourceWorkstream
+			case "example":
+				wantBots, wantSource = []string{}, flow.SettingSourceWorkstream
+			case "default", "runtime", "team":
+			default:
+				t.Fatalf("%s: unexpected workstream %s", view.name, ws.Name)
+			}
+			if !reflect.DeepEqual(ws.Review.TrustedBots, wantBots) || ws.Sources["review.trusted_bots"] != wantSource {
+				t.Fatalf("%s: %s bots = %v, source = %s", view.name, ws.Name, ws.Review.TrustedBots, ws.Sources["review.trusted_bots"])
+			}
+		}
+	}
+	for _, name := range []string{"default", "runtime", "team"} {
+		if !slices.Contains(strings.Split(text, "\n"), name+" from defaults: review.trusted_bots") {
+			t.Fatal(text)
+		}
+	}
+	if strings.Contains(text, "acme from defaults:") || strings.Contains(text, "example from defaults:") {
+		t.Fatal(text)
+	}
+}
+
+func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+	const declared = `"version":1,"actor":"owner","workstreams":[{"name":"team","review":{"changes_requested":true},
+		"merge":{"on_conflict":"rework"},"limits":{"execute":5},"plan_gate":{"approval":"human_from_tier","human_from_tier":2}}]`
+	writeServeConfig(t, config, `{`+declared+`}`)
+	client, stop := startConfiguredReleaseService(t, db, config)
+	createRuntimeWorkstream(t, client)
+	stop()
+	client, stop = startConfiguredReleaseService(t, db, config)
+	before := workstreamViews(t, client)
+	stop()
+
+	writeServeConfig(t, config, `{`+declared+`,"workstream_defaults":{
+		"review":{"changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","trust":["acme"],
+			"trusted_bots":["example-bot"],"required_ai_reviewers":["acme-bot"],"fallback_approvers":["team"],
+			"reply_footer":"Example reply.","pr_footer":"Example PR."},
+		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework"},
+		"release":{"claim_tiers":"none"},"plan_gate":{"approval":"never"},
+		"limits":{"ready":11,"plan":4,"execute":6,"review":9,"release":3}}}`)
+	var called bool
+	var firstSeq, lastSeq int64
+	restore := cli.SetInstanceAppliedHook(func(engineStart, applied int64) {
+		called, firstSeq, lastSeq = true, engineStart, applied
+	})
+	defer restore()
+	client, stop = startConfiguredReleaseService(t, db, config)
+	after := workstreamViews(t, client)
+	text := workstreamList(t, client)
+	stop()
+	if !called || firstSeq == 0 || firstSeq != lastSeq {
+		t.Fatalf("instance apply hook called=%v, event sequence %d → %d", called, firstSeq, lastSeq)
+	}
+	if len(before) != 3 || len(after) != 3 {
+		t.Fatal(before, after)
+	}
+	for index, ws := range after {
+		want := before[index]
+		want.Review = flow.ReviewSettings{Command: "/example fix", QuietSeconds: 60, Trust: "logins", Logins: []string{"acme"},
+			TrustedBots: []string{"example-bot"}, RequiredAIReviewers: []string{"acme-bot"}, FallbackApprovers: []string{"team"},
+			ReplyFooter: "Example reply.", PRFooter: "Example PR."}
+		want.Merge = flow.MergeSettings{OnConflict: "ignore", OnBehind: "ignore", OnRedAfterApproval: "rework"}
+		want.Release = flow.ReleaseSettings{ClaimTiers: "none"}
+		want.PlanGate = flow.PlanGate{Approval: "never"}
+		want.Limits = flow.StageLimits{Ready: 11, Plan: 4, Execute: 6, Review: 9, Release: 3}
+		want.Sources = maps.Clone(want.Sources)
+		if want.Name == "team" {
+			want.Review.ChangesRequested = true
+			want.Merge.OnConflict = "rework"
+			want.PlanGate = flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}
+			want.Limits.Execute = 5
+		}
+		var inherited []string
+		for field := range want.Sources {
+			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "merge.on_conflict", "plan_gate.approval", "limits.execute"}, field) {
+				want.Sources[field] = flow.SettingSourceWorkstream
+			} else {
+				want.Sources[field] = flow.SettingSourceDefaults
+				inherited = append(inherited, field)
+			}
+		}
+		if !reflect.DeepEqual(ws, want) {
+			t.Fatalf("%s after restart:\n got %+v\nwant %+v", ws.Name, ws, want)
+		}
+		slices.Sort(inherited)
+		if !slices.Contains(strings.Split(text, "\n"), ws.Name+" from defaults: "+strings.Join(inherited, ", ")) {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestServeEmptyDefaultsMatchesNone(t *testing.T) {
+	start := func(defaults string) (string, []flow.WorkstreamView) {
+		dir := t.TempDir()
+		config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+		writeServeConfig(t, config, `{"version":1,"actor":"owner","workstreams":[{"name":"team","limits":{"execute":2}}]`+defaults+`}`)
+		client, stop := startConfiguredReleaseService(t, db, config)
+		defer stop()
+		createRuntimeWorkstream(t, client)
+		return workstreamList(t, client), workstreamViews(t, client)
+	}
+	withoutText, withoutViews := start("")
+	emptyText, emptyViews := start(`,"workstream_defaults":{}`)
+	if withoutText != emptyText || !reflect.DeepEqual(withoutViews, emptyViews) {
+		t.Fatalf("empty defaults differ from absent defaults:\n%s%+v\n%s%+v", emptyText, emptyViews, withoutText, withoutViews)
+	}
+}
+
+func TestServeConfigPlanGate(t *testing.T) {
+	dir := t.TempDir()
+	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+	writeServeConfig(t, config, `{"version":1,"actor":"owner","workstreams":[{"name":"team", "plan_gate":{"approval":"human_from_tier","human_from_tier":2}}]}`)
+	assertGate := func(client api.Client) {
+		t.Helper()
+		views := workstreamViews(t, client)
+		if len(views) != 2 || views[1].Name != "team" || views[1].Sources["plan_gate.approval"] != flow.SettingSourceWorkstream ||
+			views[1].PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) {
+			t.Fatal(views)
+		}
+	}
+	eventCount := func(client api.Client) int {
+		t.Helper()
+		var events []flow.Event
+		if err := client.Get(t.Context(), "/v1/events", &events); err != nil {
+			t.Fatal(err)
+		}
+		return len(events)
+	}
+	client, log, stop := startConfiguredService(t, db, config)
+	assertGate(client)
+	before := eventCount(client)
+	stop()
+	if !strings.Contains(log.String(), "config: workstream team plan gate set\n") {
+		t.Fatal(log.String())
+	}
+	client, log, stop = startConfiguredService(t, db, config)
+	if after := eventCount(client); after != before || !strings.Contains(log.String(), "config: workstream team unchanged\n") {
+		t.Fatal(before, after, log.String())
+	}
+	var inherited flow.Result
+	if err := client.Post(t.Context(), "/v1/workstreams/team/inherit", "", map[string][]string{"fields": {"plan_gate.approval"}}, &inherited); err != nil || len(inherited.Events) != 1 {
+		t.Fatal(inherited, err)
+	}
+	stop()
+	client, log, stop = startConfiguredService(t, db, config)
+	defer stop()
+	assertGate(client)
+	if !strings.Contains(log.String(), "config: workstream team plan gate set\n") {
+		t.Fatal(log.String())
+	}
 }
 
 func TestStartupReleasePolicyNoneIsIdempotent(t *testing.T) {
@@ -156,6 +399,85 @@ func TestStartupReleasePolicyNoneIsIdempotent(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("got %d release policy events, want 1", count)
+	}
+}
+
+func TestServeHoldsQueuedReleaseUntilStartupCompletes(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		collision bool
+	}{
+		{name: "clean startup"},
+		{name: "recovery after failed apply", collision: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
+			const instance = `"version":1,"actor":"operator","operators":["operator"]`
+			writeServeConfig(t, config, `{`+instance+`,"workstreams":[
+				{"name":"default","limits":{"release":0}}, {"name":"blocker","adopt_label":"reserved"}]}`)
+			client, stop := startConfiguredReleaseService(t, db, config)
+			fixture := &env{t: t, dir: dir, url: client.BaseURL}
+			seedRelease(fixture)
+			claim := func(want int, message string) {
+				t.Helper()
+				out, code := fixture.run("releaser", "next", "--stage", "release", "--runner", "releaser", "--item", "I1")
+				if code != want || !strings.Contains(out, message) {
+					t.Fatalf("release claim exited %d, want %d and %q: %s", code, want, message, out)
+				}
+			}
+			assertWaiting := func() {
+				t.Helper()
+				board := fixture.board()
+				if len(board.Items) != 1 || board.Items[0].ID != "I1" || board.Items[0].Status != flow.ItemAwaitingRelease || board.Items[0].HoldsRelease {
+					t.Fatalf("expected I1 waiting without a slot: %+v", board.Items)
+				}
+			}
+			assertWaiting()
+			claim(1, "does not hold a release slot")
+			var seed []flow.Event
+			if err := client.Get(t.Context(), "/v1/events", &seed); err != nil || len(seed) == 0 {
+				t.Fatal(seed, err)
+			}
+			stop()
+			cursor := seed[len(seed)-1].Seq
+			limit := `,"limits":{"release":1}`
+			if test.collision {
+				writeServeConfig(t, config, `{`+instance+`,"workstreams":[{"name":"default","limits":{"release":1},"adopt_label":"reserved"}]}`)
+				var out, errOut bytes.Buffer
+				args := []string{"serve", "--config", config, "--db", db, "--addr", "127.0.0.1:0", "--tick", "1h"}
+				if code := cli.Run(t.Context(), args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), `adoption label "reserved" already used by blocker`) {
+					t.Fatal(code, out.String(), errOut.String())
+				}
+				limit = ""
+			}
+			writeServeConfig(t, config, `{`+instance+`,"workstreams":[{"name":"default","merge":{"on_behind":"ignore"}`+limit+`}]}`)
+			client, stop = startConfiguredReleaseService(t, db, config)
+			defer stop()
+			fixture.url = client.BaseURL
+			views := workstreamViews(t, client)
+			if len(views) != 2 || views[1].Name != "default" || views[1].Limits.Release != 1 || views[1].Merge.OnBehind != "ignore" {
+				t.Fatal(views)
+			}
+			assertWaiting()
+			assertEvents := func(want ...string) {
+				t.Helper()
+				var events []flow.Event
+				if err := client.Get(t.Context(), fmt.Sprintf("/v1/events?after=%d", cursor), &events); err != nil {
+					t.Fatal(err)
+				}
+				var types []string
+				for _, event := range events {
+					types = append(types, event.Type)
+				}
+				if !slices.Equal(types, want) {
+					t.Fatalf("events after seed = %v, want %v", types, want)
+				}
+			}
+			assertEvents(flow.EvWorkstreamLimitsSet, flow.EvWorkstreamMergeSet)
+			claim(0, "claimed item I1 for release")
+			assertEvents(flow.EvWorkstreamLimitsSet, flow.EvWorkstreamMergeSet, flow.EvReleaseSlotTaken, flow.EvReleaseClaimed)
+		})
 	}
 }
 
