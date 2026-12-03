@@ -127,6 +127,7 @@ Usage above the limit is Over limit (danger); a zero limit with no usage is No c
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
+The board turns off transitions and animations when the browser prefers reduced motion.
 
 ## 4. Work model and backward transitions
 

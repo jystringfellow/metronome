@@ -256,7 +256,8 @@ Star workstreams for Favorites and enter your login, email or runner names in **
 you. Stars and identity stay in your browser and do not authenticate you.
 
 The board follows the system light or dark theme, stacks columns on small screens and pauses live refreshes
-when hidden. Press `/` to search, use the arrow keys to move between search results or board cards, and press
+when hidden. It turns off transitions and animations when the browser prefers reduced motion.
+Press `/` to search, use the arrow keys to move between search results or board cards, and press
 Escape to close item details. It ships inside the binary and works with anonymous reads where enabled.
 Keep an unauthenticated service on loopback or behind an authenticating proxy.
 
