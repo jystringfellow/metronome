@@ -299,13 +299,16 @@ including work already in progress. Use sign-in emails: entries match `Assigned 
 against `uniqueName` (or `displayName` when `uniqueName` is absent). A taken item keeps its assignee as owner
 without defaulting, even with this instance's claim tag and no `--assignee`. Foreign tags still hold the item.
 The reader records `takeover` with the assignee and State; it also records `started` with the cleaned State
-only when the item is outside the ready states, unclaimed, and has no PR. If nobody matches, stderr reports
-`take_assigned matches no Assigned To in the query result`.
+only when the item is outside the ready states, unclaimed, and has no PR. If no unfinished item matches,
+stderr reports `take_assigned matches no Assigned To in the query result`. Finished items are noted separately
+and do not count as matches.
 
 Only for taken items, GitHub pull request Hyperlinks (including `/files`, `/commits` and `/checks` URLs)
 join the `PR:` refs. Links whose comment starts with `Metronome slice ` are ignored. If the combined list
 exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes the overflow, and holds the item
-without failing the round. A Development-panel ArtifactLink alone cannot supply a PR ref: intake holds
+without failing the round. To clear the hold, remove `PR:` lines or GitHub pull request Hyperlinks that
+do not have a `Metronome slice ` comment prefix until at most 10 distinct PRs remain.
+A Development-panel ArtifactLink alone cannot supply a PR ref: intake holds
 the item until a person adds a `PR:` line or a Hyperlink to the GitHub pull request.
 
 For combined intake of ready work and work assigned to named people, use a flat query such as:
@@ -518,9 +521,16 @@ an ArtifactLink and does not require a GitHub connection ID or count as an intak
 Give `ado publish` the same `--take-assigned` list as intake; `--instance` and `--assignee` are still required.
 If the transition's `takeover` names a listed person and the publisher does not already hold the assignment,
 `claimed` and `adopted` add the claim tag without writing State or Assigned To. PR linking still works as
-usual. The baseline is `takeover.state`, not the live State at first publish. Later mapped transitions,
-including `done` and custom maps, leave a human-edited State alone and report the change. When live State
-still matches the baseline, the mapped State is written. `done` never unassigns a taken item.
+usual. The initial baseline is `takeover.state`, not the live State at first publish. Later mapped
+transitions, including `done` and custom maps, leave a human-edited State alone and report the change.
+When live State still matches the baseline, the publisher writes the mapped State only if it differs.
+`done` never unassigns a taken item.
+
+The publisher state file records the source of the State baseline in `baseline`. For taken items, the
+conflict note says `changed since takeover (S)` while the takeover baseline is in use, even if live State
+already matched a mapped target. After the publisher writes State, the note says
+`changed since Metronome set S`. For older state files without `baseline`, it says
+`changed since Metronome recorded S` until the publisher writes State.
 
 With a publisher state file, takeovers stay protected across rounds, even after removing `--take-assigned`,
 until `done` or `dropped`. Without a state file, the flag and the takeover snapshot must be present in each
