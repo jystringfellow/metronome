@@ -30,10 +30,7 @@ func DefaultMergeSettings() MergeSettings {
 }
 
 func (ws Workstream) MergeSettings() MergeSettings {
-	if ws.Merge == nil {
-		return DefaultMergeSettings()
-	}
-	return *ws.Merge
+	return resolveSettings(mergeFields, DefaultMergeSettings(), ws.settingDefaults().Merge, ws.OwnMerge)
 }
 
 type PartialMergeSettings struct {
@@ -65,22 +62,20 @@ func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, erro
 }
 
 type mergeSettingsSet struct {
+	Own        *[]string     `json:"own,omitempty"`
 	Workstream string        `json:"workstream"`
 	Settings   MergeSettings `json:"settings"`
 }
 
 func (e *Engine) SetMergeSettings(ctx context.Context, actor, requestID, workstream string, partial PartialMergeSettings) (Result, error) {
-	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
-		ws := d.s.Workstreams[workstream]
-		if ws == nil {
-			return errUnknown("workstream", workstream)
-		}
-		settings, err := partial.Merge(ws.MergeSettings())
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
+		before := ws.MergeSettings()
+		settings, err := partial.Merge(before)
 		if err != nil {
 			return err
 		}
-		if settings != ws.MergeSettings() {
-			d.emit(EvWorkstreamMergeSet, mergeSettingsSet{workstream, settings})
+		if own, changed := settingsUpdate(mergeFields, ws.OwnMerge, partial, before, settings); changed {
+			d.emit(EvWorkstreamMergeSet, mergeSettingsSet{Workstream: workstream, Settings: settings, Own: own})
 		}
 		return nil
 	})

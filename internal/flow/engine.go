@@ -100,11 +100,16 @@ type Engine struct {
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
+	defaults, err := cfg.WorkstreamDefaults.checked()
+	if err != nil {
+		return nil, err
+	}
 	if clock == nil {
 		clock = time.Now
 	}
+	cfg.WorkstreamDefaults = defaults
 	e := &Engine{cfg: cfg, store: store, clock: clock, state: NewState(), byID: map[string]int{}, changed: make(chan struct{})}
-	e.state.Workstreams[DefaultWorkstream].Limits = cfg.Limits.Stages()
+	*e.state.defaults = settingDefaults{WorkstreamDefaults: defaults, builtInLimits: cfg.Limits.Stages()}
 	events, err := store.Load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load events: %w", err)
@@ -182,6 +187,7 @@ func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, err
 
 func (e *Engine) tickLocked(ctx context.Context, now time.Time) (Result, error) {
 	d := e.newDecider(now, "metronome", "")
+	d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 	d.tick()
 	return e.commit(ctx, d)
 }
@@ -322,18 +328,19 @@ func randomID() string {
 }
 
 type decider struct {
-	s         *State
-	cfg       Config
-	now       time.Time
-	actor     string
-	requestID string
-	events    []Event
-	notes     []string
-	newItems  int
-	newRuns   int
-	newFlags  int
-	runToken  string
-	runGrant  RunGrant
+	holdRelease bool
+	s           *State
+	cfg         Config
+	now         time.Time
+	actor       string
+	requestID   string
+	events      []Event
+	notes       []string
+	newItems    int
+	newRuns     int
+	newFlags    int
+	runToken    string
+	runGrant    RunGrant
 
 	closedFlags map[string]bool
 	gateEvents  map[int]bool

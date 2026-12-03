@@ -1,0 +1,322 @@
+package flow_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
+)
+
+func workstreamView(eng *flow.Engine, name string) flow.WorkstreamView {
+	var view flow.WorkstreamView
+	eng.View(func(state *flow.State) {
+		for _, candidate := range state.WorkstreamViews() {
+			if candidate.Name == name {
+				view = candidate
+			}
+		}
+	})
+	return view
+}
+
+func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
+	bots := []string{"example-bot"}
+	behind, command := "ignore", "/fix"
+	defaults := flow.WorkstreamDefaults{
+		Review:  flow.PartialReviewSettings{TrustedBots: &bots, Command: &command},
+		Merge:   flow.PartialMergeSettings{OnBehind: &behind},
+		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
+		Limits: flow.PartialLimits{Release: intp(5), Ready: intp(20)},
+	}
+	h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults = defaults })
+	created := h.ok(h.eng.CreateWorkstream(ctx(), "pat", "", "example", flow.PartialLimits{}))
+	var payload struct {
+		Own    []string         `json:"own"`
+		Limits flow.StageLimits `json:"limits"`
+	}
+	if err := json.Unmarshal(created.Events[0].Data, &payload); err != nil || payload.Own == nil || len(payload.Own) != 0 || payload.Limits != workstreamView(h.eng, "example").Limits {
+		t.Fatal(string(created.Events[0].Data), err)
+	}
+	for _, name := range []string{"default", "example"} {
+		view := workstreamView(h.eng, name)
+		if !slices.Equal(view.Review.TrustedBots, bots) || view.Limits.Release != 5 || view.Sources["review.trusted_bots"] != "defaults" || view.Sources["limits.release"] != "defaults" || view.Sources["limits.review"] != "built_in" {
+			t.Fatal(view)
+		}
+	}
+	otherBots := []string{"other-bot"}
+	h.ok(h.eng.CreateWorkstream(ctx(), "pat", "", "own", flow.PartialLimits{Ready: intp(10), Release: intp(2)}))
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "own", flow.PartialReviewSettings{TrustedBots: &otherBots}))
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "pat", "", "own", []string{"limits.release"}))
+	view := workstreamView(h.eng, "own")
+	if !slices.Equal(view.Review.TrustedBots, otherBots) || view.Sources["review.trusted_bots"] != "workstream" || view.Limits.Release != 5 || view.Sources["limits.release"] != "defaults" {
+		t.Fatal(view)
+	}
+	bots[0] = "modified"
+	if got := workstreamView(h.eng, "example").Review.TrustedBots; !slices.Equal(got, []string{"example-bot"}) {
+		t.Fatal(got)
+	}
+	before, err := h.store.Load(ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBots := []string{"new-bot"}
+	newBehind, newCommand := "update", "/new"
+	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
+		Review:  flow.PartialReviewSettings{TrustedBots: &newBots, Command: &newCommand},
+		Merge:   flow.PartialMergeSettings{OnBehind: &newBehind},
+		Release: &flow.ReleaseSettings{ClaimTiers: "none"}, PlanGate: &flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2},
+		Limits: flow.PartialLimits{Release: intp(9), Ready: intp(30)},
+	}
+	h.eng = h.reload()
+	after, err := h.store.Load(ctx())
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("rebuilding the engine changed the log", err)
+	}
+	for _, name := range []string{"default", "example", "own"} {
+		view := workstreamView(h.eng, name)
+		wantBots, wantReady := newBots, 30
+		if name == "own" {
+			wantBots, wantReady = otherBots, 10
+		}
+		if !slices.Equal(view.Review.TrustedBots, wantBots) || view.Review.Command != newCommand || view.Merge.OnBehind != newBehind || view.PlanGate != *h.cfg.WorkstreamDefaults.PlanGate || view.Release.ClaimTiers != "none" || view.Limits.Ready != wantReady || view.Limits.Release != 9 {
+			t.Fatal(view)
+		}
+	}
+}
+
+func appendHistoricalSettings(t *testing.T, h *harness, eventType string, payload any) {
+	t.Helper()
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := h.store.Load(ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Append(ctx(), []flow.Event{{ID: fmt.Sprintf("legacy-%d", len(events)), Type: eventType, Data: data, At: h.clock.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
+	h := newHarness(t, nil)
+	name := "example"
+	write := func(eventType, key string, value any) {
+		appendHistoricalSettings(t, h, eventType, map[string]any{"workstream": name, key: value})
+	}
+	limits := h.cfg.Limits.Stages()
+	limits.Ready = 7
+	write(flow.EvWorkstreamCreated, "limits", limits)
+	review := flow.DefaultReviewSettings()
+	review.TrustedBots = []string{"example-bot"}
+	write(flow.EvWorkstreamReviewSet, "settings", review)
+	review.TrustedBots, review.RequiredAIReviewers, review.FallbackApprovers = []string{}, nil, nil
+	write(flow.EvWorkstreamReviewSet, "settings", review)
+	merge := flow.DefaultMergeSettings()
+	merge.OnBehind = "ignore"
+	write(flow.EvWorkstreamMergeSet, "settings", merge)
+	write(flow.EvWorkstreamMergeSet, "settings", flow.DefaultMergeSettings())
+	write(flow.EvWorkstreamReleaseSet, "settings", flow.ReleaseSettings{ClaimTiers: "none"})
+	write(flow.EvWorkstreamReleaseSet, "settings", flow.ReleaseSettings{ClaimTiers: "2_and_3"})
+	write(flow.EvWorkstreamPlanGateSet, "gate", flow.PlanGate{Approval: "never"})
+	write(flow.EvWorkstreamPlanGateSet, "gate", flow.DefaultPlanGate())
+	limits.Execute = 9
+	write(flow.EvWorkstreamLimitsSet, "limits", limits)
+	limits.Execute = h.cfg.Limits.Execute
+	write(flow.EvWorkstreamLimitsSet, "limits", limits)
+	for _, name := range []string{"default", "example"} {
+		view := workstreamView(h.reload(), name)
+		wantLimits := h.cfg.Limits.Stages()
+		if name == "example" {
+			wantLimits = limits
+		}
+		if !reflect.DeepEqual(view.Review, flow.DefaultReviewSettings()) || view.Merge != flow.DefaultMergeSettings() || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() || view.Limits != wantLimits {
+			t.Fatal(view)
+		}
+	}
+	bots := []string{"default-bot"}
+	behind, conflict, command := "ignore", "ignore", "/default"
+	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
+		Review:  flow.PartialReviewSettings{TrustedBots: &bots, RequiredAIReviewers: &bots, FallbackApprovers: &bots, Command: &command},
+		Merge:   flow.PartialMergeSettings{OnBehind: &behind, OnConflict: &conflict},
+		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
+		Limits: flow.PartialLimits{Ready: intp(30), Execute: intp(31), Release: intp(32)},
+	}
+	view := workstreamView(h.reload(), name)
+	for _, field := range []string{"review.trusted_bots", "merge.on_behind", "release.claim_tiers", "plan_gate.approval", "limits.ready", "limits.execute"} {
+		if view.Sources[field] != "workstream" {
+			t.Fatalf("%s source = %q", field, view.Sources[field])
+		}
+	}
+	for _, field := range []string{"review.required_ai_reviewers", "review.fallback_approvers", "review.fix_command", "merge.on_conflict", "limits.release"} {
+		if view.Sources[field] != "defaults" {
+			t.Fatalf("%s source = %q", field, view.Sources[field])
+		}
+	}
+	if view.Review.TrustedBots == nil || len(view.Review.TrustedBots) != 0 || view.Limits.Ready != 7 || view.Limits.Execute != h.cfg.Limits.Execute || view.Limits.Release != 32 || view.Merge.OnBehind != "update" || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() {
+		t.Fatal(view)
+	}
+}
+
+func TestWorkstreamDefaultsRequireCanonicalReview(t *testing.T) {
+	config := flow.DefaultConfig()
+	bots := []string{" Example-Bot[bot] ", "example-bot"}
+	trust := "Sam, Pat"
+	config.WorkstreamDefaults.Review = flow.PartialReviewSettings{TrustedBots: &bots, Trust: &trust}
+	storage := store.NewMemory()
+	_, err := flow.NewEngine(ctx(), config, storage, nil)
+	wantCode(t, err, flow.CodeInvalid)
+	config.WorkstreamDefaults, err = config.WorkstreamDefaults.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := flow.NewEngine(ctx(), config, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := workstreamView(engine, "default").Review
+	if review.Trust != "logins" || !slices.Equal(review.Logins, []string{"pat", "sam"}) || !slices.Equal(review.TrustedBots, []string{"example-bot"}) {
+		t.Fatal(review)
+	}
+}
+
+func TestReviewTrustInheritsAsOneField(t *testing.T) {
+	logins := []string{"example"}
+	trust := "logins"
+	h := newHarness(t, func(c *flow.Config) {
+		c.WorkstreamDefaults.Review = flow.PartialReviewSettings{Trust: &trust, Logins: &logins}
+	})
+	auto := "auto"
+	set := h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{Trust: &auto}))
+	wantEventTypes(t, set, flow.EvWorkstreamReviewSet)
+	view := workstreamView(h.eng, "default")
+	if view.Review.Trust != auto || len(view.Review.Logins) != 0 || view.Sources["review.trust"] != "workstream" {
+		t.Fatal(view)
+	}
+	wantEventTypes(t, h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"review.trust"})), flow.EvWorkstreamSettingsInherited)
+	appendHistoricalSettings(t, h, flow.EvWorkstreamReviewSet, map[string]any{"workstream": "default", "settings": flow.DefaultReviewSettings()})
+	view = workstreamView(h.reload(), "default")
+	if view.Review.Trust != trust || !slices.Equal(view.Review.Logins, logins) || view.Sources["review.trust"] != "defaults" {
+		t.Fatal(view)
+	}
+}
+
+func TestInheritedTrustedBotsAffectPRApproval(t *testing.T) {
+	bots, empty := []string{"example-bot"}, []string{}
+	h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults.Review.TrustedBots = &bots })
+	h.ok(h.eng.CreateWorkstream(ctx(), "pat", "", "own", flow.PartialLimits{}))
+	h.ok(h.eng.SetReviewSettings(ctx(), "pat", "", "own", flow.PartialReviewSettings{TrustedBots: &empty}))
+	h.backlog(1)
+	h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "own", []flow.BacklogItem{{Ref: "EXAMPLE", Title: "example", Owner: "pat"}}))
+	for _, id := range []string{"I1", "I2"} {
+		h.approvedItem(id, 1)
+		h.toReview(h.claim("runner").SliceID)
+	}
+	approve := func(id string) (flow.Result, error) {
+		return h.eng.PRApproved(ctx(), "github", "", id, "sha-"+id, "example-bot")
+	}
+	before := len(h.eng.EventsAfter(0, 1000))
+	_, err := approve("I1.1")
+	wantCode(t, err, flow.CodeConflict)
+	if len(h.eng.EventsAfter(0, 1000)) != before || h.slice("I1.1").Status != flow.SliceInReview {
+		t.Fatal("trusted bot changed review state")
+	}
+	if got := h.ok(approve("I2.1")); len(got.Events) == 0 || got.Events[0].Type != flow.EvPRApproved {
+		t.Fatal(got)
+	}
+	h.cfg.WorkstreamDefaults.Review.TrustedBots = nil
+	h.eng = h.reload()
+	if got := h.ok(approve("I1.1")); len(got.Events) == 0 || got.Events[0].Type != flow.EvPRApproved {
+		t.Fatal(got)
+	}
+}
+
+type appendCounter struct {
+	flow.Store
+	appends int
+}
+
+func (s *appendCounter) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
+	s.appends++
+	return s.Store.Append(ctx, events)
+}
+
+func TestTickFillsInheritedReleaseCapacity(t *testing.T) {
+	h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults.Limits.Release = intp(1) })
+	h.backlog(4)
+	for id, rank := range map[string]int{"I2": 10, "I3": 3, "I4": 3} {
+		appendHistoricalSettings(t, h, flow.EvItemUpdated, map[string]any{"item_id": id, "rank": rank, "title": id})
+	}
+	h.eng = h.reload()
+	for _, id := range []string{"I1", "I2", "I3", "I4"} {
+		h.approvedItem(id, 1)
+		h.claimAndApprove()
+	}
+	h.cfg.WorkstreamDefaults.Limits.Release = intp(3)
+	startupStore := store.NewMemory()
+	events, err := h.store.Load(ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startupStore.Append(ctx(), events); err != nil {
+		t.Fatal(err)
+	}
+	startupEngine, err := flow.NewEngine(ctx(), h.cfg, startupStore, h.clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup := h.ok(startupEngine.CreateWorkstream(flow.WithInstanceConfig(ctx()), "pat", "", "startup", flow.PartialLimits{}))
+	wantEventTypes(t, startup, flow.EvWorkstreamCreated, flow.EvOwnerAdded)
+	if recorded, err := startupStore.Load(ctx()); err != nil || len(recorded) != len(events)+2 {
+		t.Fatal("startup admitted Release before configuration was applied", err)
+	}
+	counted := &appendCounter{Store: h.store}
+	h.eng, err = flow.NewEngine(ctx(), h.cfg, counted, h.clock.Now)
+	if err != nil || counted.appends != 0 {
+		t.Fatal(counted.appends, err)
+	}
+	result := h.ok(h.eng.Tick(ctx()))
+	wantEventTypes(t, result, flow.EvReleaseSlotTaken, flow.EvReleaseSlotTaken)
+	for index, id := range []string{"I3", "I4"} {
+		var payload struct {
+			ItemID string `json:"item_id"`
+		}
+		if err := json.Unmarshal(result.Events[index].Data, &payload); err != nil || payload.ItemID != id {
+			t.Fatal(payload, err)
+		}
+	}
+	wantEventTypes(t, h.ok(h.eng.Tick(ctx())))
+	if counted.appends != 1 || h.item("I2").Status != flow.ItemAwaitingRelease {
+		t.Fatal(counted.appends, h.item("I2"))
+	}
+}
+
+func TestInheritReleaseLimitFillsInSameCommit(t *testing.T) {
+	h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults.Limits.Release = intp(2) })
+	setLimit := func(limit int) flow.Result {
+		return h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Release: &limit}))
+	}
+	wantEventTypes(t, setLimit(1), flow.EvWorkstreamLimitsSet)
+	h.backlog(3)
+	for _, id := range []string{"I1", "I2", "I3"} {
+		h.approvedItem(id, 1)
+		h.claimAndApprove()
+	}
+	wantEventTypes(t, setLimit(0), flow.EvWorkstreamLimitsSet)
+	wantEventTypes(t, h.ok(h.eng.Tick(ctx())))
+	wantEventTypes(t, h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "none"})), flow.EvWorkstreamReleaseSet)
+	if !h.item("I1").HoldsRelease || h.item("I2").Status != flow.ItemAwaitingRelease || h.item("I3").Status != flow.ItemAwaitingRelease {
+		t.Fatal("updating settings changed already approved items")
+	}
+	wantEventTypes(t, h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"limits.release"})), flow.EvWorkstreamSettingsInherited, flow.EvReleaseSlotTaken)
+	if !h.item("I2").HoldsRelease || h.item("I3").Status != flow.ItemAwaitingRelease {
+		t.Fatal("inherit did not fill exactly one slot")
+	}
+	wantEventTypes(t, setLimit(3), flow.EvWorkstreamLimitsSet, flow.EvReleaseSlotTaken)
+}

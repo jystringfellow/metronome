@@ -67,6 +67,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
   tier finishes at its last merge. Switching to `none` leaves items in or waiting for Release on their
   existing path. An open release run can still report and raise its sign-off ask.
+  A tick fills free Release slots from each workstream's waiting queue in rank order, breaking ties by
+  item ID. This applies to items already waiting even if the current policy is `none`. Lowering a limit
+  never revokes a slot. An explicit increase, including one from clearing an override, fills in the
+  settings command's commit. Startup's pre-command ticks defer Release filling until configuration is applied.
   Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
@@ -96,6 +100,13 @@ Pull, never push. A stage starts new work only when the next capped stage is und
 - One expedite slot for incidents from Monitor. It may exceed a limit by one and must be logged.
 - Limits are tuned in a monthly retro using review cycle time and blocked-item age. Raise a limit only after a stage stays idle.
 - Scope: stage limits are set per workstream. A workstream is a board with a backlog: one team's board, or an initiative that spans teams. Two caps protect one person across every workstream they touch, and are ceilings, not capacity. The per-approver cap (Default 2) is the number of PRs ready for review that wait on one named approver. Because a Review slot is reserved at claim, it is what measures reviewer attention. A PR whose approvers are all at their cap stays a draft until one frees. The local runner cap is how many claims one person's runners may hold. Cloud Execute capacity is a workstream budget.
+
+Each stage limit, review or merge setting, Release policy and plan gate resolves independently. A
+workstream's own value wins, then any instance-wide default for that field, then the built-in value.
+This includes runtime-created workstreams and the implicit `default`. Setting a field pins it even if it
+already has that effective value; `workstream set NAME --inherit FIELD,...` clears the named overrides.
+The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, `defaults`, or `built_in`
+for each field using configuration names. `workstream list --json` is the complete CLI view.
 
 The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to

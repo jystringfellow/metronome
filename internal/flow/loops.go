@@ -196,7 +196,7 @@ func managementWorkstream(ev Event) string {
 	switch ev.Type {
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamMergeSet, EvWorkstreamReposSet,
-		EvWorkstreamReleaseSet, EvWorkstreamReviewSet:
+		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited:
 		var ref loopRef
 		// Replay has already validated the payload.
 		_ = json.Unmarshal(ev.Data, &ref)

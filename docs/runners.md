@@ -14,6 +14,22 @@ owners or an instance operator, and never accepts a run token. A workstream's cr
 With sign-in off and no operators, a workstream without owners, such as `default`, refuses these changes;
 add an `operators` entry to the [instance configuration](configuration.md) to allow them.
 
+Review, merge, Release, plan approval and stage limits resolve field by field: first the workstream's own
+value, then the instance default if provided, then the built-in value. This also applies to runtime-created
+workstreams and `default`. Setting a field makes it an override even if the effective value is unchanged.
+To resume inheriting, run `metronome workstream set NAME --inherit review.trusted_bots,limits.ready`, or
+`POST /v1/workstreams/{name}/inherit` with `{"fields":["review.trusted_bots","limits.ready"]}`. Do not
+combine `--inherit` with other settings flags. Clearing an already inherited field has no effect.
+
+Use `metronome workstream list --json` for the complete CLI settings view. Its `sources` object, also
+returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
+
+- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.trust` (including its login list),
+  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`
+- `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`
+- `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
+- `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
+
 ## The loop
 
 1. Claim a slice.
@@ -1082,6 +1098,9 @@ through Release too; they finish on a successful release report without sign-off
 items at their last merge. Final PR approval fixes the path: switching to `none` leaves items already
 in or waiting for Release on that path. Open release runs can still report and raise the owner's sign-off
 ask at tiers 2 and 3. Switching away from `none` does not reroute items approved under it.
+Each tick fills free Release slots from items already awaiting Release, ordered by rank and then item ID.
+Raising a workstream's Release limit explicitly, including by inheriting a higher limit, fills slots in
+that command. Lowering the limit does not revoke slots already held.
 
 A failure raises a decide ask. Answer it to put the item back in the automatic release queue, or
 explicitly claim the item with `--item` to supersede the failure ask. Neither ask times out. Dropping

@@ -3,7 +3,6 @@ package flow
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -134,10 +133,12 @@ func (s ReviewSettings) CanApprove(login string) bool {
 }
 
 func (ws Workstream) ReviewSettings() ReviewSettings {
-	if ws.Review == nil {
-		return DefaultReviewSettings()
-	}
-	return *ws.Review
+	settings := resolveSettings(reviewFields, DefaultReviewSettings(), ws.settingDefaults().Review, ws.OwnReview)
+	settings.Logins = slices.Clone(settings.Logins)
+	settings.TrustedBots = slices.Clone(settings.TrustedBots)
+	settings.RequiredAIReviewers = slices.Clone(settings.RequiredAIReviewers)
+	settings.FallbackApprovers = slices.Clone(settings.FallbackApprovers)
+	return settings
 }
 
 type ReplyFooter string
@@ -296,22 +297,20 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 }
 
 type reviewSettingsSet struct {
+	Own        *[]string      `json:"own,omitempty"`
 	Workstream string         `json:"workstream"`
 	Settings   ReviewSettings `json:"settings"`
 }
 
 func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workstream string, partial PartialReviewSettings) (Result, error) {
-	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
-		ws := d.s.Workstreams[workstream]
-		if ws == nil {
-			return errUnknown("workstream", workstream)
-		}
-		settings, err := partial.Merge(ws.ReviewSettings())
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
+		before := ws.ReviewSettings()
+		settings, err := partial.Merge(before)
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(settings, ws.ReviewSettings()) {
-			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{workstream, settings})
+		if own, changed := settingsUpdate(reviewFields, ws.OwnReview, partial, before, settings); changed {
+			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{Workstream: workstream, Settings: settings, Own: own})
 		}
 		return nil
 	})

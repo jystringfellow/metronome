@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -37,6 +38,7 @@ type Takeover struct {
 }
 
 type workstreamLimits struct {
+	Own        *[]string   `json:"own,omitempty"`
 	Workstream string      `json:"workstream"`
 	Limits     StageLimits `json:"limits"`
 }
@@ -65,34 +67,34 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 		if d.s.Workstreams[name] != nil {
 			return fail(CodeConflict, "workstream %s already exists", name)
 		}
-		resolved, err := limits.merge(d.cfg.Limits.Stages())
+		base := d.s.defaults.inheritedLimits()
+		resolved, err := limits.merge(base)
 		if err != nil {
 			return err
 		}
-		d.emit(EvWorkstreamCreated, workstreamLimits{Workstream: name, Limits: resolved})
+		own, _ := settingsUpdate(limitFields, PartialLimits{}, limits, base, resolved)
+		d.emit(EvWorkstreamCreated, workstreamLimits{Workstream: name, Limits: resolved, Own: own})
 		d.emit(EvOwnerAdded, ownerChange{Workstream: name, Actor: actor})
 		return nil
 	})
 }
 
 func (e *Engine) SetWorkstreamLimits(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
-	return e.manage(ctx, actor, requestID, name, func(d *decider, _ *Workstream) error {
-		ws := d.s.Workstreams[name]
-		if ws == nil {
-			return errUnknown("workstream", name)
-		}
+	return e.manage(ctx, actor, requestID, name, func(d *decider, ws *Workstream) error {
 		if limits == (PartialLimits{}) {
 			return fail(CodeInvalid, "give at least one limit")
 		}
-		resolved, err := limits.merge(ws.Limits)
+		before := ws.Limits()
+		resolved, err := limits.merge(before)
 		if err != nil {
 			return err
 		}
-		if resolved == ws.Limits {
+		own, changed := settingsUpdate(limitFields, ws.OwnLimits, limits, before, resolved)
+		if !changed {
 			return nil
 		}
-		d.emit(EvWorkstreamLimitsSet, workstreamLimits{Workstream: name, Limits: resolved})
-		if resolved.Release > ws.Limits.Release {
+		d.emit(EvWorkstreamLimitsSet, workstreamLimits{Workstream: name, Limits: resolved, Own: own})
+		if resolved.Release > before.Release {
 			d.fillReleaseSlots(name, resolved.Release-d.s.StageUsage(name).Release)
 		}
 		return nil
@@ -129,7 +131,8 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 			}
 		}
 		ready := d.s.StageUsage(workstream).Ready
-		d.refillItems(workstream, "", items, ready, ws.Limits.Ready, ready < d.cfg.Limits.readyRefillBelow(ws.Limits.Ready), false)
+		limit := ws.Limits().Ready
+		d.refillItems(workstream, "", items, ready, limit, ready < d.cfg.Limits.readyRefillBelow(limit), false)
 		return nil
 	})
 }
@@ -361,7 +364,8 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 				}
 			}
 		}
-		below := d.cfg.Limits.readyRefillBelow(ws.Limits.Ready)
+		limit := ws.Limits().Ready
+		below := d.cfg.Limits.readyRefillBelow(limit)
 		refill := ready < below
 		for _, bi := range items {
 			it := known[bi.Ref]
@@ -389,12 +393,12 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 				continue
 			}
 		}
-		ready, waiting := d.refillItems(workstream, source, items, ready, ws.Limits.Ready, refill, true)
+		ready, waiting := d.refillItems(workstream, source, items, ready, limit, refill, true)
 		if err := d.noteReleasedDependencies(workstream); err != nil {
 			return err
 		}
 		if waiting > 0 {
-			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, ws.Limits.Ready, below)
+			d.note("%d source items wait for Ready room (Ready %d of %d, refill below %d)", waiting, ready, limit, below)
 		}
 		return nil
 	})
@@ -457,7 +461,7 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			return errUnknown("workstream", workstream)
 		}
 		fits := func(it *Item) error {
-			lim := d.s.Workstreams[it.Workstream].Limits.Plan
+			lim := d.s.Workstreams[it.Workstream].Limits().Plan
 			if d.s.StageUsage(it.Workstream).Plan >= lim {
 				return fail(CodeNoCapacity, "Plan in workstream %s is at its limit of %d", it.Workstream, lim)
 			}
@@ -874,7 +878,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		}
 		fits := func(sl *Slice) error {
 			u := d.s.StageUsage(sl.Workstream)
-			lim := d.s.Workstreams[sl.Workstream].Limits
+			lim := d.s.Workstreams[sl.Workstream].Limits()
 			if !sl.HoldsExecute && u.Execute >= lim.Execute {
 				return fail(CodeNoCapacity, "Execute in workstream %s is at its limit of %d", sl.Workstream, lim.Execute)
 			}
@@ -1361,30 +1365,35 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 }
 
 func (d *decider) fillReleaseSlot(ws string) {
-	d.fillReleaseSlots(ws, d.s.Workstreams[ws].Limits.Release-d.s.StageUsage(ws).Release+1)
+	d.fillReleaseSlots(ws, d.s.Workstreams[ws].Limits().Release-d.s.StageUsage(ws).Release+1)
 }
 
 func (d *decider) fillReleaseSlots(ws string, free int) {
+	if free <= 0 {
+		return
+	}
 	var waiting []*Item
 	for _, w := range d.s.Items {
 		if w.Status == ItemAwaitingRelease && w.Workstream == ws {
 			waiting = append(waiting, w)
 		}
 	}
-	if len(waiting) > 0 {
-		sort.Slice(waiting, func(i, j int) bool {
-			if waiting[i].Rank != waiting[j].Rank {
-				return waiting[i].Rank < waiting[j].Rank
-			}
-			return waiting[i].ID < waiting[j].ID
-		})
-		for i, item := range waiting {
-			if i >= free {
-				break
-			}
-			d.emit(EvReleaseSlotTaken, itemRef{ItemID: item.ID})
-		}
+	for _, item := range takeReleaseSlots(waiting, free) {
+		d.emit(EvReleaseSlotTaken, itemRef{ItemID: item.ID})
 	}
+}
+
+func takeReleaseSlots(waiting []*Item, free int) []*Item {
+	if free <= 0 {
+		return nil
+	}
+	sort.Slice(waiting, func(i, j int) bool {
+		if waiting[i].Rank != waiting[j].Rank {
+			return waiting[i].Rank < waiting[j].Rank
+		}
+		return waiting[i].ID < waiting[j].ID
+	})
+	return waiting[:min(free, len(waiting))]
 }
 
 func (d *decider) approve(sl *Slice, headSHA, by string) bool {
@@ -1399,7 +1408,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string) bool {
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 	case !d.releaseRequired(d.s.Items[sl.ItemID]):
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
-	case d.s.StageUsage(sl.Workstream).Release < d.s.Workstreams[sl.Workstream].Limits.Release:
+	case d.s.StageUsage(sl.Workstream).Release < d.s.Workstreams[sl.Workstream].Limits().Release:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
 		d.emit(EvReleaseSlotTaken, itemRef{ItemID: sl.ItemID})
 		return true
@@ -1478,6 +1487,23 @@ func (d *decider) tick() {
 				d.closeOpenFlags(f.Subject, "", itemParkedAnswer)
 				d.emit(EvItemParked, itemRef{ItemID: it.ID})
 			}
+		}
+	}
+	if d.holdRelease {
+		return
+	}
+	held := map[string]int{}
+	waiting := map[string][]*Item{}
+	for _, it := range d.s.Items {
+		if it.HoldsRelease {
+			held[it.Workstream]++
+		} else if it.Status == ItemAwaitingRelease && !parked[it.ID] {
+			waiting[it.Workstream] = append(waiting[it.Workstream], it)
+		}
+	}
+	for _, ws := range slices.Sorted(maps.Keys(waiting)) {
+		for _, it := range takeReleaseSlots(waiting[ws], d.s.Workstreams[ws].Limits().Release-held[ws]) {
+			d.emit(EvReleaseSlotTaken, itemRef{ItemID: it.ID})
 		}
 	}
 }

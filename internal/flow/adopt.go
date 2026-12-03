@@ -145,8 +145,8 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
-		if d.s.StageUsage(p.Workstream).Review >= ws.Limits.Review {
-			return fail(CodeNoCapacity, "Review in workstream %s is at its limit of %d; %s waits to be adopted", p.Workstream, ws.Limits.Review, ref)
+		if limit := ws.Limits().Review; d.s.StageUsage(p.Workstream).Review >= limit {
+			return fail(CodeNoCapacity, "Review in workstream %s is at its limit of %d; %s waits to be adopted", p.Workstream, limit, ref)
 		}
 		p.SliceID = p.ItemID + ".1"
 		d.emit(EvPRAdopted, p)

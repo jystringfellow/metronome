@@ -163,7 +163,14 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	}
 	update := "update"
 	result := h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &update}))
-	wantEventTypes(t, result)
+	wantEventTypes(t, result, flow.EvWorkstreamMergeSet)
+	h.eng.View(func(s *flow.State) {
+		ws := s.Workstreams["default"]
+		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || ws.MergeSettings() != flow.DefaultMergeSettings() {
+			t.Fatal("pin changed the effective merge settings or did not become own")
+		}
+	})
+	wantEventTypes(t, h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &update})))
 	ignore := "ignore"
 	partial := flow.PartialMergeSettings{OnBehind: &ignore}
 	wantEventTypes(t, h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", partial)), flow.EvWorkstreamMergeSet)

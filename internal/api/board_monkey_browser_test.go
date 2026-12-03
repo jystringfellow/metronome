@@ -109,7 +109,7 @@ func newMonkeyFixture(ctx context.Context) (monkeyFixture, error) {
 	shelved, readyUsage, readyLimit := 0, 0, 0
 	eng.View(func(state *flow.State) {
 		fixture.streams = len(state.WorkstreamViews())
-		readyLimit = state.Workstreams[monkeyWorkstream].Limits.Ready
+		readyLimit = state.Workstreams[monkeyWorkstream].Limits().Ready
 		readyUsage = state.StageUsage(monkeyWorkstream).Ready
 		for _, item := range state.Items {
 			if item.Workstream != monkeyWorkstream {

@@ -25,10 +25,7 @@ type PlanGate struct {
 func DefaultPlanGate() PlanGate { return PlanGate{Approval: "always"} }
 
 func (ws Workstream) PlanGateSetting() PlanGate {
-	if ws.PlanGate == nil {
-		return DefaultPlanGate()
-	}
-	return *ws.PlanGate
+	return resolveSettings(planGateFields, DefaultPlanGate(), ws.settingDefaults().PlanGate, ws.OwnPlanGate)
 }
 
 func (g PlanGate) Validate() error {
@@ -82,8 +79,9 @@ func (g PlanGate) needsHuman(tier int) bool {
 }
 
 type planGateSet struct {
-	Workstream string   `json:"workstream"`
-	Gate       PlanGate `json:"gate"`
+	Own        *[]string `json:"own,omitempty"`
+	Workstream string    `json:"workstream"`
+	Gate       PlanGate  `json:"gate"`
 }
 
 type planAutoApproved struct {
@@ -121,8 +119,8 @@ func (e *Engine) SetPlanGate(ctx context.Context, actor, requestID, workstream s
 		if err := gate.Validate(); err != nil {
 			return err
 		}
-		if gate != ws.PlanGateSetting() {
-			d.emit(EvWorkstreamPlanGateSet, planGateSet{Workstream: workstream, Gate: gate})
+		if own, changed := settingsUpdate(planGateFields, ws.OwnPlanGate, &gate, ws.PlanGateSetting(), gate); changed {
+			d.emit(EvWorkstreamPlanGateSet, planGateSet{Workstream: workstream, Gate: gate, Own: own})
 		}
 		return nil
 	})
@@ -284,7 +282,7 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 		for _, id := range it.Slices {
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, "", "closed: the plan was sent back")
 		}
-		full := d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits.Plan
+		full := d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits().Plan
 		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full, Revision: rev})
 		return nil
 	})

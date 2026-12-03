@@ -86,7 +86,7 @@ func TestWorkstreamLimitsAndReplay(t *testing.T) {
 		if s.StageUsage("acme").Review != 1 || s.StageUsage("example").Review != 1 || s.Usage().Review != 2 {
 			t.Fatal("incorrect review usage")
 		}
-		if s.Workstreams["example"].Limits != h.cfg.Limits.Stages() {
+		if s.Workstreams["example"].Limits() != h.cfg.Limits.Stages() {
 			t.Fatal("wrong default limits")
 		}
 	})
@@ -190,7 +190,7 @@ func TestWorkstreamLegacyReplay(t *testing.T) {
 		if s.Runs["R1"].RunAs != "" {
 			t.Fatal("legacy claim acquired a run identity")
 		}
-		if len(s.Workstreams) != 1 || s.Workstreams["default"].Limits != h.cfg.Limits.Stages() || s.Items["I1"].Workstream != "default" || s.Slices["I1.1"].Workstream != "default" {
+		if len(s.Workstreams) != 1 || s.Workstreams["default"].Limits() != h.cfg.Limits.Stages() || s.Items["I1"].Workstream != "default" || s.Slices["I1.1"].Workstream != "default" {
 			t.Fatal("legacy workstream replay failed")
 		}
 	})

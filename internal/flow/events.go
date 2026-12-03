@@ -343,40 +343,44 @@ func (s *State) apply(e Event) error {
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		if s.Workstreams[p.Workstream] == nil {
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
 		if err := p.Settings.Validate(); err != nil {
 			return err
 		}
-		s.Workstreams[p.Workstream].Release = &p.Settings
+		return replaySettings(releaseFields, &ws.OwnRelease, &ws.stored.release, defaultReleaseSettings, p.Settings, p.Own)
 	case EvWorkstreamMergeSet:
 		var p mergeSettingsSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		if s.Workstreams[p.Workstream] == nil {
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
-		s.Workstreams[p.Workstream].Merge = &p.Settings
+		return replaySettings(mergeFields, &ws.OwnMerge, &ws.stored.merge, DefaultMergeSettings(), p.Settings, p.Own)
 	case EvWorkstreamPlanGateSet:
 		var p planGateSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		if s.Workstreams[p.Workstream] == nil {
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
 		if err := p.Gate.Validate(); err != nil {
 			return err
 		}
-		s.Workstreams[p.Workstream].PlanGate = &p.Gate
+		return replaySettings(planGateFields, &ws.OwnPlanGate, &ws.stored.planGate, DefaultPlanGate(), p.Gate, p.Own)
 	case EvWorkstreamReviewSet:
 		var p reviewSettingsSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		if s.Workstreams[p.Workstream] == nil {
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
 		if p.Settings.RequiredAIReviewers == nil {
@@ -385,24 +389,38 @@ func (s *State) apply(e Event) error {
 		if p.Settings.FallbackApprovers == nil {
 			p.Settings.FallbackApprovers = []string{}
 		}
-		s.Workstreams[p.Workstream].Review = &p.Settings
+		if p.Settings.TrustedBots == nil {
+			p.Settings.TrustedBots = []string{}
+		}
+		return replaySettings(reviewFields, &ws.OwnReview, &ws.stored.review, DefaultReviewSettings(), p.Settings, p.Own)
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
 		var p workstreamLimits
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
+		ws := s.Workstreams[p.Workstream]
 		if e.Type == EvWorkstreamCreated {
-			if s.Workstreams[p.Workstream] != nil {
+			if ws != nil {
 				return fail(CodeConflict, "workstream %s exists", p.Workstream)
 			}
-			s.Workstreams[p.Workstream] = &Workstream{Name: p.Workstream, Limits: p.Limits, CreatedAt: e.At}
-		} else {
-			ws := s.Workstreams[p.Workstream]
-			if ws == nil {
-				return errUnknown("workstream", p.Workstream)
-			}
-			ws.Limits = p.Limits
+			ws = &Workstream{Name: p.Workstream, defaults: s.defaults, CreatedAt: e.At}
+		} else if ws == nil {
+			return errUnknown("workstream", p.Workstream)
 		}
+		if err := replaySettings(limitFields, &ws.OwnLimits, &ws.stored.limits, ws.settingDefaults().builtInLimits, p.Limits, p.Own); err != nil {
+			return err
+		}
+		s.Workstreams[p.Workstream] = ws
+	case EvWorkstreamSettingsInherited:
+		var p settingsInherited
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		return ws.inheritSettings(p.Fields)
 	case EvItemAdded:
 		var p itemAdded
 		if err := json.Unmarshal(e.Data, &p); err != nil {

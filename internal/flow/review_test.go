@@ -324,14 +324,20 @@ func TestLegacyReviewReplay(t *testing.T) {
 			t.Fatal("legacy workstream defaults changed")
 		}
 		settings := state.Workstreams["default"].ReviewSettings()
-		if settings.RequiredAIReviewers == nil || settings.FallbackApprovers == nil {
+		if settings.TrustedBots == nil || settings.RequiredAIReviewers == nil || settings.FallbackApprovers == nil {
 			t.Fatal("legacy review lists must be non-nil")
 		}
 	})
 	enabled := true
-	if result := h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{ChangesRequested: &enabled})); len(result.Events) != 0 {
-		t.Fatal(result)
-	}
+	partial := flow.PartialReviewSettings{ChangesRequested: &enabled}
+	wantEventTypes(t, h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", partial)), flow.EvWorkstreamReviewSet)
+	h.eng.View(func(state *flow.State) {
+		ws := state.Workstreams["default"]
+		if ws.SourcesForSettings()["review.changes_requested"] != flow.SettingSourceWorkstream || !reflect.DeepEqual(ws.ReviewSettings(), flow.DefaultReviewSettings()) {
+			t.Fatal("pin changed the effective review settings or did not become own")
+		}
+	})
+	wantEventTypes(t, h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", partial)))
 	rework := h.claim("example")
 	history := h.history(rework.RunID)
 	if history.ReviewTrigger != "changes_requested" || history.ChangesRequestedBy != "rev" || !history.Rework {
