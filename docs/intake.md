@@ -197,7 +197,13 @@ See [backlog dependencies](backlog.md#dependencies-between-items) for validation
 ```sh
 metronome github issues --repo acme/app --owner pat
 metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --rank-field Rank
+metronome intake --workstream metronome -- metronome github issues --repo acme/app --owner pat --plan
 ```
+
+Use `--plan` instead of piping the output through `jq 'del(.items[].slices)'` to let Metronome plan
+items that are eligible for planning. The flag carries acceptance criteria on the item instead of in a slice.
+For an existing Ready item with an authored slice, intake updates item details and criteria but keeps the
+authored slice unchanged.
 
 Create the workstream before running intake. The command reads all open issues with `--label` (default
 `metronome`) through `gh`, using whoever `gh` is signed in as. With `--project OWNER/NUMBER`, it reads
@@ -218,12 +224,14 @@ a person's login. Projects must be organisation-owned.
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
 | `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. Unresolved local issue numbers use `OWNER/NAME#N`; self-references are skipped. |
-| `slices` | One slice with the same title and repository, no dependencies or named approvers. |
-| `criteria` | List items in an Acceptance criteria heading's section, otherwise markdown task-list items. Wrapped text is joined, including checked tasks. |
+| `slices` | By default, one slice with the same title and repository, no dependencies or named approvers. Omitted with `--plan`. |
+| `criteria` | List items in an Acceptance criteria heading's section, otherwise markdown task-list items. Wrapped text is joined, including checked tasks. On the slice by default; on the item with `--plan`, omitted when empty. |
 
 Pull requests, non-issue or unreadable project items, and project items from other repositories are skipped.
 Missing owners, invalid or conflicting tier labels, duplicate refs, missing or nonnumeric project fields,
 and failed reads exit nonzero without printing backlog JSON. With no matching issues, `items` is empty.
+With `--plan`, an issue with more than 50 acceptance criteria also exits nonzero, naming the issue and
+printing no JSON. The default path keeps all criteria in the authored slice.
 The built-in intake command is read-only, reads claims written by `github publish`, and does not contact the Metronome service.
 Use the same `--instance` and `--assignee` as `github publish`. On issues marked by that instance, the
 reader ignores that assignee (case-insensitively) and keeps other assignees. Without `--assignee`, the
@@ -239,6 +247,9 @@ be resolved by issue number. Other unresolved tokens and self-references are rep
 carried. If an issue names an explicit or linked PR for adoption, its predecessors are reported and
 not carried. Native GitHub issue dependencies are not read; the body convention does not require additional
 API calls or permissions.
+
+When `github poll` adopts a PR linked to a Ready item without a pre-planned slice, the adopted slice takes
+the item's title and criteria, with no named approvers. This fallback applies to items from any source.
 
 ## Built in: Azure DevOps
 

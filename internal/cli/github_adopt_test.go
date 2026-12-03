@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,25 @@ func TestAdoptedTextBrief(t *testing.T) {
 	text := e.ok("sam", "next", "--runner", "example", "--slice", "I1.1")
 	if !strings.Contains(text, "adopted:   PR acme/app#12 by pat on branch feature-x") || !strings.Contains(text, "bring it up to date with the branch's latest commits first, and ask if that is not clean") {
 		t.Fatal(text)
+	}
+}
+
+func TestGitHubPollAdoptsPlanItemWithItemCriteria(t *testing.T) {
+	e := newEnv(t)
+	e.intakeGitHubIssues(2, planIssueBody, linkedJSON, "--plan")
+	pr := adoptablePR()
+	pr.Labels = nil
+	pr.HeadChecks = github.ChecksFailure
+	if out, code := e.adoptionCommand(adoptionPRs{12: pr}, "poll"); code != 0 || !strings.Contains(out, "adopted as I1") {
+		t.Fatal(code, out)
+	}
+	brief := decodeBrief(t, e.ok("sam", "next", "--runner", "example", "--slice", "I1.1", "--json"))
+	want := []any{"CSV has headers", "Dates use ISO format"}
+	if brief["claim"]["slice_id"] != "I1.1" || !reflect.DeepEqual(brief["slice"]["criteria"], want) || !reflect.DeepEqual(brief["item"]["criteria"], want) {
+		t.Fatal(brief)
+	}
+	if slices := e.board().Slices; len(slices) != 1 || slices[0].ID != "I1.1" || !reflect.DeepEqual(slices[0].Criteria, []string{"CSV has headers", "Dates use ISO format"}) {
+		t.Fatal(slices)
 	}
 }
 
