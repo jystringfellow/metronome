@@ -200,6 +200,7 @@ type GitHubRequest struct {
 	MergeCommit   string               `json:"merge_commit,omitempty"`
 	MergedAt      time.Time            `json:"merged_at,omitzero"`
 	Reason        string               `json:"reason,omitempty"`
+	ReworkEvent   string               `json:"rework_event,omitempty"`
 	Detail        string               `json:"detail,omitempty"`
 	FailedAt      time.Time            `json:"failed_at,omitzero"`
 	Trigger       string               `json:"trigger,omitempty"`
@@ -216,6 +217,7 @@ type GitHubRequest struct {
 }
 
 type AdoptRequest = flow.Adoption
+type PRObservationRequest = flow.PRObservationRequest
 type ReviewSettingsRequest = flow.PartialReviewSettings
 type ReviewReworkRequest = flow.ReviewReworkRequest
 type ReviewRepliesRequest = flow.ReviewRepliesRequest
@@ -339,6 +341,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	}))
 	mux.HandleFunc("GET /v1/inbox/{owner}", s.inbox)
 	mux.HandleFunc("GET /v1/events", s.events)
+	s.registerProposals(mux)
 	mux.HandleFunc("GET /v1/runs/{id}", s.run)
 	mux.HandleFunc("GET /v1/runs/{id}/history", s.history)
 	mux.HandleFunc("GET /v1/runs/{id}/brief", s.brief)
@@ -421,6 +424,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
 	}))
+	mux.HandleFunc("POST /v1/github/observe-prs", command(func(r *http.Request, c call, req PRObservationRequest) (flow.Result, error) {
+		return eng.ObservePRs(r.Context(), c.actor, c.requestID, req)
+	}))
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)
 	}))
@@ -477,7 +483,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets)
 			cmd.Repo, cmd.Number = req.Repo, req.Number
 			return eng.ReviewCommandRecorded(ctx, c.actor, c.requestID, req.SliceID, cmd)
 		case "rework-fixed":
-			return eng.ReworkFixed(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By)
+			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
 		case "merged":
 			return eng.PRMergedWith(ctx, c.actor, c.requestID, req.SliceID, req.By,
 				flow.MergedPR{Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, PushedBy: req.PushedBy, ChecksGreen: req.ChecksGreen},
@@ -822,11 +828,16 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	out := s.eng.EventsAfter(after, limit)
 	if out == nil {
 		out = []flow.Event{}
+	}
+	if err := s.redactProposalEvents(r, out); err != nil {
+		writeError(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

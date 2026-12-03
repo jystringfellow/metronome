@@ -300,6 +300,12 @@ func TestPlanGateSendBack(t *testing.T) {
 	for _, scenario := range []string{"before claim", "after claim", "after acknowledgement", "open slice ask", "plan full"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := planGateHarness(t, flow.PlanGate{Approval: "never"}, intp(1))
+			if scenario == "plan full" {
+				item := coveredPRItem()
+				item.PredictedTier = intp(1)
+				h.intake(item)
+				observeItem(h, 2, observedPR(item.PRs[0], "MERGED", h.clock.Now()))
+			}
 			claim := claimGatePlan(h)
 			grant, err := h.eng.RunGrant(claim.RunToken)
 			if err != nil {
@@ -359,6 +365,9 @@ func TestPlanGateSendBack(t *testing.T) {
 				if full && (!item.Front || !item.PlanStalledAt.IsZero() || state.StageUsage("default").Plan != 1) {
 					t.Fatal(item, state.StageUsage("default"))
 				}
+				if full && (item.PRCheck != 3 || len(item.PRObserved) != 0) {
+					t.Fatal(item)
+				}
 				if scenario == "open slice ask" {
 					if flag := state.Flags["F3"]; !flag.Closed || flag.Answer != "closed: the plan was sent back" || len(state.Inbox("pat")) != 0 {
 						t.Fatal(flag, state.Inbox("pat"))
@@ -377,6 +386,9 @@ func TestPlanGateSendBack(t *testing.T) {
 			}
 			if full {
 				_, err := h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")
+				wantCode(t, err, flow.CodeConflict)
+				observeItem(h, 3, observedPR("acme/app#12", "MERGED", h.clock.Now()))
+				_, err = h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")
 				wantCode(t, err, flow.CodeNoCapacity)
 				h.ok(h.eng.DropPlan(ctx(), "pat", "", "I2"))
 				result := h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", ""))

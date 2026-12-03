@@ -437,6 +437,34 @@ func TestReviewCommandRecordValidation(t *testing.T) {
 	}
 }
 
+func TestRestoredApprovalClearsQueuedReviewCommands(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claimAndApprove()
+	pr := h.slice(id).PR
+	reworkEvent := queueApprovalRework(h, id, "after-approval")
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", id, pr.Repo, pr.Number))
+	h.clock.advance(time.Minute)
+	command := flow.RecordedCommand{Repo: pr.Repo, Number: pr.Number, HistoryCommand: flow.HistoryCommand{
+		CommandID: "A", EntryID: "A", Kind: "conversation", Author: "rev", URL: "https://example.com/A", CreatedAt: h.clock.Now(), Text: "Add tests",
+	}}
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", id, command))
+	if queued := h.slice(id); len(queued.ReviewCommands) != 1 || queued.ReviewCommands[0] != command {
+		t.Fatalf("queued commands = %+v, want %+v", queued.ReviewCommands, command)
+	}
+	h.ok(h.eng.ReworkFixedWith(ctx(), "github", "", id, pr.Repo, pr.Number, pr.HeadSHA, "", reworkEvent))
+	restored := h.slice(id)
+	if restored.Status != flow.SliceApproved || restored.PR.ApprovedBy != pr.ApprovedBy || restored.ReworkCycle || len(restored.ReviewCommands) != 0 ||
+		restored.CommandTracking == nil || !restored.CommandTracking.Since.IsZero() || !reflect.DeepEqual(restored.CommandTracking.Seen, []string{"A"}) {
+		t.Fatalf("restored slice = %+v, PR = %+v, tracking = %+v", restored, restored.PR, restored.CommandTracking)
+	}
+	h.eng = h.reload()
+	if !reflect.DeepEqual(restored, h.slice(id)) {
+		t.Fatal("restored approval and command tracking did not replay")
+	}
+}
+
 func TestReviewCommandCarryAndClearing(t *testing.T) {
 	for _, closeReason := range []string{flow.CloseReleased, flow.CloseLeaseExpired, flow.CloseFlagged, flow.CloseSubmitted, "merged"} {
 		t.Run(closeReason, func(t *testing.T) {

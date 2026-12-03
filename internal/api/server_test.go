@@ -676,6 +676,30 @@ func TestAdoptionAPI(t *testing.T) {
 	}
 }
 
+func TestPRObservationAPI(t *testing.T) {
+	server := testServer(t, store.NewMemory())
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	ctx := t.Context()
+	item := flow.BacklogItem{Ref: "AB#12", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12"}, PRsComplete: true, Takeover: &flow.Takeover{Assignee: "pat", State: "Active"}}
+	if err := client.Post(ctx, "/v1/backlog/sync", "", map[string]any{"items": []flow.BacklogItem{item}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	obs := flow.PRObservation{Ref: item.PRs[0], State: "MERGED", UpdatedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
+	client.Actor = "operator"
+	var result flow.Result
+	if err := client.Post(ctx, "/v1/github/observe-prs", "", api.PRObservationRequest{ItemID: "I1", Check: 1, Observations: []flow.PRObservation{obs}}, &result); err != nil ||
+		len(result.Events) != 1 || result.Events[0].Type != flow.EvItemPRsObserved {
+		t.Fatal(result, err)
+	}
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Items) != 1 {
+		t.Fatal(board, err)
+	}
+	if got := board.Items[0]; got.PRCheck != 1 || !got.PRsComplete || !got.EarlierWork || len(got.PRObserved) != 1 || got.PRObserved[0] != obs {
+		t.Fatal(got)
+	}
+}
+
 func TestRunLookup(t *testing.T) {
 	ctx := context.Background()
 	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)

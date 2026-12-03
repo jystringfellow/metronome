@@ -95,6 +95,7 @@ func (s *State) ItemView(id string) Item {
 	}
 	it.Dependencies = s.ItemDependenciesOf(id)
 	it.ReleaseWait = s.releaseWait(&it)
+	it.EarlierWork = it.hasEarlierWork()
 	return it
 }
 func (s *State) SliceView(id string) Slice {
@@ -325,7 +326,7 @@ func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem
 				switch dep.Status {
 				case ItemPlanning, ItemExecuting, ItemAwaitingRelease, ItemReleasing:
 					if len(bi.PRs) > 0 {
-						d.note("%s names PRs for adoption; after %s is not kept", bi.Ref, dep.Ref)
+						d.note("%s names PRs; after %s is not kept", bi.Ref, dep.Ref)
 					} else {
 						bi.After = append(bi.After, dep.Ref)
 					}
@@ -398,7 +399,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 				continue
 			}
 			if it := d.s.itemByRef(bi.Ref); it != nil {
-				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After, Started: bi.Started, Takeover: bi.Takeover})
+				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: bi.Takeover})
 				d.noteBacklogDifferences(it, bi)
 			} else {
 				d.addBacklogItem(ws, source, bi, index+1)
@@ -439,7 +440,7 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 	}
 	for _, event := range d.events {
 		// Owner changes do not affect dependencies, and this projection shares flags with live state.
-		if event.Type == EvItemOwnerChanged {
+		if event.Type == EvItemOwnerChanged || event.Type == EvActionClosed {
 			continue
 		}
 		if err := projected.apply(event); err != nil {

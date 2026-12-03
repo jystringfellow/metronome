@@ -60,6 +60,9 @@ func (a Action) String() string {
 	case "review-replies":
 		return a.ReplyText
 	case "rework-fixed":
+		if r.ReworkEvent != "" {
+			return fmt.Sprintf("%s approval restored at %s, checks green again after approval", r.SliceID, short(r.HeadSHA))
+		}
 		text := fmt.Sprintf("%s back in review at %s, fixed outside a run", r.SliceID, short(r.HeadSHA))
 		if r.By != "" {
 			text += " by " + r.By
@@ -143,10 +146,10 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 		return actions, notes
 	}
 	if reworking(sl.Status) {
-		newReworkHead := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known && snap.HeadSHA != sl.PR.HeadSHA
+		waiting := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known
+		newReworkHead := waiting && snap.HeadSHA != sl.PR.HeadSHA
 		fixable := newReworkHead && snap.HeadChecks == ChecksSuccess
-		sameHeadGreen := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known &&
-			sl.ReworkReason == flow.ResumeChecksFailed && sl.FailedHead == sl.PR.HeadSHA && snap.HeadSHA == sl.PR.HeadSHA &&
+		sameHeadGreen := waiting && sl.FailedHead == sl.PR.HeadSHA && snap.HeadSHA == sl.PR.HeadSHA &&
 			snap.State == PROpen && !snap.Draft && snap.HeadChecks == ChecksSuccess
 		if canMergeRework(sl) && known && snap.State == PRMerged && snap.MergedBy != "" {
 			req := base
@@ -168,9 +171,24 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
 			return actions, notes
 		}
-		if sameHeadGreen {
+		if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailed {
 			add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), base)
 			recordReviews(sl, snap, base, true, review.CanApprove, add, note)
+			return actions, notes
+		}
+		if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailedAfterApproval && sl.ReworkEvent != "" {
+			switch {
+			case snap.unknown():
+				note("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))
+			case snap.conflicting() && settings.OnConflict == "rework":
+				note("checks are green again at %s, but the PR conflicts with its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
+			case snap.behind() && settings.OnBehind == "rework":
+				note("checks are green again at %s, but the PR is behind its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
+			default:
+				req := base
+				req.ReworkEvent = sl.ReworkEvent
+				add("rework-fixed", fmt.Sprintf("checks-recovered:%s:v%d", snap.HeadSHA, sl.Version), req)
+			}
 			return actions, notes
 		}
 		decision := "nothing recorded, and a person must decide, for example drop the item or reopen the work"
@@ -247,7 +265,7 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 	rework := func(reason string) {
 		req := base
 		req.Reason = reason
-		add("pr-rework", "rework:"+reason+":"+snap.HeadSHA, req)
+		add("pr-rework", reworkFact(sl, reason, snap.HeadSHA), req)
 	}
 	if mergeable && snap.conflicting() && settings.OnConflict == "rework" {
 		rework(flow.ResumeConflictsWithBase)

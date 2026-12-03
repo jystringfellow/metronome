@@ -26,6 +26,18 @@ or single small host; no PostgreSQL installation is required. Select the store u
 
 For Kubernetes installations, see the [Helm chart guide](kubernetes.md).
 
+## Auditing proposed actions
+
+Use `metronome proposal list --all` or `GET /v1/proposals?all=1` with an operator's verified bearer.
+Non-party operators can inspect proposal status, proposer identity, the pinned ask and result event IDs,
+but not arguments, notes or reasons. `/v1/events` sends `Cache-Control: no-store` and redacts proposal
+data and the linked result fields for readers who are not verified parties. This is an API view; backups
+and the event store contain the complete events and should be protected accordingly. See the
+[proposal audit schema](proposals.md#audit-events).
+
+An older binary cannot replay `action_proposed`, `action_confirmed` or `action_closed`. To roll back after
+recording them, follow the pre-upgrade backup and restore process above.
+
 ## Upgrading GitHub pollers
 
 Upgrade the server before upgrading `metronome github poll` clients. Newer pollers send

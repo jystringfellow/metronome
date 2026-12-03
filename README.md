@@ -26,6 +26,7 @@ Metronome is a design and an early proof of concept.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
+- [docs/proposals.md](docs/proposals.md): propose an answer or plan approval and let the addressee confirm it.
 - [docs/operations.md](docs/operations.md): health checks, database backups and restore.
 - [docs/configuration.md](docs/configuration.md): declare workstreams and supervised loops in one file.
 - [docs/container.md](docs/container.md): running and extending the container image.
@@ -69,7 +70,9 @@ It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
 On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
-does not fetch checks, and refuses `--by`. The poller also records a merge of the recorded
+does not fetch checks, and refuses `--by`. For `checks_failed_after_approval`, the same command restores the
+recorded approval instead. Use `--rework-event` only for that restore; omit it to target the current
+occurrence. Claimed rework still follows the run protocol. The poller also records a merge of the recorded
 PR by a named person while the slice is queued, stalled or running for rework. The same events can be
 entered by hand with `metronome github rework-fixed` or `metronome github merged` (for a rework merge,
 give `--repo`, `--number`, `--head` and `--by`).
@@ -82,9 +85,11 @@ this with an advisory lock. See [operations](docs/operations.md) for migration, 
 Adopt an existing same-repository PR with `metronome github adopt acme/app#12 --workstream default`, or
 configure `metronome workstream set default --adopt-label metronome:adopt` and run
 `metronome github poll --adopt-repo acme/app`. A Ready source item naming a PR via a `PR:` line or linked
-GitHub PR is also adopted by the poller instead of planned. Adoption reserves Review capacity, follows the
-PR's own branch, and is idempotent. Forks are refused. Rework runners update the shared branch first;
-see [adopted PRs](docs/runners.md#adopted-prs).
+GitHub PR normally goes to adoption. A taken Azure Boards item with a complete PR list is offered for
+planning instead once all those PRs are merged or closed; the brief lists them as `earlier_prs`.
+Reopening a PR blocks the offer once observed while Ready, not after planning starts. Adoption reserves
+Review capacity, follows the PR's own branch, and is idempotent. Forks are refused. Rework runners update
+the shared branch first; see [adopted PRs](docs/runners.md#adopted-prs).
 
 Each item belongs to one workstream, with independent Ready, Plan, Execute, Review and Release limits.
 The approver cap remains global per person. Existing logs and backlog syncs without a workstream use
@@ -97,7 +102,9 @@ private and internal repositories, and only people with write access on public r
 explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
-branches GitHub marks as behind are updated automatically. Failed checks after approval are rerun once before rework.
+branches GitHub marks as behind are updated automatically. Metronome reruns failed checks at most once per head.
+A green rerun after approval restores the recorded approval while rework is waiting, unless mergeability is
+unknown or an applicable conflict or behind policy is `rework`. The merge ask returns only when the usual gates pass.
 An update that moves the head withdraws approval. When a PR is ready, the poller puts a merge ask in the
 item approver's inbox (or the owner's inbox if there is no approver) and highlights it on the board.
 A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
@@ -264,6 +271,13 @@ with commands that follow the [stage contracts](docs/runners.md#stage-contracts)
 The multi-architecture image packages the same binary and `gh` for single-instance hosted shadow mode.
 See [running a container](docs/container.md) for persistent storage, adjacent intake and publish loops,
 and extending the generic image. Registry publication requires the maintainer-reviewed release workflow.
+
+## Proposed actions
+
+With OIDC enabled, a signed-in agent can draft an answer or approval without acting as the person. The
+addressee reviews the draft and confirms it using their own sign-in; Metronome then records the action as
+that person. Use `metronome proposal answer` or `approve-plan` to propose, `list` or `show` to review, and
+`confirm`, `decline` or `withdraw` to act on a proposal. See [proposed actions](docs/proposals.md) for examples.
 
 ## Developing
 

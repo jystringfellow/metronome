@@ -142,7 +142,7 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Local item status | Intake behaviour |
 | --- | --- |
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
-| Ready | Update rank, title, intent, criteria, labels, PR references, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
+| Ready | Update rank, title, intent, criteria, labels, PR references and `prs_complete`, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
 | Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
 | Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
@@ -182,7 +182,7 @@ Intake also defers new or restored successors until a returning, unclaimed, prev
 has itself been restored. Cycle checks ignore edits to held items and unapplied pre-planned slices.
 On a Ready or restored item, removing a link to a still-listed predecessor clears that `after` ref.
 If the predecessor itself disappears, intake keeps the stored ref while the predecessor is held in Plan,
-Execute or Release, unless the successor now names PRs for adoption, in which case the ref is omitted
+Execute or Release, unless the successor now names PRs, in which case the ref is omitted
 with a note. An omitted ref to an absent Ready or claimed-shelved predecessor is cleared in the same
 round. Cycle checks ignore the old item-level `after` of Ready items being shelved in that round.
 On held items, neither an omitted link to an absent predecessor nor a ref
@@ -310,6 +310,15 @@ without failing the round. To clear the hold, remove `PR:` lines or GitHub pull 
 do not have a `Metronome slice ` comment prefix until at most 10 distinct PRs remain.
 A Development-panel ArtifactLink alone cannot supply a PR ref: intake holds
 the item until a person adds a `PR:` line or a Hyperlink to the GitHub pull request.
+
+The reader sets `prs_complete` only for a currently taken item with at least one PR ref, no overflow,
+no PR ArtifactLink, and no unreadable PR-shaped Hyperlink. An ArtifactLink means the set is incomplete
+even if a `PR:` line or usable Hyperlink is also present; the item is not offered for planning with earlier PRs.
+Publisher links and unrelated Hyperlinks do not count. For an unreadable link, intake reports:
+“AB#N has a Hyperlink that looks like a pull request but Metronome cannot read it; add a PR: OWNER/NAME#N
+line or a canonical GitHub pull request URL”. Unparseable URLs and unsupported URLs with a `pull` or
+`pulls` path segment count as unreadable. A Ready item with a complete list is offered for planning when
+every PR is observed merged or closed; see [planning work](runners.md#planning-work).
 
 For combined intake of ready work and work assigned to named people, use a flat query such as:
 

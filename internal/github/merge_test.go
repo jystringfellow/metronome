@@ -81,8 +81,9 @@ func TestMergeReconcile(t *testing.T) {
 				}
 				sl.Version++
 				again, _ := ReconcileWith(sl, snap, settings)
-				if again[len(again)-1].RequestID != last.RequestID {
-					t.Fatal("version-dependent rework")
+				versioned := again[len(again)-1].RequestID != last.RequestID
+				if versioned != (test.reason == flow.ResumeChecksFailedAfterApproval) {
+					t.Fatalf("unexpected request ID behavior for %s: %q then %q", test.reason, last.RequestID, again[len(again)-1].RequestID)
 				}
 			}
 			if test.mergeable == "UNKNOWN" && !strings.Contains(strings.Join(notes, " "), "still computing") {
