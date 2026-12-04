@@ -38,14 +38,17 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 		t.Fatal("missing run grant", err)
 	}
 	issuer := oidctest.New(t)
-	token := func(actor, subject string) string {
+	token := func(actor, subject string, verified bool) string {
 		return oidctest.Sign(t, "RS256", "first", map[string]any{
-			"iss": issuer.URL, "aud": "metronome", "sub": subject, "preferred_username": actor, "exp": time.Now().Add(time.Hour).Unix(),
+			"iss": issuer.URL, "aud": "metronome", "sub": subject, "email": actor + "@example.com",
+			"email_verified": verified, "exp": time.Now().Add(time.Hour).Unix(),
 		})
 	}
-	pat, sam := token("pat", "pat-subject"), token("sam", "sam-subject")
+	pat, sam := token("pat", "pat-subject", true), token("sam", "sam-subject", true)
+	unverified := token("pat", "pat-subject", false)
 	service := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
-		Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+		Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome",
+		Mapping: oidc.Mapping{Claim: "email", Domain: "example.com", RequireEmailVerified: true},
 	}}})
 	service.Ready(eng, st)
 	const read, write = "/v1/me/settings", "/v1/me/settings/notify-slack"
@@ -71,6 +74,7 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 	for _, route := range []struct{ method, path, body string }{{"GET", read, ""}, {"POST", write, `{"mode":"off"}`}, {"POST", write, `{"mode":"digest","every":"4h"}`}} {
 		check(service, route.method, route.path, "", "pat", "", route.body, 401)
 		check(service, route.method, route.path, "invalid", "pat", "", route.body, 401)
+		check(service, route.method, route.path, unverified, "pat", "", route.body, 401)
 		check(service, route.method, route.path, claim.RunToken, "pat", "", route.body, 403)
 		check(service, route.method, route.path, pat, "sam", "", route.body, 403)
 		check(service, route.method, route.path+"?person=sam", pat, "", "", route.body, 403)
@@ -125,7 +129,7 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 	}
 	check(service, "POST", write, pat, "", "settings-change", `{"mode":"each"}`, 409)
 	check(service, "POST", write, sam, "", "settings-change", `{"mode":"off"}`, 409)
-	otherPat := token("pat", "another-subject")
+	otherPat := token("pat", "another-subject", true)
 	mode(otherPat, "off")
 	check(service, "POST", write, otherPat, "", "settings-change", `{"mode":"off"}`, 409)
 	check(service, "POST", "/v1/tick", sam, "", "settings-change", `{}`, 409)

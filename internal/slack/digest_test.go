@@ -128,7 +128,7 @@ func TestSlackDigestRechecksBeforePost(t *testing.T) {
 }
 
 func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
-	for _, fault := range []string{"reject", "lost ack"} {
+	for _, fault := range []string{"reject", "lost ack", "lost ack and read"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newAskFixture(t)
 			basis := f.digest(digestTestPerson, "1h")
@@ -136,7 +136,11 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 			f.st.digestFault = fault
 			f.now = f.now.Add(time.Hour)
 			counts := f.deliver()
-			if counts.Posted != 1 || counts.Pending != map[string]int{"reject": 1, "lost ack": 0}[fault] {
+			wantPending := 1
+			if fault == "lost ack" {
+				wantPending = 0
+			}
+			if counts.Posted != 1 || counts.Pending != wantPending {
 				t.Fatalf("unexpected initial round: %+v", counts)
 			}
 			var wantKey flow.SlackDigestKey
@@ -149,10 +153,17 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 				f.st.digestFault = ""
 				f.fake.limited = "chat.postMessage"
 			}
+			if fault == "lost ack and read" {
+				f.now = f.now.Add(30 * time.Minute)
+				if pending := f.deliver(); pending.Pending != 1 || len(f.fake.writes) != 1 {
+					t.Fatalf("reposted while commit could not be reconciled: %+v", pending)
+				}
+				f.st.digestReadLost = false
+			}
 			if retried := f.deliver(); retried.Pending != 0 || len(f.fake.writes) != 1 {
 				t.Fatalf("retry reposted or failed to confirm receipt: %+v, %+v", retried, f.fake.writes)
 			}
-			if fault == "lost ack" && len(f.st.digestAttempts) != 1 {
+			if fault != "reject" && len(f.st.digestAttempts) != 1 {
 				t.Fatalf("retried a committed digest: %+v", f.st.digestAttempts)
 			}
 			want := flow.SlackDigestSent{SlackDigestKey: basis, Channel: "DPAT", TS: f.fake.writes[0].ts, Listed: 1}
@@ -163,7 +174,16 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 				}
 			}
 			f.restart()
-			if due := f.eng.DueSlackDigests(); (fault == "reject" && (len(due) != 1 || due[0] != wantKey)) || (fault == "lost ack" && len(due) != 0) {
+			var receipts int
+			for _, event := range f.eng.EventsAfter(0, 0) {
+				if event.Type == flow.EvSlackDigestSent {
+					receipts++
+				}
+			}
+			if receipts != 1 {
+				t.Fatalf("expected exactly one durable digest receipt, got %d", receipts)
+			}
+			if due := f.eng.DueSlackDigests(); (fault == "reject" && (len(due) != 1 || due[0] != wantKey)) || (fault != "reject" && len(due) != 0) {
 				t.Fatalf("replay lost the current basis: %+v", due)
 			}
 		})

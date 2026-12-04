@@ -2,11 +2,15 @@ package flow_test
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
 )
@@ -71,21 +75,28 @@ func TestSlackDigestSchedule(t *testing.T) {
 	h.clock.advance(3 * time.Hour)
 	posted.SlackDigestKey, posted.TS = staleKey, "13.001"
 	h.ok(h.eng.RecordSlackDigestSent(ctx, posted))
-	h.eng = h.reload()
 	h.clock.advance(time.Hour - time.Nanosecond)
 	assertDue(0)
 	h.clock.advance(time.Nanosecond)
 	assertDue(changed)
+	h.eng = h.reload()
+	assertDue(changed)
 	set("each", "")
+	assertDue(0)
+	reentered := set("digest", "24h")
+	h.clock.advance(23 * time.Hour)
 	posted.BasisSeq, posted.TS = changed, "14.001"
 	h.ok(h.eng.RecordSlackDigestSent(ctx, posted))
-	h.eng = h.reload()
-	h.clock.advance(24 * time.Hour)
+	h.clock.advance(time.Hour - time.Nanosecond)
 	assertDue(0)
+	h.clock.advance(time.Nanosecond)
+	assertDue(reentered)
+	h.eng = h.reload()
+	assertDue(reentered)
 }
 
 func TestSlackDigestReceiptAcknowledgement(t *testing.T) {
-	for _, fault := range []string{"append failed", "empty", "duplicate", "wrong sequence", "wrong payload", "conflicting tail", "lost acknowledgement", "lost acknowledgement and read"} {
+	for _, fault := range []string{"append failed", "empty", "duplicate", "wrong sequence", "wrong time", "wrong payload", "conflicting tail", "lost acknowledgement", "lost acknowledgement and read"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx := flow.WithAuth(t.Context(), "https://example.com", "pat")
 			storage, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "events.db"))
@@ -118,6 +129,12 @@ func TestSlackDigestReceiptAcknowledgement(t *testing.T) {
 				}
 			} else if err == nil || eng.Seen(receipt.RequestID()) || eng.LastSeq() != before {
 				t.Fatalf("confirmed unproven receipt: %+v, %v", result, err)
+			} else {
+				select {
+				case <-watch:
+					t.Fatal("unproven receipt notified watchers")
+				default:
+				}
 			}
 			pref.Every = "4h"
 			if fault == "conflicting tail" || fault == "lost acknowledgement and read" {
@@ -127,8 +144,26 @@ func TestSlackDigestReceiptAcknowledgement(t *testing.T) {
 				if _, err := eng.SetSlackPreference(ctx, "pat", "new-pref", pref); err == nil {
 					t.Fatal("settings bypassed receipt uncertainty")
 				}
-				if _, err := eng.TickRequest(ctx, "tick"); err == nil {
-					t.Fatal("tick bypassed receipt uncertainty")
+				wantStatus := http.StatusInternalServerError
+				wantError := flow.Error{Code: "internal", Message: errSlackReceiptRead.Error()}
+				if fault == "conflicting tail" {
+					wantStatus = http.StatusConflict
+					wantError = flow.Error{Code: flow.CodeConflict, Message: "unexpected event tail while reconciling Slack receipt"}
+				}
+				request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/tick", nil)
+				request.Header.Set(api.HeaderRequestID, "tick")
+				response := httptest.NewRecorder()
+				api.Handler(eng).ServeHTTP(response, request)
+				var tickError flow.Error
+				if err := json.Unmarshal(response.Body.Bytes(), &tickError); err != nil || response.Code != wantStatus || tickError != wantError {
+					t.Fatalf("tick returned %d %s; want %d %+v", response.Code, response.Body, wantStatus, wantError)
+				}
+				if eng.Seen("tick") || eng.Seen(receipt.RequestID()) || eng.Changed() != watch {
+					t.Fatal("failed tick projected an unproven receipt or bound the request")
+				}
+				stored, err := storage.Load(ctx)
+				if err != nil || len(stored) == 0 || stored[len(stored)-1].Seq != before+1 || stored[len(stored)-1].ID != receipt.RequestID()+"/0" {
+					t.Fatalf("failed tick changed the durable tail: %+v (%v)", stored, err)
 				}
 				if _, err := eng.SetOwner(ctx, "pat", "move", "I1", "sam"); err == nil || eng.LastSeq() != before {
 					t.Fatal("normal write bypassed receipt uncertainty", err)
@@ -174,6 +209,56 @@ func TestSlackDigestReceiptAcknowledgement(t *testing.T) {
 			_, err = eng.RecordSlackDigestSent(ctx, receipt)
 			wantCode(t, err, flow.CodeConflict)
 		})
+	}
+}
+
+func TestSlackDigestReceiptReconcilesBeforeDirectWriterChecks(t *testing.T) {
+	ctx := flow.WithAuth(t.Context(), "https://example.com", "pat")
+	storage, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storage.Close()
+	wrapped := &askReceiptStore{Store: storage, mode: "lost acknowledgement and read"}
+	clock := newClock()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), wrapped, clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, eng: eng}
+	h.ok(eng.SetSlackPreference(ctx, "pat", "", flow.SlackPreference{Mode: "digest", Every: "1h"}))
+	clock.advance(time.Hour)
+	receipt := flow.SlackDigestSent{SlackDigestKey: eng.DueSlackDigests()[0], Channel: "D1", TS: "123.000001", Listed: 1}
+	before, watch := eng.LastSeq(), eng.Changed()
+	if _, err := eng.RecordSlackDigestSent(ctx, receipt); !errors.Is(err, errSlackReceiptRead) {
+		t.Fatalf("expected unresolved receipt, got %v", err)
+	}
+	if _, err := eng.SeedOwners(ctx, "pat", nil); !errors.Is(err, errSlackReceiptRead) {
+		t.Fatalf("no-op owner seeding bypassed receipt reconciliation: %v", err)
+	}
+	if _, err := eng.AddRule(ctx, "pat", "rule", "missing", flow.RuleSpec{}); !errors.Is(err, errSlackReceiptRead) {
+		t.Fatalf("rule command validated against unreconciled state: %v", err)
+	}
+	if _, err := eng.RecordSlackDelivery(ctx, "missing", false, flow.SlackReceipt{}); !errors.Is(err, errSlackReceiptRead) {
+		t.Fatalf("proposal receipt validated against unreconciled state: %v", err)
+	}
+	if eng.LastSeq() != before || eng.Changed() != watch {
+		t.Fatal("unresolved receipt changed the engine sequence or watch channel")
+	}
+	wrapped.blockLoad = false
+	_, err = eng.AddRule(ctx, "pat", "rule", "missing", flow.RuleSpec{})
+	wantCode(t, err, flow.CodeNotFound)
+	if eng.LastSeq() != before+1 || !eng.Seen(receipt.RequestID()) || eng.Seen("rule") {
+		t.Fatal("rule command did not recover just the durable receipt before validation")
+	}
+	select {
+	case <-watch:
+	default:
+		t.Fatal("recovered receipt did not notify watchers")
+	}
+	watch = eng.Changed()
+	if result := h.ok(eng.RecordSlackDigestSent(ctx, receipt)); !result.Duplicate || wrapped.receiptAppends != 1 || eng.Changed() != watch {
+		t.Fatal("receipt retry appended or notified again")
 	}
 }
 

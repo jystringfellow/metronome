@@ -512,6 +512,84 @@ func TestApprovedSliceNotesDoNotInstallAnItemDependency(t *testing.T) {
 	}
 }
 
+func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		claimedOnce bool
+	}{
+		{name: "unclaimed slice can be amended"},
+		{name: "dropping a claim does not make the slice replaceable", claimedOnce: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(2)
+			h.approvedItemAt("I2", 1, 2)
+			specs := dependencySpecs(nil, []int{1}, []int{2})
+			specs[1].Notes = `after_items: ["ACME-2"]`
+			decisions := []flow.PlanDecision{{Question: "What release must precede slice 2?", Assumed: "None", Affects: []int{2}}}
+			h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
+			h.ok(h.eng.ProposePlanWithDecisions(ctx(), "planner", "", "I1", specs, decisions, ""))
+			h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+			h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I1.1"))
+			h.mergeDependency("I1.1")
+			h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.1"))
+			h.mergeDependency("I2.1")
+			if view := itemDependencyView(h, "I1.2"); len(view.ItemDependencies) != 0 || len(view.WaitsOn) != 0 || h.item("I2").Status != flow.ItemReleasing {
+				t.Fatalf("fixture needs a merged sibling and only a prose dependency on an unreleased item: %+v", view)
+			}
+			if scenario.claimedOnce {
+				claimed, ok := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I1.2")))
+				if !ok {
+					t.Fatal("prose must not block the claim")
+				}
+				h.ok(h.eng.ReleaseRun(ctx(), "pat", "", claimed.RunID))
+			}
+			decideAmend(h, "", 1, "ACME-2")
+			if scenario.claimedOnce {
+				h.eng = h.reload()
+				if h.item("I1").Amend != nil || len(itemDependencyView(h, "I1.2").ItemDependencies) != 0 {
+					t.Fatal("an answer change must not rewrite the prerequisites of a previously claimed slice")
+				}
+				return
+			}
+			first, unrelated := h.slice("I1.1"), h.slice("I1.3")
+			plan, result := claimAmend(h, "planner", "", "I1")
+			replacement := specs[1]
+			replacement.Replaces = 2
+			replacement.AfterItems = []string{"ACME-2"}
+			h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", plan.RunID, "I1", []flow.SliceSpec{replacement}))
+			if len(itemDependencyView(h, "I1.2").ItemDependencies) != 0 {
+				t.Fatal("a proposed patch must not install a dependency before approval")
+			}
+			revision := h.item("I1").Amend.Revision
+			h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision))
+			h.eng = h.reload()
+			if !reflect.DeepEqual(h.slice("I1.1"), first) || !reflect.DeepEqual(h.slice("I1.3"), unrelated) {
+				t.Fatal("amending a dependency changed another slice")
+			}
+			view := itemDependencyView(h, "I1.2")
+			if deps := view.ItemDependencies; len(deps) != 1 || deps[0].ItemID != "I2" || deps[0].Workstream != view.Workstream || deps[0].Status != flow.ItemReleasing || !deps[0].Waiting {
+				t.Fatalf("board projection did not resolve the amended dependency: %+v", deps)
+			}
+			_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "I1.2")
+			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.Claim(ctx(), "pat", "", "laptop", "", "")
+			wantCode(t, err, flow.CodeNoWork)
+			h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I2"))
+			h.eng = h.reload()
+			claim := h.claim("laptop")
+			if claim.SliceID != "I1.2" {
+				t.Fatal(claim)
+			}
+			brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I1.1")}, h.item("I1"), h.history(claim.RunID))
+			if deps := brief.Slice.ItemDependencies; len(deps) != 1 || deps[0].Ref != "ACME-2" || deps[0].Status != flow.ItemDone ||
+				len(brief.Slice.After) != 1 || brief.Slice.After[0].SliceID != "I1.1" || brief.Slice.After[0].Status != flow.SliceMerged {
+				t.Fatalf("fresh execution brief did not prove both prerequisites: %+v", brief.Slice)
+			}
+		})
+	}
+}
+
 func TestApprovedSliceItemDependencyWaitsForRelease(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(2)

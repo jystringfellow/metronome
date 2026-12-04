@@ -81,16 +81,25 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	reviewOnly := openPR("I4", 4)
 	item := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
 	slice := flow.Subject{Kind: flow.SubjectSlice, ID: generic}
+	preview := "Need <!here> " + strings.Repeat("界", 155) + strings.Repeat(" question", 12) + " end-sentinel"
 	for _, ask := range []flow.AskType{flow.AskDecide, flow.AskAnswer, flow.AskApprove, flow.AskVerify} {
 		subject := slice
 		if ask == flow.AskApprove {
 			subject = item
 		}
-		must(eng.RaiseFlag(ctx, "pat", "", subject, ask, "Need <!here> "+strings.Repeat("界", 250)+" end-sentinel", ""))
+		must(eng.RaiseFlag(ctx, "pat", "", subject, ask, preview, ""))
 	}
+	reviewers := []string{"ai"}
+	must(eng.SetReviewSettings(ctx, "pat", "", flow.DefaultWorkstream, flow.PartialReviewSettings{RequiredAIReviewers: &reviewers}))
+	must(eng.HumanReviewNeeded(ctx, "github", "", flow.HumanReviewRaise{
+		SliceID: generic, Repo: "acme/app", Number: 1, HeadSHA: "abc", Reviewers: reviewers,
+	}))
 	var hasReviewWait, hasIneligibleWait, hasReviewOnlyWait bool
 	eng.View(func(s *flow.State) {
 		for _, wait := range s.Waits(flow.DefaultWorkstream) {
+			if wait.ItemID == "I4" && wait.Kind == "ask" {
+				t.Fatal("generic review wait fixture unexpectedly has an open ask")
+			}
 			hasReviewWait = hasReviewWait || wait.SliceID == generic && strings.HasPrefix(wait.Wait, "review:")
 			hasIneligibleWait = hasIneligibleWait || wait.SliceID == ineligible && wait.Person == "Sam" && strings.HasPrefix(wait.Wait, "review:")
 			hasReviewOnlyWait = hasReviewOnlyWait || wait.SliceID == reviewOnly && wait.Person == "pat" && strings.HasPrefix(wait.Wait, "review:")
@@ -99,11 +108,9 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if !hasReviewWait || !hasIneligibleWait || !hasReviewOnlyWait {
 		t.Fatal("fixture needs generic review waits for eligible and ineligible recipients")
 	}
-	for _, ask := range []flow.AskType{flow.AskMerge, flow.AskReview} {
-		data, _ := json.Marshal(map[string]any{"flag_id": "F-" + string(ask), "subject": slice, "ask": ask, "owner": "pat", "question": "GitHub pending"})
-		if _, err := st.Append(ctx, []flow.Event{{ID: "seed-" + string(ask), Type: flow.EvFlagRaised, At: time.Now(), Actor: "pat", Data: data}}); err != nil {
-			t.Fatal(err)
-		}
+	mergeAsk, _ := json.Marshal(map[string]any{"flag_id": "F-merge", "subject": slice, "ask": flow.AskMerge, "owner": "pat", "question": "GitHub pending"})
+	if _, err := st.Append(ctx, []flow.Event{{ID: "seed-merge", Type: flow.EvFlagRaised, At: time.Now(), Actor: "pat", Data: mergeAsk}}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := st.Append(ctx, []flow.Event{{ID: "seed-unowned", Type: flow.EvFlagRaised, At: time.Now(), Actor: "pat",
 		Data: json.RawMessage(`{"flag_id":"F-unowned","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Nobody"}`)}}); err != nil {
@@ -225,6 +232,10 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 		return health.SlackAsks != nil && strings.Count(string(eventFeed), "redacted-slack-") == 7 && fileExists(child)
 	})
+	initialRound := completedSlackRound(serveCtx)
+	waitFor(t, func() bool {
+		return completedSlackRound(serveCtx).After(initialRound) && client.Get(serveCtx, "/healthz", &health) == nil
+	})
 	assertSkips := func() {
 		t.Helper()
 		skipped := health.SlackAsks.Skipped
@@ -235,10 +246,14 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	assertSkips()
 	mu.Lock()
 	initialPosts := len(messages)
-	reviewPosts := strings.Count(strings.Join(messages, "\n"), "Review on GitHub")
+	initialText := strings.Join(messages, "\n")
 	mu.Unlock()
+	reviewPosts := strings.Count(initialText, "Review on GitHub")
 	if initialPosts != 7 || reviewPosts != 1 {
 		t.Fatalf("expected one post per eligible flag including AskReview, got %d posts and %d reviews", initialPosts, reviewPosts)
+	}
+	if strings.Contains(initialText, "ACME-4") {
+		t.Fatal("posted for a generic review wait without an ask flag")
 	}
 	var settingsRequests int
 	settingsHTTP := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -361,14 +376,13 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if len(messages) != 8 || strings.Count(strings.Join(messages, "\n"), newQuestion) != 1 {
 		t.Fatalf("expected one post per flag, not per generic review wait: %v", messages)
 	}
-	preview := "Need <!here> " + strings.Repeat("界", 250)
 	for _, expect := range []struct{ header, hint, item, question string }{
 		{"slice I1.1, decide", "metronome answer", "I1", preview},
 		{"slice I1.1, answer", "metronome answer", "I1", preview},
 		{"item-level, approve", "metronome plan approve I1", "I1", preview},
 		{"slice I1.1, verify", "metronome answer", "I1", preview},
 		{"slice I1.1, merge", "Merge in GitHub", "I1", "GitHub pending"},
-		{"slice I1.1, review", "Review on GitHub", "I1", "GitHub pending"},
+		{"slice I1.1, review", "Review on GitHub", "I1", "Review acme/app#1 on GitHub: https://github.com/acme/app/pull/1"},
 		{"item-level, verify", `"Signed off"`, "I2", ""},
 		{"item-level, answer", "metronome answer", "I1", newQuestion},
 	} {
@@ -434,10 +448,32 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 	}
 	var recovered flow.Event
+	askFlagIDs := make(map[string]bool)
 	for _, event := range events {
+		if event.Type != flow.EvFlagRaised {
+			continue
+		}
+		var flag struct {
+			ID      string       `json:"flag_id"`
+			Subject flow.Subject `json:"subject"`
+		}
+		if err := json.Unmarshal(event.Data, &flag); err != nil {
+			t.Fatal(err)
+		}
+		if flag.Subject.Kind == flow.SubjectSlice && flag.Subject.ID == reviewOnly {
+			t.Fatal("generic review wait fixture unexpectedly has an ask flag")
+		}
+		askFlagIDs[flag.ID] = true
+	}
+	for _, event := range events {
+		if event.Type == flow.EvSlackAskMessage {
+			var receipt flow.SlackAskMessage
+			if err := json.Unmarshal(event.Data, &receipt); err != nil || !askFlagIDs[receipt.FlagID] {
+				t.Fatalf("Slack ask receipt without a corresponding flag: %s (%v)", event.Data, err)
+			}
+		}
 		if event.ID == expected.RequestID()+"/0" {
 			recovered = event
-			break
 		}
 	}
 	var receipt flow.SlackAskMessage

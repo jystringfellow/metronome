@@ -104,6 +104,9 @@ func SlackRequestID(id string, update bool, revision int64) string {
 func (e *Engine) RecordSlackDelivery(ctx context.Context, id string, update bool, receipt SlackReceipt) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	operation := "post"
 	if update {
 		operation = "update"

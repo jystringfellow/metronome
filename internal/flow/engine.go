@@ -402,11 +402,11 @@ func VerifiedAuth(ctx context.Context) *EventAuth {
 }
 
 func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
+	if e.uncertainSlackReceipt != nil {
+		return Result{}, fail(CodeConflict, "unresolved Slack receipt before commit")
+	}
 	if len(d.events) == 0 {
 		return Result{Events: []Event{}, Notes: d.notes}, nil
-	}
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
 	}
 	if auth := AuthFrom(ctx); auth != nil {
 		for i := range d.events {

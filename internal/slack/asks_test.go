@@ -96,7 +96,15 @@ type askTestStore struct {
 	*store.Memory
 	fail           bool
 	digestFault    string
+	digestReadLost bool
 	digestAttempts []flow.Event
+}
+
+func (st *askTestStore) Load(ctx context.Context) ([]flow.Event, error) {
+	if st.digestReadLost {
+		return nil, errors.New("digest receipt read failed")
+	}
+	return st.Memory.Load(ctx)
 }
 
 func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
@@ -111,10 +119,11 @@ func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow
 		switch st.digestFault {
 		case "reject":
 			return nil, errors.New("digest append rejected before commit")
-		case "lost ack":
+		case "lost ack", "lost ack and read":
 			if _, err := st.Memory.Append(ctx, events); err != nil {
 				return nil, err
 			}
+			st.digestReadLost = st.digestFault == "lost ack and read"
 			return nil, errors.New("digest append committed without acknowledgement")
 		}
 	}

@@ -52,6 +52,9 @@ func ValidWorkstreamName(name string) bool { return workstreamName.MatchString(n
 func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot create a workstream")
 	}
@@ -274,6 +277,9 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if source != "" {
 		ws := e.state.Workstreams[workstream]
 		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
@@ -908,6 +914,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		if err := e.reconcileSlackReceipt(ctx); err != nil {
+			return Result{}, err
+		}
 		if flag := e.state.Flags[flagID]; flag != nil && flag.Subject.Kind == SubjectItem {
 			if item := e.state.Items[flag.Subject.ID]; item != nil && item.ReleaseSignoff == flagID {
 				return Result{}, fail(CodeForbidden, "a run token cannot sign off releases")
