@@ -193,7 +193,7 @@ func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
 			case "write":
 				args = append(args, "--write")
 				want = append(want, "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan",
-					"finish_release", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "unassign_runner")
+					"finish_release", "hand_off", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff", "unassign_runner")
 				want = append(want, "list_proposals", "get_proposal", "list_rules", "propose_action", "confirm_proposal", "decline_proposal", "withdraw_proposal", "add_rule", "remove_rule", "share_rule", "unshare_rule", "copy_rule")
 			}
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)

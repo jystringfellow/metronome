@@ -238,13 +238,14 @@ type heartbeat struct {
 }
 
 type runClosed struct {
-	Note      string `json:"note,omitempty"`
-	RunID     string `json:"run_id"`
-	Reason    string `json:"reason"`
-	Branch    string `json:"branch,omitempty"`
-	Via       string `json:"via,omitempty"`
-	ItemID    string `json:"item_id,omitempty"`
-	HandoffID string `json:"handoff_id,omitempty"`
+	Request   *handoffRequestRef `json:"request,omitempty"`
+	Note      string             `json:"note,omitempty"`
+	RunID     string             `json:"run_id"`
+	Reason    string             `json:"reason"`
+	Branch    string             `json:"branch,omitempty"`
+	Via       string             `json:"via,omitempty"`
+	ItemID    string             `json:"item_id,omitempty"`
+	HandoffID string             `json:"handoff_id,omitempty"`
 }
 
 type sliceRef struct {
@@ -797,6 +798,7 @@ func (s *State) apply(e Event) error {
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
+		it.Decisions = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -809,6 +811,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.ProposalDecisions = nil
 		it.PlanApprovedBy = ""
 		it.ApprovedRevision = 0
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""

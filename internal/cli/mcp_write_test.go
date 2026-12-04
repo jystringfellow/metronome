@@ -28,7 +28,10 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "merge_pr", "propose_action", "remove_rule", "send_back_plan", "share_rule", "sign_off_release", "start_plan", "unassign_runner", "unshare_rule", "withdraw_proposal"}
+	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
+		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "hand_off", "merge_pr",
+		"propose_action", "remove_rule", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
+		"take_back_handoff", "unassign_runner", "unshare_rule", "withdraw_proposal"}
 	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}
 	var got []string
 	for _, tool := range result.Tools {
@@ -122,6 +125,248 @@ func mustWrite(t *testing.T, _ flow.Result, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMCPHandoffConfirmation(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, variant := range []string{"move", "release only", "take back", "decline", "cancel", "no form", "stale"} {
+			t.Run(version+"/"+variant, func(t *testing.T) {
+				env, engine := newWriteEnv(t)
+				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+				check(engine.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}, {Ref: "ACME-2", Title: "Import", Owner: "pat"}}))
+				check(engine.ClaimPlan(t.Context(), "pat", "", "laptop", "", "I1"))
+				check(engine.Assign(t.Context(), "pat", "", "I2", "desk"))
+				tool, path := "hand_off", "/v1/handoffs"
+				args := map[string]any{"from": "laptop", "to": "cloud", "workstream": "default", "note": "branch export", "release_running": true}
+				wantForm := []string{"ACME-1", "Export", "unassigned", "branch export", "Release run R1", "local processes", "other_runner"}
+				wantBody := `{"from":"laptop","to":"cloud","workstream":"default","note":"branch export","release_running":true,"expected":{"items":["I1"],"runs":["R1"]}}`
+				if variant == "release only" || variant == "take back" {
+					check(engine.HandOff(t.Context(), "pat", "", "laptop", "cloud", "", "", false))
+					delete(args, "note")
+					wantForm = []string{"Release run R1", "local processes"}
+					wantBody = `{"from":"laptop","to":"cloud","workstream":"default","release_running":true,"expected":{"items":[],"runs":["R1"]}}`
+				}
+				if variant == "take back" {
+					tool, path = "take_back_handoff", "/v1/handoffs/H1/take-back"
+					args = map[string]any{"handoff_id": "H1"}
+					wantForm = []string{"H1", "Restore I1", "unassigned"}
+					wantBody = `{"expected":{"items":["I1"]}}`
+				}
+				var posts atomic.Int32
+				transport := env.http.Transport
+				env.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					if request.Method == http.MethodGet && strings.Contains(request.URL.Path, "handoffs") && request.URL.Query().Has("note") {
+						t.Error("preview sent the note")
+					}
+					if request.Method == http.MethodPost {
+						posts.Add(1)
+						var body bytes.Buffer
+						_, err := body.ReadFrom(request.Body)
+						if err != nil || body.String() != wantBody || request.URL.Path != path || !strings.HasPrefix(request.Header.Get(api.HeaderRequestID), "mcp-confirm:") {
+							t.Errorf("unexpected POST %s %s: %v", request.URL.Path, body.String(), err)
+						}
+						request.Body, _ = request.GetBody()
+					}
+					return transport.RoundTrip(request)
+				})
+				var forms atomic.Int32
+				options := mcpClientOptions{version: version, caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+					elicit: func(_ context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+						forms.Add(1)
+						for _, text := range wantForm {
+							if !strings.Contains(request.Params.Message, text) {
+								t.Errorf("form missing %q: %s", text, request.Params.Message)
+							}
+						}
+						switch variant {
+						case "decline", "cancel":
+							return &mcp.ElicitResult{Action: variant}, nil
+						case "stale":
+							if _, err := engine.Assign(t.Context(), "pat", "", "I2", "laptop"); err != nil {
+								return nil, err
+							}
+						}
+						return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+					}}
+				if variant == "no form" {
+					options.caps, options.elicit = nil, nil
+				}
+				before := engine.LastSeq()
+				peer := startMCPWith(t, env.deps(), options, mcpArgs("pat", "--write")...)
+				result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if variant == "stale" {
+					assertToolError(t, result, err, "conflict", 409)
+					before++
+				}
+				if variant == "decline" || variant == "cancel" || variant == "no form" || variant == "stale" {
+					if posts.Load() != 0 || engine.LastSeq() != before || (variant == "no form" && (!result.IsError || forms.Load() != 0)) {
+						t.Fatal(result, posts.Load(), engine.EventsAfter(before, 0))
+					}
+					return
+				}
+				output, _ := result.StructuredContent.(map[string]any)
+				if result.IsError || forms.Load() != 1 || posts.Load() != 1 || output["changed"] != true {
+					t.Fatal(result, forms.Load(), posts.Load())
+				}
+				switch variant {
+				case "move":
+					if output["status"] != "handed_off" || output["handoff_id"] != "H1" || len(output["moved_items"].([]any)) != 1 || len(output["released_runs"].([]any)) != 1 || len(output["notes"].([]any)) != 1 {
+						t.Fatal(output)
+					}
+				case "release only":
+					if output["status"] != "runs_released" || output["handoff_id"] != nil || len(output["moved_items"].([]any)) != 0 || len(output["released_runs"].([]any)) != 1 {
+						t.Fatal(output)
+					}
+				case "take back":
+					if output["status"] != "taken_back" || len(output["restored_items"].([]any)) != 1 || env.board().Items[0].Assignment != nil {
+						t.Fatal(output)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMCPHandoffNoteRefusals(t *testing.T) {
+	env, engine := newWriteEnv(t)
+	var reads, posts atomic.Int32
+	transport := env.http.Transport
+	env.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodPost {
+			posts.Add(1)
+		} else {
+			reads.Add(1)
+		}
+		return transport.RoundTrip(request)
+	})
+	options := mcpClientOptions{caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+		elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			t.Error("unexpected confirmation")
+			return nil, fmt.Errorf("unexpected confirmation")
+		}}
+	peer := startMCPWith(t, env.deps(), options, mcpArgs("pat", "--write")...)
+	for _, note := range []string{"line\nbreak", strings.Repeat("x", 501), "ghp_" + strings.Repeat("x", 36)} {
+		text := peer.fails("hand_off", map[string]any{"from": "laptop", "to": "cloud", "note": note}, "handoff note")
+		if strings.Contains(text, note) || reads.Load() != 0 || posts.Load() != 0 {
+			t.Fatal("invalid note reached tracker or was echoed", reads.Load(), posts.Load())
+		}
+	}
+	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+	check(engine.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+	check(engine.ClaimPlan(t.Context(), "pat", "", "laptop", "", "I1"))
+	check(engine.Assign(t.Context(), "pat", "", "I1", "cloud"))
+	before := engine.LastSeq()
+	peer.fails("hand_off", map[string]any{"from": "laptop", "to": "cloud", "release_running": true, "note": "context"}, "a note needs a new handoff")
+	if reads.Load() != 2 || posts.Load() != 0 || engine.LastSeq() != before {
+		t.Fatal(reads.Load(), posts.Load(), engine.EventsAfter(before, 0))
+	}
+}
+
+func TestMCPHandoffAndPlanStartPostReadRaces(t *testing.T) {
+	for _, variant := range []string{"handoff", "take back", "authored suppressed", "authored now eligible"} {
+		t.Run(variant, func(t *testing.T) {
+			env, engine := newWriteEnv(t)
+			entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"}
+			handoff := variant == "handoff" || variant == "take back"
+			if !handoff {
+				entry.Slices = []flow.SliceSpec{{Title: "Original scope", Repo: "acme/app"}}
+			}
+			if variant == "authored now eligible" {
+				entry.Started = "Active"
+			}
+			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+			entries := []flow.BacklogItem{entry}
+			if handoff {
+				entries = append(entries, flow.BacklogItem{Ref: "ACME-2", Title: "Import", Owner: "pat"})
+			}
+			check(engine.IntakeBacklog(t.Context(), "pat", "", "default", entries))
+			tool, path := "start_plan", "/v1/plan/start"
+			args := map[string]any{"item_id": "I1"}
+			switch variant {
+			case "handoff":
+				check(engine.ClaimPlan(t.Context(), "pat", "", "laptop", "", "I2"))
+				tool, path = "hand_off", "/v1/handoffs"
+				args = map[string]any{"from": "laptop", "to": "cloud", "release_running": true}
+			case "take back":
+				check(engine.HandOff(t.Context(), "pat", "", "laptop", "cloud", "", "", false))
+				tool, path = "take_back_handoff", "/v1/handoffs/H1/take-back"
+				args = map[string]any{"handoff_id": "H1"}
+			}
+			var posts, status atomic.Int32
+			var racedSeq atomic.Int64
+			transport := env.http.Transport
+			env.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				if request.Method != http.MethodPost || request.URL.Path != path {
+					return transport.RoundTrip(request)
+				}
+				posts.Add(1)
+				var mutationErr error
+				if handoff {
+					_, mutationErr = engine.Assign(t.Context(), "pat", "", "I1", "desk")
+				} else {
+					body, err := request.GetBody()
+					if err != nil {
+						return nil, err
+					}
+					defer body.Close()
+					var start api.PlanStartRequest
+					if err := json.NewDecoder(body).Decode(&start); err != nil {
+						return nil, err
+					}
+					want := &flow.PlanStartAuthored{}
+					if variant == "authored suppressed" {
+						want.Propose, want.Slices = true, entry.Slices
+					}
+					if start.ItemID != "I1" || !reflect.DeepEqual(start.ExpectedAuthored, want) {
+						return nil, fmt.Errorf("start for %q sent expected_authored %+v, want %+v for I1", start.ItemID, start.ExpectedAuthored, want)
+					}
+					entry.Started = "Active"
+					if variant == "authored now eligible" {
+						entry.Started = ""
+					}
+					_, mutationErr = engine.IntakeBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{entry})
+				}
+				if mutationErr != nil {
+					return nil, mutationErr
+				}
+				racedSeq.Store(engine.LastSeq())
+				response, err := transport.RoundTrip(request)
+				if response != nil {
+					status.Store(int32(response.StatusCode))
+				}
+				return response, err
+			})
+			options := mcpClientOptions{caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+				elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+				}}
+			peer := startMCPWith(t, env.deps(), options, mcpArgs("pat", "--write")...)
+			result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			assertToolError(t, result, err, "conflict", 409)
+			if posts.Load() != 1 || status.Load() != 409 || engine.LastSeq() != racedSeq.Load() {
+				t.Fatal(posts.Load(), status.Load(), engine.EventsAfter(racedSeq.Load(), 0))
+			}
+			engine.View(func(state *flow.State) {
+				item := state.Items["I1"]
+				if item.HandoffID != "" || item.Status != flow.ItemReady || len(item.Proposal) > 0 {
+					t.Fatal(item)
+				}
+				switch variant {
+				case "handoff":
+					if item.Assignment.Runner != "desk" || state.Items["I2"].Assignment != nil || state.Runs["R1"].Closed {
+						t.Fatal("race affected an eligible item or run")
+					}
+				case "take back":
+					if item.Assignment.Runner != "desk" || state.Items["I2"].HandoffID != "H1" || state.Items["I2"].Assignment.Runner != "cloud" {
+						t.Fatal("race partially restored the handoff")
+					}
+				}
+			})
+		})
 	}
 }
 

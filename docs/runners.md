@@ -269,6 +269,28 @@ closed items. It does not close destination claims or reclaim work for the sourc
 command accepts run tokens. Requests through the engine's execute path cannot reuse a handoff's
 request ID for another operation or use another operation's request ID for a handoff.
 
+To preview without writing, use the signed-in endpoints `GET /v1/handoffs/preview` (query parameters
+`from`, `to`, optional `workstream` and boolean `release_running`) and
+`GET /v1/handoffs/{id}/take-back/preview`. The first returns moves with current assignments, runs to
+release and skips; the second returns restore targets (including unassigned) and skips. Preview takes
+no note, does not run lease housekeeping or consume a request ID, and is not available to run tokens.
+Take-back preview requires the same permission as take-back itself.
+
+Send `expected: {"items":[...],"runs":[...]}` to `POST /v1/handoffs`, or `expected: {"items":[...]}` to
+`POST /v1/handoffs/{id}/take-back`, to require exactly the previewed IDs (in any order). The tracker
+compares them after housekeeping and returns 409 without handoff changes on a mismatch. Housekeeping
+can still record an expired lease. Omitting `expected` keeps the unconditioned behavior, including
+empty-body take-back.
+
+An `item_handed_off` payload identifies the item and new handoff, source and destination runners,
+workstream filter, note and previous assignment. A handoff `run_closed` payload identifies the run and
+item with `reason: released`, `via: handoff` and the associated handoff ID if any. A release-only batch
+can reference an existing handoff but does not create one. On conditioned handoffs, both payloads
+include `request` with `from`, `to`, `workstream`, `note`, `release_running` and the sorted `expected`
+IDs. This binds a retry to the original arguments and full committed set, not the current state.
+An unconditioned handoff or take-back stores no `request` object; a conditioned take-back retry checks
+the handoff ID and restored item IDs from its events.
+
 ## Plan gate
 
 By default, a person approves each plan. Workstream owners and instance operators can change the gate at
@@ -935,8 +957,10 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override answers and are pinned with the revision after display. A changed answer that affects slices is refused before confirmation. |
 | `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. For an automatically approved plan, the inbox offers send-back and the tool asks for confirmation only for the owner of a plan not authored in the backlog, before any slice is claimed or has a PR. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, including PR references, and backlog scope before writing. Refuses omitted, empty and whitespace-only item IDs without falling back to the next ready item. Does not claim a run. |
+| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
+| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
+| `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 | `change_owner` | The current and new owner, plus board-visible asks that move. Pending proposals on them close as stale. |
@@ -964,9 +988,12 @@ All [proposed action](proposals.md) and [personal rule](notify.md#personal-rules
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
+The handoff tools re-read the [handoff previews](#hand-off-to-another-runner) and send the confirmed
+sets as `expected`, so a change between the final read and the write also requires a new confirmation.
 
-Owner and direct release completion also check `expected_owner` or `expected_wait` at the tracker. For
-assignment, asking a question and starting a plan, the confirmation re-read is not atomic with the write.
+Owner changes and direct release completion also check `expected_owner` or `expected_wait` at the tracker.
+Plan start checks `expected_authored` there, pinning the ordered backlog-authored slices or explicitly
+pinning no proposal. Assignment and question writes only re-read the confirmed details before writing.
 Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
 or a running slice. Release reports and other fact-recording commands remain CLI-only.
 
@@ -1439,8 +1466,8 @@ slices that would change if the answer changed. Omit it when changing the answer
 Approval accepts the assumptions by default. The board displays them read-only. To override an answer, use
 `metronome plan approve I1 --revision N --decide K=TEXT`, repeating `--decide` as needed. Get `N` from the board
 or `my_inbox`; `K` is the 1-based decision number. The API takes `revision` and `decisions` entries with
-`decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts. In this
-slice a changed answer with `affects` also conflicts without changing the pending plan; use
+`decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts.
+A changed answer with `affects` also conflicts without changing the pending plan or its revision; use
 `metronome plan send-back I1 --reason TEXT` and explain what needs to change instead. Then claim planning
 again with `metronome next --stage plan --runner laptop --item I1`, revise the plan, and run
 `metronome plan propose I1 --run NEW --slices plan.json` using the new claim's run ID in place of `NEW`.
