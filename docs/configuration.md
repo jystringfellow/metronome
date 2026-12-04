@@ -92,13 +92,17 @@ for chart checks and image upgrades.
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
-  without falling back to the file or moving the cursors. Optional `stages` is a nonempty ordered,
-  duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`, `merge_ready`, then `merged` and/or
-  `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated `checks_green` and `review_ready` notices
-  on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
+  without falling back to the file or moving the cursors. Optional `route_paths` (default false)
+  requires `route_command` when true, permits multiple teams per PR based on changed paths, and
+  opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
+  `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
+  (default false) for repeated `checks_green` and `review_ready` notices on new heads.
+  Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
   opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or
   `2` (also opts into staged mode, array of receipt objects with optional thread handles).
+  With `route_paths` and `report_version: 2`, thread handles are tracked independently per PR and team.
   Without any staged setting, delivery keeps legacy behavior. See [team notices](team-notify.md#stages).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it

@@ -227,6 +227,7 @@ type app struct {
 	prs                github.Source
 	reviews            github.ReviewSource
 	pullRequests       github.PRSource
+	changedFiles       github.ChangedFilesSource
 	issues             github.IssueSource
 	boards             ado.Source
 	adoPublisher       ado.Publisher
@@ -251,6 +252,7 @@ type Deps struct {
 	HTTP          *http.Client
 	GitHub        github.Source
 	PullRequests  github.PRSource
+	ChangedFiles  github.ChangedFilesSource
 	Issues        github.IssueSource
 	Boards        ado.Source
 	ADOPublisher  ado.Publisher
@@ -364,6 +366,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if a.pullRequests == nil {
 		a.pullRequests, _ = a.prs.(github.PRSource)
 	}
+	a.changedFiles = deps.ChangedFiles
 	a.reviews = reviewSource(a.prs)
 	if deps.GitHub == nil && deps.PullRequests != nil {
 		a.reviews, _ = deps.PullRequests.(github.ReviewSource)

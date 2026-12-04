@@ -436,16 +436,41 @@ Humans are a flag and an inbox, not a stage.
   This setting neither enables staged mode nor delays terminal notices.
   A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
   Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
-  A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
-  the PR closed. The staged loop revisits PRs while a receipt can be owed and retries undurable receipts
-  before issuing new ones.
+  Outside path mode, a recorded merge without a reach timestamp can be skipped if it was already
+  known to be merged before the cutoff. A later merge observation can prompt a live read, but does
+  not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
+  can be owed and retries undurable receipts before issuing new ones.
+  `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
+  even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
+  page (including a duplicated filename), or a change to either head or base on the recheck skips
+  the PR without carry.
+  A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
+  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
+  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
+  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
+  invocation per round that needs a lookup.
+  Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
+  scoped and uses the same discovery cutoff without advancing the fresh cursor. Open PRs stay candidates. Ended PRs
+  need a live observation of their routed revision plus a told,
+  passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
+  time or first registration, not observation time. A current closed PR is watched when a marked
+  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
+  Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
+  counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries
+  once it advances past them. Paths, route stdout and destinations are never logged or stored.
   Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
-  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
+  when an undurable receipt causes the same ID to be reissued after restart.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
-  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
+  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
   and copy live shared rules in a workstream. Rules start private; only their owner may share,
