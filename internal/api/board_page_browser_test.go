@@ -342,6 +342,7 @@ func TestBoardPageCapacity(t *testing.T) {
 	zero, one, three := 0, 1, 3
 	ok(eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Ready: &one, Plan: &one, Execute: &zero, Review: &three}))
 	page := openBoardBrowser(t, api.Handler(eng))
+	page.viewport(1440, 900)
 	page.open("/")
 	const overview = `.overview-card[data-workstream="default"]`
 	const plainChips = `!document.querySelector('[data-capacity][data-stage], [data-capacity][role], [data-capacity][aria-label], .pip, .pips')`
@@ -388,7 +389,22 @@ func TestBoardPageCapacity(t *testing.T) {
 			checkChip(fmt.Sprintf(`[data-stage="%s"][role="group"][aria-label="%s: %s of %s used"]`,
 				key, stage.name, stage.used, stage.limit), key, label, stage.tone)
 		}
+		page.check(`(() => {
+			const columns = document.querySelector('#columns');
+			const stages = [...columns.children];
+			return document.querySelector('#rail') && columns.scrollWidth === columns.clientWidth &&
+				document.documentElement.scrollWidth === document.documentElement.clientWidth && stages.length === 5 &&
+				stages.every(stage => stage.offsetTop === stages[0].offsetTop &&
+					stage.querySelectorAll('[data-capacity]').length === 1 &&
+					stage.firstElementChild.querySelector('h2') && stage.firstElementChild.querySelector('[data-capacity]'));
+		})()`)
 	}
+	page.viewport(390, 844)
+	page.waitFor(`(() => {
+		const columns = document.querySelector('#columns');
+		return getComputedStyle(columns).flexDirection === 'column' && columns.scrollWidth === columns.clientWidth &&
+			columns.children[0].getBoundingClientRect().bottom <= columns.children[1].getBoundingClientRect().top;
+	})()`)
 	fixture, _, _, _, _ := boardPageFixture(t)
 	example := openBoardBrowser(t, api.Handler(fixture))
 	example.open("/")
@@ -397,6 +413,93 @@ func TestBoardPageCapacity(t *testing.T) {
 		return card.querySelector('[data-capacity="execute"]').textContent === 'Execute · 1/5' &&
 			card.querySelector('[data-capacity="ready"]').textContent === 'Ready · 30/35';
 	})()`)
+}
+
+func TestBoardPageOverviewTiles(t *testing.T) {
+	boardBrowserPath(t)
+	now := time.Now()
+	runner := strings.Repeat("runner", 48)
+	limits := flow.DefaultConfig().Limits.Stages()
+	snapshot := api.Board{
+		LeaseSeconds: 900, Limits: flow.Limits{PerApprover: 1},
+		Usage: flow.Usage{PerApprover: map[string]int{"reviewer": 2, "sam": 1}},
+		Workstreams: []flow.WorkstreamView{
+			{Name: "example", Limits: limits, Usage: flow.StageUsage{Execute: 1, Review: 1}},
+			{Name: "team", Limits: limits, Usage: flow.StageUsage{Review: 1}},
+		},
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-1", Title: "Running item"},
+			{ID: "I2", Workstream: "team", Status: flow.ItemExecuting, Ref: "EX-2", Title: "Review item", Labels: []string{"review"}},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
+			{ID: "I2.1", ItemID: "I2", Status: flow.SliceInReview, HoldsReview: true},
+		},
+		Runs:  []flow.Run{{ID: "R1", SliceID: "I1.1", RunnerID: runner, LeaseUntil: now.Add(15 * time.Minute)}},
+		Flags: []flow.Flag{{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Ask: flow.AskAnswer, Owner: "pat"}},
+	}
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	page.viewport(1440, 900)
+	page.open("/")
+	const instanceLoad = "Instance-wide approver load: reviewer 2/1 over cap · sam 1/1"
+	checkTiles := func(page *boardBrowser, streams, attention, note, running, review, approvers string, highlighted bool) {
+		t.Helper()
+		page.waitFor(fmt.Sprintf(`(() => {
+			const tiles = [...document.querySelectorAll('#tiles .tile')];
+			return tiles.map(tile => [...tile.children].map(node => node.textContent).join('|')).join(';') === %q &&
+				tiles[3].classList.contains('needs') === %t;
+		})()`, "Workstreams|"+streams+"|of 2 total;Needs attention|"+attention+"|"+note+
+			";Running|"+running+"|0 ready across view;In review|"+review+"|"+approvers, highlighted))
+	}
+	checkTiles(page, "2", "2", "1 ask · 1 over cap", "1", "1", instanceLoad, true)
+	page.check(fmt.Sprintf(`[...document.querySelectorAll('.overview-card [data-capacity="review"]')].map(chip => chip.textContent).join(',') === 'Review · 1/%d,Review · 1/%d'`, limits.Review, limits.Review))
+	boardSetView(page, "/?label=review")
+	checkTiles(page, "2", "1", "1 over cap", "1", "1", instanceLoad, true)
+	boardSetView(page, "/?label=other")
+	checkTiles(page, "2", "1", "1 over cap", "1", "0", instanceLoad, true)
+	boardSetView(page, "/")
+	page.focus("#search")
+	page.typeText("example")
+	checkTiles(page, "1", "2", "1 ask · 1 over cap", "1", "0", instanceLoad, true)
+	page.open("/?workstream=example")
+	page.check(fmt.Sprintf(`(() => {
+		const card = document.getElementById('card-slice-I1.1').closest('article');
+		const label = [...card.querySelectorAll('.MuiChip-label')].find(node => node.textContent.includes(%q));
+		const style = getComputedStyle(label);
+		return !document.querySelector('#tiles') && !document.querySelector('[aria-label="Capacity"]') &&
+			label.getBoundingClientRect().height > 2 * parseFloat(style.lineHeight) &&
+			style.textOverflow !== 'ellipsis' && label.scrollWidth <= label.clientWidth &&
+			label.getBoundingClientRect().right <= card.getBoundingClientRect().right;
+	})()`, runner))
+
+	withLease := snapshot
+	withLease.Workstreams = append([]flow.WorkstreamView(nil), snapshot.Workstreams...)
+	withLease.Workstreams[0].Usage.Execute++
+	withLease.Workstreams[0].Usage.Review++
+	withLease.Items = append(withLease.Items, flow.Item{ID: "I3", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-3", Title: "More execution work"})
+	withLease.Slices = append(withLease.Slices,
+		flow.Slice{ID: "I3.1", ItemID: "I3", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
+		flow.Slice{ID: "I3.2", ItemID: "I3", Status: flow.SliceStalled})
+	withLease.Runs = append(withLease.Runs, flow.Run{ID: "R2", SliceID: "I3.1", RunnerID: "builder", LeaseUntil: time.Now().Add(2 * time.Minute)})
+	leasePage := openBoardBrowser(t, boardSnapshotServer(t, nil, withLease))
+	leasePage.open("/")
+	checkTiles(leasePage, "2", "4", "1 ask · 1 lease · 1 blocked slice · 1 over cap", "2", "1", instanceLoad, true)
+	leasePage.click(`[data-key="attention:toggle"]`)
+	leasePage.waitFor(`document.querySelector('#attention-list').textContent.includes('R2 · lease expiring soon') &&
+		document.querySelector('#attention-list').textContent.includes('I3.2 · stalled')`)
+	boardSetView(leasePage, "/?label=review")
+	checkTiles(leasePage, "2", "1", "1 over cap", "2", "1", instanceLoad, true)
+
+	snapshot.Flags = nil
+	snapshot.Usage.PerApprover = map[string]int{"sam": 1}
+	equalCap := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	equalCap.open("/")
+	equalCap.check(`!document.querySelector('#tiles .needs') && document.querySelector('#tiles').textContent.includes('nothing waiting') &&
+		document.querySelector('#tiles').textContent.includes('Instance-wide approver load: sam 1/1')`)
+	snapshot.Usage.PerApprover = nil
+	noLoad := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	noLoad.open("/")
+	noLoad.check(`!document.querySelector('#tiles .needs') && document.querySelector('#tiles').textContent.includes('Instance-wide approver cap: 1')`)
 }
 
 func TestBoardPageSlotHolders(t *testing.T) {
@@ -886,7 +989,11 @@ func TestBoardPageDialogFitsLongContent(t *testing.T) {
 	snapshot.Items = append(snapshot.Items, flow.Item{ID: "I9", Workstream: "example", Status: flow.ItemReady, Owner: "pat",
 		Ref:    "bt-pattern:378524cf-4885-456e-bf91-a01121249749",
 		Title:  "Transaction searches hit a row cap",
-		Intent: "Evidence: https://example.test/p/Agentic%20Platform%20Traces/378524cf-4885-456e-bf91-a01121249749/spans/0123456789abcdef0123456789abcdef"})
+		Intent: "Evidence: https://example.test/p/Agentic%20Platform%20Traces/378524cf-4885-456e-bf91-a01121249749/spans/0123456789abcdef0123456789abcdef",
+		Labels: []string{"example"}})
+	snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: "I9.1", ItemID: "I9", Title: "Example slice", Status: flow.SliceQueued})
+	snapshot.Flags = append(snapshot.Flags, flow.Flag{ID: "F9", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I9"},
+		Ask: flow.AskAnswer, Owner: "pat", Question: "Example question?"})
 	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
 			w.Header().Set("Content-Type", "application/json")
@@ -901,7 +1008,12 @@ func TestBoardPageDialogFitsLongContent(t *testing.T) {
 	page.waitFor(`document.querySelector('#detail-title')?.textContent.includes('Transaction searches hit a row cap')`)
 	page.check(`(() => {
 		const paper = document.querySelector('[role="dialog"]');
+		const label = [...paper.querySelectorAll('a')].find(link => link.textContent === 'example' && link.href.includes('label=example'));
+		const cards = [...paper.querySelectorAll('section')].filter(section => ['Slices', 'Asks'].includes(section.querySelector('h3')?.textContent))
+			.flatMap(section => [...section.querySelectorAll(':scope > ul > li')]);
 		return paper.scrollWidth <= paper.clientWidth && paper.scrollLeft === 0 && window.scrollX === 0 &&
+			label && parseFloat(getComputedStyle(label).borderRadius) >= 20 && cards.length === 2 &&
+			cards.every(card => getComputedStyle(card).borderTopStyle === 'solid' && parseFloat(getComputedStyle(card).paddingTop) > 0) &&
 			[...paper.querySelectorAll('*')].every(e => e.getBoundingClientRect().right <= paper.getBoundingClientRect().right + 1);
 	})()`)
 }
@@ -1040,20 +1152,126 @@ func TestBoardPageCollapsibleSectionsAndMeChips(t *testing.T) {
 		document.querySelectorAll('#events-list ol li').length > 0`)
 
 	page.focus("#me")
-	page.typeText("pat, sam, lee")
+	page.typeText("  pat, , sam , lee,  ")
 	page.key("Enter")
-	page.waitFor(`document.querySelectorAll('#me-chips .MuiChip-root').length === 3 && localStorage.getItem('metronome.me') === 'pat, sam, lee'`)
+	page.waitFor(`[...document.querySelectorAll('#me-chips .MuiChip-label')].map(node => node.textContent).join('|') === 'pat|sam|lee' &&
+		localStorage.getItem('metronome.me') === 'pat, , sam , lee,'`)
 	page.click(`#me-chips .MuiChip-root:nth-of-type(2) .MuiChip-deleteIcon`)
 	page.waitFor(`document.querySelectorAll('#me-chips .MuiChip-root').length === 2 &&
 		document.getElementById('me')?.value === 'pat, lee' &&
 		localStorage.getItem('metronome.me') === 'pat, lee'`)
+	for range 2 {
+		page.click(`#me-chips .MuiChip-deleteIcon`)
+	}
+	page.waitFor(`!document.querySelector('#me-chips .MuiChip-root') && document.querySelector('#me').value === '' &&
+		localStorage.getItem('metronome.me') === null`)
+}
 
-	page.click(`[data-key="ws:example"]`)
-	page.waitFor(`!document.getElementById('tiles') && document.querySelectorAll('[data-stage]').length === 5`)
-	page.click("#rail-toggle-desktop")
-	page.waitFor(`!document.getElementById('rail') && localStorage.getItem('metronome.rail') === 'hidden'`)
-	page.click("#rail-toggle-desktop")
-	page.waitFor(`Boolean(document.getElementById('rail')) && localStorage.getItem('metronome.rail') === 'shown'`)
+func TestBoardPageRailPreferences(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _, _, _, _ := boardPageFixture(t)
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.viewport(1440, 900)
+	page.open("/")
+	const shown = `document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="true"]').textContent === 'Hide rail'`
+	const hidden = `!document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="false"]').textContent === 'Workstreams'`
+	const savedHidden = `localStorage.getItem('metronome.rail') === 'hidden'`
+	const savedOpen = `localStorage.getItem('metronome.rail') === 'open'`
+	page.check(shown + ` && localStorage.getItem('metronome.rail') === null`)
+	page.click("#rail-toggle")
+	page.waitFor(hidden + ` && ` + savedHidden)
+	page.key("/")
+	page.waitFor(shown + ` && ` + savedOpen + ` && document.activeElement.id === 'search'`)
+	page.click("#rail-toggle")
+	page.open("/")
+	page.check(hidden + ` && ` + savedHidden)
+	page.key("/")
+	page.waitFor(shown + ` && document.activeElement.id === 'search'`)
+	page.click("#rail-toggle")
+	boardSetView(page, "/?filter=mine")
+	page.waitFor(`document.querySelector('[data-key="overview:set-me"]')`)
+	page.click(`[data-key="overview:set-me"]`)
+	page.waitFor(shown + ` && document.activeElement.id === 'me'`)
+	page.typeText("pat")
+	page.key("Enter")
+	page.eval(`localStorage.setItem('metronome.favorites', '["example"]');
+		localStorage.setItem('metronome.rail', 'hidden');
+		window.dispatchEvent(new StorageEvent('storage', {key: 'metronome.rail', newValue: 'hidden'})); true`)
+	page.waitFor(hidden)
+	page.click("#rail-toggle")
+	page.waitFor(shown + ` && ` + savedOpen + ` && document.querySelector('#me').value === 'pat' &&
+		localStorage.getItem('metronome.favorites') === '["example"]'`)
+	page.open("/")
+	page.check(shown + ` && ` + savedOpen)
+	page.click("#rail-toggle")
+	page.viewport(390, 844)
+	page.open("/")
+	page.check(hidden + ` && ` + savedHidden)
+	page.click("#rail-toggle")
+	page.waitFor(`document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="true"]')`)
+	page.key("Escape")
+	page.waitFor(hidden + ` && ` + savedHidden)
+	page.key("/")
+	page.waitFor(`document.querySelector('#rail') && document.activeElement.id === 'search' && ` + savedHidden)
+}
+
+func TestBoardPageActivityDisclosureRefresh(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ctx := t.Context()
+	ok := boardRequireResult(t)
+	ok(eng.CreateWorkstream(ctx, "pat", "", "example", flow.PartialLimits{}))
+	ok(eng.SyncBacklog(ctx, "pat", "", "example", []flow.BacklogItem{
+		{Ref: "EX-1", Title: "Matching item", Owner: "pat", Labels: []string{"example"}},
+		{Ref: "EX-2", Title: "Excluded item", Owner: "pat"},
+	}))
+	raise := func(item, question string) {
+		t.Helper()
+		ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: item}, flow.AskAnswer, question, "lee"))
+	}
+	for index := range 32 {
+		raise("I1", fmt.Sprintf("Matching question %02d", index))
+	}
+	latest := eng.EventsAfter(eng.LastSeq()-1, 1)[0].At.Format(time.RFC3339Nano)
+	raise("I2", "Newer excluded question")
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/?label=example")
+	const attention = `[data-key="attention:toggle"]`
+	const events = `[data-key="events:toggle"]`
+	page.check(fmt.Sprintf(`document.querySelector('#events button[aria-expanded="false"]') &&
+		document.querySelector('#events time').dateTime === %q && document.querySelector('#events').textContent.includes('33 events') &&
+		document.querySelector('#attention button[aria-expanded="false"]') &&
+		document.querySelector('#attention [data-key^="attention-preview:"]').textContent.includes('F1 needs an answer')`, latest))
+	page.click(attention)
+	page.click(events)
+	const visibleRows = `document.querySelectorAll('#events-list li').length === 30 &&
+		document.querySelector('#events-list').textContent.includes('could not be placed in this view') &&
+		!document.querySelector('#events-list').textContent.includes('Newer excluded question')`
+	page.waitFor(visibleRows + ` && document.querySelectorAll('#attention-list li').length === 32`)
+	raise("I1", "New matching question while open")
+	boardRefresh(page)
+	page.waitFor(visibleRows + ` && document.querySelectorAll('#attention-list li').length === 33 &&
+		document.querySelector('#events-list li').textContent.includes('New matching question while open') &&
+		document.querySelector('#events button[aria-expanded="true"]') && document.querySelector('#attention button[aria-expanded="true"]')`)
+	page.click(attention)
+	page.click(events)
+	raise("I1", "New matching question while closed")
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('#events').textContent.includes('35 events') &&
+		document.querySelector('#attention').textContent.includes('34 waiting') &&
+		document.querySelector('#events button[aria-expanded="false"]') && document.querySelector('#attention button[aria-expanded="false"]') &&
+		!document.querySelector('#attention-list, #events-list')`)
+	page.open("/?workstream=example&label=other")
+	page.waitFor(`document.querySelector('#events button[aria-expanded="false"]') && document.querySelector('#events').textContent.includes('No matching events')`)
+	page.click(events)
+	page.waitFor(`document.querySelector('#events-list').textContent.includes('No matching events') &&
+		document.querySelector('#events-list').textContent.includes('could not be placed in this view') && !document.querySelector('#events ol, #events time')`)
+	boardSetView(page, "/?workstream=default")
+	page.waitFor(`document.querySelector('#events').textContent.match(/No matching events/g)?.length === 1 &&
+		!document.querySelector('#events button, #events-list')`)
+	boardSetView(page, "/?workstream=example&label=other")
+	page.waitFor(`document.querySelector('#events button[aria-expanded="true"]') &&
+		document.querySelector('#events-list').textContent.includes('could not be placed in this view')`)
 }
 
 func TestBoardPageWorkstreamGroups(t *testing.T) {
@@ -1176,22 +1394,32 @@ func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
 	eng, storage := boardEngine(t)
 	svc := api.NewService()
 	svc.Ready(eng, storage)
+	now := time.Now().UTC().Truncate(time.Second)
+	billingEvent := now.Add(-2 * time.Minute)
+	events := []flow.Event{
+		{Seq: 1, ID: "E1", Type: "item_added", At: billingEvent, Actor: "pat", Data: json.RawMessage(`{"item_id":"I1"}`)},
+		{Seq: 2, ID: "E2", Type: "item_added", At: now.Add(-time.Minute), Actor: "lee", Data: json.RawMessage(`{"item_id":"I2"}`)},
+		{Seq: 3, ID: "E3", Type: "item_updated", At: now, Actor: "pat", Data: json.RawMessage(`{"item_id":"I9"}`)},
+	}
 	snapshot := api.Board{
-		Limits: flow.Limits{PerApprover: 2},
-		Usage:  flow.Usage{PerApprover: map[string]int{"rev-outside": 3, "rev-shared": 3}},
+		LeaseSeconds: 900,
+		Limits:       flow.Limits{PerApprover: 2},
+		Usage:        flow.Usage{PerApprover: map[string]int{"rev-outside": 3, "rev-shared": 3}},
 		Workstreams: []flow.WorkstreamView{
-			{Name: "billing", Groups: []string{"platform"}, Limits: flow.StageLimits{Ready: 10, Plan: 3, Execute: 5, Review: 8, Release: 2}, Usage: flow.StageUsage{Review: 1}},
-			{Name: "default", Limits: flow.StageLimits{Ready: 10, Plan: 3, Execute: 5, Review: 8, Release: 2}, Usage: flow.StageUsage{Review: 5}},
+			{Name: "billing", Groups: []string{"platform", "team"}, Limits: flow.DefaultConfig().Limits.Stages(), Usage: flow.StageUsage{Execute: 1, Review: 2}},
+			{Name: "default", Groups: []string{"example"}, Limits: flow.DefaultConfig().Limits.Stages(), Usage: flow.StageUsage{Review: 1}},
 		},
 		Items: []flow.Item{
-			{ID: "I1", Ref: "ACME-1", Title: "Billing PR", Workstream: "billing", Status: flow.ItemExecuting, Owner: "pat"},
-			{ID: "I2", Ref: "ACME-2", Title: "Default PR", Workstream: "default", Status: flow.ItemExecuting, Owner: "lee"},
+			{ID: "I1", Ref: "ACME-1", Title: "Billing PR", Workstream: "billing", Status: flow.ItemExecuting, Owner: "pat", Labels: []string{"review"}},
+			{ID: "I2", Ref: "ACME-2", Title: "Default PR", Workstream: "default", Status: flow.ItemExecuting, Owner: "lee", Labels: []string{"review"}},
+			{ID: "I3", Ref: "ACME-3", Title: "Billing execution", Workstream: "billing", Status: flow.ItemExecuting, Owner: "pat"},
 		},
 		Slices: []flow.Slice{
-			{ID: "I1.1", ItemID: "I1", Workstream: "billing", Title: "Billing slice", Status: flow.SliceInReview, Approvers: []string{"rev-shared"}},
-			{ID: "I2.1", ItemID: "I2", Workstream: "default", Title: "Default slice", Status: flow.SliceInReview, Approvers: []string{"rev-outside"}},
+			{ID: "I1.1", ItemID: "I1", Workstream: "billing", Title: "Billing slice", Status: flow.SliceInReview, HoldsReview: true, Approvers: []string{"rev-shared"}},
+			{ID: "I2.1", ItemID: "I2", Workstream: "default", Title: "Default slice", Status: flow.SliceInReview, HoldsReview: true, Approvers: []string{"rev-outside"}},
+			{ID: "I3.1", ItemID: "I3", Workstream: "billing", Title: "Running slice", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
 		},
-		Runs:  []flow.Run{},
+		Runs:  []flow.Run{{ID: "R1", SliceID: "I3.1", RunnerID: "builder", LeaseUntil: now.Add(15 * time.Minute)}},
 		Flags: []flow.Flag{},
 	}
 	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1202,20 +1430,54 @@ func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
 			}
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/events" {
+			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			entries := []flow.Event{}
+			for _, event := range events {
+				if event.Seq > after && len(entries) < limit {
+					entries = append(entries, event)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(entries); err != nil {
+				t.Error(err)
+			}
+			return
+		}
 		svc.ServeHTTP(w, r)
 	}))
 
+	const approvers = "Instance-wide approver load: rev-outside 3/2 over cap · rev-shared 3/2 over cap"
+	checkTiles := func(workstreams, attention, running, review string) {
+		t.Helper()
+		page.waitFor(fmt.Sprintf(`Array.from(document.querySelectorAll('#tiles .tile'), tile =>
+			Array.from(tile.children, node => node.textContent).join('|')).join(';') === %q`,
+			"Workstreams|"+workstreams+";Needs attention|"+attention+";Running|"+running+"|0 ready across view;In review|"+review+"|"+approvers))
+	}
 	page.open("/")
-	page.waitFor(`document.getElementById('tiles')?.textContent.includes('rev-outside 3/2 over cap') &&
-		document.getElementById('tiles')?.textContent.includes('rev-shared 3/2 over cap')`)
+	checkTiles("2|of 2 total", "2|2 over cap", "1", "2")
+	page.check(`document.querySelectorAll('.overview-card[data-workstream="billing"]').length === 2`)
 
 	page.open("/?group=platform")
-	page.waitFor(`document.getElementById('tiles')?.textContent.includes('rev-shared 3/2 over cap') &&
-		!document.getElementById('tiles')?.textContent.includes('rev-outside') &&
-		document.getElementById('attention')?.textContent.includes('rev-shared · over reviewer cap (3/2)') &&
-		!document.getElementById('attention')?.textContent.includes('rev-outside') &&
+	checkTiles("1|of 1 in group", "1|1 over cap", "1", "1")
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.getElementById('attention-list')?.textContent === 'rev-shared · over reviewer cap (3/2)' &&
 		document.getElementById('reviewers')?.textContent.includes('rev-outside 3/2 over cap') &&
 		document.getElementById('reviewers')?.textContent.includes('rev-shared 3/2 over cap')`)
+	page.waitFor(fmt.Sprintf(`document.querySelector('#events button[aria-expanded="false"]') &&
+		document.getElementById('events').textContent.includes('1 event · latest') &&
+		document.querySelector('#events time')?.dateTime === %q`, billingEvent.Format(time.RFC3339)))
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelectorAll('#events-list li').length === 1 &&
+		document.getElementById('events-list').textContent.includes('Billing PR') &&
+		document.getElementById('events-list').textContent.includes('1 recent events could not be placed in this view')`)
+	boardSetView(page, "/?group=platform&label=review")
+	checkTiles("1|of 1 in group", "1|1 over cap", "1", "1")
+	boardSetView(page, "/?group=platform&label=other")
+	checkTiles("1|of 1 in group", "0|nothing waiting", "1", "0")
+	page.open("/?workstream=unknown")
+	page.check(`!document.getElementById('tiles')`)
 }
 
 func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
@@ -1227,8 +1489,9 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 			supervise.ReporterFrom(ctx).Summarize("synced 3 items")
 			return nil
 		}},
-		{Name: "dispatch team/release", Workstream: "team", Kind: "dispatch", Target: "deployer", Stage: "release", Every: time.Minute, Round: func(context.Context) error {
-			return errors.New("release runner down")
+		{Name: "dispatch team/release", Workstream: "team", Kind: "dispatch", Target: "deployer", Stage: "release", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Stopped(errors.New("release runner down"))
+			return nil
 		}},
 	}
 	health.Register(loops)
@@ -1247,9 +1510,11 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 	page.waitFor(`document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'true' && Boolean(document.getElementById('workstream-health-list'))`)
 
 	page.click(`[data-key="ws:team"]`)
-	page.waitFor(`document.querySelector('[data-stage="release"] [aria-label="Release loop health"] .dot[data-tone="danger"]') &&
+	page.waitFor(`document.querySelector('[data-stage="release"] [aria-label="Release loop health"] .dot[data-tone="warn"]') &&
 		document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'true'`)
 
 	page.click(`[data-key="ws:default"]`)
-	page.waitFor(`document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'false' && !document.getElementById('workstream-health-list')`)
+	page.waitFor(`document.getElementById('view-title')?.textContent === 'default' &&
+		document.querySelectorAll('[data-key="health:toggle"]').length === 1 &&
+		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.getElementById('workstream-health-list')`)
 }

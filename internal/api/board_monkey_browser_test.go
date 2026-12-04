@@ -877,21 +877,21 @@ func (run *monkeyRun) openRail() error {
 		return err
 	}
 	if narrow {
-		if err := run.wait(`document.querySelector('#rail-toggle')`); err != nil {
+		if err := run.wait(`document.querySelector('main #rail-toggle')`); err != nil {
 			return err
 		}
 		var open bool
-		if err := run.eval(`document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'true'`, &open); err != nil {
+		if err := run.eval(`document.querySelector('main #rail-toggle').getAttribute('aria-expanded') === 'true'`, &open); err != nil {
 			return err
 		}
 		if !open {
-			if err := run.click("#rail-toggle", 1); err != nil {
+			if err := run.click("main #rail-toggle", 1); err != nil {
 				return err
 			}
 		}
 		if err := run.wait(`(() => {
 			const paper = document.querySelector('#rail')?.closest('.MuiDrawer-paper');
-			return document.querySelector('#rail-toggle')?.getAttribute('aria-expanded') === 'true' &&
+			return document.querySelector('main #rail-toggle')?.getAttribute('aria-expanded') === 'true' &&
 				paper?.getBoundingClientRect().left >= -0.5 &&
 				!paper.getAnimations().some(animation => animation.playState === 'running' || animation.pending);
 		})()`); err != nil {
@@ -914,7 +914,7 @@ func (run *monkeyRun) railClick(key, state string) error {
 		if err := run.click(monkeyKey(key), 1); err != nil {
 			return err
 		}
-		observed := fmt.Sprintf(`(%s) && !document.querySelector('#rail-toggle[aria-expanded="true"]') &&
+		observed := fmt.Sprintf(`(%s) && (innerWidth >= 768 || document.querySelector('main #rail-toggle[aria-expanded="false"]')) &&
 			window.__monkey.some(event => event.trusted && event.type === 'click' && event.target === %q && event.time >= %f)`, state, key, started)
 		err = run.page.tryWaitFor(observed, min(750*time.Millisecond, time.Until(run.until)))
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -1202,7 +1202,7 @@ func (run *monkeyRun) keys() error {
 		if err := run.key("Escape", 0); err != nil {
 			return err
 		}
-		if err := run.wait(`!document.querySelector('#rail-toggle[aria-expanded="true"]')`); err != nil {
+		if err := run.wait(`document.querySelector('main #rail-toggle[aria-expanded="false"]')`); err != nil {
 			return err
 		}
 	}
@@ -1358,7 +1358,7 @@ func (run *monkeyRun) pick(action *monkeyAction) error {
 	if err := run.eval(`Array.from(document.querySelectorAll('[data-key]')).filter(node => {
 		const key=node.dataset.key;
 		const allowed = /^(item:.*:title|ws:(big|small)|overview:(big|small)|tab:(all|favorites|mine)|label:.*|search:.*)$/.test(key);
-		if (innerWidth < 768 && node.closest('#rail') && !document.querySelector('#rail-toggle[aria-expanded="true"]')) return false;
+		if (innerWidth < 768 && node.closest('#rail') && !document.querySelector('main #rail-toggle[aria-expanded="true"]')) return false;
 		return allowed && node.getClientRects().length && getComputedStyle(node).visibility==='visible' &&
 		!node.closest('[aria-hidden="true"]') && (!node.href || new URL(node.href).origin===location.origin);
 	}).map(node=>node.dataset.key).sort()`, &keys); err != nil {
@@ -1410,7 +1410,7 @@ func (run *monkeyRun) act(ctx context.Context, action *monkeyAction) error {
 			return err
 		}
 		expected := strconv.Itoa(width)
-		if err := run.wait(`innerWidth === ` + expected + ` && document.querySelector('#rail-toggle')`); err != nil {
+		if err := run.wait(`innerWidth === ` + expected + ` && document.querySelector('main #rail-toggle')`); err != nil {
 			return err
 		}
 		return run.witness(`event.trusted && event.type === 'resize' && event.width === ` + expected)
