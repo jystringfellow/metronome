@@ -9,7 +9,7 @@ type EventData = {
   owner?: string; previous?: string; publisher?: string; question?: string; reason?: string; repo?: string;
   run_id?: string; runner?: string; runner_id?: string; signoff?: boolean; slice_id?: string; source?: string;
   summary?: string; trigger?: string; workstream?: string;
-  subject?: Subject; flags?: string[]; slices?: unknown[]; slice_ids?: string[];
+  subject?: Subject; flags?: string[]; groups?: string[]; slices?: unknown[]; slice_ids?: string[];
   gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
   tier?: number; confirmed_tier?: number;
 };
@@ -109,6 +109,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
   }
   switch (event.type) {
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
+    case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
     case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits?.[stage.toLowerCase()]}`).join(', ')}`; break;

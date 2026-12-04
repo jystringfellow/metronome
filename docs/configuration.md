@@ -67,7 +67,8 @@ DB and App key are not sent to children; a declared connector token goes only to
 Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
 the selected `--db-env` name, configured connector names or names that look secret. It accepts the
 declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
-Slack still requires a direct `METRONOME_SLACK_BOT_TOKEN`; do not use `config.slack` with this flag.
+Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
+in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
 It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
 for chart checks and image upgrades.
 
@@ -150,11 +151,12 @@ for chart checks and image upgrades.
   that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
   The block requires `board_url`, effective OIDC auth with `actor_claim: "email"`,
   and `require_email_verified: true`. An auth-disabling override rejects the config. No token belongs in
-  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured.
+  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured. The optional
+  `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
-  `adopt_label`, `owner_on_claim` and `repos` are not allowed. Each field resolves from the workstream's own
+  `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
   sorts and deduplicates bot logins and strips their `[bot]` suffix). For example:
@@ -182,6 +184,15 @@ for chart checks and image upgrades.
   [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
+- `groups`: optional list of group names a workstream belongs to (many-to-many; each name follows
+  the workstream naming rule, lowercased, deduplicated, sorted, at most 50). Omit to leave unchanged;
+  an empty array clears groups. Set at runtime with `metronome workstream set NAME --groups g1,g2`
+  (or `--groups ""` to clear) or `POST /v1/workstreams/{name}/groups` with `{"groups":["pat","platform"]}`.
+  Filter with `workstream list --group NAME`, `board --group NAME`, `GET /v1/workstreams?group=NAME`,
+  `GET /v1/board?group=NAME`, or `/?group=NAME` on the web board. Only a workstream owner or an operator
+  can change groups at runtime, never a run token. Workstream groups are returned on `/v1/workstreams`
+  and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
+  unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
   to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
@@ -270,8 +281,9 @@ Never put secret values in the file or command arguments. There is no `env` or t
 the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
-`serve` removes `METRONOME_SLACK_BOT_TOKEN` before starting work, even without a Slack block, and retains
-the value only in memory for redaction. Child launchers also filter it for standalone commands.
+`serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
+without a Slack block, and retains their values in memory for operation and redaction. Child launchers
+also filter both for standalone commands.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision

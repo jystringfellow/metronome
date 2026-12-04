@@ -18,11 +18,12 @@ func TestRunGHWithNoEnvironStripsSlackToken(t *testing.T) {
 		t.Skip("requires POSIX sh")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntest \"${METRONOME_SLACK_BOT_TOKEN-unset}\" = unset\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntest \"${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}\" = unset:unset\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	if _, err := runGH(t.Context(), nil, "acme/example", "pr", "list"); err != nil {
 		t.Fatal("gh inherited the Slack token", err)
 	}

@@ -75,11 +75,13 @@ type actionProposed struct {
 
 type actionConfirmed struct {
 	proposalRef
+	*SlackDecisionAudit
 	Events []string `json:"events"`
 }
 
 type actionClosed struct {
 	proposalRef
+	*SlackDecisionAudit
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -234,6 +236,11 @@ func (e *Engine) proposalReplay(ctx context.Context, actor, requestID string, st
 }
 
 func (e *Engine) executeProposal(ctx context.Context, actor, requestID string, op proposalOp, fn func(*decider) error) (Result, error) {
+	if principal, ok := ctx.Value(slackDecisionKey{}).(SlackDecision); ok {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.executeSlackDecision(ctx, actor, requestID, op, principal, fn)
+	}
 	if VerifiedAuth(ctx) == nil {
 		return Result{}, fail(CodeForbidden, "proposals need a verified sign-in")
 	}
@@ -372,6 +379,9 @@ func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID
 		if status, _ := d.s.ProposalStatus(p, d.now); status != proposalPending {
 			return fail(CodeConflict, "proposal %s is %s", p.ID, status)
 		}
+		if err := d.checkSlackTier(p); err != nil {
+			return err
+		}
 		switch p.Kind {
 		case ProposalAnswer:
 			var args answerArgs
@@ -398,7 +408,7 @@ func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID
 		for _, ev := range d.events {
 			ids = append(ids, ev.ID)
 		}
-		d.emit(EvActionConfirmed, actionConfirmed{proposalRef: p.ref(), Events: ids})
+		d.emit(EvActionConfirmed, actionConfirmed{proposalRef: p.ref(), Events: ids, SlackDecisionAudit: d.slackDecision})
 		return nil
 	})
 }
@@ -427,10 +437,13 @@ func (e *Engine) closeProposal(ctx context.Context, actor, requestID string, op 
 		if current, _ := d.s.ProposalStatus(p, d.now); current != proposalPending {
 			return fail(CodeConflict, "proposal %s is %s", p.ID, current)
 		}
+		if err := d.checkSlackTier(p); err != nil {
+			return err
+		}
 		if !validNoteText(reason) {
 			return fail(CodeInvalid, "invalid proposal close reason")
 		}
-		d.emit(EvActionClosed, actionClosed{proposalRef: p.ref(), Status: status, Reason: reason})
+		d.emit(EvActionClosed, actionClosed{proposalRef: p.ref(), Status: status, Reason: reason, SlackDecisionAudit: d.slackDecision})
 		return nil
 	})
 }

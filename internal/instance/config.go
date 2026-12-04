@@ -88,6 +88,7 @@ type Workstream struct {
 	Owners       []string                   `json:"owners"`
 	Release      *flow.ReleaseSettings      `json:"release"`
 	Repos        *[]string                  `json:"repos"`
+	Groups       *[]string                  `json:"groups"`
 	Merge        *flow.PartialMergeSettings `json:"merge"`
 	Review       *ReviewConfig              `json:"review"`
 	PlanGate     *flow.PlanGate             `json:"plan_gate"`
@@ -458,6 +459,11 @@ func (cfg Config) validate() error {
 		}
 		if ws.Repos != nil {
 			if _, err := flow.NormaliseRepos(*ws.Repos); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
+			}
+		}
+		if ws.Groups != nil {
+			if _, err := flow.NormaliseGroups(*ws.Groups); err != nil {
 				return fmt.Errorf("workstream %s: %w", ws.Name, err)
 			}
 		}
