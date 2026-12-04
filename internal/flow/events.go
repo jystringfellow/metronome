@@ -428,6 +428,9 @@ func (s *State) apply(e Event) error {
 		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
+		if p.Settings.ReadyRequires == "" {
+			p.Settings.ReadyRequires = ReadyRequiresChecks
+		}
 		if p.Settings.RequiredAIReviewers == nil {
 			p.Settings.RequiredAIReviewers = []string{}
 		}

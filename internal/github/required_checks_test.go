@@ -136,11 +136,10 @@ func TestReconcileNeedsCurrentGreenOnRecordedHead(t *testing.T) {
 			if actions, _ := Reconcile(sl, snap); len(actions) != 0 {
 				t.Fatal(actions)
 			}
-			poller := Poller{}
-			read := &ActivityRead{Activity: &Activity{HeadSHA: "aaa"}, stage: readFull}
-			res := poller.newPollResult()
-			if actions := poller.reviewActions(t.Context(), sl, snap, read, &res); len(actions) != 0 {
-				t.Fatal(actions)
+			settings := flow.DefaultReviewSettings()
+			activity := &Activity{HeadSHA: "aaa"}
+			if verdict, _, _, err := reviewVerdict(sl, settings, flow.MergeSettings{}, snap, activity, time.Time{}, nil); verdict != nil || err != nil {
+				t.Fatal(verdict, err)
 			}
 			snap.HeadChecks = ChecksSuccess
 			want := []string{"approved"}
@@ -150,8 +149,8 @@ func TestReconcileNeedsCurrentGreenOnRecordedHead(t *testing.T) {
 			if actions, _ := Reconcile(sl, snap); !slices.Equal(events(actions), want) {
 				t.Fatal(actions)
 			}
-			if actions := poller.reviewActions(t.Context(), sl, snap, read, &res); !slices.Equal(events(actions), []string{"approved"}) {
-				t.Fatal(actions)
+			if verdict, _, _, err := reviewVerdict(sl, settings, flow.MergeSettings{}, snap, activity, time.Time{}, nil); verdict == nil || verdict.Event != "approved" || err != nil {
+				t.Fatal(verdict, err)
 			}
 		})
 	}

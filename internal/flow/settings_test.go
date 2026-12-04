@@ -24,6 +24,31 @@ func workstreamView(eng *flow.Engine, name string) flow.WorkstreamView {
 	return view
 }
 
+func TestReadyRequiresOverrideAndInheritance(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.WorkstreamDefaults.Review.ReadyRequires = new(flow.ReadyRequiresNoOpenThreads)
+	})
+	check := func(want, source string) {
+		t.Helper()
+		view := workstreamView(h.eng, "default")
+		if view.Review.ReadyRequires != want || view.Sources["review.ready_requires"] != source {
+			t.Fatal(view)
+		}
+	}
+	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceDefaults)
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{ReadyRequires: new(flow.ReadyRequiresChecks)}))
+	h.eng = h.reload()
+	check(flow.ReadyRequiresChecks, flow.SettingSourceWorkstream)
+	for _, invalid := range []string{"", "complete", "Checks"} {
+		if _, err := h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{ReadyRequires: &invalid}); err == nil {
+			t.Fatalf("accepted ready_requires=%q", invalid)
+		}
+	}
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"review.ready_requires"}))
+	h.eng = h.reload()
+	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceDefaults)
+}
+
 func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
 	bots := []string{"example-bot"}
 	behind, command := "ignore", "/fix"
