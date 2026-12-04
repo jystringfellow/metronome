@@ -235,6 +235,7 @@ type startPlanPin struct {
 	Target        api.PlanStartRequest
 	Started       string
 	EarlierWork   bool
+	PRs           []string
 	PlannedSlices []flow.SliceSpec
 }
 
@@ -253,6 +254,9 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	if item.Status != flow.ItemReady {
 		return confirmation[startPlanPin]{}, planStatusError(item, flow.ItemReady)
 	}
+	if len(item.PRs) > 0 && !item.EarlierWork {
+		return confirmation[startPlanPin]{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("item %s names PR %s; github poll adopts it rather than planning fresh work", item.ID, strings.Join(item.PRs, ", "))}
+	}
 	index := slices.IndexFunc(board.Workstreams, func(stream flow.WorkstreamView) bool { return stream.Name == item.Workstream })
 	if index < 0 {
 		return confirmation[startPlanPin]{}, fmt.Errorf("unknown workstream %s", item.Workstream)
@@ -267,7 +271,7 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	}
 	return confirmation[startPlanPin]{pin: startPlanPin{
 		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name}, Started: item.Started,
-		EarlierWork: item.EarlierWork, PlannedSlices: item.PlannedSlices,
+		EarlierWork: item.EarlierWork, PRs: item.PRs, PlannedSlices: item.PlannedSlices,
 	}, message: message.String()}, nil
 }
 
@@ -340,8 +344,10 @@ func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
 		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
+		flow.EvItemOwnerChanged: "owner_changed", flow.EvReleaseDone: "released",
+		flow.EvItemAssigned: "assigned", flow.EvItemUnassigned: "unassigned",
 	}
-	output := map[string]any{"changed": true, "events": newChange("", result).Events}
+	output := map[string]any{"changed": len(result.Events) != 0, "events": newChange("", result).Events}
 	for _, event := range result.Events {
 		if status, ok := primary[event.Type]; ok {
 			output["status"] = status

@@ -884,7 +884,7 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 				return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 			}
 			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
-			d.finishRelease(it, it.LastReleaseRun, f.ID)
+			d.finishRelease(it, it.LastReleaseRun, f.ID, nil)
 			return nil
 		}
 	}
@@ -1512,10 +1512,20 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 }
 
 func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.ReleaseDoneIf(ctx, actor, requestID, itemID, nil)
+}
+
+func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID string, expected *ReleaseWaitRef) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
+		}
+		if expected != nil {
+			wait := d.s.releaseWait(it)
+			if wait == nil || wait.Ref() != *expected {
+				return fail(CodeConflict, "the release wait for %s changed", itemID)
+			}
 		}
 		if (it.Status == ItemExecuting || it.Status == ItemDone) && !it.needsRelease() {
 			return fail(CodeConflict, "item %s is at tier %d, so it has no release: it is done when its last slice merges (it is %s)", it.ID, it.ConfirmedTier, it.Status)
@@ -1532,8 +1542,14 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 			d.emit(EvRunClosed, runClosed{RunID: it.ReleaseRunID, Reason: CloseSuperseded})
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "release finished by hand")
-		d.finishRelease(it, "", "")
+		d.finishRelease(it, "", "", expected)
 		return nil
+	})
+	if expected == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvReleaseDone}, func(payload releaseDone) bool {
+		return payload.ItemID == itemID && payload.ExpectedWait != nil && *payload.ExpectedWait == *expected
 	})
 }
 
