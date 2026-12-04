@@ -32,6 +32,11 @@ export type Item = {
   last_release?: { outcome: string; reason?: string; summary?: string; evidence?: string };
 };
 export type PR = { repo: string; number: number; checks_recorded: boolean; checks_green: boolean };
+export type HeldThread = { id: string; url: string; path: string; line: number };
+export type ReviewHold = {
+  repo: string; number: number; head: string; kind: 'threads' | 'pending' | 'unknown'; reason: string;
+  threads?: HeldThread[]; threads_current: boolean; since: string; threads_since?: string;
+};
 export type Slice = {
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask;
@@ -39,6 +44,7 @@ export type Slice = {
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
+  review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
   started_at?: string; last_note?: string };

@@ -73,6 +73,11 @@ type PlanStartRequest struct {
 	Workstream       string                  `json:"workstream"`
 	ItemID           string                  `json:"item_id"`
 	ExpectedAuthored *flow.PlanStartAuthored `json:"expected_authored,omitempty"`
+	flow.PlanPreconditions
+}
+
+type PlanDropRequest struct {
+	flow.PlanPreconditions
 }
 
 type PlanClaimRequest struct {
@@ -236,6 +241,7 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
+	ReviewHoldGen *int                 `json:"review_hold_gen,omitempty"`
 	BaseSHA       string               `json:"base_sha,omitempty"`
 	Attempt       int                  `json:"attempt,omitempty"`
 	Permission    bool                 `json:"permission,omitempty"`
@@ -457,7 +463,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
-		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.ExpectedAuthored)
+		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.PlanPreconditions, req.ExpectedAuthored)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
 		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
@@ -498,8 +504,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/items/{id}/plan/decide", command(func(r *http.Request, c call, req DecideRequest) (flow.Result, error) {
 		return eng.DecidePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Revision, req.Decisions)
 	}))
-	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, req PlanDropRequest) (flow.Result, error) {
+		return eng.DropPlanExpected(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.PlanPreconditions)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, req ReleaseDoneRequest) (flow.Result, error) {
 		return eng.ReleaseDoneIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ExpectedWait)
@@ -540,6 +546,12 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)
 	}))
+	mux.HandleFunc("POST /v1/github/review-hold", command(func(r *http.Request, c call, req flow.RecordReviewHoldRequest) (flow.Result, error) {
+		return eng.RecordReviewHold(r.Context(), c.actor, req.RequestID(), req)
+	}))
+	mux.HandleFunc("POST /v1/github/review-hold-cleared", command(func(r *http.Request, c call, req flow.ClearReviewHoldRequest) (flow.Result, error) {
+		return eng.ClearReviewHold(r.Context(), c.actor, req.RequestID(), req)
+	}))
 	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
@@ -579,7 +591,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "checks":
 			return eng.ChecksCompletedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Success, req.Ready)
 		case "ready-for-review":
-			return eng.ReadyForReviewAt(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
+			return eng.ReadyForReviewFenced(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.ReviewHoldGen)
 		case "approved":
 			return eng.PRApproved(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By)
 		case "changes-requested":

@@ -263,15 +263,23 @@ func (p Poller) withdrawHumanReview(ctx context.Context, req api.GitHubRequest, 
 }
 
 type ActivityRead struct {
-	Activity      *Activity
-	Err           error
-	Truncated     bool
-	stage         readStage
-	capturedStage readStage
-	captured      bool
-	heldCaptured  bool
-	reported      bool
-	coverage      *reviewCoverage
+	holdGen            int
+	captureWriteFailed bool
+	Activity           *Activity
+	Err                error
+	Truncated          bool
+	stage              readStage
+	capturedStage      readStage
+	captured           bool
+	heldCaptured       bool
+	reported           bool
+	coverage           *reviewCoverage
+}
+
+func (read *ActivityRead) pinHold(sl flow.Slice) {
+	if read.stage == readNone {
+		read.holdGen = sl.ReviewHoldGen
+	}
 }
 
 func reviewNotReady(reason string) HumanReviewResult {

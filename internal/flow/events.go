@@ -132,6 +132,18 @@ type itemRef struct {
 	ItemID string `json:"item_id"`
 }
 
+type planStarted struct {
+	ItemID     string `json:"item_id"`
+	Workstream string `json:"workstream"`
+	PlanPreconditions
+	ExpectedAuthored *PlanStartAuthored `json:"expected_authored,omitempty"`
+}
+
+type planDropped struct {
+	ItemID string `json:"item_id"`
+	PlanPreconditions
+}
+
 type itemAssigned struct {
 	ItemID string `json:"item_id"`
 	Runner string `json:"runner"`
@@ -312,6 +324,12 @@ func (s *State) Apply(e Event) error {
 	if err := s.apply(e); err != nil {
 		return fmt.Errorf("apply %s %s: %w", e.Type, e.ID, err)
 	}
+	for _, sl := range s.Slices {
+		if hold := sl.ReviewHold; hold != nil && !sl.onReviewHoldHead(hold.Repo, hold.Number, hold.Head) {
+			sl.ReviewHold = nil
+			sl.ReviewHoldGen++
+		}
+	}
 	s.seen[e.ID] = struct{}{}
 	s.lastEvent = e
 	if e.Seq > s.lastSeq {
@@ -322,6 +340,8 @@ func (s *State) Apply(e Event) error {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvReviewHoldRecorded, EvReviewHoldCleared:
+		return s.applyReviewHold(e)
 	case EvTickRequestBound:
 		return nil
 	case EvPlanDecided, EvAmendQueued, EvAmendStarted, EvAmendProposed, EvAmendApproved, EvAmendDeclined, EvAmendParked, EvAmendCancelled:

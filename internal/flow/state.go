@@ -185,6 +185,8 @@ type keptApproval struct {
 }
 
 type Slice struct {
+	ReviewHold       *ReviewHold      `json:"review_hold,omitempty"`
+	ReviewHoldGen    int              `json:"review_hold_gen,omitempty"`
 	AmendHold        bool             `json:"amend_hold,omitempty"`
 	Notes            string           `json:"notes,omitempty"`
 	AfterItems       []string         `json:"after_items,omitempty"`

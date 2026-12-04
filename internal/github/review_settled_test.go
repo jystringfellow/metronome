@@ -2,11 +2,47 @@ package github
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestUnansweredThreadsScansBeyondAdmissionBlocker(t *testing.T) {
+	snap := &Snapshot{Repo: "acme/app", Number: 7, State: PROpen, HeadSHA: "head-a"}
+	settings := flow.DefaultReviewSettings()
+	opener := Comment{Author: Author{Login: "sam", Person: true}, URL: "https://example.com/1", CreatedAt: time.Now()}
+	later := opener
+	later.Author.Login, later.URL = "pat", "https://example.com/2"
+	later.CreatedAt = opener.CreatedAt.Add(time.Second)
+	readonly := opener
+	readonly.Author.Login = "other"
+	read := &ActivityRead{stage: readFull, Activity: &Activity{HeadSHA: snap.HeadSHA, Viewer: "viewer", Author: Author{Login: "pat"}, Visibility: "PUBLIC", Threads: []Thread{
+		{ID: "unanswered", Path: "app.go", Line: 12, Comments: []Comment{opener}},
+		{ID: "answered", Comments: []Comment{later, opener}},
+		{ID: "resolved", Resolved: true, Comments: []Comment{opener}},
+		{ID: "unknown", Comments: []Comment{readonly}},
+	}}}
+	failure := errors.New("permission unavailable")
+	canWrite := func(login string) (bool, error) {
+		if login == "other" {
+			return false, failure
+		}
+		return true, nil
+	}
+	if verdict, err := ReviewSettled(settings, flow.Slice{}, snap, read, canWrite); verdict.Reason != flow.ReviewThreadsReason || err != nil {
+		t.Fatal(verdict, err)
+	}
+	if threads, err := UnansweredThreads(settings, flow.Slice{}, snap, read, canWrite); threads != nil || !errors.Is(err, failure) {
+		t.Fatal(threads, err)
+	}
+	read.Activity.Threads = read.Activity.Threads[:3]
+	want := []flow.HeldThread{{ID: "unanswered", URL: opener.URL, Path: "app.go", Line: 12}}
+	if threads, err := UnansweredThreads(settings, flow.Slice{}, snap, read, canWrite); !slices.Equal(threads, want) || err != nil {
+		t.Fatal(threads, err)
+	}
+}
 
 func TestReviewSettled(t *testing.T) {
 	failure := errors.New("unavailable")
