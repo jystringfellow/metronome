@@ -86,18 +86,24 @@ function Activity({ events, lookup, selection, mine, favorites, groupStreamsSet 
   }
   const hasContent = entries.length > 0 || unplaced > 0;
   return <Paper component="section" id="events" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: 'var(--border)' }}>
-    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"
+      sx={hasContent ? { cursor: 'pointer' } : undefined}
+      onClick={hasContent ? event => {
+        if (event.target instanceof Element && event.target.closest('a, button')) return;
+        setOpen(!open);
+      } : undefined}>
       <Stack direction="row" alignItems="baseline" gap={1.25} flexWrap="wrap">
         <Typography component="h2" variant="h6">Recent activity</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
           {entries.length ? <>{entries.length} {entries.length === 1 ? 'event' : 'events'} · latest <RelativeTime at={entries[0].event.at} /></> : 'No matching events'}
         </Typography>
       </Stack>
-      {hasContent && <Button data-key="events:toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {hasContent && <Button data-key="events:toggle" aria-expanded={open} aria-controls="events-list"
+        aria-label={open ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setOpen(!open)}>
         {open ? 'Hide' : 'Show'}
       </Button>}
     </Stack>
-    {open && <Box mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
+    {open && <Box id="events-list" mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
       {entries.length ? <Box component="ol" sx={{
         m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.875rem',
         '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' },
@@ -428,7 +434,7 @@ export function App() {
             <Box id="lanes">
               {selected ? <Stack spacing={1.5}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
-                <WorkstreamHealth board={board} name={selected.name} />
+                <WorkstreamHealth key={selected.name} board={board} name={selected.name} />
                 <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
               </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
                 selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>

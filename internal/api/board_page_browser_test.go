@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +17,9 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 func boardBrowserPath(t *testing.T) string {
@@ -837,15 +841,31 @@ func TestBoardPageCollapsibleSectionsAndMeChips(t *testing.T) {
 	page.open("/")
 	page.waitFor(`document.getElementById('tiles')?.textContent.includes('In review') &&
 		!document.getElementById('tiles')?.textContent.includes('Open asks') &&
+		document.querySelector('#attention h2')?.textContent === 'Needs attention' &&
+		Boolean(document.querySelector('#attention a[data-key^="attention-preview:"]')) &&
 		document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-label') === 'Show needs attention' &&
+		document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-controls') === 'attention-list' &&
 		!document.querySelector('#attention ul') &&
 		document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-label') === 'Show recent activity' &&
+		document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-controls') === 'events-list' &&
 		!document.querySelector('#events ol')`)
 
-	page.click(`[data-key="attention:toggle"]`)
-	page.waitFor(`document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('#attention ul a').length > 0`)
-	page.click(`[data-key="events:toggle"]`)
-	page.waitFor(`document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('#events ol li').length > 0`)
+	page.click(`#attention a[data-key^="attention-preview:"]`)
+	page.waitFor(`Boolean(document.querySelector('[role="dialog"]'))`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+
+	page.open("/")
+	page.click(`#attention h2`)
+	page.waitFor(`document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-expanded') === 'true' &&
+		document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-label') === 'Hide needs attention' &&
+		document.querySelectorAll('#attention-list a').length > 0`)
+	page.click(`#events h2`)
+	page.waitFor(`document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-expanded') === 'true' &&
+		document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-label') === 'Hide recent activity' &&
+		document.querySelectorAll('#events-list ol li').length > 0`)
 
 	page.focus("#me")
 	page.typeText("pat, sam, lee")
@@ -935,4 +955,40 @@ func TestBoardPageWorkstreamGroups(t *testing.T) {
 	page.open("/?group=unknown")
 	page.waitFor(`document.getElementById('view-title')?.textContent === 'unknown' &&
 		document.getElementById('lanes')?.textContent.includes('No workstreams in group unknown')`)
+}
+
+func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage, clock, _, _ := boardPageFixture(t)
+	health := supervise.NewHealth(clock, nil)
+	loops := []supervise.Loop{
+		{Name: "intake default", Workstream: "default", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("synced 3 items")
+			return nil
+		}},
+		{Name: "dispatch team/release", Workstream: "team", Kind: "dispatch", Target: "deployer", Stage: "release", Every: time.Minute, Round: func(context.Context) error {
+			return errors.New("release runner down")
+		}},
+	}
+	health.Register(loops)
+	supervise.Run(t.Context(), loops, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Health(health)
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, svc)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	page.open("/?workstream=default")
+	page.waitFor(`document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-controls') === 'workstream-health-list'`)
+	page.click(`[data-key="health:toggle"]`)
+	page.waitFor(`document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'true' && Boolean(document.getElementById('workstream-health-list'))`)
+
+	page.click(`[data-key="ws:team"]`)
+	page.waitFor(`document.querySelector('[data-stage="release"] [aria-label="Release loop health"] .dot[data-tone="danger"]') &&
+		document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'true'`)
+
+	page.click(`[data-key="ws:default"]`)
+	page.waitFor(`document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'false' && !document.getElementById('workstream-health-list')`)
 }

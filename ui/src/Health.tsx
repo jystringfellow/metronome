@@ -8,7 +8,7 @@ export const workstreamLoops = (board: Board, name: string) => (board.loops ?? [
 
 export function stageLoops(loops: Loop[], stage: Stage): Loop[] {
   return loops.filter(entry => stage === 'Ready' && entry.kind === 'intake' ||
-    (stage === 'Plan' || stage === 'Execute') && entry.kind === 'dispatch' && entry.stage === stage.toLowerCase() ||
+    (stage === 'Plan' || stage === 'Execute' || stage === 'Release') && entry.kind === 'dispatch' && entry.stage === stage.toLowerCase() ||
     stage === 'Review' && entry.kind === 'github_poll');
 }
 
@@ -98,7 +98,9 @@ export function WorkstreamHealth({ board, name }: { board: Board; name: string }
     `${kind[0].toUpperCase()}${kind.slice(1)} ${label.toLowerCase()}`;
   const since = board.loops_since && new Date(board.loops_since);
   return <Box>
-    <Button data-key="health:toggle" aria-expanded={open} onClick={() => setToggled(!open)}
+    <Button data-key="health:toggle" aria-expanded={open} aria-controls="workstream-health-list"
+      aria-label={open ? 'Hide loop health details' : 'Show loop health details'}
+      onClick={() => setToggled(!open)}
       sx={{
         minHeight: 28, py: 0.25, px: 1.25, borderRadius: '999px', fontSize: '0.75rem',
         borderColor: unhealthy ? `var(--${tone})` : 'var(--border)',
@@ -106,7 +108,7 @@ export function WorkstreamHealth({ board, name }: { board: Board; name: string }
       }}>
       <Dot tone={tone} />{pillText} {open ? '▾' : '▸'}
     </Button>
-    {open && <Box mt={1.25} p={1.5} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-m)', bgcolor: 'var(--surface)' }}>
+    {open && <Box id="workstream-health-list" mt={1.25} p={1.5} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-m)', bgcolor: 'var(--surface)' }}>
       <Stack component="ul" className="loop-health" aria-label="Loop health" spacing={0.5} sx={{ listStyle: 'none', m: 0, p: 0 }}>
         {loops.map((loop, index) => {
           const entry = loopHealth(loop);
@@ -130,7 +132,7 @@ const staticEmptyStage = {
 
 export function emptyStage(stage: Stage, loops: Loop[]) {
   const loop = loops.find(entry => stage === 'Ready' && entry.kind === 'intake' ||
-    (stage === 'Plan' || stage === 'Execute') && entry.kind === 'dispatch' && entry.stage === stage.toLowerCase() ||
+    (stage === 'Plan' || stage === 'Execute' || stage === 'Release') && entry.kind === 'dispatch' && entry.stage === stage.toLowerCase() ||
     stage === 'Review' && entry.kind === 'github_poll' && ['failing', 'stopped'].includes(entry.state));
   if (!loop) return staticEmptyStage[stage];
   const name = loopName(loop);
