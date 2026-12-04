@@ -148,28 +148,69 @@ func TestPlanWriteHTTPLegacyCompatibility(t *testing.T) {
 }
 
 func TestPlanDropHTTPPreconditionsAfterLeaseExpiry(t *testing.T) {
-	ctx := t.Context()
 	cfg := operatedConfig()
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	engine, err := flow.NewEngine(ctx, cfg, store.NewMemory(), func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
-	must := boardRequireResult(t)
-	must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
-	must(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
-	var item flow.Item
-	engine.View(func(state *flow.State) { item = state.ItemView("I1") })
-	now = now.Add(cfg.Lease)
-	server := httptest.NewServer(api.Handler(engine))
-	defer server.Close()
-	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
-	seq := engine.LastSeq()
-	wantPreconditionConflict(t, client.Post(ctx, "/v1/items/I1/plan/drop", "stale", api.PlanDropRequest{
-		PlanPreconditions: flow.PlanPreconditions{ExpectedPlanRun: &item.PlanRunID, ExpectedStatus: &item.Status},
-	}, nil))
-	if events := engine.EventsAfter(seq, 0); len(events) != 1 || events[0].Type != flow.EvRunClosed || !strings.Contains(string(events[0].Data), flow.CloseLeaseExpired) {
-		t.Fatal(events)
+	for _, test := range []struct {
+		name   string
+		delay  time.Duration
+		status flow.ItemStatus
+		events []string
+	}{
+		{"close only", cfg.Lease, flow.ItemPlanning, []string{flow.EvRunClosed}},
+		{"close and park", cfg.Lease + cfg.StallTimeout, flow.ItemReady, []string{flow.EvRunClosed, flow.EvItemParked}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+			engine, err := flow.NewEngine(ctx, cfg, store.NewMemory(), func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			must := boardRequireResult(t)
+			must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+			must(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+			var item flow.Item
+			engine.View(func(state *flow.State) { item = state.ItemView("I1") })
+			if item.Status != flow.ItemPlanning || item.PlanRunID == "" {
+				t.Fatalf("want an open planning claim, got %s with run %q", item.Status, item.PlanRunID)
+			}
+			now = now.Add(test.delay)
+			server := httptest.NewServer(api.Handler(engine))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+			seq := engine.LastSeq()
+			wantPreconditionConflict(t, client.Post(ctx, "/v1/items/I1/plan/drop", "stale", api.PlanDropRequest{
+				PlanPreconditions: flow.PlanPreconditions{ExpectedPlanRun: &item.PlanRunID, ExpectedStatus: &item.Status},
+			}, nil))
+			events := engine.EventsAfter(seq, 0)
+			var types []string
+			for _, event := range events {
+				types = append(types, event.Type)
+			}
+			if !reflect.DeepEqual(types, test.events) {
+				t.Fatalf("want only housekeeping events %v, got %v", test.events, types)
+			}
+			var closed struct {
+				RunID  string `json:"run_id"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(events[0].Data, &closed); err != nil || closed.RunID != item.PlanRunID || closed.Reason != flow.CloseLeaseExpired {
+				t.Fatalf("want expiry of %s, got %s (%v)", item.PlanRunID, events[0].Data, err)
+			}
+			if test.status == flow.ItemReady {
+				var parked struct {
+					ItemID string `json:"item_id"`
+				}
+				if err := json.Unmarshal(events[1].Data, &parked); err != nil || parked.ItemID != item.ID {
+					t.Fatalf("want park of %s, got %s (%v)", item.ID, events[1].Data, err)
+				}
+			}
+			engine.View(func(state *flow.State) {
+				current := state.ItemView(item.ID)
+				if current.Status != test.status || current.PlanRunID != "" {
+					t.Errorf("want %s with no open planning run, got %s with run %q", test.status, current.Status, current.PlanRunID)
+				}
+			})
+		})
 	}
 }
 

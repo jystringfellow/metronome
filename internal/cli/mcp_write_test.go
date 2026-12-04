@@ -702,7 +702,7 @@ func TestMCPStartPlanRequiresItemBeforeRequests(t *testing.T) {
 }
 
 func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
-	for _, variant := range []string{"start claim", "drop claim", "drop proposal", "drop re-proposal", "drop closed run"} {
+	for _, variant := range []string{"start claim", "drop claim", "drop proposal", "drop re-proposal", "drop closed run", "drop replaced run"} {
 		t.Run(variant, func(t *testing.T) {
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
@@ -713,7 +713,7 @@ func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
 			switch variant {
 			case "start claim":
 				tool, path = "start_plan", "/v1/plan/start"
-			case "drop closed run":
+			case "drop closed run", "drop replaced run":
 				check(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
 			default:
 				check(engine.StartPlan(ctx, "pat", "", "", "I1"))
@@ -750,8 +750,11 @@ func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
 					_, err = engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1")
 				case "drop proposal", "drop re-proposal":
 					_, err = engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "New scope", Repo: "acme/app"}}, "")
-				case "drop closed run":
+				case "drop closed run", "drop replaced run":
 					_, err = engine.ReleaseRun(ctx, "planner", "", item.PlanRunID)
+					if err == nil && variant == "drop replaced run" {
+						_, err = engine.ClaimPlan(ctx, "planner", "", "desk", "", "I1")
+					}
 				}
 				if err != nil {
 					return nil, err
@@ -772,6 +775,17 @@ func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
 				t.Fatal(posts.Load(), status.Load(), engine.EventsAfter(racedSeq.Load(), 0))
 			}
 			before, after := racedBoard.Load(), env.board()
+			if variant == "drop replaced run" {
+				replaced := before.Items[0]
+				if item.PlanRunID == "" || replaced.PlanRunID == "" || replaced.PlanRunID == item.PlanRunID ||
+					replaced.Status != item.Status || replaced.ProposalRevision != item.ProposalRevision {
+					t.Fatalf("race should change only the run in the pinned tuple: before %s/%d/%q, after %s/%d/%q",
+						item.Status, item.ProposalRevision, item.PlanRunID, replaced.Status, replaced.ProposalRevision, replaced.PlanRunID)
+				}
+				if len(before.PlanRuns) != 1 || before.PlanRuns[0].ID != replaced.PlanRunID || before.PlanRuns[0].RunnerID != "desk" || before.PlanRuns[0].Closed {
+					t.Fatal("race did not leave the replacement claim open", before.PlanRuns)
+				}
+			}
 			if variant == "drop proposal" || variant == "drop re-proposal" {
 				hasApproval := slices.ContainsFunc(before.Flags, func(flag flow.Flag) bool {
 					return flag.Ask == flow.AskApprove && !flag.Closed && flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: "I1"})
@@ -781,7 +795,8 @@ func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
 				}
 			}
 			if after.Items[0].Status != flow.ItemPlanning || !reflect.DeepEqual(before.Items, after.Items) ||
-				!reflect.DeepEqual(before.PlanRuns, after.PlanRuns) || !reflect.DeepEqual(before.Flags, after.Flags) {
+				!reflect.DeepEqual(before.Proposals, after.Proposals) || !reflect.DeepEqual(before.PlanRuns, after.PlanRuns) ||
+				!reflect.DeepEqual(before.Flags, after.Flags) {
 				t.Fatal("refusal changed the racing plan, run or asks")
 			}
 		})
