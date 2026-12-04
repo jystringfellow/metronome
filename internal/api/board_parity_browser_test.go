@@ -62,7 +62,10 @@ func (requests *boardRequests) apiPosts() []browserPost {
 	return append([]browserPost(nil), requests.posts...)
 }
 
-var boardActionPath = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve)$`)
+var (
+	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
+	boardProposalPath = regexp.MustCompile(`^/v1/proposals/P[1-9][0-9]*$`)
+)
 
 func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ...bool) (http.Handler, *boardRequests) {
 	t.Helper()
@@ -72,6 +75,7 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 		allowed := path == "/" || strings.HasPrefix(path, "/items/") || strings.HasPrefix(path, "/assets/") ||
 			strings.HasPrefix(path, "/brand/") || path == "/favicon.svg" ||
 			(path == "/v1/whoami" || path == "/v1/board" || path == "/v1/auth/config") && r.URL.RawQuery == "" ||
+			len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" && boardProposalPath.MatchString(path) ||
 			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
 		post := r.Method == http.MethodPost && len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" &&
 			(path == sessionStart || path == sessionPoll || path == sessionSignOut || boardActionPath.MatchString(path))

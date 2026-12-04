@@ -368,6 +368,17 @@ before confirming and requires `y` or `yes` on a terminal, or `--yes` to skip th
 records and pending proposals whose pins are not on the board. See [proposed actions](docs/proposals.md)
 for permissions and audit visibility.
 
+An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
+already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+member of the bot's workspace. OIDC verification does not substitute for Slack verification. With Slack
+configured and authentication enabled, a single supervised sender posts generic link-only DMs opening the
+pinned proposal on the board. The sender records a workspace, channel, message timestamp and rendered
+source revision in the event log, then edits that message from the recorded decision and any linked result.
+It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
+Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
+with `slack:` are reserved and rejected at the HTTP boundary before authentication.
+
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). The server checks startup readiness, run-token and trusted local requests first,
 then disabled board mode and public reads. Enabled session routes and marked POSTs require the
@@ -376,7 +387,9 @@ credentials. Unmarked bearers keep their usual behavior; a cookie without a bear
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
 Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
 and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
-the existing command rules. Plan approval requires the displayed proposal revision. Event-writing
+the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
+only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
+displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.

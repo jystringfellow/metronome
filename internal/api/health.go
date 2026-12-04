@@ -70,6 +70,9 @@ func (s *Service) Health(h *supervise.Health) {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if rejectReservedRequestID(w, r) {
+		return
+	}
 	ready := s.ready.Load()
 	var eng *flow.Engine
 	bootstrapping := false

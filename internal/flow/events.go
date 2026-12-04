@@ -55,6 +55,7 @@ const (
 	EvActionProposed          = "action_proposed"
 	EvActionConfirmed         = "action_confirmed"
 	EvActionClosed            = "action_closed"
+	EvSlackDelivery           = "slack_delivery"
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
 	EvSliceClaimed            = "slice_claimed"
@@ -316,6 +317,8 @@ func (s *State) apply(e Event) error {
 		return nil
 	case EvActionProposed, EvActionConfirmed, EvActionClosed:
 		return s.applyProposal(e)
+	case EvSlackDelivery:
+		return s.applySlackDelivery(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
@@ -836,6 +839,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("flag", p.FlagID)
 		}
 		f.Closed, f.Outcome, f.Answer = true, "resolved", p.Answer
+		f.closedRevision = e.Seq
 		f.AnsweredBy, f.AnsweredAt = e.Actor, e.At
 		f.resolution = p.Resolution
 		if f.Subject.Kind == SubjectSlice {
@@ -867,6 +871,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("flag", p.FlagID)
 		}
 		f.Closed, f.Outcome = true, "timed_out"
+		f.closedRevision = e.Seq
 	case EvWorkstreamReposSet:
 		var p workstreamRepos
 		if err := json.Unmarshal(e.Data, &p); err != nil {

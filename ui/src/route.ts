@@ -25,6 +25,7 @@ function readRoute() {
   }
   return {
     item, workstream: params.get('workstream') || undefined,
+    proposal: params.get('proposal') ?? undefined,
     label: params.get('label')?.trim().replace(/\s+/g, ' ').toLowerCase(),
     filter: (filter === 'favorites' || filter === 'mine' ? filter : 'all') as Filter,
     fromCard: history.state?.fromCard as string | undefined,

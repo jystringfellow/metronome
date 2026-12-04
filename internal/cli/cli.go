@@ -45,6 +45,7 @@ Service:
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
         The instance configuration's branding block customizes the board (docs/theming.md).
+  slack check --config FILE --email ADDR  check a test workspace and send and edit a test DM if eligible
 
 Sign-in:
   login [--server URL] [--no-browser]  sign in using the provider's device flow
@@ -456,6 +457,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.answer(ctx, args)
 	case "proposal":
 		return a.proposal(ctx, args)
+	case "slack":
+		return a.slack(ctx, args)
 	case "rule":
 		return a.rule(ctx, args)
 	case "release-done":
@@ -490,6 +493,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
+	slackToken, err := a.takeSlackToken()
+	if err != nil {
+		return err
+	}
 	health := supervise.NewHealth(a.now, a.redact)
 	if a.auth != nil && a.auth.source != nil {
 		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
@@ -516,6 +523,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 				return usagef("%v", err)
 			}
 		}
+	}
+	if cfg.Slack != nil && slackToken == "" {
+		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
 	}
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
@@ -610,17 +620,20 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		}
 		a = &local
 	}
-	if *configPath != "" {
-		loops = a.instanceLoops(cfg)
-		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
-	} else {
-		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
-	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
 		stop()
 		<-served
 		return err
+	}
+	if *configPath != "" {
+		loops = a.instanceLoops(cfg)
+		if cfg.Slack != nil && cfg.Auth != nil {
+			loops = append(loops, a.slackLoop(cfg, eng, slackToken))
+		}
+		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
+	} else {
+		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
 	}
 	engineStart := eng.LastSeq()
 	health.Register(loops)

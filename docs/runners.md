@@ -905,8 +905,9 @@ or loopback service URLs; unauthenticated runners do not need it. `GET /v1/runs/
 JSON as `next --json` for an execution, planning or release run, read with that run's token while the run is open or
 with the wrapper's credentials.
 
-Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` and get
-`METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and publish get no run token.
+Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` or
+`METRONOME_SLACK_BOT_TOKEN` and get `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and
+publish get no run token.
 This default is not a sandbox: a same-user process can still read the user's configuration
 directory. See [authentication](authentication.md#run-tokens).
 

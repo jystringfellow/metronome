@@ -28,7 +28,7 @@ import (
 )
 
 var notifySentinels = []string{"private-body-sentinel", "private-target-sentinel", "private-credential-sentinel"}
-var notifyCredentialKeys = []string{"METRONOME_TOKEN", "METRONOME_CREDENTIALS", "METRONOME_RUN_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
+var notifyCredentialKeys = []string{"METRONOME_TOKEN", "METRONOME_CREDENTIALS", "METRONOME_RUN_TOKEN", "METRONOME_SLACK_BOT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
 
 type notifyAttempt struct {
 	Waits     []flow.WaitPair

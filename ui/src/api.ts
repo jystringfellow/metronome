@@ -54,6 +54,12 @@ export type Board = {
 };
 
 export type Session = { session: true; actor: string; session_expires: string };
+export type PendingAction = {
+  id: string; kind: 'answer' | 'plan_approve'; flag_id: string; item_id: string; addressee: string;
+  status: string; stale_reason?: string; redacted?: boolean; plan_seq?: number; note?: string;
+  args?: { answer?: string; tier?: number };
+  target?: { question: string; slices?: { title: string; repo: string; criteria?: string[]; notes?: string; approvers?: string[]; after?: number[]; after_items?: string[] }[] };
+};
 type SignInReason = 'expired' | 'revoked' | 'signed-out';
 type Auth = { state: 'none' } | { state: 'anonymous'; browserSessions: boolean } |
   { state: 'sign-in-required'; browserSessions: boolean; reason?: SignInReason } |

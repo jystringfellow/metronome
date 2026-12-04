@@ -20,6 +20,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type credentials struct {
@@ -402,7 +403,7 @@ func (a *app) resolveRunnerActor(ctx context.Context) error {
 }
 
 func withoutMetronomeCredentials(env []string) []string {
-	return append(slices.DeleteFunc(env, func(entry string) bool {
+	return append(slices.DeleteFunc(processenv.WithoutSlackToken(env), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "METRONOME_TOKEN" || key == "METRONOME_CREDENTIALS" || key == "METRONOME_RUN_TOKEN"
 	}), "METRONOME_CREDENTIALS=none")

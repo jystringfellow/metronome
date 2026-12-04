@@ -113,7 +113,16 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   even `/`, query, fragment or user info. It is instance-file only; there is no `--auth-board-origin`
   serve flag. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
-  in again after a restart. See [authentication](authentication.md#board-sign-in).
+  in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
+  that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
+- `board_url`: optional external URL to the board, including its path. Use HTTPS (HTTP only on loopback),
+  with no query, fragment or user info. This is distinct from `auth.board_origin`, which enables sessions.
+- `slack`: optional settings for [Slack proposal delivery](slack.md). Set `email_domains` to a
+  nonempty list of unique bare lowercase domains. If `auth.actor_domain` is set, the list must contain only
+  that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
+  The block requires `board_url`, effective OIDC auth with `actor_claim: "email"`,
+  and `require_email_verified: true`. An auth-disabling override rejects the config. No token belongs in
+  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
@@ -216,6 +225,8 @@ Never put secret values in the file or command arguments. There is no `env` or t
 the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
+`serve` removes `METRONOME_SLACK_BOT_TOKEN` before starting work, even without a Slack block, and retains
+the value only in memory for redaction. Child launchers also filter it for standalone commands.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision
