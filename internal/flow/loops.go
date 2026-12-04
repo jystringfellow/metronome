@@ -204,7 +204,7 @@ func managementWorkstream(ev Event) string {
 	switch ev.Type {
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
-		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet,
+		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited:
 		var ref loopRef
 		// Replay has already validated the payload.

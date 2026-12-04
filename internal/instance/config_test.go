@@ -354,6 +354,7 @@ func TestWorkstreamDefaultsUnknownFields(t *testing.T) {
 		{"name", `{"name":"team"}`},
 		{"adopt_label", `{"adopt_label":"team"}`},
 		{"repos", `{"repos":[]}`},
+		{"groups", `{"groups":[]}`},
 		{"reveiw", `{"reveiw":{}}`},
 		{"trusted_bot", `{"review":{"trusted_bot":[]}}`},
 		{"on_conficts", `{"merge":{"on_conficts":"ignore"}}`},

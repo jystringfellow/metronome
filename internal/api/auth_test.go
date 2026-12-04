@@ -300,6 +300,7 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				{"/run-as", `{"run_as":"svc-example"}`},
 				{"/merge", `{"on_behind":"ignore"}`},
 				{"/repos", `{"repos":["acme/app"]}`},
+				{"/groups", `{"groups":["platform"]}`},
 				{"/release", `{"claim_tiers":"all"}`},
 				{"/review", `{"quiet_seconds":120}`},
 			} {

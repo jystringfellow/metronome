@@ -47,6 +47,7 @@ const (
 	EvPlanStarted             = "plan_started"
 	EvPlanClaimed             = "plan_claimed"
 	EvWorkstreamReposSet      = "workstream_repos_set"
+	EvWorkstreamGroupsSet     = "workstream_groups_set"
 	EvPlanProposed            = "plan_proposed"
 	EvPlanApproved            = "plan_approved"
 	EvPlanDropped             = "plan_dropped"
@@ -915,6 +916,16 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		ws.Repos = p.Repos
+	case EvWorkstreamGroupsSet:
+		var p workstreamGroups
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		ws.Groups = p.Groups
 	case EvPlanClaimed, EvReleaseClaimed:
 		var p itemClaimed
 		if err := json.Unmarshal(e.Data, &p); err != nil {

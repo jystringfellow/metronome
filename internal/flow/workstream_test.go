@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -289,6 +290,9 @@ func TestWorkstreamSettingsRequireManagement(t *testing.T) {
 		{"repos", flow.EvWorkstreamReposSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
 			return e.SetWorkstreamRepos(c, actor, id, ws, []string{"acme/app"})
 		}},
+		{"groups", flow.EvWorkstreamGroupsSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetWorkstreamGroups(c, actor, id, ws, []string{"platform"})
+		}},
 		{"release", flow.EvWorkstreamReleaseSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
 			return e.SetReleaseSettings(c, actor, id, ws, flow.ReleaseSettings{ClaimTiers: "all"})
 		}},
@@ -347,4 +351,64 @@ func TestWorkstreamSettingsRequireManagement(t *testing.T) {
 			wantEventTypes(t, h.ok(test.set(flow.WithInstanceConfig(ctx()), h.eng, "other", "", "default")), test.event)
 		})
 	}
+}
+
+func TestWorkstreamGroups(t *testing.T) {
+	h := newHarness(t, nil)
+	h.workstream("example", flow.PartialLimits{})
+
+	res := h.ok(h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", []string{"Platform", "pat", "platform", "core.team-1"}))
+	wantEventTypes(t, res, flow.EvWorkstreamGroupsSet)
+
+	want := []string{"core.team-1", "pat", "platform"}
+	var got []string
+	h.eng.View(func(s *flow.State) {
+		for _, view := range s.WorkstreamViews() {
+			if view.Name == "example" {
+				got = view.Groups
+			}
+		}
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("groups: got %v, want %v", got, want)
+	}
+
+	if res := h.ok(h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", []string{"platform", "pat", "core.team-1"})); len(res.Events) != 0 {
+		t.Fatalf("expected no event when groups unchanged, got %+v", res.Events)
+	}
+
+	for _, invalid := range [][]string{
+		{""},
+		{" bad"},
+		{"has space"},
+		{"-leading"},
+		{"a/b"},
+		{strings.Repeat("a", 65)},
+	} {
+		_, err := h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", invalid)
+		wantCode(t, err, flow.CodeInvalid)
+	}
+	tooMany := make([]string, 51)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("g%d", i)
+	}
+	_, err := h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", tooMany)
+	wantCode(t, err, flow.CodeInvalid)
+
+	replayed, err := flow.NewEngine(ctx(), flow.DefaultConfig(), h.store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed.View(func(s *flow.State) {
+		if !reflect.DeepEqual(s.Workstreams["example"].Groups, want) {
+			t.Fatalf("replayed groups: got %v, want %v", s.Workstreams["example"].Groups, want)
+		}
+	})
+
+	wantEventTypes(t, h.ok(h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", nil)), flow.EvWorkstreamGroupsSet)
+	h.eng.View(func(s *flow.State) {
+		if len(s.Workstreams["example"].Groups) != 0 {
+			t.Fatalf("expected cleared groups, got %v", s.Workstreams["example"].Groups)
+		}
+	})
 }

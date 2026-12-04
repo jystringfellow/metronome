@@ -276,10 +276,13 @@ export PATH="$PWD:$PATH"
 metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --rank-field Rank
 metronome intake --workstream default -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat
 ./metronome workstream set example --execute 2
+./metronome workstream set example --groups pat,platform
 ./metronome workstream list
+./metronome workstream list --group platform
 ./metronome workstream set example --inherit limits.execute
 ./metronome workstream list --json
 ./metronome board --workstream example
+./metronome board --group platform
 ./metronome board --label slow
 ```
 
@@ -297,7 +300,9 @@ check workstream capacity and recent activity, then open a workstream to see car
 Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
 The finder and workstream view show supervised loop health, so an empty column can distinguish missing
 work from a failing loop.
-Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
+Workstream, group (`/?group=NAME`), item and filter links are shareable; label and Mine filters do not change capacity totals.
+When workstreams have `groups` configured, the finder rail organizes them into collapsible group sections and
+the overview groups workstream cards by section, with each group link opening a scoped view of its workstreams.
 Capacity chips on each overview card, workstream header and column show used/limit. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
 Item cards show PR check results and merge readiness as chips.

@@ -1,7 +1,7 @@
 import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Chip, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
 import { createContext, useContext, useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
 import type { Board, Item, Workstream } from './api';
-import { active } from './derive';
+import { active, groupStreams } from './derive';
 import { FinderHealth, workstreamLoops } from './Health';
 import { boardURL, type Filter, type Selection } from './route';
 import type { Preferences } from './storage';
@@ -72,6 +72,31 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
       '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)', fontWeight: 600 },
     }}
     selection={{ ...selection, item: undefined, label }} aria-current={selection.label === label ? 'page' : undefined}>{label} · {count}</BoardLink>;
+  const hasGroups = board.workstreams.some(ws => (ws.groups?.length ?? 0) > 0);
+  const grouped = hasGroups ? groupStreams(streams) : [];
+  const renderStreamRow = ({ ws, activeCount, mineCount }: StreamCount, groupPrefix?: string) => {
+    const loops = workstreamLoops(board, ws.name);
+    const healthId = groupPrefix ? `finder-health-${groupPrefix}-${ws.name}` : `finder-health-${ws.name}`;
+    return <Box key={groupPrefix ? `${groupPrefix}:${ws.name}` : ws.name}>
+      <Stack direction="row" alignItems="center" gap={0.75}>
+        <BoardLink data-key={groupPrefix ? `ws:${groupPrefix}:${ws.name}` : `ws:${ws.name}`} className="finder-link mono" underline="none"
+          selection={{ ...selection, workstream: ws.name, group: undefined, item: undefined }}
+          sx={{
+            flex: 1, minWidth: 0, px: 1, py: 0.5, borderRadius: '8px', fontSize: '0.875rem', fontWeight: 600,
+            color: 'var(--text)',
+            '&:hover': { bgcolor: 'var(--surface-2)' },
+            '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' },
+          }}
+          aria-current={selection.workstream === ws.name ? 'page' : undefined}
+          aria-describedby={loops.length ? healthId : undefined}>{ws.name}</BoardLink>
+        <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+          {selection.filter === 'mine' ? `${mineCount} mine` : activeCount}
+        </Typography>
+        <Star name={ws.name} preferences={preferences} />
+      </Stack>
+      <FinderHealth name={ws.name} loops={loops} id={healthId} />
+    </Box>;
+  };
   return <Drawer variant={narrow ? 'temporary' : 'permanent'} open={!narrow || shown} onClose={close}
     slotProps={{ transition: { onEnter: opened } }}
     ModalProps={{ disableAutoFocus: true }} sx={{ flex: '0 0 264px', '& .MuiDrawer-paper': {
@@ -94,28 +119,47 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
           aria-current={(selection.filter ?? 'all') === filter ? 'page' : undefined}>{filter[0].toUpperCase() + filter.slice(1)}</BoardLink>)}
       </Stack>
       <Stack spacing={1} id="workstreams" aria-label="Workstreams">
-        {streams.map(({ ws, activeCount, mineCount }) => {
-          const loops = workstreamLoops(board, ws.name);
-          return <Box key={ws.name}>
-            <Stack direction="row" alignItems="center" gap={0.75}>
-              <BoardLink data-key={`ws:${ws.name}`} className="finder-link mono" underline="none"
-                selection={{ ...selection, workstream: ws.name, item: undefined }}
+        {hasGroups && <BoardLink data-key="group:" className="group-link" underline="none"
+          selection={{ ...selection, workstream: undefined, group: undefined, item: undefined }}
+          sx={{
+            px: 1, py: 0.5, borderRadius: '8px', fontSize: '0.8125rem', fontWeight: 600, color: 'var(--muted)',
+            '&:hover': { bgcolor: 'var(--surface-2)', color: 'var(--text)' },
+            '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' },
+          }}
+          aria-current={!selection.workstream && !selection.group ? 'page' : undefined}>All workstreams</BoardLink>}
+        {hasGroups ? grouped.map(group => {
+          const toggleKey = group.name || 'ungrouped';
+          const expanded = Boolean(query.trim()) || !preferences.collapsedGroups.has(toggleKey);
+          return <Box key={toggleKey} className="rail-group" data-group={group.name}>
+            <Stack direction="row" alignItems="center" gap={0.25}>
+              <IconButton size="small" data-group-toggle={toggleKey} aria-expanded={expanded}
+                aria-label={`${expanded ? 'Collapse' : 'Expand'} group ${group.label}`}
+                onClick={() => preferences.toggleGroup(toggleKey)}
+                sx={{ width: 24, height: 24, fontSize: '0.75rem', color: 'var(--muted)' }}>
+                <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+              </IconButton>
+              {group.name ? <BoardLink data-key={`group:${group.name}`} className="group-link mono" underline="none"
+                selection={{ ...selection, workstream: undefined, group: group.name, item: undefined }}
                 sx={{
-                  flex: 1, minWidth: 0, px: 1, py: 0.5, borderRadius: '8px', fontSize: '0.875rem', fontWeight: 600,
-                  color: 'var(--text)',
-                  '&:hover': { bgcolor: 'var(--surface-2)' },
+                  flex: 1, minWidth: 0, px: 0.75, py: 0.375, borderRadius: '6px', fontSize: '0.8125rem', fontWeight: 700,
+                  color: 'var(--muted)',
+                  '&:hover': { bgcolor: 'var(--surface-2)', color: 'var(--text)' },
                   '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' },
                 }}
-                aria-current={selection.workstream === ws.name ? 'page' : undefined}
-                aria-describedby={loops.length ? `finder-health-${ws.name}` : undefined}>{ws.name}</BoardLink>
-              <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                {selection.filter === 'mine' ? `${mineCount} mine` : activeCount}
+                aria-current={!selection.workstream && selection.group === group.name ? 'page' : undefined}>{group.label}</BoardLink> :
+                <Typography component="span" sx={{
+                  flex: 1, minWidth: 0, px: 0.75, py: 0.375, fontSize: '0.75rem', fontWeight: 700,
+                  textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)',
+                }}>{group.label}</Typography>}
+              <Typography variant="caption" color="text.secondary" sx={{ pr: 0.5, fontVariantNumeric: 'tabular-nums' }}>
+                {group.streams.length}
               </Typography>
-              <Star name={ws.name} preferences={preferences} />
             </Stack>
-            <FinderHealth name={ws.name} loops={loops} />
+            {expanded && <Stack spacing={0.75} sx={{ pl: 1.5, pt: 0.5 }}>
+              {group.streams.map(entry => renderStreamRow(entry, toggleKey))}
+            </Stack>}
           </Box>;
-        })}
+        }) : streams.map(entry => renderStreamRow(entry))}
         {!streams.length && <EmptyFinder filter={selection.filter} identity={actor ?? preferences.identity}
           query={query} focusMe={focusMe} surface="finder" />}
         {!!matches.length && <Stack className="search-results" spacing={0.5} sx={{ pt: 1, borderTop: '1px solid var(--border)' }}>

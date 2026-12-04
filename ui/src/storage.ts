@@ -2,16 +2,25 @@ import { useEffect, useState } from 'react';
 
 const meKey = 'metronome.me';
 const favoriteKey = 'metronome.favorites';
+const collapsedGroupsKey = 'metronome.collapsedGroups';
+
+function parseStringSet(raw: string | null) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw ?? '[]'); } catch { parsed = []; }
+  return new Set<string>(Array.isArray(parsed) ? parsed.filter(value => typeof value === 'string') : []);
+}
 
 function readStorage() {
   try {
     const identity = localStorage.getItem(meKey) ?? '';
-    const raw = localStorage.getItem(favoriteKey);
-    let parsed: unknown;
-    try { parsed = JSON.parse(raw ?? '[]'); } catch { parsed = []; }
-    return { identity, favorites: new Set<string>(Array.isArray(parsed) ? parsed.filter(value => typeof value === 'string') : []), failed: false };
+    return {
+      identity,
+      favorites: parseStringSet(localStorage.getItem(favoriteKey)),
+      collapsedGroups: parseStringSet(localStorage.getItem(collapsedGroupsKey)),
+      failed: false,
+    };
   } catch {
-    return { identity: '', favorites: new Set<string>(), failed: true };
+    return { identity: '', favorites: new Set<string>(), collapsedGroups: new Set<string>(), failed: true };
   }
 }
 
@@ -39,6 +48,12 @@ export function usePreferences() {
       if (favorites.has(name)) favorites.delete(name);
       else favorites.add(name);
       save(favoriteKey, JSON.stringify([...favorites]), { ...preferences, favorites });
+    },
+    toggleGroup(name: string) {
+      const collapsedGroups = new Set(preferences.collapsedGroups);
+      if (collapsedGroups.has(name)) collapsedGroups.delete(name);
+      else collapsedGroups.add(name);
+      save(collapsedGroupsKey, JSON.stringify([...collapsedGroups]), { ...preferences, collapsedGroups });
     },
   };
 }

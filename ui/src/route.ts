@@ -4,12 +4,13 @@ const boardPath = '/';
 const itemPath = '/items/';
 
 export type Filter = 'all' | 'favorites' | 'mine';
-export type Selection = { workstream?: string; item?: string; label?: string; filter?: Filter };
+export type Selection = { workstream?: string; group?: string; item?: string; label?: string; filter?: Filter };
 
-export function boardURL({ workstream, item, label, filter }: Selection = {}) {
+export function boardURL({ workstream, group, item, label, filter }: Selection = {}) {
   const path = item ? itemPath + encodeURIComponent(item) : boardPath;
   const params = new URLSearchParams();
   if (workstream) params.set('workstream', workstream);
+  else if (group) params.set('group', group);
   if (label) params.set('label', label);
   if (filter && filter !== 'all') params.set('filter', filter);
   return params.size ? `${path}?${params}` : path;
@@ -23,8 +24,10 @@ function readRoute() {
     const path = location.pathname.slice(itemPath.length);
     try { item = decodeURIComponent(path); } catch { item = path; }
   }
+  const workstream = params.get('workstream') || undefined;
+  const group = workstream ? undefined : params.get('group')?.trim().toLowerCase() || undefined;
   return {
-    item, workstream: params.get('workstream') || undefined,
+    item, workstream, group,
     proposal: params.get('proposal') ?? undefined,
     label: params.get('label')?.trim().replace(/\s+/g, ' ').toLowerCase(),
     filter: (filter === 'favorites' || filter === 'mine' ? filter : 'all') as Filter,

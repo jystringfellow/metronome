@@ -15,6 +15,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func boardBrowserPath(t *testing.T) string {
@@ -861,4 +862,77 @@ func TestBoardPageCollapsibleSectionsAndMeChips(t *testing.T) {
 	page.waitFor(`!document.getElementById('rail') && localStorage.getItem('metronome.rail') === 'hidden'`)
 	page.click("#rail-toggle-desktop")
 	page.waitFor(`Boolean(document.getElementById('rail')) && localStorage.getItem('metronome.rail') === 'shown'`)
+}
+
+func TestBoardPageWorkstreamGroups(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(eng.CreateWorkstream(ctx, "pat", "", "billing", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "sam", "", "search", flow.PartialLimits{}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "billing", []string{"pat", "platform"}))
+	must(eng.SetWorkstreamGroups(ctx, "sam", "", "search", []string{"platform"}))
+	must(eng.SyncBacklog(ctx, "pat", "", "billing", []flow.BacklogItem{{Ref: "ACME-1", Title: "Billing work", Owner: "pat"}}))
+	must(eng.SyncBacklog(ctx, "sam", "", "search", []flow.BacklogItem{{Ref: "ACME-2", Title: "Search work", Owner: "sam"}}))
+	must(eng.SyncBacklog(ctx, "operator", "", "default", []flow.BacklogItem{{Ref: "ACME-3", Title: "Default work", Owner: "lee"}}))
+	must(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskDecide, "Ship billing?", "pat"))
+	must(eng.RaiseFlag(ctx, "operator", "", flow.Subject{Kind: flow.SubjectItem, ID: "I3"}, flow.AskDecide, "Ship default?", "lee"))
+
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/")
+	page.waitFor(`Array.from(document.querySelectorAll('#workstreams .rail-group')).map(el => el.dataset.group).join(',') === 'pat,platform,' &&
+		document.querySelectorAll('.rail-group[data-group="pat"] .finder-link').length === 1 &&
+		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 2 &&
+		document.querySelectorAll('.overview-group').length === 3 &&
+		document.querySelectorAll('.overview-group[data-group="platform"] .overview-card').length === 2 &&
+		document.querySelectorAll('.overview-group[data-group="pat"] .overview-card[data-workstream="billing"]').length === 1`)
+
+	page.click(`[data-group-toggle="platform"]`)
+	page.waitFor(`document.querySelector('[data-group-toggle="platform"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 0`)
+
+	page.focus("#search")
+	page.typeText("search")
+	page.waitFor(`document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 1`)
+	page.focus("#search")
+	page.eval(`document.getElementById('search').select()`)
+	page.key("Backspace")
+	page.waitFor(`document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 0`)
+
+	page.click(`[data-key="group:platform"]`)
+	page.waitFor(`location.search === '?group=platform' &&
+		document.getElementById('view-title')?.textContent === 'platform' &&
+		document.title.startsWith('platform · ') &&
+		document.querySelectorAll('.overview-card').length === 2 &&
+		!document.querySelector('.overview-card[data-workstream="default"]') &&
+		document.getElementById('tiles')?.textContent.includes('in platform (2 total)') &&
+		document.getElementById('attention')?.textContent.includes('pat · F1 needs an answer') &&
+		!document.getElementById('attention')?.textContent.includes('lee · F2')`)
+
+	page.click(`[data-key="overview:billing"]`)
+	page.waitFor(`location.search === '?workstream=billing' &&
+		document.getElementById('view-title')?.textContent === 'billing' &&
+		document.querySelector('[data-key="header-group:pat"]')?.textContent === 'pat' &&
+		document.querySelector('[data-key="header-group:platform"]')?.textContent === 'platform'`)
+
+	page.click(`[data-key="header-group:pat"]`)
+	page.waitFor(`location.search === '?group=pat' &&
+		document.getElementById('view-title')?.textContent === 'pat' &&
+		document.querySelectorAll('.overview-card').length === 1 &&
+		Boolean(document.querySelector('.overview-card[data-workstream="billing"]'))`)
+
+	page.open("/?group=unknown")
+	page.waitFor(`document.getElementById('view-title')?.textContent === 'unknown' &&
+		document.getElementById('lanes')?.textContent.includes('No workstreams in group unknown')`)
 }
