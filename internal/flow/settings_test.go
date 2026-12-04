@@ -129,6 +129,40 @@ func appendHistoricalSettings(t *testing.T, h *harness, eventType string, payloa
 	}
 }
 
+func TestOlderMergeSettingsInheritanceAndReplay(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.WorkstreamDefaults.Merge = flow.PartialMergeSettings{LandOlderFirst: new(true), HoldTimeout: new("1h30m0s")}
+	})
+	const name = "example"
+	h.workstream(name, flow.PartialLimits{})
+	check := func(name string, land bool, timeout, landSource, timeoutSource string) {
+		t.Helper()
+		view := workstreamView(h.eng, name)
+		if view.Merge.LandOlderFirst != land || view.Merge.HoldTimeout != timeout ||
+			view.Sources["merge.land_older_first"] != landSource || view.Sources["merge.hold_timeout"] != timeoutSource {
+			t.Fatal(view)
+		}
+	}
+	check("default", true, "1h30m0s", "defaults", "defaults")
+	check(name, true, "1h30m0s", "defaults", "defaults")
+	h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", name, flow.PartialMergeSettings{LandOlderFirst: new(false)}))
+	check(name, false, "1h30m0s", "workstream", "defaults")
+	if result := h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", name, flow.PartialMergeSettings{HoldTimeout: new("90m")})); len(result.Events) != 1 {
+		t.Fatal(result)
+	}
+	h.eng = h.reload()
+	check(name, false, "1h30m0s", "workstream", "workstream")
+	if result := h.ok(h.eng.SetMergeSettings(ctx(), "pat", "", name, flow.PartialMergeSettings{HoldTimeout: new("5400s"), LandOlderFirst: new(false)})); len(result.Events) != 0 {
+		t.Fatal(result)
+	}
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "pat", "", name, []string{"merge.land_older_first"}))
+	h.eng = h.reload()
+	check(name, true, "1h30m0s", "defaults", "workstream")
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "pat", "", name, []string{"merge.hold_timeout"}))
+	h.eng = h.reload()
+	check(name, true, "1h30m0s", "defaults", "defaults")
+}
+
 func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 	h := newHarness(t, nil)
 	name := "example"
@@ -169,12 +203,15 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 	behind, conflict, command := "ignore", "ignore", "/default"
 	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &bots, RequiredAIReviewers: &bots, FallbackApprovers: &bots, Command: &command},
-		Merge:   flow.PartialMergeSettings{OnBehind: &behind, OnConflict: &conflict},
+		Merge:   flow.PartialMergeSettings{OnBehind: &behind, OnConflict: &conflict, LandOlderFirst: new(true), HoldTimeout: new("5h0m0s")},
 		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
 		Limits: flow.PartialLimits{Ready: intp(30), Execute: intp(31), Release: intp(32)},
 	}
 	view := workstreamView(h.reload(), name)
 	if view.Sources["merge.update_behind"] != "built_in" || view.Merge.UpdateBehind != "approved" {
+		t.Fatal(view)
+	}
+	if !view.Merge.LandOlderFirst || view.Merge.HoldTimeout != "5h0m0s" || view.Sources["merge.land_older_first"] != "defaults" || view.Sources["merge.hold_timeout"] != "defaults" {
 		t.Fatal(view)
 	}
 	for _, field := range []string{"review.trusted_bots", "merge.on_behind", "release.claim_tiers", "plan_gate.approval", "limits.ready", "limits.execute"} {

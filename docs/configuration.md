@@ -19,7 +19,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
-      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved"},
+      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
+        "land_older_first": false, "hold_timeout": "4h"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -252,6 +253,13 @@ for chart checks and image upgrades.
   (can update before approval). With `on_behind: update` and `update_behind: approved`, a mergeable BEHIND PR
   can be ready for human review but not for merge. Omitted fields leave existing settings unmanaged. A permission
   403 queues rework at most once per observed base head, and a timeout respects that cap.
+  `land_older_first` is a boolean (default `false`). When enabled, `conflicts_with_base` rework runs first
+  within that workstream, oldest by first PR observation, then by PR number. `hold_timeout` is a Go duration
+  string (default `4h0m0s`), from `1s` through `168h` in whole seconds, stored in canonical form.
+  Slice 1 accepts and stores `hold_timeout`; merge-hold enforcement arrives in Slice 2.
+  Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
+  it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
+  to clear both pins.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
