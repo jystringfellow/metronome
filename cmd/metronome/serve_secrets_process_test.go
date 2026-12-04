@@ -270,6 +270,11 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
+					var request struct{ Permissions map[string]string }
+					_ = json.NewDecoder(r.Body).Decode(&request)
+					if (permissions == "write" && len(request.Permissions) != 0) || (permissions != "write" && request.Permissions["contents"] != "read") {
+						t.Error("incorrect installation token permissions requested")
+					}
 					w.WriteHeader(http.StatusCreated)
 					_ = json.NewEncoder(w).Encode(map[string]any{"token": "example-installation-token", "expires_at": time.Now().Add(time.Hour), "permissions": map[string]string{"contents": "read"}})
 					return
@@ -308,7 +313,7 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 					{Name: "notion", Kind: "notion", Databases: []string{"00000000-0000-0000-0000-000000000001"}, TokenEnv: "EXAMPLE_NOTION"},
 				}
 				captured = append(captured, "EXAMPLE_FEED="+fixtureHTTPBearer, "EXAMPLE_MATCHING_TOKEN="+fixtureMatchingBearer,
-					"EXAMPLE_SHORT=~Q~", "EXAMPLE_NOTION=example-notion-credential", "EXAMPLE_EMPTY=")
+					"EXAMPLE_SHORT=~Q~", "EXAMPLE_NOTION=example-notion-credential", "EXAMPLE_EMPTY=", "METRONOME_SLACK_BOT_TOKEN=example-slack-credential")
 			}
 			data, err := json.Marshal(struct {
 				instance.Config
@@ -370,12 +375,18 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 			if app {
 				assertNoEnvironmentValues(t, strings.Join(probe.Own, "\x00"), github)
 				for _, name := range secretenv.GitHubNames() {
+					if limit && (name == "GH_TOKEN" || name == "GH_ENTERPRISE_TOKEN") {
+						if !slices.Contains(probe.Own, name+"=example-installation-token") {
+							t.Error("ownerless limit-mode intake did not receive the installation token")
+						}
+						continue
+					}
 					if slices.ContainsFunc(probe.Own, func(entry string) bool { return strings.HasPrefix(entry, name+"=") }) {
 						t.Errorf("ownerless %s child received unexpected %s setting", mode, name)
 					}
 				}
-				if appRequests.Load() != 0 {
-					t.Error("ownerless registered intake requested an installation token")
+				if !limit && appRequests.Load() != 0 {
+					t.Error("ownerless discovery-mode intake requested an installation token")
 				}
 			} else {
 				for _, entry := range github {
@@ -400,8 +411,132 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 		})
 	}
 	t.Run("startup validation", func(t *testing.T) { checkServeStartupValidation(t, bin, appEnv) })
+	t.Run("secret file integration", func(t *testing.T) { checkServeSecretFileIntegration(t, bin) })
 	t.Run("representative payload", func(t *testing.T) { checkServePayloadSize(t, bin, appEnv) })
 	t.Run("receiver", func(t *testing.T) { checkServeReceiver(t, bin) })
+}
+
+func checkServeSecretFileIntegration(t *testing.T, bin string) {
+	t.Helper()
+	const direct = "example-direct-value"
+	const bearer = "example-file-bearer"
+	for _, test := range []struct {
+		name       string
+		env, flags []string
+		want       string
+	}{
+		{"files-only GitHub", []string{"GH_TOKEN=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable GH_TOKEN"},
+		{"files-only connector", []string{"EXAMPLE_FEED=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable EXAMPLE_FEED"},
+		{"files-only Slack", []string{"METRONOME_SLACK_BOT_TOKEN=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable METRONOME_SLACK_BOT_TOKEN"},
+		{"double delivery", []string{"EXAMPLE_FEED=" + direct, "GH_TOKEN=" + direct}, []string{"--secret-file=EXAMPLE_FEED"}, "EXAMPLE_FEED is also set directly"},
+		{"empty double delivery", []string{"EXAMPLE_FEED=", "GH_TOKEN=" + direct}, []string{"--secret-file=EXAMPLE_FEED"}, "EXAMPLE_FEED is also set directly"},
+		{"config error before files-only refusal", []string{"GH_TOKEN=" + direct}, []string{"--secret-files-only"}, "unknown field"},
+		{"declaration error before config error", []string{"GH_TOKEN=" + direct}, []string{"--secret-file=GH_TOKEN"}, "GH_TOKEN is also set directly"},
+		{"App error before config error", []string{"GH_TOKEN=" + direct, "METRONOME_GITHUB_APP_ID=invalid id"}, nil, "METRONOME_GITHUB_APP_ID must be nonempty and contain no whitespace"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config, probe := filepath.Join(dir, "instance.json"), filepath.Join(dir, "unexpected-child")
+			body := fmt.Sprintf(`{"version":1,"actor":"owner","connectors":[{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_FEED"]}],"workstreams":[{"name":"default","intake":{"every":"1h","command":["/usr/bin/touch",%q]}}]}`, probe)
+			if strings.Contains(test.name, "config error") {
+				body = `{"version":1,"invalid_field":true}`
+			}
+			if err := os.WriteFile(config, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(bin, append([]string{"serve", "--config=" + config, "--db=:memory:", "--addr=127.0.0.1:0"}, test.flags...)...)
+			cmd.Env = append(serveTestEnv(dir), test.env...)
+			child := startSecretsProcess(t, cmd)
+			if err, ok := child.wait(t).(*exec.ExitError); !ok || err.ExitCode() != 2 || child.out.String() != "" ||
+				!strings.Contains(child.notes.String(), test.want) || strings.Contains(child.notes.String(), direct) {
+				t.Fatalf("unexpected secret-file refusal: %v, %q", err, &child.notes)
+			}
+			if _, err := os.Stat(probe); !os.IsNotExist(err) {
+				t.Fatal("secret-file refusal started a child")
+			}
+		})
+	}
+	t.Run("mixed SQLite and HTTP files", func(t *testing.T) {
+		dir := t.TempDir()
+		var requests atomic.Int32
+		feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+bearer {
+				t.Error("stored HTTP child did not receive file bearer")
+			}
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"items":[]}`)
+		}))
+		defer feed.Close()
+		config, probe := filepath.Join(dir, "instance.json"), filepath.Join(dir, "probe")
+		db, dbFile, bearerFile := filepath.Join(dir, "example.db"), filepath.Join(dir, "db-file"), filepath.Join(dir, "bearer-fifo")
+		probeArgs, err := json.Marshal(probeCommand("intake", probe))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"version":1,"actor":"owner","commands":[{"name":"probe","kind":"intake","command":%s}],"connectors":[{"name":"feed","kind":"http","allowed_prefixes":[%q],"token_envs":["EXAMPLE_FEED"]}],"workstreams":[{"name":"default","owners":["owner"]}]}`, probeArgs, feed.URL+"/")
+		for path, data := range map[string]string{config: body, dbFile: "file:" + db} {
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := unix.Mkfifo(bearerFile, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, "serve", "--config="+config, "--addr=127.0.0.1:0", "--db-env=METRONOME_DB", "--secret-file=METRONOME_DB", "--secret-file=EXAMPLE_FEED")
+		cmd.Env = append(serveTestEnv(dir), "GH_TOKEN="+direct, "METRONOME_DB_FILE="+dbFile, "EXAMPLE_FEED_FILE="+bearerFile)
+		child := startSecretsProcess(t, cmd)
+		var fd int
+		child.until(t, "secret file FIFO", func(context.Context) bool {
+			fd, err = unix.Open(bearerFile, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			return err == nil
+		})
+		written, err := unix.Write(fd, []byte(bearer))
+		_ = unix.Close(fd)
+		if err != nil || written != len(bearer) {
+			t.Fatal("could not write bearer fixture", err)
+		}
+		client := child.ready(t)
+		if info, err := os.Stat(db); err != nil || info.Size() == 0 {
+			t.Fatal("file-delivered database URL was not used", err)
+		}
+		const sources = "/v1/workstreams/default/sources"
+		postServeFixture(t, client, sources, flow.SourceSpec{Name: "registered", Command: "probe", Every: "1h"})
+		postServeFixture(t, client, sources, flow.SourceSpec{Name: "http", Command: "feed", Every: "1h", Params: map[string]string{"url": feed.URL + "/items", "token_env": "EXAMPLE_FEED"}})
+		child.until(t, "file bearer request", func(context.Context) bool { return requests.Load() > 0 })
+		got := child.probe(t, probe)
+		if got.ParentPID != cmd.Process.Pid || !strings.Contains(got.Parent, secretenv.Marker+"=") || !slices.Contains(got.Own, "GH_TOKEN="+direct) {
+			t.Fatal("mixed start did not retain PID and deliver ambient GitHub token")
+		}
+		assertNoEnvironmentValues(t, got.Parent, []string{"GH_TOKEN=" + direct, "EXAMPLE_FEED=" + bearer, "METRONOME_DB=file:" + db})
+		for _, entry := range got.Own {
+			name, _, _ := strings.Cut(entry, "=")
+			if slices.Contains([]string{"METRONOME_DB", "METRONOME_DB_FILE", "EXAMPLE_FEED", "EXAMPLE_FEED_FILE", secretenv.Marker}, name) {
+				t.Errorf("unrelated child inherited %s", name)
+			}
+		}
+		child.stop(t, false)
+	})
+	t.Run("file limit applies only to mixed starts", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "large-file")
+		if err := os.WriteFile(path, []byte(strings.Repeat("x", secretenv.Limit+1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"serve", "--addr=127.0.0.1:0", "--db=:memory:", "--secret-file=EXAMPLE_DATA"}
+		cmd := exec.Command(bin, append(slices.Clone(args), "--secret-files-only")...)
+		cmd.Env = append(serveTestEnv(dir), "EXAMPLE_DATA_FILE="+path)
+		child := startSecretsProcess(t, cmd)
+		child.ready(t)
+		child.stop(t, false)
+		cmd = exec.Command(bin, args...)
+		cmd.Env = append(serveTestEnv(dir), "EXAMPLE_DATA_FILE="+path, "GH_TOKEN="+direct)
+		child = startSecretsProcess(t, cmd)
+		if err, ok := child.wait(t).(*exec.ExitError); !ok || err.ExitCode() != 1 || child.out.String() != "" ||
+			!strings.Contains(child.notes.String(), "(limit 65536 bytes)") || strings.Contains(child.notes.String(), direct) {
+			t.Fatalf("unexpected mixed size failure: %v, %q", err, &child.notes)
+		}
+	})
 }
 
 func checkServeSecretLoops(t *testing.T, child *secretsProcess, client api.Client, feed string, headers map[string]string, lock *sync.Mutex, captured, github []string, notifyPath, runnerPath string) {
@@ -586,7 +721,7 @@ func checkServePayloadSize(t *testing.T, bin string, appEnv []string) {
 
 func checkServeReceiver(t *testing.T, bin string) {
 	t.Helper()
-	for _, fault := range []string{"valid", "malformed marker", "empty marker", "stderr fd", "not a FIFO", "writer open", "over limit", "bad magic", "bad version", "trailing data", "nonce", "build", "argv", "extra unset name", "missing unset name", "residual", "empty residual", "non-serve"} {
+	for _, fault := range []string{"valid", "malformed marker", "empty marker", "stderr fd", "not a FIFO", "writer open", "over limit", "bad magic", "bad version", "trailing data", "nonce", "build", "argv", "extra unset name", "missing unset name", "residual", "empty residual", "extra file", "missing file", "captured direct and file", "ambient direct and file", "non-serve"} {
 		t.Run(fault, func(t *testing.T) {
 			dir := t.TempDir()
 			const secret = "example-receiver-sentinel"
@@ -602,6 +737,10 @@ func checkServeReceiver(t *testing.T, bin string) {
 			args := []string{bin, "--as=owner", "serve", "--addr=127.0.0.1:0", "--config=" + configPath, "--db-env=METRONOME_TEST_DB"}
 			if fault == "non-serve" {
 				args = []string{bin, "version", "--json"}
+			} else if fault == "missing file" || fault == "ambient direct and file" {
+				args = append(args, "--secret-file=EXAMPLE_COPY")
+			} else if fault == "captured direct and file" {
+				args = append(args, "--secret-file=GH_TOKEN")
 			}
 			payload := secretenv.Payload{Build: secretsTestBuild, Nonce: [16]byte{1}, Argv: secretenv.ArgvDigest(args),
 				Snapshot: fixtureSnapshot(config, "METRONOME_TEST_DB", []string{"METRONOME_TEST_DB=:memory:", "GH_TOKEN=" + secret})}
@@ -623,6 +762,11 @@ func checkServeReceiver(t *testing.T, bin string) {
 				payload.Entries["EXAMPLE_EXTRA"] = secretenv.Entry{}
 			case "missing unset name":
 				delete(payload.Entries, "GITHUB_TOKEN")
+			case "extra file", "ambient direct and file":
+				payload.Files = map[string]string{"EXAMPLE_COPY": secret}
+			case "captured direct and file":
+				payload.Entries["GH_TOKEN"] = secretenv.Entry{Set: true}
+				payload.Files = map[string]string{"GH_TOKEN": secret}
 			}
 			wire, err := secretenv.Encode(payload)
 			if err != nil {
@@ -644,6 +788,8 @@ func checkServeReceiver(t *testing.T, bin string) {
 				cmd.Env = append(cmd.Env, "GH_TOKEN="+secret)
 			} else if fault == "empty residual" {
 				cmd.Env = append(cmd.Env, "GH_TOKEN=")
+			} else if fault == "ambient direct and file" {
+				cmd.Env = append(cmd.Env, "EXAMPLE_COPY=")
 			}
 			if fault == "not a FIFO" {
 				file, err := os.CreateTemp(dir, "not-fifo")

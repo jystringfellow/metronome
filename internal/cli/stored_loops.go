@@ -170,7 +170,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			if resolved.Provider == "http" && spec.Params["token_env"] != "" && bearer == "" {
 				return fmt.Errorf("%w; nothing synced", errHTTPBearerMissing)
 			}
-			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider, registered: resolved.Provider == ""}); err != nil {
+			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider}); err != nil {
 				return fmt.Errorf("%w; nothing synced", err)
 			}
 			return nil

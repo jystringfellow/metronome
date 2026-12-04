@@ -51,6 +51,30 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 }
 ```
 
+## Serve credentials
+
+Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving
+`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
+non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
+process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Setting `NAME` directly, even to an
+empty value, is also an error. Restart after rotation. If a directly supplied credential requires a
+handoff, the file values count toward the same 64 KiB limit; a file-only start without any captured
+direct values keeps the per-file limit instead.
+
+For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
+For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
+not the path variables. A generated path may not also be a connector credential name. The file-delivered
+DB and App key are not sent to children; a declared connector token goes only to matching connector children.
+
+Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
+the selected `--db-env` name, configured connector names or names that look secret. It accepts the
+declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
+Slack still requires a direct `METRONOME_SLACK_BOT_TOKEN`; do not use `config.slack` with this flag.
+The guard checks the original environment before any handoff. It does not find every credential under a
+neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+for chart checks and image upgrades.
+
 ## File contract
 
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
@@ -95,8 +119,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. With a GitHub App, a stored registered
-  intake command needs an explicit or inferred GitHub owner to receive a token, even with a fixed installation.
+  `github_owner` and `github_permissions` apply only to intake. In GitHub App discovery mode, a stored
+  registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
+  configured installation even when no owner is named.
   Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
@@ -254,7 +279,6 @@ directly to the executable, without shell expansion. An explicit `sh -c` is the 
 Commands must not print secrets or include them in output.
 `serve` removes `METRONOME_SLACK_BOT_TOKEN` before starting work, even without a Slack block, and retains
 the value for Slack delivery and redaction. Child launchers also filter it for standalone commands.
-This is separate from the startup handoff and does not clear Slack's token from the initial environment.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision

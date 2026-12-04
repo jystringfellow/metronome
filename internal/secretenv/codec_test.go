@@ -16,15 +16,15 @@ import (
 func TestNames(t *testing.T) {
 	config := []byte(`{"connectors":[
 		{"kind":"ado","wiql":{"default":"/not-read.wiql"}},
-		{"kind":"http","token_envs":["EXAMPLE_FEED","PATH","EXAMPLE_FEED"]},
+		{"kind":"http","token_envs":["EXAMPLE_FEED","PATH","EXAMPLE_FEED","` + strings.Repeat("X", 257) + `"]},
 		{"kind":"notion","token_env":"EXAMPLE_NOTION"}
 	]}`)
 	want := []string{"EXAMPLE_FEED", "EXAMPLE_NOTION", "GH_ENTERPRISE_TOKEN", "GH_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITHUB_TOKEN",
-		"METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID", "METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE"}
+		"METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID", "METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", "METRONOME_SLACK_BOT_TOKEN"}
 	if got := Names("PATH", config); !slices.Equal(got, want) {
 		t.Fatalf("reserved DB name or connector name included, or unexpected name order: %q", got)
 	}
-	if got := Names("METRONOME_TEST_DB", config); !slices.Equal(got, append(want, "METRONOME_TEST_DB")) {
+	if got := Names("METRONOME_TEST_DB", config); !slices.Equal(got, append(slices.Clone(want), "METRONOME_TEST_DB")) {
 		t.Fatalf("permitted DB name missing: %q", got)
 	}
 	if got := Names("", append(config, '!')); !slices.Equal(got, want[2:]) {
@@ -37,7 +37,7 @@ func samplePayload() Payload {
 		Argv: ArgvDigest([]string{"metronome", "serve", "--config=example"}), Snapshot: Snapshot{
 			ConfigPresent: true, Config: []byte("\xff=\n"), Entries: map[string]Entry{
 				"SET": {Set: true, Value: "value=\xff\n"}, "EMPTY": {Set: true}, "UNSET": {},
-			},
+			}, Files: map[string]string{"FILE_VALUE": "bytes=\xff\n"},
 		}}
 }
 

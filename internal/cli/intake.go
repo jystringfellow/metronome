@@ -90,12 +90,11 @@ func (a *app) intake(ctx context.Context, args []string) error {
 }
 
 type intakeOptions struct {
-	source     string
-	target     string
-	bearer     string
-	provider   string
-	env        []string
-	registered bool
+	source   string
+	target   string
+	bearer   string
+	provider string
+	env      []string
 }
 
 func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, args []string, options intakeOptions) error {
@@ -126,12 +125,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, arg
 	}
 	var stdout bytes.Buffer
 	cmd := loopCommand(ctx, args, options.provider)
-	extra := []string{"METRONOME_WORKSTREAM=" + ws, "METRONOME_ITEMS=" + file.Name(), "METRONOME_INTAKE_PROVIDER=" + options.provider}
-	if options.registered {
-		cmd.Env, err = a.childEnvFor(ctx, owner, githubKind(permissions), args, true, extra...)
-	} else {
-		cmd.Env, err = a.providerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, extra...)
-	}
+	cmd.Env, err = a.providerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
 	if err != nil {
 		return err
 	}

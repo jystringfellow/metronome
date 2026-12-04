@@ -61,7 +61,7 @@ func notifyRound(ws string, config instance.Notify) func(context.Context, *app) 
 			carry = append(carry, wait.ID)
 			pairs = append(pairs, pair)
 		}
-		if err := runNotify(ctx, config.Command, batch, issued); err != nil {
+		if err := runNotify(ctx, local.secretFileEnv(local.inheritedEnviron()), config.Command, batch, issued); err != nil {
 			return err
 		}
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -75,8 +75,8 @@ func notifyRound(ws string, config instance.Notify) func(context.Context, *app) 
 	}
 }
 
-func runNotify(ctx context.Context, args []string, batch api.NotifyBatchResponse, issued map[string]bool) error {
-	return runDeliveryCommand(ctx, args, "METRONOME_WAITS", "waits.json", batch,
+func runNotify(ctx context.Context, base, args []string, batch api.NotifyBatchResponse, issued map[string]bool) error {
+	return runDeliveryCommand(ctx, base, args, "METRONOME_WAITS", "waits.json", batch,
 		[]string{"METRONOME_WORKSTREAM=" + batch.Workstream}, issued, deliveryErrors{errNotifyInput, errNotifyCommand, errNotifyReport})
 }
 
@@ -148,7 +148,7 @@ func notifyRulesRound(ws string, config instance.Notify, gate *notifyGate) func(
 			Workstream string          `json:"workstream"`
 			Waits      []flow.RulePair `json:"waits"`
 		}{ws, batch.Matches}
-		err := runDeliveryWithStart(roundCtx, config.Command, "METRONOME_WAITS", "waits.json", payload,
+		err := runDeliveryWithStart(roundCtx, local.secretFileEnv(local.inheritedEnviron()), config.Command, "METRONOME_WAITS", "waits.json", payload,
 			[]string{"METRONOME_WORKSTREAM=" + ws, "METRONOME_NOTIFY_PHASE=rules"}, issued,
 			deliveryErrors{errRuleInput, errRuleCommand, errRuleReport}, gate.start)
 		if err != nil {
@@ -173,21 +173,21 @@ type deliveryErrors struct {
 	input, command, report error
 }
 
-func runDeliveryCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors) error {
-	return runDeliveryWithStart(ctx, args, envName, fileName, payload, extraEnv, issued, errs, nil)
+func runDeliveryCommand(ctx context.Context, base, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors) error {
+	return runDeliveryWithStart(ctx, base, args, envName, fileName, payload, extraEnv, issued, errs, nil)
 }
 
-func runDeliveryWithStart(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors, start func(context.Context, *exec.Cmd) error) error {
-	return runReportWithStart(ctx, args, envName, fileName, payload, extraEnv, errs, func(body []byte) bool {
+func runDeliveryWithStart(ctx context.Context, base, args []string, envName, fileName string, payload any, extraEnv []string, issued map[string]bool, errs deliveryErrors, start func(context.Context, *exec.Cmd) error) error {
+	return runReportWithStart(ctx, base, args, envName, fileName, payload, extraEnv, errs, func(body []byte) bool {
 		return validDeliveredReport(body, issued)
 	}, start)
 }
 
-func runReportCommand(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool) error {
-	return runReportWithStart(ctx, args, envName, fileName, payload, extraEnv, errs, accept, nil)
+func runReportCommand(ctx context.Context, base, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool) error {
+	return runReportWithStart(ctx, base, args, envName, fileName, payload, extraEnv, errs, accept, nil)
 }
 
-func runReportWithStart(ctx context.Context, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool, start func(context.Context, *exec.Cmd) error) error {
+func runReportWithStart(ctx context.Context, base, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool, start func(context.Context, *exec.Cmd) error) error {
 	dir, err := os.MkdirTemp("", "metronome-notify-*")
 	if err != nil {
 		return errs.input
@@ -199,7 +199,7 @@ func runReportWithStart(ctx context.Context, args []string, envName, fileName st
 		return errs.input
 	}
 	cmd := loopCommand(ctx, args, "notify")
-	env := githubapp.WithoutCredentials(withoutMetronomeCredentials(os.Environ()))
+	env := githubapp.WithoutCredentials(withoutMetronomeCredentials(base))
 	env = slices.DeleteFunc(env, func(entry string) bool {
 		return strings.HasPrefix(entry, "METRONOME_CREDENTIALS=")
 	})
@@ -276,9 +276,9 @@ func validDeliveredReport(body []byte, issued map[string]bool) bool {
 	return err == io.EOF
 }
 
-func runThreadDeliveryCommand(ctx context.Context, args []string, envName, fileName string, payload any, issued map[string]bool, errs deliveryErrors) (map[string]string, error) {
+func runThreadDeliveryCommand(ctx context.Context, base, args []string, envName, fileName string, payload any, issued map[string]bool, errs deliveryErrors) (map[string]string, error) {
 	var threads map[string]string
-	err := runReportCommand(ctx, args, envName, fileName, payload, nil, errs, func(body []byte) bool {
+	err := runReportCommand(ctx, base, args, envName, fileName, payload, nil, errs, func(body []byte) bool {
 		var ok bool
 		threads, ok = parseThreadReport(body, issued)
 		return ok

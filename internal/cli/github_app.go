@@ -17,11 +17,12 @@ import (
 )
 
 type appAuth struct {
-	once   sync.Once
-	getenv func(string) string
-	source *githubapp.Source
-	err    error
-	log    io.Writer
+	once         sync.Once
+	getenv       func(string) string
+	customGetenv bool
+	source       *githubapp.Source
+	err          error
+	log          io.Writer
 }
 
 func (a *app) loadGitHubApp() error {
@@ -41,7 +42,7 @@ func (a *app) loadGitHubApp() error {
 }
 
 func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]string, error) {
-	return a.githubEnvFor(ctx, target, githubapp.Full, a.withAmbientGitHub(slices.Clone(base)))
+	return a.githubEnvFor(ctx, target, githubapp.Full, a.withAmbientGitHub(a.withoutCaptured(slices.Clone(base))))
 }
 
 func (a *app) withAmbientGitHub(base []string) []string {
@@ -58,10 +59,14 @@ func (a *app) withAmbientGitHub(base []string) []string {
 }
 
 func (a *app) githubEnvFor(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
+	return a.githubEnvFrom(ctx, target, kind, a.secretFileEnv(base))
+}
+
+func (a *app) githubEnvFrom(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
-	base = withoutMetronomeCredentials(slices.Clone(base))
+	base = withoutMetronomeCredentials(base)
 	if a.auth == nil || a.auth.source == nil {
 		return base, nil
 	}
@@ -76,36 +81,31 @@ func githubKind(setting string) githubapp.Kind {
 }
 
 func (a *app) childEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, extra ...string) ([]string, error) {
-	return a.childEnvFor(ctx, owner, kind, args, false, extra...)
-}
-
-func (a *app) childEnvFor(ctx context.Context, owner string, kind githubapp.Kind, args []string, requireOwner bool, extra ...string) ([]string, error) {
-	base := withoutMetronomeCredentials(a.withAmbientGitHub(os.Environ()))
+	base := a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron()))
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
-	if a.auth != nil && a.auth.source != nil && owner == "" && (requireOwner || a.auth.source.Discovering()) {
+	if a.auth != nil && a.auth.source != nil && owner == "" && a.auth.source.Discovering() {
 		owners := commandOwners(args)
-		if len(owners) == 0 {
-			return append(githubapp.WithoutCredentials(base), extra...), nil
-		}
-		if a.auth.source.Discovering() {
-			if len(owners) > 1 {
-				return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
-			}
+		switch len(owners) {
+		case 0:
+			return a.extendChildEnv(githubapp.WithoutCredentials(withoutMetronomeCredentials(base)), extra...), nil
+		case 1:
 			owner = owners[0]
+		default:
+			return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
 		}
 	}
-	env, err := a.githubEnvFor(ctx, owner, kind, base)
+	env, err := a.githubEnvFrom(ctx, owner, kind, base)
 	if err != nil {
 		return nil, fmt.Errorf("github app token: %w", err)
 	}
-	return append(env, extra...), nil
+	return a.extendChildEnv(env, extra...), nil
 }
 
 func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, extra ...string) ([]string, error) {
 	if provider != "" && provider != "github" {
-		return append(githubapp.WithoutCredentials(withoutMetronomeCredentials(os.Environ())), extra...), nil
+		return a.extendChildEnv(githubapp.WithoutCredentials(withoutMetronomeCredentials(a.secretFileEnv(a.inheritedEnviron()))), extra...), nil
 	}
 	return a.childEnv(ctx, owner, kind, args, extra...)
 }

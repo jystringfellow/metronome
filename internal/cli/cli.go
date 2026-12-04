@@ -42,6 +42,10 @@ const usage = `metronome: a flow record for AI delivery work
 Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
+        [--secret-file NAME ...] [--secret-files-only]
+        Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
+        --secret-files-only refuses nonempty direct env values by known or configured credential name or
+        secret pattern; it does not detect unconfigured neutral names and is incompatible with config.slack.
         [--auth-issuer URL --auth-audience AUD --auth-actor-claim CLAIM]
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
@@ -214,6 +218,8 @@ type app struct {
 	group              bool
 	abortClose         <-chan struct{}
 	auth               *appAuth
+	fileSecrets        map[string]string
+	fileSecretPrivate  map[string]bool
 	credentials        *credentials
 	out, errOut        io.Writer
 	client             *api.Client
@@ -280,7 +286,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.HTTP == nil {
 		deps.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
-	if deps.Getenv == nil {
+	customGetenv := deps.Getenv != nil
+	if !customGetenv {
 		deps.Getenv = os.Getenv
 	}
 	if deps.Boards == nil {
@@ -318,7 +325,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
@@ -406,11 +413,9 @@ func envOr(key, def string) string {
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	if cmd == "serve" {
-		restore, err := a.prepareServe(args)
-		if err != nil {
+		if err := a.prepareServe(args); err != nil {
 			return err
 		}
-		defer restore()
 	}
 	if len(args) > 0 {
 		switch cmd + " " + args[0] {
@@ -420,7 +425,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 			defer stop()
 		}
 	}
-	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
+	if cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
 		}
@@ -513,19 +518,14 @@ func (a *app) serve(ctx context.Context) error {
 	startup := a.startup
 	fs, addr, dbPath, dbEnv, tick, configPath, mergeAuth := startup.fs, startup.addr, startup.dbPath,
 		startup.dbEnv, startup.tick, startup.configPath, startup.mergeAuth
-	if startup.flagErr != nil {
-		return startup.flagErr
-	}
-	slackToken, err := a.takeSlackToken()
-	if err != nil {
-		return err
-	}
-	health := supervise.NewHealth(a.now, a.redact)
-	if a.auth != nil && a.auth.source != nil {
-		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
+	filesOnly := *startup.filesOnly
+	var slackToken string
+	if !filesOnly {
+		slackToken = a.serveSlackToken()
 	}
 	var cfg instance.Config
 	var branding *brand.Assets
+	var configErr error
 	if *configPath != "" {
 		err := startup.readErr
 		if err == nil {
@@ -538,20 +538,42 @@ func (a *app) serve(ctx context.Context) error {
 			branding, err = brand.Load(cfg.Branding, filepath.Dir(*configPath))
 		}
 		if err != nil {
-			return usagef("config %s: %v", *configPath, err)
+			configErr = usagef("config %s: %v", *configPath, err)
 		}
 	} else {
 		cfg.Actor = a.client.Actor
 		mergeAuth(&cfg)
 		if cfg.Auth != nil {
 			if err := cfg.Auth.Validate(); err != nil {
-				return usagef("%v", err)
+				configErr = usagef("%v", err)
 			}
 		}
+	}
+	if filesOnly && configErr != nil {
+		return configErr
+	}
+	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, filesOnly); err != nil {
+		return err
+	}
+	if err := a.loadGitHubApp(); err != nil {
+		return err
+	}
+	if a.auth != nil && a.auth.source != nil {
+		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
+	}
+	if configErr != nil {
+		return configErr
+	}
+	if startup.screenErr != nil {
+		return startup.screenErr
+	}
+	if filesOnly {
+		slackToken = a.serveSlackToken()
 	}
 	if cfg.Slack != nil && slackToken == "" {
 		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
 	}
+	health := supervise.NewHealth(a.now, a.redact)
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {

@@ -26,8 +26,10 @@ metronome serve --config instance.json
 
 Alternatively, have your secret store set `METRONOME_GITHUB_APP_PRIVATE_KEY` in the service environment
 instead of setting the file variable. Do not print the key or put its contents in a command or values file.
-For Helm, use `extraEnv` for the App ID and `secretEnv` for the key contents, or mount an existing Secret
-through `extraVolumes` and `extraVolumeMounts` and set the file variable.
+Prefer a file for containers so the key is not in PID 1's environment. The native key path still works,
+including with `serve --secret-files-only`. You can also declare `--secret-file METRONOME_GITHUB_APP_PRIVATE_KEY`
+to read the same path through serve's bounded startup reader; unset the direct key variable entirely.
+Neither form passes the key to children. Restart `serve` after rotating the file.
 
 `serve` captures the App ID, installation ID and key or key-file setting, plus all four ambient GitHub
 token variables, before replacing its startup environment. Use the protected key file to avoid carrying
@@ -77,11 +79,10 @@ Azure DevOps or another HTTP source, runs without a GitHub token: the App settin
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
 the round before the child starts. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
-Setting `github_permissions` does not supply an owner. With an App, a stored source that uses a registered
-intake command gets no GitHub token unless the command sets `github_owner` or names an owner in its arguments.
-This also applies in limit mode; naming an owner enables token minting but does not select a different installation.
-Other limit-mode children can still get either token kind without naming an owner. Authentication without an App
-does not require an owner.
+Setting `github_permissions` does not supply an owner. In discovery mode, a stored registered intake
+command gets no GitHub token unless it sets `github_owner` or names an owner in its arguments.
+In limit mode it gets the configured installation's token even without an owner. Authentication without
+an App does not require an owner.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;
@@ -138,14 +139,15 @@ intake, publisher, follow-ups manager or flakes manager without App configuratio
 
 ## Running on Kubernetes
 
-With the [Helm chart](kubernetes.md), replace the `GH_TOKEN` entry with these values. The existing Secret
-contains the private key, not an installation token:
+With the [Helm chart](kubernetes.md), replace the `GH_TOKEN` mapping with these values. The existing Secret
+contains the private key, not an installation token. For PostgreSQL also set `database.postgres.asFile: true`.
+Use a supporting `image.tag` or `image.digest` (the digest takes precedence).
 
 ```yaml
 extraEnv:
   - name: METRONOME_GITHUB_APP_ID
     value: "123"
-secretEnv:
+secretFiles:
   - name: METRONOME_GITHUB_APP_PRIVATE_KEY
     secretName: metronome-github
     key: app-key

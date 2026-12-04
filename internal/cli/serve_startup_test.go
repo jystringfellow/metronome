@@ -94,7 +94,7 @@ func TestServeEnvironmentVetoes(t *testing.T) {
 	config := startupConfig(t, `{"version":1,"connectors":[`+
 		`{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_BEARER"]},`+
 		`{"name":"notion","kind":"notion","token_env":"EXAMPLE_NOTION","databases":["00000000-0000-0000-0000-000000000001"]}]}`)
-	for _, name := range []string{"PATH", "LD_PRELOAD", "GH_TOKEN", "METRONOME_GITHUB_APP_ID", "METRONOME_PARAM_X",
+	for _, name := range []string{"PATH", "LD_PRELOAD", "GOOGLE_SQL_URL", "DB_PROXY", "SSH_DB", "XDG_DB", "LC_DB", "GIT_DB", "GH_TOKEN", "METRONOME_GITHUB_APP_ID", "METRONOME_PARAM_X",
 		"METRONOME_URL", "METRONOME_ACTOR", "METRONOME_TOKEN", "METRONOME_RUN_AS", "METRONOME_NOTIFY_PHASE",
 		"METRONOME_SLACK_BOT_TOKEN", secretenv.Marker, "EXAMPLE_BEARER", "EXAMPLE_NOTION", "METRONOME_DB", "METRONOME_TEST_DB"} {
 		t.Run(name, func(t *testing.T) {
@@ -134,7 +134,7 @@ func TestServeEnvironmentVetoes(t *testing.T) {
 	}
 }
 
-func TestServeCapturedRedactionAndRestore(t *testing.T) {
+func TestServeCapturedRedactionAndEnvironment(t *testing.T) {
 	cleanStartupEnv(t)
 	t.Setenv("GH_TOKEN", "example-global-value")
 	t.Setenv("GITHUB_TOKEN", "")
@@ -147,7 +147,7 @@ func TestServeCapturedRedactionAndRestore(t *testing.T) {
 	}
 	for name, want := range map[string]string{"GH_TOKEN": "example-global-value", "GITHUB_TOKEN": "", "METRONOME_TEST_DB": ":memory:", "EXAMPLE_FEED": "xyz"} {
 		if value, ok := os.LookupEnv(name); !ok || value != want {
-			t.Errorf("%s not restored", name)
+			t.Errorf("%s was changed", name)
 		}
 	}
 	snapshot := secretenv.Snapshot{ConfigPresent: true, Config: []byte(`{"connectors":[{"kind":"http","token_envs":["EXAMPLE_HTTP_TOKEN"]}]}`), Entries: map[string]secretenv.Entry{}}
@@ -161,7 +161,7 @@ func TestServeCapturedRedactionAndRestore(t *testing.T) {
 		}
 	}
 	a := &app{received: &snapshot, auth: &appAuth{getenv: os.Getenv}}
-	if _, err := a.prepareServe(nil); err != nil {
+	if err := a.prepareServe(nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.loopRedactor(nil, nil, "xyz")("xyz and example-global-value"); got != "[redacted] and [redacted]" {

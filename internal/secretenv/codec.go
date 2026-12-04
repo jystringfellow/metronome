@@ -11,12 +11,13 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 const (
 	Marker = "METRONOME_SECRET_HANDOFF"
 	Limit  = 64 * 1024
-	header = "MTRS\x01"
+	header = "MTRS\x02"
 )
 
 var (
@@ -36,7 +37,7 @@ func GitHubNames() [4]string {
 
 func Names(dbEnv string, config []byte) []string {
 	names := []string{"METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID",
-		"METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE"}
+		"METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", processenv.SlackBotToken}
 	github := GitHubNames()
 	names = append(names, github[:]...)
 	names = append(names, instance.TokenEnvNames(config)...)
@@ -56,6 +57,7 @@ type Snapshot struct {
 	ConfigPresent bool
 	Config        []byte
 	Entries       map[string]Entry
+	Files         map[string]string
 }
 
 type Payload struct {
@@ -79,10 +81,13 @@ func ArgvDigest(argv []string) [sha256.Size]byte {
 }
 
 func Encode(payload Payload) ([]byte, error) {
-	size := len(header) + len(payload.Nonce) + len(payload.Argv) + 1 + 1 + 4*4 +
+	size := len(header) + len(payload.Nonce) + len(payload.Argv) + 1 + 1 + 4*5 +
 		len(payload.Build.Version) + len(payload.Build.Commit) + len(payload.Config)
 	for name, entry := range payload.Entries {
 		size += 9 + len(name) + len(entry.Value)
+	}
+	for name, value := range payload.Files {
+		size += 8 + len(name) + len(value)
 	}
 	if size > Limit {
 		return nil, SizeError{Size: size}
@@ -103,6 +108,11 @@ func Encode(payload Payload) ([]byte, error) {
 		wire = appendString(wire, name)
 		wire = append(wire, boolByte(entry.Set))
 		wire = appendString(wire, entry.Value)
+	}
+	wire = binary.BigEndian.AppendUint32(wire, uint32(len(payload.Files)))
+	for _, name := range slices.Sorted(maps.Keys(payload.Files)) {
+		wire = appendString(wire, name)
+		wire = appendString(wire, payload.Files[name])
 	}
 	return wire, nil
 }
@@ -185,6 +195,20 @@ func Decode(wire []byte) (Payload, error) {
 			return Payload{}, ErrReceive
 		}
 		payload.Entries[name] = Entry{Value: value, Set: set}
+	}
+	files := dec.number()
+	if dec.bad || files > uint32(len(dec.rest)/10) {
+		return Payload{}, ErrReceive
+	}
+	if files != 0 {
+		payload.Files = make(map[string]string, files)
+	}
+	for range files {
+		name, value := string(dec.field()), string(dec.field())
+		if _, exists := payload.Files[name]; dec.bad || exists || name == "" || strings.ContainsAny(name, "=\x00") || value == "" || strings.ContainsRune(value, 0) {
+			return Payload{}, ErrReceive
+		}
+		payload.Files[name] = value
 	}
 	if len(dec.rest) != 0 {
 		return Payload{}, ErrReceive

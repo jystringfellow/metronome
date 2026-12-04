@@ -97,7 +97,7 @@ func ValidHTTPTokenEnv(name string) bool {
 		!slices.Contains([]string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}, name)
 }
 
-func reservedProcessEnv(name string) bool {
+func ReservedProcessEnv(name string) bool {
 	if slices.Contains([]string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR",
 		"TERM", "LANG", "LANGUAGE", "TZ", "TMP", "TEMP", "ENV", "BASH_ENV", "CDPATH", "SHELLOPTS", "BASHOPTS",
 		"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"}, name) ||
@@ -113,7 +113,7 @@ func reservedProcessEnv(name string) bool {
 }
 
 func configuredTokenEnv(name string) bool {
-	return len(name) <= 256 && ValidHTTPTokenEnv(name) && !reservedProcessEnv(name)
+	return len(name) <= 256 && ValidHTTPTokenEnv(name) && !ReservedProcessEnv(name)
 }
 
 func ValidDBEnv(name string) bool {
@@ -122,7 +122,7 @@ func ValidDBEnv(name string) bool {
 	}
 	name = strings.ToUpper(name)
 	if !strings.HasPrefix(name, "METRONOME_") {
-		return !reservedProcessEnv(name)
+		return !ReservedProcessEnv(name)
 	}
 	for _, prefix := range []string{"METRONOME_GITHUB_APP_", "METRONOME_PARAM_"} {
 		if strings.HasPrefix(name, prefix) {

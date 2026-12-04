@@ -23,7 +23,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
-	"github.com/jystringfellow/metronome/internal/secretenv"
 )
 
 func appFixture(t *testing.T) *atomic.Int32 {
@@ -135,10 +134,6 @@ func TestGitHubAppManagerDiscovery(t *testing.T) {
 	script := `test "$GH_TOKEN" = "$1"; test "$GITHUB_TOKEN" = "$1"; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`
 	scheduled := scheduledManager("example", "1h", 3, script, "fixture-acme-read")
 	scheduled["manager"].(map[string]any)["github_owner"] = "acme"
-	standaloneEnv := map[string]string{}
-	for _, name := range secretenv.Names("", nil) {
-		standaloneEnv[name] = os.Getenv(name)
-	}
 	client, log := startManagerServe(t, ":memory:", scheduled)
 	var board api.Board
 	waitFor(t, func() bool {
@@ -157,13 +152,7 @@ func TestGitHubAppManagerDiscovery(t *testing.T) {
 	} {
 		var out, errOut bytes.Buffer
 		base := []string{"--server", client.BaseURL, "--as", "pat", "manage", "--workstream", "default"}
-		deps := cli.Deps{Getenv: func(name string) string {
-			if value, ok := standaloneEnv[name]; ok {
-				return value
-			}
-			return os.Getenv(name)
-		}}
-		if code := cli.RunWithDeps(t.Context(), append(base, args...), &out, &errOut, deps); code != 0 {
+		if code := cli.Run(t.Context(), append(base, args...), &out, &errOut); code != 0 {
 			t.Error("one-shot manager token environment:", code, out.String(), errOut.String())
 		}
 	}
@@ -261,6 +250,34 @@ func TestGitHubAppDiscoveryServe(t *testing.T) {
 	}
 }
 
+func TestGitHubAppServeSecretFile(t *testing.T) {
+	appFixture(t)
+	const name = "METRONOME_GITHUB_APP_PRIVATE_KEY"
+	key := os.Getenv(name)
+	dir := t.TempDir()
+	config := map[string]any{"version": 1, "actor": "operator"}
+	appLine := func(log string) string {
+		for _, line := range strings.Split(log, "\n") {
+			if strings.HasPrefix(line, "github app:") {
+				return line
+			}
+		}
+		t.Fatal("missing GitHub App startup line")
+		return ""
+	}
+	client, log, stop := startStoredLoopService(t, filepath.Join(dir, "env.db"), filepath.Join(dir, "config.json"), config, cli.Deps{})
+	waitServeReady(t, client)
+	stop()
+	want := appLine(log.String())
+	serveSecretFile(t, name, key)
+	client, log, stop = startStoredLoopService(t, filepath.Join(dir, "file.db"), filepath.Join(dir, "config.json"), config, cli.Deps{}, "--secret-file", name)
+	waitServeReady(t, client)
+	stop()
+	if appLine(log.String()) != want || strings.Contains(log.String(), key) {
+		t.Fatal("file-delivered key changed App startup or was logged")
+	}
+}
+
 func testGitHubAppDiscoveryServe(t *testing.T, setting, suffix string) {
 	appFixture(t)
 	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
@@ -352,15 +369,8 @@ func TestGitHubAppRegisteredIntake(t *testing.T) {
 		if setting == "write" {
 			name, want = "writer", "app-fixture"
 		}
-		args := []string{"sh", "-ec", `test "$GH_TOKEN" = "$1"; touch "$2"; printf '%s' '{"items":[]}'`, "sh", want, filepath.Join(dir, name)}
-		command := map[string]any{"name": name, "kind": "intake", "github_permissions": setting}
-		if setting == "write" {
-			args = append(args, "--repo=acme/example")
-		} else {
-			command["github_owner"] = "acme"
-		}
-		command["command"] = args
-		commands = append(commands, command)
+		commands = append(commands, map[string]any{"name": name, "kind": "intake", "github_permissions": setting,
+			"command": []string{"sh", "-ec", `test "$GH_TOKEN" = "$1"; touch "$2"; printf '%s' '{"items":[]}'`, "sh", want, filepath.Join(dir, name)}})
 	}
 	data := map[string]any{"version": 1, "actor": "operator", "commands": commands,
 		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}}}

@@ -17,8 +17,9 @@ the Slack method references before running the test:
 | [`chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage/), [`chat.update`](https://docs.slack.dev/reference/methods/chat.update/) | `chat:write` |
 
 Put the bot token in `METRONOME_SLACK_BOT_TOKEN` through the operator's secret store, not in JSON or
-the command line. The `slack check` process and `serve` capture and unset it; logging and health
-redaction retain the exact secret after it leaves the environment. The runner, manager, intake,
+the command line. `slack check` captures and unsets it; `serve` captures it and removes it from its
+initial environment through the [startup handoff](operations.md#startup-secret-handling). Logging and
+health redaction retain the exact secret. The runner, manager, intake,
 publisher, notify, browser, `az`, and `gh` launchers also strip this variable independently.
 
 Configure the instance:

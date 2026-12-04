@@ -78,23 +78,26 @@ reporting review-read errors as before. An older poller never sends these notes,
 
 On Linux and macOS, `serve` captures the `--db-env` value, the four GitHub App settings (ID,
 installation ID, private key and key-file path), `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
-`GITHUB_ENTERPRISE_TOKEN`, and the configured HTTP and Notion bearer variables. With any nonempty
+`GITHUB_ENTERPRISE_TOKEN`, the Slack bot token, and the configured HTTP and Notion bearer variables. With any nonempty
 captured value it replaces its image in place, keeping its PID, and hands the already-read configuration
 and values to the new image through a private pipe. Process tests on both platforms check that the
 captured names and values are gone from the serving image's initial environment (`/proc/<pid>/environ`
 on Linux, `ps eww -p <pid>` on macOS). The internal handoff marker is not a secret and is not inherited
 by children. A FIFO configuration only needs one writer; `serve` does not reopen it after replacement.
-Slack's bot token is filtered separately from child environments and is not covered by the handoff.
 
 The database URL and HTTP bearers no longer go to unrelated children. A `--db-env` name cannot be
 a reserved process, GitHub, App or Metronome setting, or a configured HTTP or Notion token name.
-`METRONOME_DB` is valid. An invalid name is a usage error (exit 2). If the handoff cannot start or the new
+Before upgrading, check custom `--db-env` names: prefixes `GO`, `LD_`, `SSH_`, `XDG_`, `LC_` and `GIT_`
+and the suffix `_PROXY` are now rejected. For example, move `GOOGLE_SQL_URL` to `METRONOME_DB`.
+An invalid name is a usage error (exit 2). If the handoff cannot start or the new
 image rejects it, startup fails before listening (exit 1) with `startup secret handoff failed` or
 `invalid startup secret handoff`, respectively. Neither message includes secret values. If the handoff exceeds
 64 KiB, startup reports only its byte size and the limit. This is a combined limit for the config,
-captured values and protocol fields, not a config file size limit when no handoff is needed. Reduce
-the configuration or credential sizes, or use supported file-backed credentials such as
-`METRONOME_GITHUB_APP_PRIVATE_KEY_FILE` instead of embedding the key in the startup environment.
+captured values, declared file values and protocol fields. Reduce configuration or credential sizes, or
+switch to supported file delivery and remove direct captured values so no handoff is needed. Without a
+handoff there is no 64 KiB config limit, and `--secret-file` retains its 1 MiB per-file limit. A declared
+name that is also set directly (even to an empty value) and a nonempty direct secret refused by
+`--secret-files-only` both produce usage errors (exit 2), before replacement.
 
 This is not a same-UID security boundary. It does not prevent reads before the exec, same-user
 ptrace or debuggers, or access to process memory through `/proc/<pid>/mem`. On macOS the executable

@@ -321,7 +321,6 @@ func TestBoardPageCapacity(t *testing.T) {
 	page := openBoardBrowser(t, api.Handler(eng))
 	page.open("/")
 	const overview = `.overview-card[data-workstream="default"]`
-	const header = `[aria-label="Capacity"]`
 	const plainChips = `!document.querySelector('[data-capacity][data-stage], [data-capacity][role], [data-capacity][aria-label], .pip, .pips')`
 	stages := []struct{ name, used, limit, state, tone string }{
 		{"Ready", "2", "1", "Over limit", "danger"}, {"Plan", "1", "1", "Full", "warn"},
@@ -355,7 +354,7 @@ func TestBoardPageCapacity(t *testing.T) {
 			checkChip(overview, strings.ToLower(stage.name), label, stage.tone)
 		}
 		boardSetView(page, "/?workstream=default")
-		page.waitFor(`document.querySelectorAll('` + header + ` [data-capacity]').length === 5 &&
+		page.waitFor(`!document.querySelector('[aria-label="Capacity"]') &&
 			document.querySelectorAll('[data-stage] [data-capacity]').length === 5 && ` + plainChips)
 		for _, stage := range stages {
 			key := strings.ToLower(stage.name)
@@ -363,7 +362,6 @@ func TestBoardPageCapacity(t *testing.T) {
 			if stage.state != "" {
 				label += " · " + stage.state
 			}
-			checkChip(header, key, stage.name+" · "+label, stage.tone)
 			checkChip(fmt.Sprintf(`[data-stage="%s"][role="group"][aria-label="%s: %s of %s used"]`,
 				key, stage.name, stage.used, stage.limit), key, label, stage.tone)
 		}
@@ -829,4 +827,38 @@ func TestBoardPageThemeModeToggle(t *testing.T) {
 	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'light' && localStorage.getItem('metronome.theme') === 'light' && ` + nextDark)
 	page.waitFor(boardStyleCheck(t, bgProp, defaultLight))
 	page.waitFor(boardStyleCheck(t, accentProp, defaultLight))
+}
+
+func TestBoardPageCollapsibleSectionsAndMeChips(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _, _, _, _ := boardPageFixture(t)
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/")
+	page.waitFor(`document.getElementById('tiles')?.textContent.includes('In review') &&
+		!document.getElementById('tiles')?.textContent.includes('Open asks') &&
+		document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-expanded') === 'false' &&
+		!document.querySelector('#attention ul') &&
+		document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-expanded') === 'false' &&
+		!document.querySelector('#events ol')`)
+
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.querySelector('[data-key="attention:toggle"]')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('#attention ul a').length > 0`)
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('#events ol li').length > 0`)
+
+	page.focus("#me")
+	page.typeText("pat, sam, lee")
+	page.key("Enter")
+	page.waitFor(`document.querySelectorAll('#me-chips .MuiChip-root').length === 3 && localStorage.getItem('metronome.me') === 'pat, sam, lee'`)
+	page.click(`#me-chips .MuiChip-root:nth-of-type(2) .MuiChip-deleteIcon`)
+	page.waitFor(`document.querySelectorAll('#me-chips .MuiChip-root').length === 2 &&
+		document.getElementById('me')?.value === 'pat, lee' &&
+		localStorage.getItem('metronome.me') === 'pat, lee'`)
+
+	page.click(`[data-key="ws:example"]`)
+	page.waitFor(`!document.getElementById('tiles') && document.querySelectorAll('[data-stage]').length === 5`)
+	page.click("#rail-toggle-desktop")
+	page.waitFor(`!document.getElementById('rail') && localStorage.getItem('metronome.rail') === 'hidden'`)
+	page.click("#rail-toggle-desktop")
+	page.waitFor(`Boolean(document.getElementById('rail')) && localStorage.getItem('metronome.rail') === 'shown'`)
 }

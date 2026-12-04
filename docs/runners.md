@@ -966,7 +966,7 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override answers and are pinned with the revision after display. A changed answer that affects slices is refused before confirmation. |
 | `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. For an automatically approved plan, the inbox offers send-back and the tool asks for confirmation only for the owner of a plan not authored in the backlog, before any slice is claimed or has a PR. |
-| `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. The tracker checks the confirmed ordered slice scope at write time, including when there is no proposal. Does not claim a run or select the next item. |
+| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
 | `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
@@ -977,6 +977,22 @@ specific item before managing its plan:
 | `assign_runner` | The item, its status, current runner and assigner, and the new runner. |
 | `unassign_runner` | The item, its status, and the runner assignment to clear. |
 | `ask_question` | The item or slice, ask type (`decide`, `answer`, `approve` or `verify`), recipient (default: item owner), and editable question. |
+| `propose_action` | An answer or plan approval to draft, with the resolved target, arguments and note. |
+| `confirm_proposal` | The pending proposal and its pinned question or plan revision, tier, slices and assumed decision answers. To override decision answers, use direct `approve_plan` instead. |
+| `decline_proposal`, `withdraw_proposal` | The proposal ID and an editable reason. |
+| `add_rule` | The workstream, trigger and approver filter. |
+| `remove_rule`, `share_rule`, `unshare_rule`, `copy_rule` | The workstream and rule ID, with settings if the rule is visible to you. |
+
+`--write` also adds these read-only tools:
+
+| Tool | What you see |
+| --- | --- |
+| `list_proposals` | Proposals you are a party to, or all proposals with non-party records redacted if you are an operator and set `all: true`. |
+| `get_proposal` | A proposal by ID, subject to tracker visibility. |
+| `list_rules` | Your rules in the named workstream, or the live shared rules with `shared: true`. |
+
+All [proposed action](proposals.md) and [personal rule](notify.md#personal-rules) tools need verified sign-in;
+`--write`, a trusted-local request or an actor header is not a verified sign-in.
 
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
@@ -992,6 +1008,8 @@ or a running slice. Release reports and other fact-recording commands remain CLI
 
 Confirmation protects against an agent acting through someone else's MCP client. It does not protect
 against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
+Confirming in your own client grants no new permission. The form only permits sending an API call;
+the tracker separately decides whether the signed-in actor may apply a proposal or change a rule.
 
 `merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
 link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is

@@ -133,7 +133,7 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
-The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
@@ -145,6 +145,11 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
+Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
+Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
+column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
+failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
+shows removable chips backed by its comma-separated `metronome.me` value.
 
 ## 4. Work model and backward transitions
 
@@ -195,24 +200,25 @@ Legacy hosted media queries still follow the browser's preference. Hosted themes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server removes the captured token from its startup environment and gives it
-  only to the matching stored Notion children. Stored loops do not start unless the token is nonblank and at
+  environment name at the operator level. The server removes the directly supplied token from its initial
+  environment; a file-delivered token never enters it. Both go only to matching stored Notion children.
+  Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
 - Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
   value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
-  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, and configured HTTP and
-  Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, Slack bot token,
+  and configured HTTP and Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
   rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
   fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
-  the combined handoff, not to configs that need no handoff; reduce the config or use supported file-backed secrets.
+  the combined handoff, including declared file values at a mixed start, not to starts that need no handoff;
+  reduce the payload or use supported file-backed credentials without direct captured values.
   Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
   just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
   from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
-  restored only for eligible GitHub consumers, registered commands and runners, not notify. Slack bot token
-  filtering is separate and does not clear that token from the initial environment. The handoff does not protect
+  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
   a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
   secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
@@ -653,10 +659,28 @@ Assembly rules:
 scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
 can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
-`github_permissions: read` overrides that default for a configured publisher. In both App modes, a stored
-registered intake command without an explicit or inferred GitHub owner receives neither an installation
-token nor ambient GitHub tokens. Metronome's own `gh` calls
+`github_permissions: read` overrides that default for a configured publisher. In discovery mode, a stored
+registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
+mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
+
+**Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
+without changing the process environment or trimming the bytes. The base must be an uppercase identifier
+without the `_FILE` suffix; reserved process names are refused except the four GitHub CLI token names,
+`METRONOME_DB` and the GitHub App private key. Duplicate declarations, direct definitions of the same name,
+missing paths, unreadable files and files containing NUL or outside 1 byte to 1 MiB fail before App or store
+setup. Restart to rotate credentials. The overlay respects existing child credential filters; the DB and
+App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
+go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
+environment values under known credential names, the `--db-env` name, configured connector credential names
+and secret-pattern names, except declared paths and the native App key path. Slack requires a direct
+`METRONOME_SLACK_BOT_TOKEN` and cannot be configured in file-only mode. Generated paths cannot double as
+connector credential names. This keeps the values out of initial container/PID 1 environment, but does not
+isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+Both the direct-definition check and files-only guard use the original environment before any replacement.
+The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
+mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
+Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
 
 ## 10. Local connector and tool adapters
 
@@ -686,11 +710,13 @@ for the item owner, unless the plan was authored in the backlog or a slice has b
 The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
-The tool does not withdraw human-approved plans. `start_plan` names a ready item explicitly (there is no
-fallback to the next ready item) and never claims a run; `drop_plan` drops a planning item. Both re-read
-the shown details before sending the write to the tracker. Start also rechecks eligibility and current PR
-references. The tracker checks whether start would propose a backlog-authored plan and its full ordered
-slice scope, even when no proposal was shown. Changed details require a new confirmation.
+The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
+requested overrides at the pinned revision. `start_plan` names a ready item explicitly and never claims a run;
+omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. `drop_plan` drops a
+planning item. Both re-read the shown details before sending the write to the tracker. Start also rechecks the
+backlog-authored slice specs, eligibility and current PR references. The tracker checks whether start would
+propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown. Changed
+details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 `hand_off` requires an explicit source and destination. It validates the note before requesting a preview
@@ -715,10 +741,15 @@ person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an 
 Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
 the tracker directly; its usual GitHub observation records the result.
 
-Confirmation inside the local MCP client remains local to that client. An agent acting from another channel
-can instead use [proposed actions](docs/proposals.md): the agent signs in with its own identity and proposes,
-and the addressee signs in separately to confirm through Metronome. Trusted-local requests and scoped run
-tokens cannot use this tracker-checked channel. This does not change permissions on direct commands.
+With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
+form-confirmed `propose_action`, `confirm_proposal`, `decline_proposal`, `withdraw_proposal`, `add_rule`,
+`remove_rule`, `share_rule`, `unshare_rule` and `copy_rule`. Trusted-local requests and scoped run tokens
+cannot use these tools. Confirmation in the person's own MCP client grants no new permission: it only lets
+the client submit the request. For [proposed actions](docs/proposals.md), the tracker separately decides
+whether the signed-in actor may apply the pinned action. An agent acting from another channel signs in as
+itself to propose, and the addressee signs in separately to confirm. Read visibility is not close authority.
+Confirming a plan approval proposal displays and records the pinned plan's assumed decision answers, without overrides.
+For [personal rules](docs/notify.md#personal-rules), the tracker still enforces ownership and copy eligibility.
 
 Adapter anatomy:
 

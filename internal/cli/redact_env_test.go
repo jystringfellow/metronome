@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
+func TestServeRetainsSlackTokenRedactionWithoutChangingEnvironment(t *testing.T) {
 	const token = "slack-token-sentinel"
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", token)
 	var logs bytes.Buffer
@@ -22,8 +23,8 @@ func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
 	if err := app.dispatch(t.Context(), "serve", []string{"--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil || !strings.Contains(err.Error(), "missing.json") {
 		t.Fatal("serve unexpectedly accepted a missing configuration file")
 	}
-	if _, found := os.LookupEnv("METRONOME_SLACK_BOT_TOKEN"); found {
-		t.Fatal("serve did not remove its Slack token before loading configuration")
+	if os.Getenv("METRONOME_SLACK_BOT_TOKEN") != token || slices.Contains(app.inheritedEnviron(), "METRONOME_SLACK_BOT_TOKEN="+token) {
+		t.Fatal("serve changed its host environment or exposed the Slack token to children")
 	}
 	health := supervise.NewHealth(time.Now, app.redact)
 	supervise.Run(t.Context(), []supervise.Loop{{

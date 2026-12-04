@@ -5,11 +5,9 @@ import (
 	"context"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -160,64 +158,41 @@ func assertNoPostgresSecrets(t *testing.T, dsn, logs string) {
 	}
 }
 
-func servePostgresChild(t *testing.T, dsn string, check func(context.Context, *api.Client)) (string, string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "metronome", "serve", "--db-env", "METRONOME_TEST_DB", "--addr", "127.0.0.1:0", "--tick", "1h")
-	cmd.Env = append(os.Environ(), "METRONOME_TEST_HELPER=1", "GORACE=atexit_sleep_ms=0", "METRONOME_TEST_DB="+dsn)
-	cmd.WaitDelay = time.Second
-	var out, notes runOutputBuffer
-	started := make(chan string, 1)
-	cmd.Stdout, cmd.Stderr = serveOutput{&out, started}, &notes
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+func TestServeDBFlagsWithSecretFile(t *testing.T) {
+	serveSecretFile(t, "METRONOME_DB", "postgres://example:fixture@127.0.0.1:1/example")
+	var out, stderr bytes.Buffer
+	db := filepath.Join(t.TempDir(), "unused.db")
+	code := cli.Run(t.Context(), []string{"serve", "--db", db, "--db-env", "METRONOME_DB", "--secret-file", "METRONOME_DB"}, &out, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--db and --db-env are mutually exclusive") || out.Len() != 0 {
+		t.Fatalf("file-delivered DB changed DB flag conflict (exit %d)", code)
 	}
-	done := make(chan struct{})
-	var waitErr error
+}
+
+func TestServePostgresSecretFile(t *testing.T) {
+	dsn := pgtest.URL(t)
+	serveSecretFile(t, "METRONOME_DB", dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	var out, stderr bytes.Buffer
+	started, done := make(chan string, 1), make(chan int, 1)
 	go func() {
-		waitErr = cmd.Wait()
-		close(done)
+		done <- cli.Run(ctx, []string{"serve", "--db-env", "METRONOME_DB", "--secret-file", "METRONOME_DB", "--addr", "127.0.0.1:0"}, serveOutput{&out, started}, &stderr)
 	}()
-	func() {
-		defer func() {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			<-done
-			if waitErr != nil && !t.Failed() {
-				t.Errorf("PostgreSQL serve child: %v", waitErr)
-			}
-		}()
-		earlyExit := func() {
-			assertNoPostgresSecrets(t, dsn, notes.String())
-			t.Fatalf("PostgreSQL serve child exited before readiness: %v\n%s", waitErr, notes.String())
+	defer func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exited %d", code)
 		}
-		var address string
-		select {
-		case address = <-started:
-		case <-done:
-			earlyExit()
-		case <-ctx.Done():
-			t.Fatal("PostgreSQL serve child did not start")
-		}
-		client := &api.Client{BaseURL: address, Actor: "pat"}
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			var readiness map[string]any
-			if err := client.Get(ctx, "/readyz", &readiness); err == nil && readiness["status"] == "ready" {
-				break
-			}
-			select {
-			case <-done:
-				earlyExit()
-			case <-ctx.Done():
-				t.Fatal("PostgreSQL serve child did not become ready")
-			case <-tick.C:
-			}
-		}
-		check(ctx, client)
+		assertNoPostgresSecrets(t, dsn, out.String()+stderr.String())
 	}()
-	return out.String(), notes.String()
+	select {
+	case address := <-started:
+		waitServeReady(t, api.Client{BaseURL: address})
+	case code := <-done:
+		done <- code
+		t.Fatal("serve exited before readiness")
+	case <-ctx.Done():
+		t.Fatal("serve did not start")
+	}
 }
 
 func TestServePostgresAndMigrate(t *testing.T) {
@@ -241,7 +216,7 @@ func TestServePostgresAndMigrate(t *testing.T) {
 	if code != 0 || !strings.Contains(out.String(), "replayed state matches") {
 		t.Fatalf("migration failed (exit %d)", code)
 	}
-	logs, errors := servePostgresChild(t, dsn, func(ctx context.Context, client *api.Client) {
+	logs, errors := serveFromEnv(t, dsn, func(ctx context.Context, client *api.Client) {
 		var board api.Board
 		if err := client.Get(ctx, "/v1/board", &board); err != nil {
 			t.Fatal(err)

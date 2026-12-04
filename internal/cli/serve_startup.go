@@ -37,6 +37,9 @@ func Main(ctx context.Context, argv []string, out, errOut io.Writer) int {
 			if startup.flagErr != nil || snapshot.ConfigPresent != (*startup.configPath != "") || startup.validateDB(snapshot.Config) != nil {
 				return nil, false
 			}
+			if !validReceivedFiles(startup.secretNames, snapshot) {
+				return nil, false
+			}
 			return secretenv.Names(*startup.dbEnv, snapshot.Config), true
 		})
 		if err != nil {
@@ -51,12 +54,15 @@ func Main(ctx context.Context, argv []string, out, errOut io.Writer) int {
 }
 
 type serveStartup struct {
-	fs                              *flag.FlagSet
-	addr, dbPath, dbEnv, configPath *string
-	tick                            *time.Duration
-	mergeAuth                       func(*instance.Config)
-	flagErr, readErr, dbErr         error
-	snapshot                        secretenv.Snapshot
+	fs                                 *flag.FlagSet
+	addr, dbPath, dbEnv, configPath    *string
+	tick                               *time.Duration
+	filesOnly                          *bool
+	secretNames                        []string
+	mergeAuth                          func(*instance.Config)
+	flagErr, readErr, dbErr, screenErr error
+	snapshot                           secretenv.Snapshot
+	original                           []string
 }
 
 func parseServeFlags(args []string) *serveStartup {
@@ -67,6 +73,11 @@ func parseServeFlags(args []string) *serveStartup {
 		tick: fs.Duration("tick", 30*time.Second, ""), configPath: fs.String("config", "", ""),
 		mergeAuth: authFlags(fs),
 	}
+	fs.Func("secret-file", "", func(name string) error {
+		startup.secretNames = append(startup.secretNames, name)
+		return nil
+	})
+	startup.filesOnly = fs.Bool("secret-files-only", false, "")
 	startup.flagErr = parse(fs, args, 0)
 	return startup
 }
@@ -88,89 +99,140 @@ func (startup *serveStartup) validateDB(config []byte) error {
 	return nil
 }
 
-func (a *app) prepareServe(args []string) (func(), error) {
+func validReceivedFiles(names []string, snapshot secretenv.Snapshot) bool {
+	files, err := resolveSecretFilesWith(names, func(name string) (string, bool) {
+		if entry, ok := snapshot.Entries[name]; ok && entry.Set {
+			return entry.Value, true
+		}
+		return syscall.Getenv(name)
+	}, func(name string) (string, error) {
+		value, ok := snapshot.Files[name]
+		if !ok || value == "" || len(value) > maxSecretFile || strings.ContainsRune(value, 0) {
+			return "", secretenv.ErrReceive
+		}
+		return value, nil
+	})
+	return err == nil && len(files) == len(snapshot.Files)
+}
+
+func (a *app) prepareServe(args []string) error {
 	startup := parseServeFlags(args)
 	a.startup = startup
-	noop := func() {}
 	if startup.flagErr != nil {
-		return noop, nil
+		return startup.flagErr
 	}
+	startup.original = os.Environ()
 	if a.received != nil {
 		startup.snapshot = *a.received
+		for name, entry := range startup.snapshot.Entries {
+			if entry.Set {
+				startup.original = append(startup.original, name+"="+entry.Value)
+			}
+		}
 	} else {
+		original := make(map[string]secretenv.Entry, len(startup.original))
+		for _, item := range startup.original {
+			name, value, _ := strings.Cut(item, "=")
+			original[name] = secretenv.Entry{Value: value, Set: true}
+		}
+		var err error
+		startup.snapshot.Files, err = resolveSecretFilesFromEnv(startup.secretNames, func(name string) (string, bool) {
+			entry := original[name]
+			return entry.Value, entry.Set
+		})
+		if err != nil {
+			return err
+		}
 		startup.snapshot.ConfigPresent = *startup.configPath != ""
 		if startup.snapshot.ConfigPresent {
 			startup.snapshot.Config, startup.readErr = instance.ReadConfig(*startup.configPath)
 		}
-	}
-	startup.dbErr = startup.validateDB(startup.snapshot.Config)
-	if startup.readErr != nil || startup.dbErr != nil {
-		return noop, nil
-	}
-	if a.received != nil {
-		environ := os.Environ()
-		for name, entry := range startup.snapshot.Entries {
-			if entry.Set {
-				environ = append(environ, name+"="+entry.Value)
-			}
-		}
-		a.envSecrets = environmentSecrets(environ)
-		a.useCapturedAppEnv()
-		return noop, nil
-	}
-	original := map[string]secretenv.Entry{}
-	startup.snapshot.Entries = map[string]secretenv.Entry{}
-	nonempty := false
-	for _, name := range secretenv.Names(*startup.dbEnv, startup.snapshot.Config) {
-		value, set := os.LookupEnv(name)
-		original[name] = secretenv.Entry{Value: value, Set: set}
-		if strings.HasPrefix(name, "METRONOME_GITHUB_APP_") {
-			value = a.auth.getenv(name)
-			set = set || value != ""
-		}
-		startup.snapshot.Entries[name] = secretenv.Entry{Value: value, Set: set}
-		nonempty = nonempty || value != ""
-	}
-	if a.secretHandoff != nil && nonempty {
-		if size, ok := a.secretHandoff(startup.snapshot).(secretenv.SizeError); ok {
-			return nil, size
-		}
-		return nil, secretenv.ErrHandoff
-	}
-	restore := func() {
-		for name, entry := range original {
-			if entry.Set {
-				_ = os.Setenv(name, entry.Value)
-			} else {
-				_ = os.Unsetenv(name)
-			}
+		startup.snapshot.Entries = map[string]secretenv.Entry{}
+		for _, name := range secretenv.Names(*startup.dbEnv, startup.snapshot.Config) {
+			startup.snapshot.Entries[name] = original[name]
 		}
 	}
-	for name := range original {
-		if os.Unsetenv(name) != nil {
-			restore()
-			return nil, secretenv.ErrHandoff
-		}
+	a.fileSecrets = startup.snapshot.Files
+	redactionEnv := slices.Clone(startup.original)
+	for name, value := range a.fileSecrets {
+		redactionEnv = append(redactionEnv, name+"="+value)
 	}
+	a.envSecrets = environmentSecrets(redactionEnv)
 	a.useCapturedAppEnv()
-	return restore, nil
+	startup.dbErr = startup.validateDB(startup.snapshot.Config)
+	if startup.readErr != nil || startup.dbErr != nil || a.received != nil || a.secretHandoff == nil {
+		return nil
+	}
+	connectorNames := map[string]bool{}
+	for _, name := range instance.TokenEnvNames(startup.snapshot.Config) {
+		connectorNames[name] = true
+	}
+	startup.screenErr = a.checkSecretFilePolicy(*startup.dbEnv, connectorNames, *startup.filesOnly)
+	if startup.screenErr != nil {
+		return nil
+	}
+	for _, entry := range startup.snapshot.Entries {
+		if entry.Value != "" {
+			if size, ok := a.secretHandoff(startup.snapshot).(secretenv.SizeError); ok {
+				return size
+			}
+			return secretenv.ErrHandoff
+		}
+	}
+	return nil
 }
 
 func (a *app) useCapturedAppEnv() {
+	if a.auth == nil {
+		return
+	}
 	ambient := a.auth.getenv
 	a.auth.getenv = func(name string) string {
-		if entry, ok := a.startup.snapshot.Entries[name]; ok {
-			return entry.Value
+		if name == appKeyEnv+"_FILE" && a.fileSecrets[appKeyEnv] != "" {
+			return ""
+		}
+		if value, ok := a.fileSecrets[name]; ok {
+			return value
+		}
+		if a.received != nil || !a.auth.customGetenv {
+			if entry, ok := a.startup.snapshot.Entries[name]; ok {
+				return entry.Value
+			}
 		}
 		return ambient(name)
 	}
 }
 
 func (a *app) serveGetenv(name string) string {
+	if value, ok := a.fileSecrets[name]; ok {
+		return value
+	}
 	if a.startup != nil {
 		if entry, ok := a.startup.snapshot.Entries[name]; ok {
 			return entry.Value
 		}
 	}
 	return os.Getenv(name)
+}
+
+func (a *app) originalEnviron() []string {
+	if a.startup != nil {
+		return a.startup.original
+	}
+	return os.Environ()
+}
+
+func (a *app) inheritedEnviron() []string {
+	return a.withoutCaptured(os.Environ())
+}
+
+func (a *app) withoutCaptured(base []string) []string {
+	if a.startup == nil {
+		return base
+	}
+	return slices.DeleteFunc(base, func(item string) bool {
+		name, _, _ := strings.Cut(item, "=")
+		_, captured := a.startup.snapshot.Entries[name]
+		return captured
+	})
 }

@@ -22,17 +22,24 @@ func globalEnvSecret(value string) bool {
 }
 
 func (a *app) takeSlackToken() (string, error) {
-	token := os.Getenv(processenv.SlackBotToken)
-	if strings.TrimSpace(token) == "" {
-		token = ""
-	} else {
-		a.envSecrets = append(a.environmentSecrets(), token)
-		sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
-	}
+	token := a.redactSlackToken(os.Getenv(processenv.SlackBotToken))
 	if err := os.Unsetenv(processenv.SlackBotToken); err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+func (a *app) serveSlackToken() string {
+	return a.redactSlackToken(a.serveGetenv(processenv.SlackBotToken))
+}
+
+func (a *app) redactSlackToken(token string) string {
+	if strings.TrimSpace(token) == "" {
+		return ""
+	}
+	a.envSecrets = append(a.environmentSecrets(), token)
+	sortSecrets(a.envSecrets)
+	return token
 }
 
 func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
