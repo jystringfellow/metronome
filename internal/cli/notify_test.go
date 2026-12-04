@@ -447,6 +447,44 @@ func TestNotifyRoundRecordsIssuedPairsAfterStateChanges(t *testing.T) {
 	h.recorded(old)
 }
 
+func TestParseThreadReport(t *testing.T) {
+	wrap := func(entries string) string { return `{"delivered":[` + entries + `]}` }
+	check := func(name, body string, want map[string]string) {
+		t.Run(name, func(t *testing.T) {
+			threads, ok := parseThreadReport([]byte(body), map[string]bool{"one": true, "two": true})
+			if ok != (want != nil) || !reflect.DeepEqual(threads, want) {
+				t.Fatalf("got %v, %v; want %v", threads, ok, want)
+			}
+		})
+	}
+	check("thread optional", wrap(`{"thread":"example","id":"two"},{"id":"one"}`), map[string]string{"two": "example"})
+	check("no threads", wrap(`{"id":"one"},{"id":"two"}`), map[string]string{})
+	check("missing receipt", wrap(`{"id":"one"}`), nil)
+	check("duplicate receipt", wrap(`{"id":"one"},{"id":"one"}`), nil)
+	check("unissued id", wrap(`{"id":"one"},{"id":"other"}`), nil)
+	check("missing id", wrap(`{"id":"one"},{"thread":"example"}`), nil)
+	check("null id", wrap(`{"id":"one"},{"id":null}`), nil)
+	check("duplicate id field", wrap(`{"id":"one","id":"two"},{"id":"two"}`), nil)
+	check("unknown entry field", wrap(`{"id":"one","other":1},{"id":"two"}`), nil)
+	check("unknown top field", `{"delivered":[{"id":"one"},{"id":"two"}],"other":1}`, nil)
+	check("duplicate top field", `{"delivered":[{"id":"one"},{"id":"two"}],"delivered":[]}`, nil)
+	check("duplicate thread field", wrap(`{"id":"one","thread":"first","thread":"later"},{"id":"two"}`), nil)
+	check("trailing data", wrap(`{"id":"one"},{"id":"two"}`)+` {}`, nil)
+	check("legacy report", wrap(`"one","two"`), nil)
+	withThread := func(token string) string { return wrap(`{"id":"one","thread":` + token + `},{"id":"two"}`) }
+	max := strings.Repeat("é", 256)
+	check("512 bytes", withThread(`"`+max+`"`), map[string]string{"one": max})
+	check("513 bytes", withThread(`"`+max+`a"`), nil)
+	check("surrogate pair and replacement", withThread(`"\ud83d\ude00\ufffd�"`), map[string]string{"one": "😀��"})
+	for name, token := range map[string]string{
+		"null": "null", "number": "1", "boolean": "true", "object": "{}", "array": "[]", "empty": `""`,
+		"invalid UTF-8": "\"\xff\"", "lone surrogate": `"\ud800"`, "surrogate with replacements": `"�\ufffd\udc00"`,
+		"newline": `"\n"`, "bell": `"\u0007"`, "DEL": `"\u007f"`, "C1": `"\u0085"`,
+	} {
+		check(name, withThread(token), nil)
+	}
+}
+
 func TestNotifyRoundRejectsIncompleteOrInvalidReports(t *testing.T) {
 	for _, mode := range []string{"exit", "malformed", "extra", "repeated", "trailing", "oversized", "duplicate", "unknown", "missing"} {
 		t.Run(mode, func(t *testing.T) {

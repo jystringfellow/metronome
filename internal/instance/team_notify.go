@@ -74,30 +74,40 @@ func parseTeamSince(value string) time.Time {
 
 type TeamNotify struct {
 	Schedule
-	Command      []string  `json:"command"`
-	Batch        *int      `json:"batch"`
-	RouteCommand []string  `json:"route_command,omitempty"`
-	RouteSince   time.Time `json:"route_since,omitzero"`
-	Stages       []string  `json:"stages,omitempty"`
-	PerHead      bool      `json:"per_head,omitempty"`
-	StagesSince  time.Time `json:"stages_since,omitzero"`
-	Workstreams  []string  `json:"workstreams,omitempty"`
-	perHeadSet   bool
+	Command       []string  `json:"command"`
+	Batch         *int      `json:"batch"`
+	RouteCommand  []string  `json:"route_command,omitempty"`
+	RouteSince    time.Time `json:"route_since,omitzero"`
+	Stages        []string  `json:"stages,omitempty"`
+	PerHead       bool      `json:"per_head,omitempty"`
+	StagesSince   time.Time `json:"stages_since,omitzero"`
+	Workstreams   []string  `json:"workstreams,omitempty"`
+	ReportVersion int       `json:"report_version,omitempty"`
+	perHeadSet    bool
 }
 
 func (notify *TeamNotify) UnmarshalJSON(data []byte) error {
 	type wire TeamNotify
 	value := struct {
 		*wire
-		RouteCommand json.RawMessage `json:"route_command"`
-		RouteSince   json.RawMessage `json:"route_since"`
-		Stages       json.RawMessage `json:"stages"`
-		PerHead      json.RawMessage `json:"per_head"`
-		StagesSince  json.RawMessage `json:"stages_since"`
-		Workstreams  json.RawMessage `json:"workstreams"`
+		RouteCommand  json.RawMessage `json:"route_command"`
+		RouteSince    json.RawMessage `json:"route_since"`
+		Stages        json.RawMessage `json:"stages"`
+		PerHead       json.RawMessage `json:"per_head"`
+		StagesSince   json.RawMessage `json:"stages_since"`
+		Workstreams   json.RawMessage `json:"workstreams"`
+		ReportVersion json.RawMessage `json:"report_version"`
 	}{wire: (*wire)(notify)}
 	if err := decodeTeamObject(data, &value); err != nil {
 		return err
+	}
+	notify.ReportVersion = 1
+	switch string(value.ReportVersion) {
+	case "", "1":
+	case "2":
+		notify.ReportVersion = 2
+	default:
+		return fmt.Errorf("team_notify: report_version must be 1 or 2")
 	}
 	if value.RouteCommand != nil {
 		if err := json.Unmarshal(value.RouteCommand, &notify.RouteCommand); err != nil || len(notify.RouteCommand) == 0 || notify.RouteCommand[0] == "" {
@@ -150,12 +160,14 @@ func decodeStages(data json.RawMessage, target *[]string, field string) error {
 	return nil
 }
 
+func (notify *TeamNotify) ThreadReports() bool { return notify != nil && notify.ReportVersion == 2 }
+
 func (cfg Config) TeamStaged() bool {
 	notify := cfg.TeamNotify
 	if notify == nil {
 		return false
 	}
-	if notify.Stages != nil || notify.PerHead || notify.perHeadSet || !notify.StagesSince.IsZero() {
+	if notify.ThreadReports() || notify.Stages != nil || notify.PerHead || notify.perHeadSet || !notify.StagesSince.IsZero() {
 		return true
 	}
 	for _, team := range cfg.Teams {

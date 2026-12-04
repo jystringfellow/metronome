@@ -180,7 +180,7 @@ func TestMCPOverProcessStdio(t *testing.T) {
 }
 
 func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
-	read := []string{"ask_human", "drop_work", "get_brief", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+	read := []string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
 	for _, mode := range []string{"default", "runner", "write"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -192,7 +192,7 @@ func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
 				args = append(args, "--runner", "example")
 			case "write":
 				args = append(args, "--write")
-				want = append(want, "answer_ask", "approve_plan", "merge_pr", "send_back_plan", "sign_off_release")
+				want = append(want, "answer_ask", "approve_plan", "drop_plan", "merge_pr", "send_back_plan", "sign_off_release", "start_plan")
 			}
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)
 			cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "METRONOME_") })

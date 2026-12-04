@@ -109,6 +109,8 @@ type Item struct {
 	Labels          []string         `json:"labels"`
 	Owner           string           `json:"owner"`
 	SourceOwner     string           `json:"source_owner,omitempty"`
+	OwnerFromSource bool             `json:"-"`
+	OwnerDriven     bool             `json:"-"`
 	PreviousOwner   string           `json:"previous_owner,omitempty"`
 	Value           float64          `json:"value"`
 	PredictedTier   int              `json:"predicted_tier"`
@@ -174,12 +176,16 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	Notes              string           `json:"notes,omitempty"`
-	AfterItems         []string         `json:"after_items,omitempty"`
-	WaitsOnItems       []string         `json:"waits_on_items,omitempty"`
-	ItemDependencies   []ItemDependency `json:"item_dependencies,omitempty"`
-	BranchUpdate       *HeadAttempt     `json:"branch_update,omitempty"`
-	ChecksRerun        *HeadAttempt     `json:"checks_rerun,omitempty"`
+	Notes            string           `json:"notes,omitempty"`
+	AfterItems       []string         `json:"after_items,omitempty"`
+	WaitsOnItems     []string         `json:"waits_on_items,omitempty"`
+	ItemDependencies []ItemDependency `json:"item_dependencies,omitempty"`
+	BranchUpdate     *HeadAttempt     `json:"branch_update,omitempty"`
+	ChecksRerun      *HeadAttempt     `json:"checks_rerun,omitempty"`
+
+	BranchUpdates         int      `json:"branch_updates,omitempty"`
+	PermissionReworkBases []string `json:"permission_rework_bases,omitempty"`
+
 	ReviewRequestIDs   []string         `json:"review_request_ids,omitempty"`
 	PendingReplies     []PendingReplies `json:"pending_replies,omitempty"`
 	ReviewHandled      []string         `json:"review_handled,omitempty"`
@@ -909,6 +915,7 @@ type Workstream struct {
 	Paused       map[string]bool              `json:"-"`
 	Repos        []string                     `json:"repos,omitempty"`
 	RunAs        string                       `json:"run_as,omitempty"`
+	OwnerOnClaim string                       `json:"owner_on_claim,omitempty"`
 	AdoptLabel   string                       `json:"adopt_label,omitempty"`
 	Name         string                       `json:"name"`
 	CreatedAt    time.Time                    `json:"created_at,omitzero"`
@@ -926,24 +933,25 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
-	Sources    map[string]string `json:"sources"`
-	PlanGate   PlanGate          `json:"plan_gate"`
-	Owners     []string          `json:"owners,omitempty"`
-	Release    ReleaseSettings   `json:"release"`
-	Repos      []string          `json:"repos,omitempty"`
-	Merge      MergeSettings     `json:"merge"`
-	Review     ReviewSettings    `json:"review"`
-	RunAs      string            `json:"run_as,omitempty"`
-	AdoptLabel string            `json:"adopt_label,omitempty"`
-	Name       string            `json:"name"`
-	Limits     StageLimits       `json:"limits"`
-	Usage      StageUsage        `json:"usage"`
+	Sources      map[string]string `json:"sources"`
+	PlanGate     PlanGate          `json:"plan_gate"`
+	Owners       []string          `json:"owners,omitempty"`
+	Release      ReleaseSettings   `json:"release"`
+	Repos        []string          `json:"repos,omitempty"`
+	Merge        MergeSettings     `json:"merge"`
+	Review       ReviewSettings    `json:"review"`
+	RunAs        string            `json:"run_as,omitempty"`
+	OwnerOnClaim string            `json:"owner_on_claim"`
+	AdoptLabel   string            `json:"adopt_label,omitempty"`
+	Name         string            `json:"name"`
+	Limits       StageLimits       `json:"limits"`
+	Usage        StageUsage        `json:"usage"`
 }
 
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits(), Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings(), PlanGate: ws.PlanGateSetting(), Sources: ws.SourcesForSettings()})
+		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits(), Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, OwnerOnClaim: ws.OwnerOnClaimSetting(), Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings(), PlanGate: ws.PlanGateSetting(), Sources: ws.SourcesForSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -118,10 +118,10 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 	write(flow.EvWorkstreamReviewSet, "settings", review)
 	review.TrustedBots, review.RequiredAIReviewers, review.FallbackApprovers = []string{}, nil, nil
 	write(flow.EvWorkstreamReviewSet, "settings", review)
-	merge := flow.DefaultMergeSettings()
-	merge.OnBehind = "ignore"
+	merge := map[string]string{"on_conflict": "rework", "on_behind": "ignore", "on_red_after_approval": "rerun_then_rework"}
 	write(flow.EvWorkstreamMergeSet, "settings", merge)
-	write(flow.EvWorkstreamMergeSet, "settings", flow.DefaultMergeSettings())
+	merge["on_behind"] = "update"
+	write(flow.EvWorkstreamMergeSet, "settings", merge)
 	write(flow.EvWorkstreamReleaseSet, "settings", flow.ReleaseSettings{ClaimTiers: "none"})
 	write(flow.EvWorkstreamReleaseSet, "settings", flow.ReleaseSettings{ClaimTiers: "2_and_3"})
 	write(flow.EvWorkstreamPlanGateSet, "gate", flow.PlanGate{Approval: "never"})
@@ -149,6 +149,9 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 		Limits: flow.PartialLimits{Ready: intp(30), Execute: intp(31), Release: intp(32)},
 	}
 	view := workstreamView(h.reload(), name)
+	if view.Sources["merge.update_behind"] != "built_in" || view.Merge.UpdateBehind != "approved" {
+		t.Fatal(view)
+	}
 	for _, field := range []string{"review.trusted_bots", "merge.on_behind", "release.claim_tiers", "plan_gate.approval", "limits.ready", "limits.execute"} {
 		if view.Sources[field] != "workstream" {
 			t.Fatalf("%s source = %q", field, view.Sources[field])
@@ -162,6 +165,25 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 	if view.Review.TrustedBots == nil || len(view.Review.TrustedBots) != 0 || view.Limits.Ready != 7 || view.Limits.Execute != h.cfg.Limits.Execute || view.Limits.Release != 32 || view.Merge.OnBehind != "update" || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() {
 		t.Fatal(view)
 	}
+}
+
+func TestUpdateBehindDefaultsOverrideAndInherit(t *testing.T) {
+	always, approved, bogus := "always", "approved", "bogus"
+	h := newHarness(t, func(cfg *flow.Config) { cfg.WorkstreamDefaults.Merge.UpdateBehind = &always })
+	check := func(value string, source string) {
+		t.Helper()
+		view := workstreamView(h.reload(), "default")
+		if view.Merge.UpdateBehind != value || view.Sources["merge.update_behind"] != source {
+			t.Fatal(view)
+		}
+	}
+	check("always", "defaults")
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{UpdateBehind: &approved}))
+	check("approved", "workstream")
+	_, err := h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{UpdateBehind: &bogus})
+	wantCode(t, err, flow.CodeInvalid)
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"merge.update_behind"}))
+	check("always", "defaults")
 }
 
 func TestWorkstreamDefaultsRequireCanonicalReview(t *testing.T) {

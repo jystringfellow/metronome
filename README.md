@@ -44,10 +44,12 @@ slice notes and dependencies in their briefs. See [planning work](docs/runners.m
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
 steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
-lists open asks for the current actor in any session.
+lists open asks for the current actor, and `get_item` shows one item, its slices and their open asks in any session.
 
-Start `metronome mcp --write` without a runner or run token to answer asks, approve plans, send back
-auto-approved plans before any slice is claimed or has a PR, sign off releases, and merge ready PRs.
+Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
+planning a specified ready item without claiming it, drop planning items, sign off releases, and merge ready PRs.
+An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
+An owner can also send back an auto-approved plan before any slice is claimed or has a PR.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
 Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
@@ -60,6 +62,9 @@ to restore its previous assignments. See [runner handoff](docs/runners.md#hand-o
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
+Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners or operators
+take item ownership when they drive work out of Ready into planning. The default is `keep`; a new source
+owner still wins. See [workstream settings](docs/configuration.md#file-contract).
 
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
@@ -114,7 +119,12 @@ private and internal repositories, and only people with write access on public r
 explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
-branches GitHub marks as behind are updated automatically. Only required checks count when GitHub reports
+mergeable branches GitHub marks as behind are updated only after approval (`merge.update_behind: approved`).
+They can still get a human-review ask while behind, but not a merge ask. Set `--update-behind always` to update
+before approval too. A refused update can queue rework; permission 403s name the requirements to check and
+queue rework at most once per observed base head. Unknown outcomes wait up to 15 minutes for the head to move.
+Timeouts at an already capped base record a refusal instead of queuing rework again.
+Only required checks count when GitHub reports
 any; optional failures are poll notes, not review or merge blockers. If none are required or the read is
 unavailable, all checks count. An unavailable read is noted in poll health without itself failing the round.
 Metronome reruns failed jobs at most once per head, only in runs with failing required checks when any are

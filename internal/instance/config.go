@@ -85,21 +85,22 @@ func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
 }
 
 type Workstream struct {
-	Owners     []string                   `json:"owners"`
-	Release    *flow.ReleaseSettings      `json:"release"`
-	Repos      *[]string                  `json:"repos"`
-	Merge      *flow.PartialMergeSettings `json:"merge"`
-	Review     *ReviewConfig              `json:"review"`
-	PlanGate   *flow.PlanGate             `json:"plan_gate"`
-	RunAs      *string                    `json:"run_as"`
-	Name       string                     `json:"name"`
-	Limits     flow.PartialLimits         `json:"limits"`
-	AdoptLabel *string                    `json:"adopt_label"`
-	Intake     *Command                   `json:"intake"`
-	Manager    *Manager                   `json:"manager"`
-	Notify     *Notify                    `json:"notify,omitempty"`
-	Publish    []Publisher                `json:"publish"`
-	Dispatch   []Dispatcher               `json:"dispatch"`
+	Owners       []string                   `json:"owners"`
+	Release      *flow.ReleaseSettings      `json:"release"`
+	Repos        *[]string                  `json:"repos"`
+	Merge        *flow.PartialMergeSettings `json:"merge"`
+	Review       *ReviewConfig              `json:"review"`
+	PlanGate     *flow.PlanGate             `json:"plan_gate"`
+	RunAs        *string                    `json:"run_as"`
+	OwnerOnClaim *string                    `json:"owner_on_claim"`
+	Name         string                     `json:"name"`
+	Limits       flow.PartialLimits         `json:"limits"`
+	AdoptLabel   *string                    `json:"adopt_label"`
+	Intake       *Command                   `json:"intake"`
+	Manager      *Manager                   `json:"manager"`
+	Notify       *Notify                    `json:"notify,omitempty"`
+	Publish      []Publisher                `json:"publish"`
+	Dispatch     []Dispatcher               `json:"dispatch"`
 }
 
 func (ws *Workstream) UnmarshalJSON(data []byte) error {
@@ -447,6 +448,11 @@ func (cfg Config) validate() error {
 		}
 		if ws.RunAs != nil && strings.ContainsFunc(*ws.RunAs, unicode.IsControl) {
 			return fmt.Errorf("workstream %s: invalid run_as", ws.Name)
+		}
+		if ws.OwnerOnClaim != nil {
+			if err := flow.ValidateOwnerOnClaim(*ws.OwnerOnClaim); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
+			}
 		}
 		if ws.Repos != nil {
 			if _, err := flow.NormaliseRepos(*ws.Repos); err != nil {

@@ -939,7 +939,7 @@ func TestPollSameHeadRecoveryHoldsIncompleteReviews(t *testing.T) {
 			must(t, result, err)
 			result, err = poll.engine.ChecksCompleted(ctx, "github", "red", "I1.1", "head-a", false)
 			must(t, result, err)
-			result, err = poll.engine.PRRework(ctx, "github", "rework", "I1.1", "head-a", flow.ResumeChecksFailedAfterApproval, "")
+			result, err = poll.engine.PRRework(ctx, "github", "rework", "I1.1", "head-a", flow.ResumeChecksFailedAfterApproval, "", flow.ReworkOutcome{})
 			must(t, result, err)
 			pages := newReviewPages(t)
 			pages.review = func(index int) pageObject {

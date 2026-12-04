@@ -257,7 +257,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		"review":{"changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","trust":["acme"],
 			"trusted_bots":["example-bot"],"required_ai_reviewers":["acme-bot"],"fallback_approvers":["team"],
 			"reply_footer":"Example reply.","pr_footer":"Example PR."},
-		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework"},
+		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework","update_behind":"always"},
 		"release":{"claim_tiers":"none"},"plan_gate":{"approval":"never"},
 		"limits":{"ready":11,"plan":4,"execute":6,"review":9,"release":3}}}`)
 	var called bool
@@ -281,7 +281,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		want.Review = flow.ReviewSettings{Command: "/example fix", QuietSeconds: 60, Trust: "logins", Logins: []string{"acme"},
 			TrustedBots: []string{"example-bot"}, RequiredAIReviewers: []string{"acme-bot"}, FallbackApprovers: []string{"team"},
 			ReplyFooter: "Example reply.", PRFooter: "Example PR."}
-		want.Merge = flow.MergeSettings{OnConflict: "ignore", OnBehind: "ignore", OnRedAfterApproval: "rework"}
+		want.Merge = flow.MergeSettings{OnConflict: "ignore", OnBehind: "ignore", OnRedAfterApproval: "rework", UpdateBehind: "always"}
 		want.Release = flow.ReleaseSettings{ClaimTiers: "none"}
 		want.PlanGate = flow.PlanGate{Approval: "never"}
 		want.Limits = flow.StageLimits{Ready: 11, Plan: 4, Execute: 6, Review: 9, Release: 3}
