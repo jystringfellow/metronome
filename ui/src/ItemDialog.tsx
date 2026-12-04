@@ -85,10 +85,16 @@ function Details({ item, lookup, events, selection, actions }: {
     },
   }}>
     <ActionScope actions={actions}>
-    <Typography color="text.secondary">{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
-      data-key="detail:workstream" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
-    <Typography>Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
-    {!!item.labels?.length && <Stack direction="row" gap={1} flexWrap="wrap">{item.labels.map(label => <BoardLink key={label}
+    <Typography color="text.secondary" className="mono" sx={{ fontSize: '0.8125rem', mb: 0.5 }}>{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
+      data-key="detail:workstream" underline="hover" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
+    <Typography variant="body2">Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
+    {!!item.labels?.length && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>{item.labels.map(label => <BoardLink key={label}
+      underline="none"
+      sx={{
+        px: 1, py: 0.25, borderRadius: '999px', fontSize: '0.75rem', fontWeight: 600,
+        border: '1px solid var(--border)', bgcolor: 'var(--surface-2)', color: 'var(--text)',
+        '&:hover': { borderColor: 'var(--focus)', color: 'var(--accent-text)' },
+      }}
       selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
     {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
     {item.details && <Section title="Details"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{item.details}</Typography></Section>}
@@ -139,31 +145,33 @@ function Details({ item, lookup, events, selection, actions }: {
       {releaseRun && <RunView run={releaseRun} state="release" now={now} leaseSeconds={lookup.leaseSeconds} full />}
       <ReleaseReport item={item} />
     </Section>}
-    <Section title="Slices">{slices.length ? <ul>{slices.map(slice => {
+    <Section title="Slices">{slices.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
       const run = lookup.openRuns.get(slice.id);
-      return <li key={slice.id}><strong>{slice.id} · {slice.title}</strong>
+      return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
+        <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
         <SliceState {...{ slice, lookup }} />
-        {slice.repo && <Typography color="text.secondary">{slice.repo}</Typography>}
-        {slice.pr && <Typography><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
+        {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
+        {slice.pr && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
           {slice.merge_ask && ` · Ready to merge · for @${slice.merge_ask.owner}`}</Typography>}
-        {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography color="text.secondary">Last run: {slice.last_run_id}</Typography>}
-      </li>;
-    })}</ul> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
+        {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography variant="body2" color="text.secondary">Last run: {slice.last_run_id}</Typography>}
+      </Box>;
+    })}</Box> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
     <Section title="Assignment"><Typography>{item.assignment ?
       `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography>
       {actions && active(item) && <ActionForm name="assign" path={`${itemPath}/assign`} field="runner" label="Assign" />}
       {actions && item.assignment && <ActionForm name="unassign" path={`${itemPath}/unassign`} label="Unassign" />}
     </Section>
-    <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
-      <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong>
-      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
+    <Section title="Asks">{asks.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{asks.map(ask => <Box component="li" key={ask.id}
+      sx={{ p: 1.5, border: '1px solid var(--focus)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
+      <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</Typography>
+      <Typography sx={{ whiteSpace: 'pre-wrap', mt: 0.5 }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
         ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
           'Answer to acknowledge.') : ask.question}</Typography>
-      {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
+      {ask.raised_at && <Typography variant="body2" color="text.secondary" mt={0.5}>Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
       {actions?.actor === ask.owner && canAnswerAsk(ask) &&
         <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}
-    </li>)}</ul> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
+    </Box>)}</Box> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
       <Typography color="text.secondary">No recent events.</Typography>}
       {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&

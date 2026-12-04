@@ -1,4 +1,4 @@
-import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
+import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Chip, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
 import { createContext, useContext, useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
 import type { Board, Item, Workstream } from './api';
 import { active } from './derive';
@@ -23,6 +23,9 @@ export function Star({ name, preferences }: { name: string; preferences: Prefere
 
 export type StreamCount = { ws: Workstream; activeCount: number; mineCount: number; runs: number; asks: number };
 export const hasIdentity = (value: string) => value.split(',').some(name => name.trim());
+function identityTokens(value: string) {
+  return value.split(',').map(name => name.trim()).filter(Boolean);
+}
 export function EmptyFinder({ filter, identity, query, focusMe, surface }: {
   filter?: Filter; identity: string; query: string; focusMe: () => void; surface: string;
 }) {
@@ -41,12 +44,19 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
 }) {
   const [identity, setIdentity] = useState(preferences.identity);
   useEffect(() => setIdentity(preferences.identity), [preferences.identity]);
-  function save() {
+  function save(nextValue = identity) {
     if (actor !== undefined) return;
-    const trimmed = identity.trim();
+    const trimmed = nextValue.trim();
     setIdentity(trimmed);
     if (trimmed !== preferences.identity) preferences.setIdentity(trimmed);
   }
+  function removeIdentity(index: number) {
+    if (actor !== undefined) return;
+    const remaining = identityTokens(identity).filter((_, position) => position !== index).join(', ');
+    setIdentity(remaining);
+    preferences.setIdentity(remaining);
+  }
+  const meTokens = identityTokens(actor ?? identity);
   const counts = new Map<string, number>();
   for (const item of labelsFrom.filter(active)) {
     for (const label of item.labels ?? []) counts.set(label, (counts.get(label) ?? 0) + 1);
@@ -116,11 +126,17 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
             selection={{ ...selection, workstream: item.workstream, item: item.id }}>{item.ref} {item.title}</BoardLink>)}
         </Stack>}
       </Stack>
-      <TextField id="me" label="Me" size="small" value={actor ?? identity} helperText={actor !== undefined ?
-        'Signed-in board identity. Mine includes items you own or are assigned to.' : 'Your names: login, email or runner names, separated by commas. Kept in this browser.'}
-        autoComplete="off" slotProps={{ htmlInput: { spellCheck: false, readOnly: actor !== undefined } }}
-        onChange={event => setIdentity(event.target.value)} onBlur={save}
-        onKeyDown={event => { if (event.key === 'Enter') save(); }} />
+      <Stack spacing={0.75}>
+        <TextField id="me" label="Me" size="small" value={actor ?? identity} helperText={actor !== undefined ?
+          'Signed-in board identity. Mine includes items you own or are assigned to.' : 'Your names: login, email or runner names, separated by commas. Kept in this browser.'}
+          autoComplete="off" slotProps={{ htmlInput: { spellCheck: false, readOnly: actor !== undefined } }}
+          onChange={event => setIdentity(event.target.value)} onBlur={() => save()}
+          onKeyDown={event => { if (event.key === 'Enter') save(); }} />
+        {meTokens.length > 0 && <Stack id="me-chips" direction="row" flexWrap="wrap" gap={0.5}>
+          {meTokens.map((token, index) => <Chip key={`${token}:${index}`} size="small" data-tone="info" label={token}
+            onDelete={actor === undefined ? () => removeIdentity(index) : undefined} />)}
+        </Stack>}
+      </Stack>
       {!!labels.length && <Stack id="labels" spacing={0.5} sx={{ pt: 1, borderTop: '1px solid var(--border)' }}>
         <BoardLink data-key="label:" underline="none"
           sx={{
