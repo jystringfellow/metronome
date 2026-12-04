@@ -61,7 +61,7 @@ Sign-in:
 
 Looking:
   version [--json]                show this CLI and the server's /healthz build without sending credentials
-  board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
+  board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
   inbox OWNER                     open asks for one person, oldest first
   events [--after SEQ]            the event log
 
@@ -72,6 +72,7 @@ Workstreams:
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --owner-on-claim keep|driver  choose whether the driver takes ownership
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
+  workstream set NAME --groups NAME,...      set or clear workstream groups
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
@@ -81,7 +82,7 @@ Workstreams:
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
-  workstream list [--json]        limits and usage per workstream
+  workstream list [--group NAME] [--json]  limits and usage per workstream
   workstream owners list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
@@ -797,6 +798,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 func (a *app) board(ctx context.Context, args []string) error {
 	fs := newFlags("board")
 	ws := fs.String("workstream", "", "")
+	group := fs.String("group", "", "")
 	label := fs.String("label", "", "")
 	asJSON := fs.Bool("json", false, "")
 	if err := parse(fs, args, 0); err != nil {
@@ -805,6 +807,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	var b api.Board
 	query := url.Values{"workstream": {*ws}}
 	fs.Visit(func(option *flag.Flag) {
+		if option.Name == "group" {
+			query.Set("group", *group)
+		}
 		if option.Name == "label" {
 			query.Set("label", *label)
 		}
@@ -1801,12 +1806,19 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	}
 	fs := newFlags("workstream " + sub)
 	if sub == "list" {
+		group := fs.String("group", "", "")
 		asJSON := fs.Bool("json", false, "")
 		if err := parse(fs, args[1:], 0); err != nil {
 			return err
 		}
+		path := "/v1/workstreams"
+		fs.Visit(func(option *flag.Flag) {
+			if option.Name == "group" {
+				path = "/v1/workstreams?group=" + url.QueryEscape(*group)
+			}
+		})
 		var views []flow.WorkstreamView
-		if err := a.client.Get(ctx, "/v1/workstreams", &views); err != nil {
+		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}
 		if *asJSON {
@@ -1827,6 +1839,11 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			}
 		}
 		for _, ws := range views {
+			if len(ws.Groups) > 0 {
+				fmt.Fprintf(a.out, "%s groups: %s\n", ws.Name, strings.Join(ws.Groups, ", "))
+			}
+		}
+		for _, ws := range views {
 			var fields []string
 			for field, source := range ws.Sources {
 				if source == flow.SettingSourceDefaults {
@@ -1844,7 +1861,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return usagef("usage: workstream create|set|list")
 	}
 	var p flow.PartialLimits
-	var adoptLabel, runAs, repos, ownerOnClaim *string
+	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
@@ -1864,6 +1881,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		runAs = fs.String("run-as", "", "")
 		ownerOnClaim = fs.String("owner-on-claim", "", "")
 		repos = fs.String("repos", "", "")
+		groups = fs.String("groups", "", "")
 		changes = fs.String("changes-requested", "", "")
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
@@ -1884,9 +1902,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
+		reposSet, groupsSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
+			groupsSet = groupsSet || f.Name == "groups"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
@@ -1939,6 +1958,16 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				list = strings.Split(*repos, ",")
 			}
 			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/repos", api.ReposRequest{Repos: list})
+		}
+		if groupsSet {
+			if fs.NFlag() != 1 {
+				return usagef("--groups cannot be combined with other settings")
+			}
+			list := []string{}
+			if *groups != "" {
+				list = strings.Split(*groups, ",")
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/groups", api.GroupsRequest{Groups: list})
 		}
 	}
 	labelSet, identitySet := false, false

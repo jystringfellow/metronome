@@ -136,6 +136,17 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
+Workstreams may belong to zero or more named `groups` (many-to-many, lowercase workstream-name format,
+deduplicated, sorted, up to 50 per workstream), configured in the instance file or changed at runtime by a
+workstream owner or operator via `workstream set NAME --groups ...` or `POST /v1/workstreams/{name}/groups`
+(recorded as `workstream_groups_set`). `GET /v1/workstreams?group=NAME`, `GET /v1/board?group=NAME`,
+`workstream list --group NAME`, `board --group NAME`, and MCP `list_work` (`group`) scope results to that
+group; repeated `group` query parameters are rejected with 400, and combining `workstream` with `group` on
+`/v1/board` returns their intersection with 200 (or 404 if `workstream` is unknown). When any workstream has groups, the web board organizes the
+finder rail into collapsible group sections (plus Ungrouped when needed), groups overview cards by section,
+and supports shareable `/?group=NAME` scoped views. When no workstream has groups, the board keeps its flat
+finder and overview layout.
+
 The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).

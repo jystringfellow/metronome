@@ -156,7 +156,7 @@ for chart checks and image upgrades.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
-  `adopt_label`, `owner_on_claim` and `repos` are not allowed. Each field resolves from the workstream's own
+  `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
   sorts and deduplicates bot logins and strips their `[bot]` suffix). For example:
@@ -184,6 +184,15 @@ for chart checks and image upgrades.
   [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
+- `groups`: optional list of group names a workstream belongs to (many-to-many; each name follows
+  the workstream naming rule, lowercased, deduplicated, sorted, at most 50). Omit to leave unchanged;
+  an empty array clears groups. Set at runtime with `metronome workstream set NAME --groups g1,g2`
+  (or `--groups ""` to clear) or `POST /v1/workstreams/{name}/groups` with `{"groups":["pat","platform"]}`.
+  Filter with `workstream list --group NAME`, `board --group NAME`, `GET /v1/workstreams?group=NAME`,
+  `GET /v1/board?group=NAME`, or `/?group=NAME` on the web board. Only a workstream owner or an operator
+  can change groups at runtime, never a run token. Workstream groups are returned on `/v1/workstreams`
+  and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
+  unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
   to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on

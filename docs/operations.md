@@ -44,6 +44,12 @@ Older binaries ignore the optional `dispatcher` on claims and `note` on run clos
 after either event has been written, restore a pre-upgrade backup before starting the older binary.
 Resuming or removing a dispatcher does not remove its earlier pause events from the log.
 
+`workstream_groups_set` is also forward-only: an older binary fails replay with an "unknown event type"
+error once any workstream has groups set or cleared. To roll back across that event boundary, stop the
+upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are
+returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
+and memberships are visible to unauthenticated readers alongside workstream names.
+
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 

@@ -66,14 +66,58 @@ export function sessionMine(lookup: Lookup, actor: string) {
   return new Set([...lookup.items.values()].filter(item => item.owner === actor || item.assignment?.runner === actor).map(item => item.id));
 }
 
+export function groupWorkstreams(workstreams: Workstream[], group?: string) {
+  if (group === undefined) return undefined;
+  if (!group) return new Set<string>();
+  return new Set(workstreams.filter(ws => ws.groups?.includes(group)).map(ws => ws.name));
+}
+
+export function groupStreams<T extends { ws: Workstream }>(streams: T[]) {
+  const byGroup = new Map<string, T[]>();
+  const ungrouped: T[] = [];
+  for (const stream of streams) {
+    const groups = stream.ws.groups;
+    if (!groups?.length) {
+      ungrouped.push(stream);
+      continue;
+    }
+    for (const group of groups) {
+      const list = byGroup.get(group);
+      if (list) list.push(stream);
+      else byGroup.set(group, [stream]);
+    }
+  }
+  const sections = [...byGroup.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([name, list]) => ({ name, label: name, streams: list }));
+  if (ungrouped.length) sections.push({ name: '', label: 'Ungrouped', streams: ungrouped });
+  return sections;
+}
+
 export function scopedBoard(board: Board, selection: Selection, lookup: Lookup, mine: Set<string>, favorites: Set<string>) {
+  const groupSet = !selection.workstream && selection.group !== undefined ? groupWorkstreams(board.workstreams, selection.group) : undefined;
   const items = board.items.filter(item => (!selection.workstream || item.workstream === selection.workstream) &&
+    (!groupSet || groupSet.has(item.workstream)) &&
     (!selection.label || item.labels?.includes(selection.label)) && (selection.filter !== 'mine' || mine.has(item.id)) &&
     (selection.workstream || selection.filter !== 'favorites' || favorites.has(item.workstream)));
   const ids = new Set(items.map(item => item.id));
   const slices = board.slices.filter(slice => ids.has(slice.item_id));
   const sliceIDs = new Set(slices.map(slice => slice.id));
-  return { ...board, items, slices, runs: board.runs.filter(run => sliceIDs.has(run.slice_id)),
+  let usage = board.usage;
+  if (groupSet && board.usage?.per_approver) {
+    const activeApprovers = new Set<string>();
+    for (const slice of slices) {
+      if (slice.status === 'in_review') {
+        for (const approver of slice.approvers ?? []) activeApprovers.add(approver);
+      }
+    }
+    const perApprover: Record<string, number> = {};
+    for (const [name, used] of Object.entries(board.usage.per_approver)) {
+      if (activeApprovers.has(name)) perApprover[name] = used;
+    }
+    usage = { ...board.usage, per_approver: perApprover };
+  }
+  return { ...board, usage, items, slices, runs: board.runs.filter(run => sliceIDs.has(run.slice_id)),
     plan_runs: (board.plan_runs ?? []).filter(run => run.item_id && ids.has(run.item_id)),
     release_runs: (board.release_runs ?? []).filter(run => run.item_id && ids.has(run.item_id)),
     flags: board.flags.filter(flag => ids.has(subjectItem(flag.subject, lookup)?.id ?? '')) };
