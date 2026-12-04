@@ -24,7 +24,7 @@ Metronome is a design and an early proof of concept.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
-- [docs/slack.md](docs/slack.md): verified Slack delivery of link-only proposal notices.
+- [docs/slack.md](docs/slack.md): verified Slack ask and proposal notices, with optional Socket Mode decisions.
 - [docs/team-notify.md](docs/team-notify.md): telling the repository's owning team about recorded PRs.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
@@ -40,7 +40,8 @@ Metronome is a design and an early proof of concept.
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
 [automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,
-slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
+slice notes, dependencies and recorded decisions in their briefs. Owners can record changed answers with
+`plan decide`; changes to unclaimed affected slices queue a targeted amend. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
 steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
@@ -48,7 +49,14 @@ lists open asks for the current actor, and `get_item` shows one item, its slices
 
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
 planning a specified ready item without claiming it, drop planning items, sign off releases, or merge ready PRs.
-Plan start checks the confirmed backlog-authored proposal scope at write time, including when no proposal was shown.
+`start_plan` refuses before confirmation if Plan is full (including 0/0) or the item names PRs without earlier work.
+After the confirmation re-read, MCP sends `expected_status`, `expected_revision` (last proposal revision, or 0),
+and `expected_plan_run` (empty for no open run) to `POST /v1/plan/start` and `POST /v1/items/{id}/plan/drop`.
+Start also sends `expected_authored` for the shown proposal scope or lack of one. The tracker checks current state after
+housekeeping, not history: an expired intervening claim can restore the same tuple. The tuple does not fence
+declines without re-proposal, newly raised independent asks, or metadata-only Ready edits. Supplying any of the
+three fields binds retries to the original actor, item and arguments; omission (even with `expected_authored`
+alone) keeps legacy replay.
 You can also change an item's owner, assign or unassign a runner, ask a question on an item or slice, or finish
 a release directly by hand. Owner changes and direct release completion send `expected_owner` and `expected_wait`,
 respectively, so the tracker can reject a stale confirmation. Assignment and ask tools re-read before writing.
@@ -57,7 +65,8 @@ respectively, so the tracker can reject a stale confirmation. Assignment and ask
 rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
 An owner can also send back an auto-approved plan that was not authored in the backlog, before any slice is
-claimed or has a PR.
+claimed or has a PR and while no amend proposal is pending. A pending amend is approved or declined at its own
+revision without withdrawing the baseline.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
 With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
 them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client
@@ -90,6 +99,8 @@ settled activity. Incomplete review data holds verdicts, same-head approval reco
 asks; definite blockers still withdraw existing asks.
 The board shows one note per slice with incomplete review data; it raises no ask and is lost on server restart
 until the next poll reports it again.
+Separately, a recorded review-entry hold survives restart and shows why a slice remains in `pr_open`.
+It keeps the Execute slot and does not raise an ask.
 It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
@@ -276,10 +287,13 @@ export PATH="$PWD:$PATH"
 metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --rank-field Rank
 metronome intake --workstream default -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat
 ./metronome workstream set example --execute 2
+./metronome workstream set example --groups pat,platform
 ./metronome workstream list
+./metronome workstream list --group platform
 ./metronome workstream set example --inherit limits.execute
 ./metronome workstream list --json
 ./metronome board --workstream example
+./metronome board --group platform
 ./metronome board --label slow
 ```
 
@@ -295,14 +309,19 @@ claimant can propose through the run, and a different actor must approve.
 While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
 check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,
 Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
-The overview shows Workstreams, Needs attention, Running and In review tiles; selected workstreams omit them.
+The overview shows Workstreams, Needs attention, Running and In review tiles; workstream views omit them.
+Workstreams counts each visible workstream once, with a group-specific total on group overviews.
 Needs attention breaks down waiting asks, lease warnings, slice issues and over-cap reviewers. Running counts all runs
 in visible workstreams even when item filters hide their cards. In review counts filtered slices actually in review,
-not Review slot reservations, and notes instance-wide approver load against the cap.
+not Review slot reservations. The approver note and reviewer panel show instance-wide load against the cap,
+even on group views where attention is group-scoped.
+The finder also shows supervised loop health, helping distinguish a quiet workstream from a failing loop.
 Each matching Kanban column shows one dot for the worst state among its applicable loops: hover or focus for a summary,
 or activate for details on every matching loop. The workstream health pill lists all applicable loops when expanded
 and opens when a loop first fails or stops; you can collapse it without the next unhealthy refresh reopening it.
-Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
+Workstream, group (`/?group=NAME`), item and filter links are shareable; label and Mine filters do not change capacity totals.
+When workstreams have `groups` configured, the finder rail organizes them into collapsible group sections and
+the overview groups workstream cards by section, with each group link opening a scoped view of its workstreams.
 Capacity chips on each overview card and Kanban column header show used/limit, without a repeated strip in the
 selected workstream header. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
@@ -312,7 +331,8 @@ keeps its slot and is marked “hidden by filter” rather than counted as here.
 no slot in their own column, using a plain line instead of a list when usage is zero.
 Needs attention and Recent activity start collapsed, with a first-item preview and an event count and latest time,
 respectively. Show/Hide reveals the lists (up to 30 matching events), and refreshing preserves their open or closed state.
-When there are no matching or unplaced events, Recent activity shows only the empty summary.
+Activity follows the workstream or group and board filters. When there are no matching or unplaced events,
+Recent activity shows only the empty summary.
 Item cards show PR check results and merge readiness as chips. Long run chips wrap, and item dialogs show label
 pills and inset cards for slices and asks.
 Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs you.

@@ -81,14 +81,14 @@ function StageHealthDetails({ stage, details, tone }: { stage: Stage; details: R
   </>;
 }
 
-export function FinderHealth({ name, loops }: { name: string; loops: Loop[] }) {
+export function FinderHealth({ name, loops, id }: { name: string; loops: Loop[]; id?: string }) {
   const worst = worstLoop(loops);
   if (!worst) return null;
   const { tone, label } = loopHealth(worst);
   const kind = loopName({ ...worst, target: '' });
   const text = worst.state === 'healthy' ? 'Loops healthy' : worst.state === 'never_run' ? label :
     `${kind[0].toUpperCase()}${kind.slice(1)} ${label.toLowerCase()}`;
-  return <Typography id={`finder-health-${name}`} variant="body2" color="text.secondary"><Dot tone={tone} />{text}</Typography>;
+  return <Typography id={id ?? `finder-health-${name}`} variant="body2" color="text.secondary"><Dot tone={tone} />{text}</Typography>;
 }
 
 export function WorkstreamHealth({ board, name }: { board: Board; name: string }) {

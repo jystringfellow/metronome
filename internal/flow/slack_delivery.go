@@ -8,16 +8,19 @@ import (
 )
 
 type SlackReceipt struct {
-	Team     string `json:"team_id"`
-	Channel  string `json:"channel"`
-	TS       string `json:"ts"`
-	Revision int64  `json:"revision"`
+	Team      string `json:"team_id"`
+	Channel   string `json:"channel"`
+	TS        string `json:"ts"`
+	Revision  int64  `json:"revision"`
+	Recipient string `json:"recipient_id,omitempty"`
+	Buttons   bool   `json:"buttons,omitempty"`
 }
 
 type SlackProposal struct {
 	ID, Addressee, Status string
 	Revision              int64
 	Applied               bool
+	ButtonsEligible       bool
 	Receipt               SlackReceipt
 }
 
@@ -43,7 +46,9 @@ func (s *State) slackProposal(proposal *Proposal, now time.Time) SlackProposal {
 	if reason == ProposalStaleTimedOut {
 		status = "expired"
 	}
-	return SlackProposal{ID: proposal.ID, Addressee: proposal.Addressee, Status: status, Revision: revision, Receipt: proposal.slack}
+	tier, known := s.slackTier(proposal)
+	return SlackProposal{ID: proposal.ID, Addressee: proposal.Addressee, Status: status, Revision: revision, Receipt: proposal.slack,
+		ButtonsEligible: status == proposalPending && known && tier < 3}
 }
 
 func (e *Engine) slackProposal(proposal *Proposal, now time.Time) SlackProposal {
@@ -123,13 +128,14 @@ func (e *Engine) RecordSlackDelivery(ctx context.Context, id string, update bool
 
 func validSlackReceipt(proposal *Proposal, delivery slackDelivery) bool {
 	prior, next := proposal.slack, delivery.SlackReceipt
-	if next.Team == "" || next.Channel == "" || next.TS == "" || next.Revision <= 0 || next.Revision <= prior.Revision {
+	if next.Team == "" || next.Channel == "" || next.TS == "" || next.Revision <= 0 || next.Revision <= prior.Revision || (next.Buttons && next.Recipient == "") {
 		return false
 	}
 	if delivery.Operation == "post" {
 		return prior == (SlackReceipt{}) && next.Revision <= proposal.revision
 	}
-	return delivery.Operation == "update" && prior.Team == next.Team && prior.Channel == next.Channel && prior.TS == next.TS
+	prior.Revision = next.Revision
+	return delivery.Operation == "update" && prior == next
 }
 
 func (s *State) applySlackDelivery(event Event) error {

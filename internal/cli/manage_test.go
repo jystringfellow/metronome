@@ -13,12 +13,14 @@ import (
 
 func TestManageOneRound(t *testing.T) {
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "example")
 	path := filepath.Join(e.dir, "context-path")
 	token := "ghs_" + strings.Repeat("x", 24)
 	out, stderr, code := e.runOutput("pat", "manage", "--workstream", "example", "--", "sh", "-ec", `
 		test "${METRONOME_SLACK_BOT_TOKEN-unset}" = unset
+		test "${METRONOME_SLACK_APP_TOKEN-unset}" = unset
 		test "$METRONOME_WORKSTREAM" = example
 		test "$(cat "$METRONOME_CONTEXT")" = '{"workstream":"example","repos":[],"items":[]}'
 		printf '%s' "$METRONOME_CONTEXT" > "$1"

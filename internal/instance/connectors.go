@@ -20,6 +20,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/notion"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type Connector struct {
@@ -40,6 +41,7 @@ type Connector struct {
 	TokenEnv        string            `json:"token_env,omitempty"`
 	Publish         bool              `json:"publish,omitempty"`
 	StatusMap       map[string]string `json:"status_map,omitzero"`
+	StateMap        StateMap          `json:"state_map,omitzero"`
 }
 
 func (c *Connector) UnmarshalJSON(data []byte) error {
@@ -58,7 +60,7 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 	case "github":
 		allowed = append(allowed, "instance", "assignee", "github_owner", "repos", "projects")
 	case "ado":
-		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql")
+		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql", "state_map")
 	case "http":
 		allowed = append(allowed, "allowed_prefixes", "token_envs")
 	case "notion":
@@ -73,6 +75,18 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("status_map must be a JSON object")
 		}
 	}
+	if !c.StateMap.IsZero() {
+		seen := false
+		return readObject(data, func(field string, _ json.RawMessage) error {
+			if strings.EqualFold(field, "state_map") {
+				if seen {
+					return fmt.Errorf("duplicate state_map field")
+				}
+				seen = true
+			}
+			return nil
+		})
+	}
 	return nil
 }
 
@@ -84,6 +98,8 @@ type ResolvedSource struct {
 	PublishTarget string
 	Provider      string
 	TokenEnv      string
+	StateMap      map[string]string
+	TypeStateMaps map[string]map[string]string
 }
 
 var (
@@ -109,6 +125,66 @@ func ReservedProcessEnv(name string) bool {
 		}
 	}
 	return false
+}
+
+func configuredTokenEnv(name string) bool {
+	return len(name) <= 256 && ValidHTTPTokenEnv(name) && !ReservedProcessEnv(name)
+}
+
+func ValidDBEnv(name string) bool {
+	if name == "" || strings.ContainsAny(name, "=\x00") {
+		return false
+	}
+	name = strings.ToUpper(name)
+	if !strings.HasPrefix(name, "METRONOME_") {
+		return !ReservedProcessEnv(name)
+	}
+	for _, prefix := range []string{"METRONOME_GITHUB_APP_", "METRONOME_PARAM_"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	switch name {
+	case "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
+		"METRONOME_CREDENTIALS", "METRONOME_GITHUB_API_URL", "METRONOME_INTAKE_PROVIDER", "METRONOME_ITEMS",
+		"METRONOME_ITEM_ID", "METRONOME_NOTIFY_PHASE", "METRONOME_PLAN_FILE", "METRONOME_PUBLISHER",
+		"METRONOME_PUBLISHER_REPO", "METRONOME_PUBLISHER_STATE", "METRONOME_RELEASE_FILE", "METRONOME_REPLIES_FILE",
+		"METRONOME_REPOS", "METRONOME_RUNNER", "METRONOME_RUN_AS", "METRONOME_RUN_ID", "METRONOME_RUN_TOKEN",
+		"METRONOME_SECRET_HANDOFF", processenv.SlackBotToken, processenv.SlackAppToken, "METRONOME_SLICE_ID", "METRONOME_STAGE", "METRONOME_STYLE_NONCE",
+		"METRONOME_SUMMARY_FILE", "METRONOME_TASK", "METRONOME_TEAM_NOTICES", "METRONOME_TOKEN", "METRONOME_URL",
+		"METRONOME_WAITS", "METRONOME_WORKSTREAM":
+		return false
+	}
+	return true
+}
+
+func TokenEnvNames(data []byte) []string {
+	var wire struct {
+		Connectors []struct {
+			Kind      string   `json:"kind"`
+			TokenEnv  string   `json:"token_env"`
+			TokenEnvs []string `json:"token_envs"`
+		} `json:"connectors"`
+	}
+	if json.Unmarshal(data, &wire) != nil {
+		return nil
+	}
+	names := map[string]struct{}{}
+	for _, profile := range wire.Connectors {
+		var candidates []string
+		switch profile.Kind {
+		case "http":
+			candidates = profile.TokenEnvs
+		case "notion":
+			candidates = []string{profile.TokenEnv}
+		}
+		for _, name := range candidates {
+			if configuredTokenEnv(name) {
+				names[name] = struct{}{}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 func parseHTTP(raw string, prefix bool) (*url.URL, error) {
@@ -183,6 +259,9 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.Publish || c.StatusMap != nil) {
 		return fmt.Errorf("Notion settings require a Notion connector")
 	}
+	if c.Kind != "ado" && !c.StateMap.IsZero() {
+		return fmt.Errorf("state_map requires an Azure DevOps connector")
+	}
 	switch c.Kind {
 	case "github":
 		if c.Org != "" || c.Process != "" || c.WIQL != nil || len(c.Repos) == 0 ||
@@ -213,6 +292,9 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 		if _, ok := ado.ProcessMapping(c.Process); !ok {
 			return fmt.Errorf("invalid Azure DevOps process")
 		}
+		if err := p.validateStateMap(c.StateMap); err != nil {
+			return err
+		}
 		for _, project := range c.Projects {
 			if project == "" || strings.TrimSpace(project) != project || !p.connectorValue(project) {
 				return fmt.Errorf("invalid Azure DevOps project")
@@ -242,7 +324,7 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 			}
 		}
 		for _, name := range c.TokenEnvs {
-			if !ValidHTTPTokenEnv(name) || !p.connectorValue(name) {
+			if !configuredTokenEnv(name) || !p.connectorValue(name) {
 				return fmt.Errorf("invalid HTTP token environment name")
 			}
 		}
@@ -262,7 +344,7 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 			databases = append(databases, id)
 		}
 		c.Databases = databases
-		if !ValidHTTPTokenEnv(c.TokenEnv) || ReservedProcessEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
+		if !configuredTokenEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
 			return fmt.Errorf("invalid Notion token environment name")
 		}
 		if c.StatusMap != nil && !c.Publish {
@@ -335,6 +417,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.Publish = optionalFlag(resolved.Publish, "status-field", params["status_field"])
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
 			resolved.PublishRepo = repo
+			resolved.StateMap = github.DefaultMapping()
 		}
 	case "ado":
 		query, wiql := params["query"], params["wiql"]
@@ -364,6 +447,28 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		resolved.Publish = append([]string{"ado", "publish"}, args...)
 		resolved.Publish = append(resolved.Publish, "--assignee="+c.Assignee, "--process="+c.Process)
 		resolved.Publish = optionalFlag(resolved.Publish, "take-assigned", params["take_assigned"])
+		resolved.StateMap, _ = ado.ProcessMapping(c.Process)
+		if c.StateMap.Flat != nil || !c.StateMap.IsZero() && len(c.StateMap.ByType) == 0 {
+			resolved.StateMap = make(map[string]string, len(c.StateMap.Flat))
+			maps.Copy(resolved.StateMap, c.StateMap.Flat)
+			resolved.Publish = append(resolved.Publish, "--no-default-map")
+			for _, transition := range slices.Sorted(maps.Keys(resolved.StateMap)) {
+				resolved.Publish = append(resolved.Publish, "--map="+transition+"="+resolved.StateMap[transition])
+			}
+		}
+		if len(c.StateMap.ByType) > 0 {
+			resolved.TypeStateMaps = make(map[string]map[string]string, len(c.StateMap.ByType))
+			for _, name := range slices.Sorted(maps.Keys(c.StateMap.ByType)) {
+				mapping := c.StateMap.ByType[name]
+				resolved.TypeStateMaps[name] = maps.Clone(mapping)
+				if len(mapping) == 0 {
+					resolved.Publish = append(resolved.Publish, "--map="+name+":=")
+				}
+				for _, transition := range slices.Sorted(maps.Keys(mapping)) {
+					resolved.Publish = append(resolved.Publish, "--map="+name+":"+transition+"="+mapping[transition])
+				}
+			}
+		}
 		resolved.Target = fmt.Sprintf("ado %s %s instance=%s", c.Org, project, c.Instance)
 		resolved.PublishTarget = resolved.Target
 	case "http":
@@ -409,7 +514,9 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.Publish = append([]string{"notion", "publish"}, args...)
 			resolved.Publish = optionalFlag(resolved.Publish, "status-property", params["status_property"])
 			resolved.Publish = optionalFlag(resolved.Publish, "links-property", params["links_property"])
+			resolved.StateMap = notion.DefaultMapping()
 			if c.StatusMap != nil {
+				resolved.StateMap = maps.Clone(c.StatusMap)
 				resolved.Publish = append(resolved.Publish, "--no-default-map")
 				for _, transition := range slices.Sorted(maps.Keys(c.StatusMap)) {
 					resolved.Publish = append(resolved.Publish, "--map="+transition+"="+c.StatusMap[transition])
@@ -441,4 +548,14 @@ func (p *LoopRegistry) ResolveSource(ws, name, command string, params map[string
 func (p *LoopRegistry) SourceTarget(ws, name, command string, params map[string]string) (string, string, error) {
 	resolved, err := p.ResolveSource(ws, name, command, params)
 	return resolved.Target, resolved.PublishTarget, err
+}
+
+func (p *LoopRegistry) SourceStateMap(ws string, src flow.StoredSource) flow.EffectiveStateMap {
+	if src.Paired {
+		resolved, err := p.ResolveSource(ws, src.Name, src.Command, src.Params)
+		if err == nil && len(resolved.Publish) > 0 && resolved.Target == src.Target && resolved.PublishTarget == src.PublishTarget {
+			return flow.EffectiveStateMap{Fallback: resolved.StateMap, ByType: resolved.TypeStateMaps}
+		}
+	}
+	return flow.EffectiveStateMap{}
 }

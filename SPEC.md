@@ -136,9 +136,20 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
+Workstreams may belong to zero or more named `groups` (many-to-many, lowercase workstream-name format,
+deduplicated, sorted, up to 50 per workstream), configured in the instance file or changed at runtime by a
+workstream owner or operator via `workstream set NAME --groups ...` or `POST /v1/workstreams/{name}/groups`
+(recorded as `workstream_groups_set`). `GET /v1/workstreams?group=NAME`, `GET /v1/board?group=NAME`,
+`workstream list --group NAME`, `board --group NAME`, and MCP `list_work` (`group`) scope results to that
+group; repeated `group` query parameters are rejected with 400, and combining `workstream` with `group` on
+`/v1/board` returns their intersection with 200 (or 404 if `workstream` is unknown). When any workstream has groups, the web board organizes the
+finder rail into collapsible group sections (plus Ungrouped when needed), groups overview cards by section,
+and supports shareable `/?group=NAME` scoped views. When no workstream has groups, the board keeps its flat
+finder and overview layout.
+
 The board shows each stage's used/limit as a chip on overview workstream cards and on the corresponding Kanban
-column header, not in the selected workstream header. The five columns fit side by side on desktop and stack on
-narrow screens.
+column header, without usage pips or a repeated strip in the selected workstream header. The five columns fit side
+by side on desktop and stack on narrow screens.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
@@ -149,6 +160,8 @@ slot in their column, qualifying that count if some are filtered out. At zero us
 no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
+The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
+Execute slot and raises no ask. This is not the Held lane or the `hold_asks` field.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -156,17 +169,19 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
-The overview alone renders `#tiles`; selected workstreams omit it. Workstreams counts visible workstreams.
+The overview alone renders `#tiles`; workstream views omit it. Workstreams counts unique visible workstreams,
+with the group's total as the denominator on group overviews.
 Needs attention counts the scoped asks, leases that need attention, slice issues and over-cap reviewers, with a
 breakdown of nonzero categories. Running totals planning, execution and release runs across visible workstreams
 regardless of item filters. In review counts item-filtered slices in those workstreams whose status is `in_review`,
-not Review reservations. Its instance-wide approver load/cap note is highlighted only when someone exceeds the cap.
+not Review reservations. Its approver load/cap note and the standalone reviewer panel are instance-wide, even
+on group views where attention is group-scoped. The tile highlights approver load only when someone exceeds the cap.
 
 Needs attention and Recent activity start collapsed, with a first-item preview and waiting count for attention,
 and a matching count and latest timestamp for activity. Show/Hide controls reveal the full attention list and up
-to 30 newest matching events. When there are neither matching nor unplaced events, activity shows only its empty
-summary, without a disclosure control. Live updates refresh the summaries and lists without resetting their
-disclosure state.
+to 30 newest matching events. Activity respects workstream or group scope and the board filters. When there are
+neither matching nor unplaced events, activity shows only its empty summary, without a disclosure control.
+Live updates refresh the summaries and lists without resetting their disclosure state.
 
 Kanban columns show one loop health dot if any loops applicable to the selected workstream match the column,
 including instance-wide loops: intake for Ready, dispatchers for Plan, Execute and Release by stage, and GitHub
@@ -212,6 +227,22 @@ pills and slices and asks as inset bordered list cards.
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
+- Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
+  `{}` disables State writes, not tags, assignments or PR links. A case-insensitive work item type entry
+  replaces the whole map for that type, including when its map is empty. Other or missing types use the
+  flat map when supplied, otherwise the preset. After an `az` PATCH exit on a State write, the publisher
+  lazily reads and caches `wit/workitemtypes` per project and type for the batch. Only metadata confirming
+  an absent State or forbidden transition permits isolation; the empty source key for creation does not
+  restrict updates. For a State-only forbidden transition, an
+  unchanged revision, project and State must also be confirmed by reread. Non-State operations can then
+  retry once under the original revision guard. A successful isolation leaves the State baseline unchanged,
+  completes the record and reports `AB#<id>`; uncertain or failed writes still fail the round and hold the
+  cursor. PATCH and metadata shapes are tested with recorded-shape fixtures; live-organization behavior is
+  Unverified. Acknowledged warnings survive later page failures, appear on clean recovery, and stay visible
+  on idle rounds until a later clean non-empty round. See [Azure publishing](docs/intake.md#built-in-azure-devops-publisher).
+- Stored source listing resolves the current effective `state_map` and optional `type_state_maps` for valid
+  paired Azure Boards, Notion and GitHub sources after taking the source snapshot. Map-only configuration
+  changes do not change source identity; sources without a pair or with changed targets omit both maps.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -231,12 +262,29 @@ pills and slices and asks as inset bordered list cards.
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets a directly supplied token before starting loops;
-  a file-delivered token never enters its environment. Both go only to the matching stored Notion children.
+  environment name at the operator level. The server removes the directly supplied token from its initial
+  environment; a file-delivered token never enters it. Both go only to matching stored Notion children.
   Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
+- Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
+  value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, both Slack tokens,
+  and configured HTTP and Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
+  rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
+  fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
+  the combined handoff, including declared file values at a mixed start, not to starts that need no handoff;
+  reduce the payload or use supported file-backed credentials without direct captured values.
+  Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
+  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
+  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
+  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
+  from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
+  a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
+  secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
+  and publish are not covered. See [startup secret handling](docs/operations.md#startup-secret-handling).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
@@ -313,8 +361,50 @@ duplicate; changing the overrides, including adding or removing one, or dropping
 Override-free command replays still support revisionless retries, subject to existing request-identity checks
 (board sessions still require a proposal revision and match the signed-in request fingerprint).
 
-Changing an answer that affects any slices conflicts without changing the proposal or its revision.
-Send the plan back with the reason instead.
+An approval override that changes an affecting answer materialises the whole baseline, retains its Plan slot,
+and queues an amend holding only the union of affected positions. Other slices can be claimed immediately.
+After approval, the owner can record answers with `plan decide ITEM --revision N --decide K=TEXT` or
+`POST /v1/items/{id}/plan/decide`. Supply the displayed `decision_revision` as `revision`, with one or more
+numbered `decisions` entries. The decision pin starts at the approved plan revision and advances on answer
+edits, independently of the baseline and amend proposal pins. Run tokens cannot decide. Stale edits conflict.
+An unchanged or non-affecting answer needs no amend. If any affected slice is no longer replaceable, record
+the answer without amending those slices. Replacement requires a queued slice that has never been claimed
+(even by a dropped run) and has no PR or adopted work. Only future
+execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
+exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
+
+An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
+queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
+or automatically. An amend claim has an ordinary planning lease and a frozen `history` with `reason: amend`,
+the whole current baseline (specs, IDs and positions), final decisions, changed answers and affected positions.
+Amend patches replace every affected position exactly once with `replaces: N`, preserving its slice ID;
+entries without `replaces` append at the end. No removals or new decisions are allowed. Dependencies use
+final positions, must be acyclic, and already merged siblings do not block new or replaced slices. Approval
+changes only the patch and leaves the baseline approval and tier intact.
+
+An amend is never auto-approved. Approval and send-back both require its exact positive revision; the
+baseline or superseded amend revision conflicts. Only the current owner can approve an amend proposed
+through a run, in a separate person request. If the run proposal was made without a token, the proposer
+cannot approve or decline it, and an outsider cannot approve in the owner's place. This is stricter than
+the ordinary baseline rule. An owner who proposed without a token can replace the pending patch using
+`plan propose ITEM --approver OTHER --slices FILE`. Only the named approver can approve that hand
+replacement, and the new revision supersedes the old one.
+An owner transfer passes approval and decline authority for a run proposal to the new owner, subject to
+the tokenless proposer restriction. A hand replacement keeps its named approver and leaves the approval
+ask in that person's inbox.
+Approval clears the holds and frees the slot. Decline keeps the holds and slot and requeues the amend with
+the reason. A dropped or expired amend run can be reclaimed; after the stall timeout or an answer-ask timeout,
+only the amend parks at the front of its queue, freeing Plan but keeping holds. A blocking ask suspends
+retry and an answer to the last blocker restarts the stall clock. The baseline auto-approval verify notice
+does not block the amend and is not closed by parking it.
+
+While an amend proposal is pending, the baseline cannot be withdrawn. The board and MCP show the patch and
+pin approval and decline to it. They offer those actions only to eligible actors; the tokenless owner-proposer
+still sees recovery guidance. The automatic approval notice is then acknowledgement-only. MCP has no
+`plan decide` tool. A queued or running amend is cancelled if the eligible baseline is withdrawn; its run
+and applicable asks close, any held Plan slot is retained, and final decisions appear in the next planning brief.
+Withdrawal clears the active answers and decision revision. The cancelled amend's final answers are history
+for replanning, not active answers on the board or in MCP; this history retires on replacement approval or drop.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -350,6 +440,15 @@ Send the plan back with the reason instead.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
+- The poller records that blocker on the exact slice PR and head as `review_hold` on `/v1/board`.
+  `threads` lists unanswered trusted threads; `pending` means replies are still queued and shows the current
+  scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
+  A snapshot with no checks can update this observation only when the tracker already has green checks on
+  that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
+- The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
+  closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
+  branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
+  state transition, without a GitHub terminal reason.
 - On first admission and after approval withdrawal, the hold starts command tracking in `pr_open`. Its floor
   is `ReadySince`: the first recorded green, non-draft checks time for the head. If checks were already green
   without that timestamp, the poller records the floor before starting the hold; an engine hold without a
@@ -447,16 +546,41 @@ Humans are a flag and an inbox, not a stage.
   This setting neither enables staged mode nor delays terminal notices.
   A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
   Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
-  A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
-  the PR closed. The staged loop revisits PRs while a receipt can be owed and retries undurable receipts
-  before issuing new ones.
+  Outside path mode, a recorded merge without a reach timestamp can be skipped if it was already
+  known to be merged before the cutoff. A later merge observation can prompt a live read, but does
+  not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
+  can be owed and retries undurable receipts before issuing new ones.
+  `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
+  even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
+  page (including a duplicated filename), or a change to either head or base on the recheck skips
+  the PR without carry.
+  A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
+  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
+  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
+  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
+  invocation per round that needs a lookup.
+  Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
+  scoped and uses the same discovery cutoff without advancing the fresh cursor. Open PRs stay candidates. Ended PRs
+  need a live observation of their routed revision plus a told,
+  passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
+  time or first registration, not observation time. A current closed PR is watched when a marked
+  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
+  Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
+  counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries
+  once it advances past them. Paths, route stdout and destinations are never logged or stored.
   Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
-  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
+  when an undurable receipt causes the same ID to be reissued after restart.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
-  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
+  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
   and copy live shared rules in a workstream. Rules start private; only their owner may share,
@@ -497,13 +621,41 @@ changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additio
 already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
-configured and authentication enabled, a single supervised sender posts generic link-only DMs opening the
-pinned proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation
-will accept. The sender records a workspace, channel, message timestamp and rendered
-source revision in the event log, then edits that message from the recorded decision and any linked result.
-It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
-Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
-with `slack:` are reserved and rejected at the HTTP boundary before authentication.
+configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
+proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation will
+accept. An optional Slack app token enables Socket Mode. Only new pending DMs posted after the first
+`hello` can carry buttons, and only when the maximum of the item's predicted and confirmed tiers and any
+pinned proposal tier is known and below 3. A defaulted tier requires recorded confirmation, including an
+explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remain link-only.
+
+The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
+the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
+can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
+must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
+the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
+the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.
+
+Socket Mode acknowledges the envelope before a bounded worker tries to commit. ACK is not a decision: after
+a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
+automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
+decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
+starting with `slack:` or `slack-ask:` are reserved at the HTTP and MCP boundaries.
+
+The same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
+and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
+resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
+former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
+open asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
+their own native Slack ask preference to `off` or `each` (default).
+The ask work budget limits when a write can start, not how long an already-started write can wait for
+Slack's acknowledgement within the normal request timeout.
+Identity rejections take precedence over `off`; unchecked mappings and Slack transport failures are
+not identity skips. Opting out does not prevent edits of already sent DMs.
+There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+only: operators still configure the instance and control the notify command, and the setting affects
+neither proposal DMs nor the notify-command protocol.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
@@ -691,7 +843,9 @@ Assembly rules:
 scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
 can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
-`github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
+`github_permissions: read` overrides that default for a configured publisher. In discovery mode, a stored
+registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
+mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
@@ -703,10 +857,12 @@ setup. Restart to rotate credentials. The overlay respects existing child creden
 App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
 go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
 environment values under known credential names, the `--db-env` name, configured connector credential names
-and secret-pattern names, except declared paths and the native App key path. Slack requires a direct
-`METRONOME_SLACK_BOT_TOKEN` and cannot be configured in file-only mode. Generated paths cannot double as
-connector credential names. This keeps the values out of initial container/PID 1 environment, but does not
+and secret-pattern names, except declared paths and the native App key path. Slack's required bot token
+and optional app token are direct environment values; Slack cannot be configured in file-only mode.
+Generated paths cannot double as connector credential names. This keeps the values out of initial
+container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+Both the direct-definition check and files-only guard use the original environment before any replacement.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
@@ -734,19 +890,36 @@ A session with a runner, a run token, or a held run cannot use these writes. The
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
-and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
-for the item owner, unless the plan was authored in the backlog or a slice has been claimed or has a PR.
-The verify notice can still be answered if it is open.
+and flag ID. For an automatic approval, the inbox offers baseline send-back and the tool requests confirmation
+only for the item owner, unless the plan was authored in the backlog, a slice has been claimed or has a PR,
+or an amend proposal is pending. The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
 The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
-requested overrides at the pinned revision. `start_plan` names a ready item explicitly and never claims a run;
-omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. `drop_plan` drops a
-planning item. Both re-read the shown details before sending the write to the tracker. Start also rechecks the
-backlog-authored slice specs, eligibility and current PR references. The tracker checks whether start would
-propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown. Changed
-details require a new confirmation.
-The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+requested overrides at the pinned revision. The tracker's optional baseline send-back revision applies to declines,
+withdrawals and automatic-approval send-backs alike. Amend approval and decline always require the exact amend
+revision, as described in §4.
+
+`start_plan` names a ready item explicitly and never claims a run;
+omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. It refuses before
+confirmation when Plan is at capacity (including 0/0) or the item names PRs without qualifying earlier work.
+`drop_plan` drops a planning item. Both re-read the shown details before sending the write, including the
+backlog-authored slice specs, eligibility and current PR references for start. Changed details require a new
+confirmation.
+
+`POST /v1/plan/start` and `POST /v1/items/{id}/plan/drop` accept optional `expected_status`,
+`expected_revision` (the last recorded proposal revision, or 0 before any proposal) and `expected_plan_run`
+(empty means no open planning run). MCP sends all three; start also sends `expected_authored` for the ordered
+backlog-authored slice scope, even when no proposal was shown. A conditioned start needs a nonblank item ID.
+The tracker checks the supplied conditions after housekeeping and returns conflict without appending command
+events on mismatch. This checks current state, not history: a claim can expire before the check and restore the
+same tuple. The tuple does not fence declines without re-proposal, newly raised independent asks or metadata-only
+Ready edits.
+
+If any of the three new fields is supplied, an exact retry by request ID, actor, item and recorded arguments
+returns the original events as a duplicate; changed arguments or a key belonging to another command conflict,
+with reserved keys still forbidden. Start also binds the supplied workstream and authored scope. Omitting all
+three fields preserves legacy payloads and replay, including `expected_authored`-only starts.
 
 `hand_off` requires an explicit source and destination. It validates the note before requesting a preview
 and shows every move and run release plus any skips; releasing a claim does not stop its local process.

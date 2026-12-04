@@ -71,6 +71,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		identityChanged := false
 		ownerOnClaimChanged := false
 		reposChanged := false
+		groupsChanged := false
 		reviewChanged := false
 		mergeChanged := false
 		releaseChanged := false
@@ -124,6 +125,13 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			}
 			reposChanged = len(result.Events) > 0
 		}
+		if ws.Groups != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/groups", "", api.GroupsRequest{Groups: *ws.Groups}, &result); err != nil {
+				return err
+			}
+			groupsChanged = len(result.Events) > 0
+		}
 		switch {
 		case created:
 			fmt.Fprintf(a.out, "config: created workstream %s\n", ws.Name)
@@ -131,7 +139,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !ownerOnClaimChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged && !planGateChanged:
+		case !identityChanged && !ownerOnClaimChanged && !reposChanged && !groupsChanged && !reviewChanged && !mergeChanged && !releaseChanged && !planGateChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
@@ -142,6 +150,9 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		if reposChanged {
 			fmt.Fprintf(a.out, "config: workstream %s planning repos set\n", ws.Name)
+		}
+		if groupsChanged {
+			fmt.Fprintf(a.out, "config: workstream %s groups set\n", ws.Name)
 		}
 		if reviewChanged {
 			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)
@@ -297,8 +308,9 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ref, dispatcher, nil))
 		}
 		for _, pub := range ws.Publish {
+			notice := &publishNotice{}
 			add(supervise.Loop{Name: "publish " + ws.Name + "/" + pub.Name, Kind: "publish", Workstream: ws.Name, Target: pub.Name}, pub.Schedule, func(ctx context.Context, local *app) error {
-				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.GitHubPermissions, pub.BatchSize(), pub.Command.Command)
+				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.GitHubPermissions, pub.BatchSize(), pub.Command.Command, notice)
 			})
 		}
 	}

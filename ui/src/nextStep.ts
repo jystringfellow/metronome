@@ -10,7 +10,20 @@ export function proposalText(item: Item) {
   return `${item.proposal?.length} proposed slices${author} · awaiting ${item.approver || 'approval'}`;
 }
 
-export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number): [string, string, (string | false)?, PR?, Ask?] {
+export function amendActions(item: Item, actor?: string) {
+  const amend = item.amend;
+  const namedApprover = amend?.source === 'hand' ? amend.approver : undefined;
+  const approver = namedApprover ?? item.owner;
+  const selfProposed = !!actor && amend?.source !== 'run' && amend?.proposed_by === actor;
+  return {
+    approver,
+    approve: !!amend?.revision && !!actor && !selfProposed && actor === approver,
+    decline: !!amend?.revision && !!actor && !selfProposed && (actor === item.owner || actor === namedApprover),
+    needsRecovery: !!amend?.revision && amend.source !== 'run' && amend.proposed_by === item.owner && approver === item.owner,
+  };
+}
+
+export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number, actor?: string): [string, string, (string | false)?, PR?, Ask?] {
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
@@ -49,7 +62,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   if (item.status === 'planning' && !planRun) return [`metronome next --stage plan --runner ${runner} --item ${id}`, 'Claim the item for planning.'];
   const blockedStages = new Set<Stage>();
   const claimable = slices.find(slice => {
-    if (!['queued', 'stalled'].includes(slice.status) || slice.waits_on?.length ||
+    if (slice.amend_hold || !['queued', 'stalled'].includes(slice.status) || slice.waits_on?.length ||
         slice.waits_on_items?.length || slice.hold_asks?.length || lookup.openRuns.has(slice.id)) return false;
     const executeFull = !slice.holds_execute && stageFull(workstream, 'Execute');
     const reviewFull = !slice.holds_review && stageFull(workstream, 'Review');
@@ -58,11 +71,33 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     return !executeFull && !reviewFull;
   });
   if (claimable) return [`metronome next --runner ${runner} --slice ${shellArg(claimable.id)}`, 'Claim the next available slice.'];
+  if (item.amend?.revision) {
+    const amend = amendActions(item, actor);
+    const approve = `metronome plan approve ${id} --revision ${item.amend.revision}`;
+    const waiting = `Affected slices are held while the amend awaits approval from ${amend.approver}.`;
+    if (amend.needsRecovery) {
+      const recover = `metronome plan propose ${id} --approver OTHER --slices FILE`;
+      if (actor === item.owner) return [recover, 'You proposed this amend without a run token. Replace the proposal and name another approver.'];
+      return [actor ? '' : recover, `Affected slices are held until ${item.owner}, the owner, replaces the proposal and names another approver.`];
+    }
+    if (!actor) return [approve, `${waiting} Only the eligible approver who did not propose without a token can use this command.`];
+    return [amend.approve ? approve : '', waiting];
+  }
+  if (item.amend?.phase === 'queued') {
+    if (!item.holds_plan && stageFull(workstream, 'Plan')) return ['', `Amend waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];
+    return [`metronome next --stage plan --runner ${runner} --item ${id}`, 'Claim the amend; affected slices are held.'];
+  }
   const submitted = slices.find(slice => slice.status === 'submitted' && !slice.pr);
   if (submitted) return [`metronome github pr-opened --slice ${shellArg(submitted.id)} --repo ${validRepo(submitted.repo) ? submitted.repo : 'OWNER/NAME'} --number N --head SHA`, 'Record the opened pull request.'];
   if (blockedStages.size) return ['', `Waiting for capacity: ${[...blockedStages].map(stage => `${stage} (${capacity(workstream, stage)})`).join(', ')}.`];
-  const review = slices.find(slice => ['pr_open', 'in_review', 'approved'].includes(slice.status));
+  const review = slices.find(slice => slice.review_hold) ?? slices.find(slice => ['pr_open', 'in_review', 'approved'].includes(slice.status));
   if (review) {
+    const hold = review.review_hold;
+    if (hold) {
+      const text = hold.kind === 'threads' && hold.threads_current ? `Waiting on replies to ${hold.threads?.length ?? 0} review thread(s).` :
+        hold.kind === 'pending' ? 'Waiting for pending review replies to be posted.' : `Waiting for complete review evidence: ${hold.reason}.`;
+      return ['', text, '', review.pr];
+    }
     const reviewers = review.approvers?.join(', ');
     return ['', !review.pr?.checks_green ? 'Waiting on green checks.' : review.status === 'approved' ? 'Waiting for the PR to merge.' :
       `Waiting on review${reviewers ? ` by ${reviewers}` : ''}.`, '', review.pr];

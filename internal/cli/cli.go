@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 	"github.com/mattn/go-isatty"
@@ -49,7 +51,7 @@ Service:
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
         The instance configuration's branding block customizes the board (docs/theming.md).
-  slack check --config FILE --email ADDR  check a test workspace and send and edit a test DM if eligible
+  slack check --config FILE --email ADDR  check Socket Mode and send and edit a test DM if eligible
 
 Sign-in:
   login [--server URL] [--no-browser]  sign in using the provider's device flow
@@ -61,7 +63,7 @@ Sign-in:
 
 Looking:
   version [--json]                show this CLI and the server's /healthz build without sending credentials
-  board [--workstream NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
+  board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
   inbox OWNER                     open asks for one person, oldest first
   events [--after SEQ]            the event log
 
@@ -72,6 +74,7 @@ Workstreams:
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --owner-on-claim keep|driver  choose whether the driver takes ownership
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
+  workstream set NAME --groups NAME,...      set or clear workstream groups
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
@@ -81,7 +84,7 @@ Workstreams:
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
-  workstream list [--json]        limits and usage per workstream
+  workstream list [--group NAME] [--json]  limits and usage per workstream
   workstream owners list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
@@ -105,7 +108,8 @@ Backlog and plan:
   plan propose ITEM --slices FILE [--approver WHO]
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N] [--revision N] [--decide K=TEXT]…
-  plan send-back ITEM --reason TEXT
+  plan decide ITEM --revision N --decide K=TEXT [--decide K=TEXT]…
+  plan send-back ITEM --reason TEXT [--revision N]
                          decline a pending plan (owner or named approver; not whoever proposed it by hand or without a run token),
                          or withdraw an approved plan before any slice is claimed or has a PR
   plan drop ITEM
@@ -149,6 +153,7 @@ People:
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
+  settings show | slack off|each  manage your Slack ask notifications
   rule add --workstream W --trigger T [--approver-only]
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W
@@ -187,7 +192,7 @@ GitHub:
 Azure DevOps:
   ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
-  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE] [--take-assigned WHO,...]
+  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--no-default-map] [--map TRANSITION=STATE|TYPE:TRANSITION=STATE|TYPE:=] [--take-assigned WHO,...]
                          read transitions and update work item state, assignee, claim tag and PR links
 
 Notion:
@@ -226,6 +231,7 @@ type app struct {
 	prs                github.Source
 	reviews            github.ReviewSource
 	pullRequests       github.PRSource
+	changedFiles       github.ChangedFilesSource
 	issues             github.IssueSource
 	boards             ado.Source
 	adoPublisher       ado.Publisher
@@ -237,7 +243,13 @@ type app struct {
 	now                func() time.Time
 	wait               func(context.Context, time.Duration) error
 	envSecrets         []string
+	startup            *serveStartup
+	secretHandoff      func(secretenv.Snapshot) error
+	received           *secretenv.Snapshot
 	notifyRulesTimeout time.Duration
+	slackTransport     http.RoundTripper
+
+	intakeStderrSecrets []string
 }
 
 type Deps struct {
@@ -250,6 +262,7 @@ type Deps struct {
 	HTTP          *http.Client
 	GitHub        github.Source
 	PullRequests  github.PRSource
+	ChangedFiles  github.ChangedFilesSource
 	Issues        github.IssueSource
 	Boards        ado.Source
 	ADOPublisher  ado.Publisher
@@ -259,6 +272,10 @@ type Deps struct {
 	Terminal      func() bool
 	Now           func() time.Time
 	Wait          func(context.Context, time.Duration) error
+
+	SlackTransport http.RoundTripper
+	Handoff        func(secretenv.Snapshot) error
+	Received       *secretenv.Snapshot
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -278,7 +295,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.HTTP == nil {
 		deps.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
-	if deps.Getenv == nil {
+	customGetenv := deps.Getenv != nil
+	if !customGetenv {
 		deps.Getenv = os.Getenv
 	}
 	if deps.Boards == nil {
@@ -306,13 +324,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
-	global := flag.NewFlagSet("metronome", flag.ContinueOnError)
-	global.SetOutput(errOut)
-	global.Usage = func() { fmt.Fprint(errOut, usage) }
-	server := global.String("server", envOr("METRONOME_URL", defaultServer), "")
 	actorEnv := os.Getenv("METRONOME_ACTOR")
-	actor := global.String("as", envOr("METRONOME_ACTOR", os.Getenv("USER")), "")
-	requestID := global.String("request-id", "", "")
+	global, server, actor, requestID := globalFlags(errOut)
 	if err := global.Parse(args); err != nil {
 		return 2
 	}
@@ -321,8 +334,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
-		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
+		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
 		configDir = func() (string, error) { return deps.ConfigDir, nil }
@@ -346,6 +359,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		return a.credentials.token(ctx, *server)
 	}
 	a.adoPublisher = deps.ADOPublisher
+	a.slackTransport = deps.SlackTransport
 	a.notionBase = deps.NotionBaseURL
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	a.gh = gh
@@ -363,6 +377,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if a.pullRequests == nil {
 		a.pullRequests, _ = a.prs.(github.PRSource)
 	}
+	a.changedFiles = deps.ChangedFiles
 	a.reviews = reviewSource(a.prs)
 	if deps.GitHub == nil && deps.PullRequests != nil {
 		a.reviews, _ = deps.PullRequests.(github.ReviewSource)
@@ -374,6 +389,11 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		a.projects = gh
 	}
 	if err := a.dispatch(ctx, rest[0], rest[1:]); err != nil {
+		var size secretenv.SizeError
+		if err == secretenv.ErrHandoff || errors.As(err, &size) {
+			fmt.Fprintf(errOut, "metronome serve: %s\n", err)
+			return 1
+		}
 		var status exitStatus
 		if errors.As(err, &status) {
 			return int(status)
@@ -403,6 +423,11 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
+	if cmd == "serve" {
+		if err := a.prepareServe(args); err != nil {
+			return err
+		}
+	}
 	if len(args) > 0 {
 		switch cmd + " " + args[0] {
 		case "github issues", "github publish", "ado items", "ado publish":
@@ -422,7 +447,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	case "version":
 		return a.version(ctx, args)
 	case "serve":
-		return a.serve(ctx, args)
+		return a.serve(ctx)
 	case "backup":
 		return a.backup(ctx, args)
 	case "migrate-store":
@@ -475,6 +500,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.answer(ctx, args)
 	case "proposal":
 		return a.proposal(ctx, args)
+	case "settings":
+		return a.personSettings(ctx, args)
 	case "slack":
 		return a.slack(ctx, args)
 	case "rule":
@@ -500,53 +527,23 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 
 var instanceApplied = func(engineStart, applied int64) {}
 
-func (a *app) serve(ctx context.Context, args []string) error {
-	fs := newFlags("serve")
-	addr := fs.String("addr", "127.0.0.1:7340", "")
-	dbPath := fs.String("db", "metronome.db", "")
-	dbEnv := fs.String("db-env", "", "")
-	tick := fs.Duration("tick", 30*time.Second, "")
-	configPath := fs.String("config", "", "")
-	var secretNames []string
-	fs.Func("secret-file", "", func(name string) error {
-		secretNames = append(secretNames, name)
-		return nil
-	})
-	filesOnly := fs.Bool("secret-files-only", false, "")
-	mergeAuth := authFlags(fs)
-	if err := parse(fs, args, 0); err != nil {
-		return err
-	}
-	files, err := resolveSecretFiles(secretNames)
-	if err != nil {
-		return err
-	}
-	a.fileSecrets = files
-	if a.auth != nil && len(files) != 0 {
-		getenv := a.auth.getenv
-		a.auth.getenv = func(name string) string {
-			if name == appKeyEnv+"_FILE" && files[appKeyEnv] != "" {
-				return ""
-			}
-			if value, ok := files[name]; ok {
-				return value
-			}
-			return getenv(name)
-		}
-	}
-	var slackToken string
-	if !*filesOnly {
-		slackToken, err = a.takeSlackToken()
-		if err != nil {
-			return err
-		}
+func (a *app) serve(ctx context.Context) error {
+	startup := a.startup
+	fs, addr, dbPath, dbEnv, tick, configPath, mergeAuth := startup.fs, startup.addr, startup.dbPath,
+		startup.dbEnv, startup.tick, startup.configPath, startup.mergeAuth
+	filesOnly := *startup.filesOnly
+	var slackToken, slackAppToken string
+	if !filesOnly {
+		slackToken, slackAppToken = a.serveSlackTokens()
 	}
 	var cfg instance.Config
 	var branding *brand.Assets
 	var configErr error
 	if *configPath != "" {
-		var err error
-		cfg, err = instance.Load(*configPath, mergeAuth)
+		err := startup.readErr
+		if err == nil {
+			cfg, err = instance.ParseWith(startup.snapshot.Config, mergeAuth)
+		}
 		if err == nil {
 			err = cfg.ResolveActors(a.client.Actor)
 		}
@@ -565,10 +562,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	if *filesOnly && configErr != nil {
+	if filesOnly && configErr != nil {
 		return configErr
 	}
-	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, *filesOnly); err != nil {
+	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, filesOnly); err != nil {
 		return err
 	}
 	if err := a.loadGitHubApp(); err != nil {
@@ -580,11 +577,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if configErr != nil {
 		return configErr
 	}
-	if *filesOnly {
-		slackToken, err = a.takeSlackToken()
-		if err != nil {
-			return err
-		}
+	if startup.screenErr != nil {
+		return startup.screenErr
+	}
+	if filesOnly {
+		slackToken, slackAppToken = a.serveSlackTokens()
 	}
 	if cfg.Slack != nil && slackToken == "" {
 		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
@@ -593,7 +590,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {
-			if value := a.secretLookup(name); value != "" {
+			if value := a.serveGetenv(name); value != "" {
 				connectorSecrets = append(connectorSecrets, value)
 			}
 		}
@@ -606,16 +603,18 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: workstream_defaults: %v", *configPath, err)
 	}
-	for _, profile := range cfg.Connectors {
-		if profile.Kind == "notion" && profile.TokenEnv == *dbEnv {
-			return usagef("Notion token_env cannot also be used by --db-env")
-		}
+	if startup.dbErr != nil {
+		return startup.dbErr
 	}
-	db, err := resolveDBWith(fs, "db", *dbPath, "db-env", *dbEnv, a.secretLookup)
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, a.serveGetenv)
 	if err != nil {
 		return err
 	}
 	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
+	if len(connectorSecrets) != 0 {
+		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
+		sortSecrets(a.intakeStderrSecrets)
+	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -693,7 +692,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if *configPath != "" {
 		loops = a.instanceLoops(cfg)
 		if cfg.Slack != nil && cfg.Auth != nil {
-			loops = append(loops, a.slackLoop(cfg, eng, slackToken))
+			loops = append(loops, a.slackLoops(cfg, eng, slackToken, slackAppToken)...)
 		}
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
 	} else {
@@ -774,7 +773,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 	if *dest == "" {
 		return usagef("--to FILE is required")
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -797,6 +796,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 func (a *app) board(ctx context.Context, args []string) error {
 	fs := newFlags("board")
 	ws := fs.String("workstream", "", "")
+	group := fs.String("group", "", "")
 	label := fs.String("label", "", "")
 	asJSON := fs.Bool("json", false, "")
 	if err := parse(fs, args, 0); err != nil {
@@ -805,6 +805,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	var b api.Board
 	query := url.Values{"workstream": {*ws}}
 	fs.Visit(func(option *flag.Flag) {
+		if option.Name == "group" {
+			query.Set("group", *group)
+		}
 		if option.Name == "label" {
 			query.Set("label", *label)
 		}
@@ -877,6 +880,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 			note, incomplete := b.ReviewReads[sl.ID]
 			if incomplete {
 				reviewNotes = append(reviewNotes, reviewReadLine(sl.ID, note))
+			}
+			if hold := sl.ReviewHold; hold != nil {
+				reviewNotes = append(reviewNotes, fmt.Sprintf("%s: review held: %s (%d threads)", sl.ID, hold.Reason, len(hold.Threads)))
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl, incomplete), slots(sl), dash(sl.RunID), pr, sl.Title)
 		}
@@ -1108,7 +1114,7 @@ func (a *app) backlog(ctx context.Context, args []string) error {
 
 func (a *app) plan(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: plan start|propose|approve|send-back|drop")
+		return usagef("usage: plan start|propose|approve|decide|send-back|drop")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -1156,9 +1162,12 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			return err
 		}
 		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/propose", api.ProposeRequest{Slices: plan.Slices, Decisions: plan.Decisions, Approver: *approver})
-	case "approve":
-		fs := newFlags("plan approve")
-		tier := fs.Int("tier", -1, "")
+	case "approve", "decide":
+		fs := newFlags("plan " + sub)
+		tier := -1
+		if sub == "approve" {
+			fs.IntVar(&tier, "tier", -1, "")
+		}
 		revision := fs.Int64("revision", 0, "")
 		var overrides []flow.DecisionOverride
 		fs.Func("decide", "", func(value string) error {
@@ -1185,24 +1194,40 @@ func (a *app) plan(ctx context.Context, args []string) error {
 		if len(overrides) > 0 && req.Revision == nil {
 			return usagef("--decide requires --revision")
 		}
-		if *tier >= 0 {
-			req.Tier = tier
+		if sub == "decide" {
+			if req.Revision == nil || len(overrides) == 0 {
+				return usagef("plan decide requires --revision and --decide K=TEXT")
+			}
+			return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/decide", api.DecideRequest{Revision: req.Revision, Decisions: overrides})
+		}
+		if tier >= 0 {
+			req.Tier = &tier
 		}
 		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/approve", req)
 	case "send-back":
 		fs := newFlags("plan send-back")
 		reason := fs.String("reason", "", "")
+		revision := fs.Int64("revision", 0, "")
 		if err := parse(fs, args, 1); err != nil {
 			return err
 		}
 		if strings.TrimSpace(*reason) == "" {
 			return usagef("--reason TEXT is required")
 		}
-		return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/send-back", api.SendBackRequest{Reason: *reason})
+		req := api.SendBackRequest{Reason: *reason}
+		fs.Visit(func(option *flag.Flag) {
+			if option.Name == "revision" {
+				req.Revision = revision
+			}
+		})
+		if req.Revision != nil && *revision <= 0 {
+			return usagef("--revision must be positive")
+		}
+		return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/send-back", req)
 	case "drop":
 		return a.itemOnly(ctx, args, "plan drop", "/plan/drop")
 	}
-	return usagef("usage: plan start|propose|approve|send-back|drop")
+	return usagef("usage: plan start|propose|approve|decide|send-back|drop")
 }
 
 func (a *app) owner(ctx context.Context, args []string) error {
@@ -1728,16 +1753,43 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 		if len(res.RequiredChecksUnavailable) > 0 {
 			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
 		}
+		held := heldReviewSummary(res.Held)
 		if err != nil {
-			return fmt.Errorf("%w%s; first: %s", err, notice, res.Errors[0])
+			return fmt.Errorf("%w%s%s; first: %s", err, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
 		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary + notice)
+		reporter.Summarize(summary + held + notice)
 	}
 	return err
+}
+
+func heldReviewSummary(held map[string]github.HeldReview) string {
+	if len(held) == 0 {
+		return ""
+	}
+	byKind := map[string][]string{}
+	for _, id := range slices.Sorted(maps.Keys(held)) {
+		observation := held[id]
+		detail := id
+		if observation.Kind == flow.ReviewHoldUnknown {
+			detail += ": " + observation.Reason
+		}
+		byKind[observation.Kind] = append(byKind[observation.Kind], detail)
+	}
+	var groups []string
+	for _, kind := range []string{flow.ReviewHoldUnknown, flow.ReviewHoldThreads, flow.ReviewHoldPending} {
+		if details := byKind[kind]; len(details) > 0 {
+			groups = append(groups, fmt.Sprintf("%d on %s (%s)", len(details), kind, strings.Join(details, ", ")))
+		}
+	}
+	segment := []rune("; held: " + strings.Join(groups, ", "))
+	if len(segment) > 120 {
+		return string(segment[:119]) + "…"
+	}
+	return string(segment)
 }
 
 func (a *app) printPoll(res github.PollResult) error {
@@ -1801,12 +1853,19 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	}
 	fs := newFlags("workstream " + sub)
 	if sub == "list" {
+		group := fs.String("group", "", "")
 		asJSON := fs.Bool("json", false, "")
 		if err := parse(fs, args[1:], 0); err != nil {
 			return err
 		}
+		path := "/v1/workstreams"
+		fs.Visit(func(option *flag.Flag) {
+			if option.Name == "group" {
+				path = "/v1/workstreams?group=" + url.QueryEscape(*group)
+			}
+		})
 		var views []flow.WorkstreamView
-		if err := a.client.Get(ctx, "/v1/workstreams", &views); err != nil {
+		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}
 		if *asJSON {
@@ -1827,6 +1886,11 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			}
 		}
 		for _, ws := range views {
+			if len(ws.Groups) > 0 {
+				fmt.Fprintf(a.out, "%s groups: %s\n", ws.Name, strings.Join(ws.Groups, ", "))
+			}
+		}
+		for _, ws := range views {
 			var fields []string
 			for field, source := range ws.Sources {
 				if source == flow.SettingSourceDefaults {
@@ -1844,7 +1908,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return usagef("usage: workstream create|set|list")
 	}
 	var p flow.PartialLimits
-	var adoptLabel, runAs, repos, ownerOnClaim *string
+	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
@@ -1864,6 +1928,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		runAs = fs.String("run-as", "", "")
 		ownerOnClaim = fs.String("owner-on-claim", "", "")
 		repos = fs.String("repos", "", "")
+		groups = fs.String("groups", "", "")
 		changes = fs.String("changes-requested", "", "")
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
@@ -1884,9 +1949,10 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
+		reposSet, groupsSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
+			groupsSet = groupsSet || f.Name == "groups"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
@@ -1939,6 +2005,16 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				list = strings.Split(*repos, ",")
 			}
 			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/repos", api.ReposRequest{Repos: list})
+		}
+		if groupsSet {
+			if fs.NFlag() != 1 {
+				return usagef("--groups cannot be combined with other settings")
+			}
+			list := []string{}
+			if *groups != "" {
+				list = strings.Split(*groups, ",")
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/groups", api.GroupsRequest{Groups: list})
 		}
 	}
 	labelSet, identitySet := false, false

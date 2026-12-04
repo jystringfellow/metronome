@@ -194,6 +194,7 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 	if sl.PR == nil || sl.PR.Repo != snap.Repo || sl.PR.Number != snap.Number {
 		return
 	}
+	read.pinHold(sl)
 	p.readActivity(ctx, snap, read, readFull)
 	activity := read.Activity
 	if read.Truncated || activity == nil || activity.Viewer == "" {

@@ -113,6 +113,9 @@ func HoldMessage(asks []Flag) string {
 }
 
 func (s *State) blockMessage(sl *Slice, detailed bool) string {
+	if sl.AmendHold {
+		return "held for a plan amend"
+	}
 	wait, hold := s.waitMessage(sl, detailed), HoldMessage(s.holdAsks(sl))
 	if wait != "" && hold != "" {
 		return wait + ", " + hold
@@ -130,6 +133,10 @@ func SourceTargetID(target string) string {
 
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	if it.Amend != nil {
+		amend := *it.Amend
+		it.Amend = &amend
+	}
 	it.SourceTargetID = SourceTargetID(it.SourceTarget)
 	if it.Assignment != nil {
 		assignment := *it.Assignment
@@ -142,6 +149,11 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.ReviewHold != nil {
+		hold := *sl.ReviewHold
+		hold.Threads = slices.Clone(hold.Threads)
+		sl.ReviewHold = &hold
+	}
 	if sl.BranchUpdate != nil {
 		attempt := *sl.BranchUpdate
 		sl.BranchUpdate = &attempt

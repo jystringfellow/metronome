@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -308,6 +309,16 @@ func fakePairedADO(args []string) (int, error) {
 			values = append(values, item(id))
 		}
 		return 0, json.NewEncoder(os.Stdout).Encode(map[string]any{"count": len(values), "value": values})
+	case "workitemtypes":
+		switch connectorArg(args, "type=") {
+		case "Feature":
+			fmt.Fprintln(os.Stdout, `{"name":"Feature","states":[{"name":"New"},{"name":"In Progress"},{"name":"Done"}]}`)
+		case "Product Backlog Item":
+			fmt.Fprintln(os.Stdout, `{"name":"Product Backlog Item","states":[{"name":"New"},{"name":"Committed"},{"name":"Done"}],"transitions":{"New":[{"to":"Committed"}]}}`)
+		default:
+			return 0, fmt.Errorf("unexpected metadata request")
+		}
+		return 0, nil
 	case "workitems":
 		var id int
 		fmt.Sscanf(connectorArg(args, "id="), "%d", &id)
@@ -325,6 +336,20 @@ func fakePairedADO(args []string) (int, error) {
 			return 0, err
 		}
 		updated := item(id)
+		if patch[0].Op != "test" || patch[0].Path != "/rev" || patch[0].Value != float64(updated.Rev) {
+			return 0, fmt.Errorf("missing revision guard")
+		}
+		for _, change := range patch {
+			if change.Path != "/fields/System.State" {
+				continue
+			}
+			if updated.Fields["System.WorkItemType"] == "Feature" && change.Value == "Committed" || id == 10 && fileExists(filepath.Join(dir, "deny-state")) {
+				return 7, nil
+			}
+		}
+		if id == 10 && fileExists(filepath.Join(dir, "fail-fallback")) {
+			return 8, nil
+		}
 		for _, change := range patch {
 			if key, ok := strings.CutPrefix(change.Path, "/fields/"); ok {
 				if key == "System.AssignedTo" {
@@ -889,5 +914,181 @@ func TestServePairedSources(t *testing.T) {
 	stop()
 	if read("calls") != prior {
 		t.Fatal("changed instance contacted its provider without a source edit")
+	}
+}
+
+func TestSourceListEffectiveMapsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	const notionID = "00000000-0000-0000-0000-000000000001"
+	profiles := []instance.Connector{
+		{Name: "boards", Kind: "ado", Org: "https://dev.azure.com/example", Projects: []string{"Team"}, Instance: "team", Assignee: "team@example.com"},
+		{Name: "issues", Kind: "github", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}, Instance: "team"},
+		{Name: "pages", Kind: "notion", Databases: []string{notionID}, TokenEnv: "EXAMPLE_NOTION_BEARER", Publish: true, StatusMap: map[string]string{}},
+	}
+	data := map[string]any{"version": 1, "actor": "operator", "connectors": profiles, "workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}}}
+	deps := cli.Deps{Self: []string{"false"}}
+	client, _, stop := startStoredLoopService(t, db, config, data, deps)
+	for _, args := range [][]string{
+		{"unpaired", "--command", "issues", "--param", "repo=acme/app"},
+		{"ado", "--command", "boards", "--param", "project=Team", "--param", "query=00000000-0000-0000-0000-000000000001"},
+		{"notion", "--command", "pages", "--param", "database=" + notionID, "--param", "owner=owner", "--param", "ready_statuses=Ready"},
+		{"github", "--command", "issues", "--param", "repo=acme/app", "--param", "project=acme/3"},
+	} {
+		runLoopCLI(t, client, 0, append([]string{"source", "add", "default"}, args...)...)
+	}
+	list := func() []api.SourceView {
+		t.Helper()
+		var views []api.SourceView
+		if err := client.Get(t.Context(), "/v1/workstreams/default/sources", &views); err != nil {
+			t.Fatal(err)
+		}
+		output := runLoopCLI(t, client, 0, "source", "list", "default", "--json")
+		var cliViews []api.SourceView
+		if err := json.Unmarshal([]byte(output), &cliViews); err != nil || !reflect.DeepEqual(views, cliViews) {
+			t.Fatal(output, views, err)
+		}
+		if len(views) != 4 || views[0].Name != "ado" || views[1].Name != "github" || views[2].Name != "notion" || views[3].Name != "unpaired" ||
+			views[3].Paired || views[3].StateMap != nil || views[3].TypeStateMaps != nil {
+			t.Fatal(views)
+		}
+		return views
+	}
+	first := list()
+	if first[0].StateMap["claimed"] != "Committed" || first[1].StateMap["claimed"] != "In progress" || first[2].StateMap == nil || len(first[2].StateMap) != 0 {
+		t.Fatal(first)
+	}
+	if table := runLoopCLI(t, client, 0, "source", "list", "default"); !strings.Contains(table, "NAME") || strings.Contains(table, "state_map") || strings.Contains(table, "Committed") {
+		t.Fatal(table)
+	}
+	stop()
+	profiles[0].StateMap = instance.StateMap{Flat: map[string]string{"claimed": "In Progress"}, ByType: map[string]map[string]string{"Feature": {}}}
+	client, _, stop = startStoredLoopService(t, db, config, data, deps)
+	updated := list()[0]
+	if updated.Revision != first[0].Revision || updated.Target != first[0].Target || updated.PublishTarget != first[0].PublishTarget ||
+		updated.StateMap["claimed"] != "In Progress" || updated.TypeStateMaps["Feature"] == nil || len(updated.TypeStateMaps["Feature"]) != 0 {
+		t.Fatal(updated)
+	}
+	stop()
+	profiles[0].Org = "https://dev.azure.com/team"
+	profiles[1].Projects = nil
+	client, _, stop = startStoredLoopService(t, db, config, data, deps)
+	defer stop()
+	stale := list()
+	for _, view := range stale[:2] {
+		if !view.Paired || view.StateMap != nil || view.TypeStateMaps != nil {
+			t.Fatal(view)
+		}
+	}
+}
+
+func TestADOConnectorPublishesAndAdvances(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, wantState, marker string
+		mapping                       map[string]string
+		byType                        map[string]map[string]string
+		stateOnly, warn, fail         bool
+		patches, metadata             int
+	}{
+		{"flat override", "Feature", "In Progress", "", map[string]string{"claimed": "In Progress", "adopted": "In Progress", "done": "Done"}, nil, false, false, false, 3, 0},
+		{"empty map", "Feature", "New", "", map[string]string{}, nil, false, false, false, 3, 0},
+		{"type override", "Feature", "In Progress", "", nil, map[string]map[string]string{"feature": {"claimed": "In Progress"}}, false, false, false, 3, 0},
+		{"empty type", "Feature", "New", "", nil, map[string]map[string]string{"feature": {}}, false, false, false, 3, 0},
+		{"legacy mixed batch", "Feature", "New", "", nil, nil, false, true, false, 4, 1},
+		{"state-only isolation", "Feature", "New", "", nil, nil, true, true, false, 3, 1},
+		{"failed fallback", "Feature", "New", "fail-fallback", nil, nil, false, false, true, 2, 1},
+		{"valid state denied", "Product Backlog Item", "New", "deny-state", nil, nil, true, false, true, 1, 1},
+		{"valid multi-op failure", "Product Backlog Item", "New", "deny-state", nil, nil, false, false, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			dir := e.dir
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
+			t.Setenv("EXAMPLE_FIXTURES", dir)
+			t.Setenv("METRONOME_TEST_HELPER", "1")
+			t.Setenv("GORACE", "atexit_sleep_ms=0")
+			write := func(name string, data []byte, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), data, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(name string) []byte {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			write("az", []byte("#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-az \"$@\"\n"), 0700)
+			if tc.marker != "" {
+				write(tc.marker, nil, 0600)
+			}
+			const assignee = "team@example.com"
+			const tag = "metronome:claimed:boards"
+			for number, kind := range map[int]string{10: tc.kind, 11: "Product Backlog Item"} {
+				item := fakeAzureItem{ID: number, Rev: 1, Fields: map[string]any{"System.TeamProject": "Team", "System.WorkItemType": kind, "System.State": "New", "System.Tags": ""}}
+				if number == 10 && tc.stateOnly {
+					item.Fields["System.Tags"] = tag
+					item.Fields["System.AssignedTo"] = map[string]string{"uniqueName": assignee}
+				}
+				encoded, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(fmt.Sprintf("azure-%d.json", number), encoded, 0600)
+			}
+			const source = "boards"
+			profile := instance.Connector{Name: source, Kind: "ado", Org: "https://dev.azure.com/example", Projects: []string{"Team"}, Instance: source,
+				Assignee: assignee, StateMap: instance.StateMap{Flat: tc.mapping, ByType: tc.byType}}
+			policy, err := (instance.Config{Connectors: []instance.Connector{profile}}).LoopPolicy(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := policy.ResolveSource("default", source, source, map[string]string{"project": "Team", "query": "00000000-0000-0000-0000-000000000001"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const owner = "team"
+			e.ok("operator", "workstream", "set", "default", "--execute", "2", "--review", "2")
+			plan := []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}
+			e.ok(owner, "backlog", "sync", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{
+				{Ref: "AB#10", Title: "First", Owner: owner, Slices: plan}, {Ref: "AB#11", Title: "Second", Owner: owner, Slices: plan},
+			}}))
+			for _, id := range []string{"I1", "I2"} {
+				e.ok(owner, "plan", "start", id)
+				e.ok("planner", "plan", "propose", id, "--slices", e.file("plan.json", plan))
+				e.ok(owner, "plan", "approve", id)
+				e.ok("runner", "next", "--runner", "team", "--slice", id+".1")
+			}
+			e.ok("runner", "submit", "R1", "--branch", "example")
+			e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "42", "--head", "abc")
+			cmd := append([]string{"publish", "--workstream", "default", "--name", source, "--", os.Args[0], "paired-metronome"}, resolved.Publish...)
+			out, notes, code := e.runOutput(owner, cmd...)
+			if (code != 0) != tc.fail || strings.Contains(notes, "AB#10: invalid State") != tc.warn || tc.warn && strings.Contains(out, "set AB#10") {
+				t.Fatal(code, out, notes)
+			}
+			client := api.Client{BaseURL: e.serverURL(), Actor: owner, HTTP: e.http}
+			var batch api.PublishBatch
+			if err := client.Get(t.Context(), "/v1/workstreams/default/publishers/boards/batch", &batch); err != nil ||
+				tc.fail && (batch.Cursor != 0 || len(batch.Transitions) == 0) || !tc.fail && (batch.Cursor == 0 || len(batch.Transitions) != 0) {
+				t.Fatal(batch, err)
+			}
+			patches, calls := read("patches"), read("calls")
+			if bytes.Count(patches, []byte("\n")) != tc.patches || bytes.Count(calls, []byte(`"workitemtypes"`)) != tc.metadata {
+				t.Fatal(string(patches), string(calls))
+			}
+			first, second := read("azure-10.json"), read("azure-11.json")
+			if !bytes.Contains(first, []byte(fmt.Sprintf(`"System.State":%q`, tc.wantState))) || !tc.fail &&
+				(!bytes.Contains(first, []byte(tag)) || !bytes.Contains(first, []byte(assignee)) || !bytes.Contains(second, []byte(tag)) ||
+					!bytes.Contains(patches, []byte("https://github.com/acme/app/pull/42"))) || tc.fail && bytes.Contains(second, []byte(tag)) {
+				t.Fatal(string(first), string(second), string(patches))
+			}
+			if !tc.fail && tc.mapping == nil && !bytes.Contains(second, []byte(`"System.State":"Committed"`)) || tc.mapping != nil && len(tc.mapping) == 0 && bytes.Contains(patches, []byte("/fields/System.State")) {
+				t.Fatal(string(second), string(patches))
+			}
+		})
 	}
 }

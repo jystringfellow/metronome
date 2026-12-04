@@ -1,25 +1,34 @@
-# Slack proposal notices
+# Slack ask and proposal notices
 
-Metronome can DM the named recipient of a pending proposal a link to review it on the board. Slack
-gets generic status and the link, not the proposal's contents. With no Slack block, no sender runs.
+Metronome can DM the named recipient of a pending proposal a link to review it on the board, with optional
+Confirm and Decline buttons. Slack gets generic status and the link, not the proposal's contents. The same
+app sends buttonless DMs to the current owner of an open ask. With no Slack block, neither the sender nor
+the Socket Mode receiver runs.
 With authentication disabled, Metronome rejects a Slack block and sends no Slack notices.
 
 ## Test setup
 
-Install a Slack app with a bot token in a test workspace. Check the app's granted bot scopes against
-the Slack method references before running the test:
+Install a Slack app with a bot token in a test workspace. To enable buttons, enable Interactivity and
+Socket Mode and create an app-level token with `connections:write`. No public request URL is needed.
+Check the app's granted scopes before running the test:
 
 | Method | Access to check |
 | --- | --- |
 | [`auth.test`](https://docs.slack.dev/reference/methods/auth.test/) | Bot token for the workspace |
-| [`users.lookupByEmail`](https://docs.slack.dev/reference/methods/users.lookupByEmail/) | [`users:read.email`](https://docs.slack.dev/reference/scopes/users.read.email/) together with `users:read` |
+| [`users.lookupByEmail`](https://docs.slack.dev/reference/methods/users.lookupByEmail/), [`users.info`](https://docs.slack.dev/reference/methods/users.info/) | [`users:read.email`](https://docs.slack.dev/reference/scopes/users.read.email/) together with `users:read` |
 | [`conversations.open`](https://docs.slack.dev/reference/methods/conversations.open/) | `im:write` for a one-person DM |
-| [`chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage/), [`chat.update`](https://docs.slack.dev/reference/methods/chat.update/) | `chat:write` |
+| [`chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage/), [`chat.update`](https://docs.slack.dev/reference/methods/chat.update/), [`chat.postEphemeral`](https://docs.slack.dev/reference/methods/chat.postEphemeral/) | `chat:write` |
+| [`apps.connections.open`](https://docs.slack.dev/reference/methods/apps.connections.open/) | App-level token with `connections:write` |
 
-Put the bot token in `METRONOME_SLACK_BOT_TOKEN` through the operator's secret store, not in JSON or
-the command line. The `slack check` process and `serve` capture and unset it; logging and health
-redaction retain the exact secret after it leaves the environment. The runner, manager, intake,
-publisher, notify, browser, `az`, and `gh` launchers also strip this variable independently.
+Put the bot token in `METRONOME_SLACK_BOT_TOKEN` and the app token in `METRONOME_SLACK_APP_TOKEN` through
+the operator's secret store, not in JSON or the command line. `slack check` captures and unsets both;
+`serve` captures both and removes them from its initial environment through the
+[startup handoff](operations.md#startup-secret-handling). Logging and health redaction retain the exact
+secrets. The runner, manager, intake, publisher,
+notify, browser, `az`, and `gh` launchers strip both independently. With only the bot token, `serve`
+still sends link-only proposal notices and buttonless ask DMs. Slack does not support `--secret-file`
+delivery for its tokens; `--secret-files-only` rejects either direct token, so do not use that mode
+with a Slack block.
 
 Configure the instance:
 
@@ -42,8 +51,9 @@ Configure the instance:
 
 Set `board_url` to the URL that serves the board, including its path if applicable. Set `auth.board_origin`
 to the origin without a path for [board sessions](authentication.md#board-sign-in). Recipients need
-access to sign in to that board. To test the same identity gate and post and edit a generic test DM
-without reading any proposals, run:
+access to sign in to that board. The full diagnostic requires both tokens. It opens a Socket Mode
+connection, waits for `hello`, checks the recipient using both identity methods, and posts and edits
+a generic test DM without reading proposals:
 
 ```sh
 metronome slack check --config instance.json --email pat@example.com
@@ -57,9 +67,9 @@ return `is_email_confirmed: true` and explicit false values for `deleted`, `is_b
 A true value for any of `is_external`, `is_stranger`, `is_workflow_bot` or `is_app_user` also denies
 delivery. These supplemental flags can be absent; their absence does not establish workspace membership.
 A scope grant, successful lookup, or the OIDC claim is not proof of Slack email confirmation. If the
-confirmation flag or another required field is missing, neither the diagnostic nor the sender opens a DM. For rollout,
-the maintainer records the sanitized `slack check` output from a real test workspace in the PR
-description, not the raw Slack response.
+confirmation flag or another required field is missing, the identity gate fails closed. For rollout,
+the maintainer records sanitized `slack check` output and a real test-workspace DM, decision and update
+in the PR description, not raw Slack responses.
 
 ## Delivery and Retry
 
@@ -71,11 +81,68 @@ aggregate counts by skip reason, without identifying recipients.
 Run one active sender per event store. Delivery is at least once: a crash or timeout after Slack accepts
 the post but before Metronome records its receipt can lead to another DM. After the receipt is recorded,
 even after a restart, Metronome edits the same message in the recorded workspace and retries failed edits
-on a later scheduled pass. The event log holds the workspace, channel, timestamp and last rendered revision,
-not the message body, lookup address or token. The public event feed does not expose the receipt.
+on a later scheduled pass. The event log holds the workspace, recipient, channel, timestamp, whether
+buttons were posted, and the last rendered revision, not the message body, lookup address or token.
+The public event feed does not expose the receipt.
 
 The DM follows recorded confirmation and its linked result, decline, withdrawal, or expiry. Confirmation
 and its successful effect are recorded together today; if no result is recorded, the notice stops at the
-decision. The sender never confirms a proposal or retries its effect. All notices are link-only regardless
-of tier; there are no Slack buttons, callbacks, or new action kinds. The link shows the pinned proposal,
-with Confirm and Decline only for the signed-in addressee while it remains pending.
+decision. An update removes the buttons. The sender never confirms a proposal or retries its effect.
+
+## Ask DMs
+
+A decide, answer, approve, verify, merge, or review ask flag gets one DM per ownership span. The message
+contains the item ref and title, slice or item-level label, ask type, up to 240 characters of the
+normalized question, a next-step hint, and an item link. Unlike proposal notices, these messages disclose
+a question preview to Slack; do not put secrets in questions. Merge and review hints point to GitHub.
+Generic PR review waits are not ask flags and are neither sent nor counted as skips. There are no reminders.
+
+When the ask moves, the old DM is edited to name the next owner (or say it is no longer assigned).
+The new owner gets a new DM if the ask is still open, even when it returns to a previous owner. A later
+close does not overwrite earlier move edits. A close edits the most recent DM with the recorded resolution
+and resolver, if any, but never the answer text. There is nothing to edit for an unsent span. Edits use
+the original workspace and continue even after the recipient opts out.
+
+`metronome settings show` shows your effective preference. `metronome settings slack off` stops new
+ask posts to you; `metronome settings slack each` (the default) enables posts for open spans without
+receipts. There is no digest. The corresponding API is `GET /v1/me/settings` and
+`POST /v1/me/settings/notify-slack` with `{"mode":"off"}` or `{"mode":"each"}`. Only the verified signed-in
+person can read or change their own setting. This is the personal native Slack **ask** exception to
+F129(7): operators still configure the instance and notify command, and this preference changes neither
+proposal DMs nor the notify-command protocol.
+
+In `/healthz`, `slack_asks.skipped` gives last-observed counts of open asks whose current owner has not
+received a DM. Posts with a receipt pending are reported separately, not counted as skips. An empty
+owner counts as `no_owner`; otherwise invalid actor, denied domain, missing Slack user, or denied Slack
+identity takes precedence over `off`. A missing key is zero. Verification rotates through large backlogs,
+so mapping results can reflect an earlier pass; a mapping that has not been checked does not count as
+`off`. A failed Slack workspace or user lookup invalidates the affected observations; transport errors
+are not identity skips. Ask work has its own budget after proposal work. The budget stops new writes
+from starting; a write already started keeps the Slack client's normal request timeout and a separate
+receipt-recording window, subject to service cancellation. Slack's `Retry-After` cools down only the
+affected API method.
+
+The event log stores the ownership span, operation, workspace, channel and timestamp, not the question,
+answer, or token. The public event feed redacts receipts. If Slack confirms a write but the tracker
+cannot confirm the receipt, the sender keeps it in a bounded in-memory queue and retries only recording.
+A full queue prevents further writes. A lost Slack response, a crash before a durable receipt, or a fenced
+ambiguous commit that did not land can still cause a duplicate. A committed receipt survives restart.
+## Decisions in Slack
+
+Only newly posted pending notices can get buttons, and only after the first Socket Mode `hello`.
+Metronome takes the maximum of the item's predicted and confirmed tiers and any pinned proposal tier.
+An explicitly predicted zero or a recorded confirmation of zero counts; a defaulted tier without
+recorded confirmation or an unresolved tier does not. Tier 3 and unknown tiers are link-only. The board
+link remains the fallback, and old messages never gain buttons.
+
+Metronome matches the workspace, clicking user, channel and original message timestamp to the durable
+button receipt. It verifies the clicker with fresh `users.info` against the action's named addressee and
+the same email and workspace rule used for posting. A callback's display name, email, text or response
+URL is not evidence. Both decisions recheck the current tier and proposal rules under the engine lock.
+Authorized history records the proposer, the person who acted and `via: slack` with the Slack team and
+user IDs. A confirmation commits its linked effect and decision together; a decline only closes the proposal.
+
+Metronome ACKs envelopes before checking identity or committing. An ACK is not proof of a decision. After
+a crash or busy reply, click again if the proposal is still pending, or use the board. Slack redelivery cannot
+apply the same decision twice; Metronome only reports an earlier result for the same verified Slack decision.
+Other refused clicks get a generic best-effort reply. Health reports `busy` and `ephemeral_failed` counts.

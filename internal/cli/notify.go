@@ -61,7 +61,7 @@ func notifyRound(ws string, config instance.Notify) func(context.Context, *app) 
 			carry = append(carry, wait.ID)
 			pairs = append(pairs, pair)
 		}
-		if err := runNotify(ctx, local.secretFileEnv(os.Environ()), config.Command, batch, issued); err != nil {
+		if err := runNotify(ctx, local.secretFileEnv(local.inheritedEnviron()), config.Command, batch, issued); err != nil {
 			return err
 		}
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -148,7 +148,7 @@ func notifyRulesRound(ws string, config instance.Notify, gate *notifyGate) func(
 			Workstream string          `json:"workstream"`
 			Waits      []flow.RulePair `json:"waits"`
 		}{ws, batch.Matches}
-		err := runDeliveryWithStart(roundCtx, local.secretFileEnv(os.Environ()), config.Command, "METRONOME_WAITS", "waits.json", payload,
+		err := runDeliveryWithStart(roundCtx, local.secretFileEnv(local.inheritedEnviron()), config.Command, "METRONOME_WAITS", "waits.json", payload,
 			[]string{"METRONOME_WORKSTREAM=" + ws, "METRONOME_NOTIFY_PHASE=rules"}, issued,
 			deliveryErrors{errRuleInput, errRuleCommand, errRuleReport}, gate.start)
 		if err != nil {

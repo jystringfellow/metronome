@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,11 +19,20 @@ const maxResponse = 1 << 20
 type Client struct {
 	base, token string
 	http        http.Client
+	now         func() time.Time
+	mu          sync.Mutex
+	retryUntil  map[string]time.Time
+	buttons     atomic.Bool
 }
 
 func New(token string) *Client {
-	return &Client{base: "https://slack.com/api", token: token, http: http.Client{
-		Timeout: 10 * time.Second,
+	return NewWithTransport(token, nil)
+}
+
+func NewWithTransport(token string, transport http.RoundTripper) *Client {
+	return &Client{base: "https://slack.com/api", token: token, now: time.Now, retryUntil: make(map[string]time.Time), http: http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -33,11 +44,23 @@ type envelope struct {
 	Error string `json:"error"`
 }
 
-type rateLimitError struct{ message string }
+type rateLimitError struct {
+	method string
+	until  time.Time
+	delay  string
+}
 
-func (e rateLimitError) Error() string { return e.message }
+func (e rateLimitError) Error() string {
+	return fmt.Sprintf("Slack %s: rate limited%s", e.method, e.delay)
+}
 
 func (c *Client) call(ctx context.Context, method string, query url.Values, body any, result any) (envelope, error) {
+	c.mu.Lock()
+	until := c.retryUntil[method]
+	c.mu.Unlock()
+	if c.now().Before(until) {
+		return envelope{}, rateLimitError{method: method, until: until}
+	}
 	endpoint := c.base + "/" + method
 	verb := http.MethodPost
 	var requestBody io.Reader
@@ -65,10 +88,19 @@ func (c *Client) call(ctx context.Context, method string, query url.Values, body
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusTooManyRequests {
+		var delay string
 		if seconds, err := strconv.ParseUint(response.Header.Get("Retry-After"), 10, 32); err == nil {
-			return envelope{}, rateLimitError{fmt.Sprintf("Slack %s: rate limited (retry after %d seconds)", method, seconds)}
+			until = c.now().Add(time.Duration(seconds) * time.Second)
+			delay = fmt.Sprintf(" (retry after %d seconds)", seconds)
+		} else if deadline, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
+			until = deadline
 		}
-		return envelope{}, rateLimitError{fmt.Sprintf("Slack %s: rate limited", method)}
+		c.mu.Lock()
+		if until.After(c.retryUntil[method]) {
+			c.retryUntil[method] = until
+		}
+		c.mu.Unlock()
+		return envelope{}, rateLimitError{method: method, until: until, delay: delay}
 	}
 	if response.StatusCode != http.StatusOK {
 		return envelope{}, fmt.Errorf("Slack %s: HTTP %d", method, response.StatusCode)
@@ -116,6 +148,16 @@ func (c *Client) lookup(ctx context.Context, email string) (*user, error) {
 	return result.User, nil
 }
 
+func (c *Client) userInfo(ctx context.Context, id string) (*user, error) {
+	var result struct {
+		User *user `json:"user"`
+	}
+	if _, err := c.call(ctx, "users.info", url.Values{"user": {id}}, nil, &result); err != nil {
+		return nil, err
+	}
+	return result.User, nil
+}
+
 func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
 	var dm struct {
 		Channel struct {
@@ -131,12 +173,22 @@ func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
 	return dm.Channel.ID, nil
 }
 
-func (c *Client) writeDM(ctx context.Context, channel, ts, text string) (string, error) {
+func (c *Client) writeDM(ctx context.Context, channel, ts, text, buttonsFor string) (string, error) {
 	method := "chat.postMessage"
 	body := map[string]any{"channel": channel, "text": text, "unfurl_links": false, "unfurl_media": false}
 	if ts != "" {
 		method = "chat.update"
 		body["ts"] = ts
+		body["blocks"] = []any{}
+	} else if buttonsFor != "" {
+		button := func(id, label string) map[string]any {
+			return map[string]any{"type": "button", "action_id": id, "value": buttonsFor,
+				"text": map[string]string{"type": "plain_text", "text": label}}
+		}
+		body["blocks"] = []any{
+			map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": text}},
+			map[string]any{"type": "actions", "elements": []any{button(confirmButton, "Confirm"), button(declineButton, "Decline")}},
+		}
 	}
 	var message struct {
 		Channel string `json:"channel"`
@@ -156,10 +208,10 @@ func (c *Client) testDM(ctx context.Context, recipient string) error {
 	if err != nil {
 		return err
 	}
-	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.")
+	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.", "")
 	if err != nil {
 		return err
 	}
-	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).")
+	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).", "")
 	return err
 }

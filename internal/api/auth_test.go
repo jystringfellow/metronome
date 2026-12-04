@@ -300,6 +300,7 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				{"/run-as", `{"run_as":"svc-example"}`},
 				{"/merge", `{"on_behind":"ignore"}`},
 				{"/repos", `{"repos":["acme/app"]}`},
+				{"/groups", `{"groups":["platform"]}`},
 				{"/release", `{"claim_tiers":"all"}`},
 				{"/review", `{"quiet_seconds":120}`},
 			} {
@@ -446,6 +447,47 @@ type managementTestPolicy struct{}
 
 func (managementTestPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
 
+type sourceMapTestPolicy struct {
+	managementTestPolicy
+	eng *flow.Engine
+}
+
+func (policy *sourceMapTestPolicy) SourceStateMap(workstream string, source flow.StoredSource) flow.EffectiveStateMap {
+	value := source.Params["example"]
+	source.Params["example"] = "changed"
+	var stored string
+	policy.eng.View(func(state *flow.State) {
+		stored = state.Workstreams[workstream].Sources[source.Name].Params["example"]
+	})
+	return flow.EffectiveStateMap{Fallback: map[string]string{"claimed": stored}, ByType: map[string]map[string]string{"Feature": {"claimed": value}}}
+}
+
+func TestSourceListResolvesOutsideView(t *testing.T) {
+	policy := &sourceMapTestPolicy{}
+	st := store.NewMemory()
+	cfg := flow.DefaultConfig()
+	cfg.Loops = policy
+	eng, err := flow.NewEngine(t.Context(), cfg, st, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.eng = eng
+	svc := api.NewService(api.AuthOptions{})
+	svc.Ready(eng, st)
+	client := api.Client{BaseURL: "http://example.com", Actor: "owner", HTTP: api.LocalHTTP(svc)}
+	const path = "/v1/workstreams/example/sources"
+	if err := client.Post(t.Context(), "/v1/workstreams", "", map[string]string{"name": "example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Post(t.Context(), path, "", flow.SourceSpec{Name: "alpha", Command: "example", Params: map[string]string{"example": "Ready"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var views []api.SourceView
+	if err := client.Get(t.Context(), path, &views); err != nil || len(views) != 1 || views[0].StateMap["claimed"] != "Ready" || views[0].TypeStateMaps["Feature"]["claimed"] != "Ready" {
+		t.Fatal(views, err)
+	}
+}
+
 func TestRunTokenScopeAndAttribution(t *testing.T) {
 	st := store.NewMemory()
 	now := time.Now()
@@ -575,6 +617,8 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/github/adopt", "", 403},
 		{"POST", "/v1/github/observe-prs", "", 403},
 		{"POST", "/v1/github/review-read", "", 403},
+		{"POST", "/v1/github/review-hold", "", 403},
+		{"POST", "/v1/github/review-hold-cleared", "", 403},
 		{"POST", "/v1/flags/F1/resolve", "", 403},
 		{"POST", "/v1/tick", "", 403},
 		{"POST", "/v1/runs/R2/heartbeat", "", 403},

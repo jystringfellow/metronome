@@ -65,6 +65,12 @@ An owner can use `metronome source add WS NAME --command REGISTRY_NAME --param K
 `--every`, or a replacement `--param` set (`--no-params` clears it). The registry and process credentials
 stay under operator control. Changes take effect without restarting `serve --config`.
 
+`source list WS --json` and `GET /v1/workstreams/{name}/sources` show the current effective `state_map`
+for paired GitHub, Notion and Azure Boards sources, and `type_state_maps` when an Azure Boards profile sets
+per-type replacements. An explicit empty map is shown as `{}`. Unpaired sources and pairs that no longer
+resolve to both stored targets omit these fields. A map-only configuration change is visible after restart
+without re-pairing. The table output is unchanged.
+
 To deliver a stored HTTP or Notion bearer by file, keep the configured `token_envs` or `token_env` name
 (for example `EXAMPLE_BACKLOG_BEARER`), set `EXAMPLE_BACKLOG_BEARER_FILE` to the file path, and pass
 `serve --secret-file EXAMPLE_BACKLOG_BEARER --secret-files-only`. The bearer goes only to the matching
@@ -607,7 +613,12 @@ items are created.
 | cmmi | Active | Closed |
 
 Other transitions leave state alone. Repeatable `--map TRANSITION=STATE` overrides the preset regardless
-of flag order; `--map TRANSITION=` unmaps a transition. State names must be valid for the work item type.
+of flag order; `--map TRANSITION=` unmaps a transition. `--no-default-map` starts with no preset entries.
+`--map 'TYPE:TRANSITION=STATE'` defines a replacement for a case-insensitive work item type match, and
+`--map 'TYPE:='` disables State writes for that type. An unlisted or missing type uses the fallback map.
+In an `ado` connector profile, flat `state_map` entries replace the preset rather than overlaying it,
+and `{}` disables all State writes. A type-only map keeps the preset as the fallback; a mixed map uses
+its flat entries as the fallback. State names must be valid for the work item type.
 The latest mapped transition wins. As with GitHub, the last state written or already equal to the target
 is kept with the cursor. If the current state differs from that value, even if equal to the next target,
 the publisher leaves it alone.
@@ -636,7 +647,7 @@ With a publisher state file, takeovers stay protected across rounds, even after 
 until `done` or `dropped`. Without a state file, the flag and the takeover snapshot must be present in each
 round to protect the item.
 
-The publisher batch-reads work items with relations, then applies at most one JSON Patch per transition:
+The publisher batch-reads work items with relations, then applies a JSON Patch for each transition that needs writes:
 
 ```sh
 az devops invoke --org ORG --area wit --resource workitems --route-parameters project=P id=N --http-method PATCH --in-file TMP --media-type application/json-patch+json --api-version 7.1 --detect false --output json
@@ -644,11 +655,24 @@ az devops invoke --org ORG --area wit --resource workitems --route-parameters pr
 
 Each patch begins with a `test /rev` operation to reject intervening edits. When a PATCH response omits
 relations, the publisher retains previously read hyperlinks and successful additions for the rest of the round.
-The private request file is
-removed after the call. Failed reads or writes fail the round; errors omit az stdout and stderr. Completed
-transition keys and last-written fields are saved in publisher state for retries. Without the state file,
-the command warns that these values will not persist. The PATCH resource, revision test and empty-string
-unassignment have been tested against recorded-shape fixtures, not a live Azure DevOps organisation.
+It also retains the work item type if omitted. The private request file is removed after the call, and failed
+commands disclose neither az stdout nor stderr.
+
+Only an az exit failure on a PATCH containing State triggers a lazy `GET wit/workitemtypes` check for a known
+work item type. The publisher caches metadata by project and type within the batch and ignores the empty
+source key for initial creation when checking update transitions. If the target is absent
+from the State list, or explicitly disallowed from the current State, the publisher leaves State and its
+baseline alone. For a State-only patch with an explicitly forbidden transition, it also rereads the item to
+confirm revision, project and State still match. Any other operations can retry once under the original
+`test /rev` guard. If isolation succeeds, the publisher reports `AB#<id>` on stderr, completes the record and
+continues. A failed fallback, inconclusive metadata or other write failure fails the round and holds the
+cursor. Completed transition keys and last-written fields are saved in publisher state for retries; without
+the state file those values do not persist. PATCH and metadata handling are tested with recorded-shape
+fixtures; behavior against a live Azure DevOps organization is unverified.
+
+Supervised publishing includes acknowledged invalid-State warnings in healthy round summaries, even across
+multiple pages. If a later page fails, the loop still reports the failure and surfaces the pending warning
+on clean recovery. Idle rounds retain the warning until a later clean non-empty round.
 
 ## Built in: Notion publisher
 

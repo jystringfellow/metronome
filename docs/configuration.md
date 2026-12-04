@@ -57,7 +57,10 @@ Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounte
 `NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
 non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
 process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
-unreadable, empty, over-1-MiB or NUL-containing files fail startup. Restart after rotation.
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Setting `NAME` directly, even to an
+empty value, is also an error. Restart after rotation. If a directly supplied credential requires a
+handoff, the file values count toward the same 64 KiB limit; a file-only start without any captured
+direct values keeps the per-file limit instead.
 
 For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
 For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
@@ -67,8 +70,10 @@ DB and App key are not sent to children; a declared connector token goes only to
 Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
 the selected `--db-env` name, configured connector names or names that look secret. It accepts the
 declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
-Slack still requires a direct `METRONOME_SLACK_BOT_TOKEN`; do not use `config.slack` with this flag.
-It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
+in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
+The guard checks the original environment before any handoff. It does not find every credential under a
+neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
 for chart checks and image upgrades.
 
 ## File contract
@@ -91,13 +96,17 @@ for chart checks and image upgrades.
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
-  without falling back to the file or moving the cursors. Optional `stages` is a nonempty ordered,
-  duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`, `merge_ready`, then `merged` and/or
-  `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated `checks_green` and `review_ready` notices
-  on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
+  without falling back to the file or moving the cursors. Optional `route_paths` (default false)
+  requires `route_command` when true, permits multiple teams per PR based on changed paths, and
+  opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
+  `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
+  (default false) for repeated `checks_green` and `review_ready` notices on new heads.
+  Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
   opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or
   `2` (also opts into staged mode, array of receipt objects with optional thread handles).
+  With `route_paths` and `report_version: 2`, thread handles are tracked independently per PR and team.
   Without any staged setting, delivery keeps legacy behavior. See [team notices](team-notify.md#stages).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
@@ -115,7 +124,10 @@ for chart checks and image upgrades.
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. Optional `params` entries have a lowercase `name`, a Go regex
+  `github_owner` and `github_permissions` apply only to intake. In GitHub App discovery mode, a stored
+  registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
+  configured installation even when no owner is named.
+  Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
@@ -150,11 +162,12 @@ for chart checks and image upgrades.
   that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
   The block requires `board_url`, effective OIDC auth with `actor_claim: "email"`,
   and `require_email_verified: true`. An auth-disabling override rejects the config. No token belongs in
-  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured.
+  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured. The optional
+  `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
-  `adopt_label`, `owner_on_claim` and `repos` are not allowed. Each field resolves from the workstream's own
+  `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
   sorts and deduplicates bot logins and strips their `[bot]` suffix). For example:
@@ -182,6 +195,15 @@ for chart checks and image upgrades.
   [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
+- `groups`: optional list of group names a workstream belongs to (many-to-many; each name follows
+  the workstream naming rule, lowercased, deduplicated, sorted, at most 50). Omit to leave unchanged;
+  an empty array clears groups. Set at runtime with `metronome workstream set NAME --groups g1,g2`
+  (or `--groups ""` to clear) or `POST /v1/workstreams/{name}/groups` with `{"groups":["pat","platform"]}`.
+  Filter with `workstream list --group NAME`, `board --group NAME`, `GET /v1/workstreams?group=NAME`,
+  `GET /v1/board?group=NAME`, or `/?group=NAME` on the web board. Only a workstream owner or an operator
+  can change groups at runtime, never a run token. Workstream groups are returned on `/v1/workstreams`
+  and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
+  unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
   to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
@@ -266,12 +288,19 @@ tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or con
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
-Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
-the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
-directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
-must still read secrets from their environment. Commands must not print secrets or include them in output.
-`serve` removes `METRONOME_SLACK_BOT_TOKEN` before starting work, even without a Slack block, and retains
-the value only in memory for redaction. Child launchers also filter it for standalone commands.
+Never put secret values in the file or command arguments. There is no `env` or token field.
+Commands inherit the service environment **minus captured startup values** and get their
+[intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
+`--db-env` value or HTTP bearers. If a custom command relied on those values, configure a separate,
+least-privilege credential for that command, for example through a mounted secret file. Without an App,
+GitHub consumers, registered commands and runners still receive the ambient GitHub tokens where allowed;
+notify commands do not. See [startup secret handling](operations.md#startup-secret-handling) for which
+variables are captured, the 64 KiB handoff limit and what this does not protect. Arguments are passed
+directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice.
+Commands must not print secrets or include them in output.
+`serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
+without a Slack block, and retains their values in memory for operation and redaction. Child launchers
+also filter both for standalone commands.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision
@@ -308,6 +337,10 @@ success or redacted failure since this service started, with no history across r
 is instance-wide; it appears with every workstream on the web board. Standalone intake, `manage`, publish,
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
+
+The `github_poll` loop includes a short `held:` summary of review-entry holds, even when no new hold
+event was needed. On a failing round it reports the holds, including the fixed reason for `unknown`,
+before the first error. Holds do not change failure counts or retry timing.
 
 For dispatched runs, loop health can show the last non-blank stderr line of a real nonzero exit or the
 remote `failed`/`cancelled` reason. Redaction checks the whole line before shortening it: if it contains a
@@ -364,21 +397,36 @@ connector actor counts as a configured intake actor for applying source owner ch
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
   maps names to readable nonempty **absolute** query files. Workstream owners can select a name, not
   supply a local path.
+  An optional `state_map` object with flat transition-to-State entries replaces the process preset;
+  `{}` disables State writes without disabling tags, assignments or PR links. A work item type key
+  can instead (or also) supply its own full replacement, for example
+  `"state_map":{"Feature":{"claimed":"In Progress","done":"Done"},"Task":{}}`.
+  Type lookup is case-insensitive. `Task` gets no State writes, and an unlisted or missing type uses
+  the flat entries if present or the process preset otherwise. Use known transitions and existing
+  State names. Type keys cannot contain `:` or `=` or match a transition name or another type key
+  case-insensitively. State and type names must be nonempty, trimmed and safe to display.
+  See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
-  bearer credentials. Do not use Metronome or GitHub credential variables. The profile authorizes
-  those credentials for the profile's allowed endpoints; use separate profiles for unrelated feeds.
+  bearer credentials. Reserved process (for example `PATH` or `LD_PRELOAD`), Metronome and GitHub
+  variables are not allowed. `serve` captures these values and passes only the selected, nonempty bearer to
+  its stored HTTP child. Even short bearers are masked in loop diagnostics and in stderr from intake commands
+  hosted by `serve`, including unrelated registered commands. An unset or empty bearer is a loop failure.
+  Standalone `http items --token-env` is unchanged. Use separate profiles for unrelated feeds.
 - `notion`: bind at least one ID in `databases` and an uppercase `token_env`. Dashed and 32-hex
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
-  profile's token name, or the name passed to `serve --db-env`. After validation, `serve` captures
-  and unsets the variable, passes it only to the stored Notion children for that token, and redacts
+  profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,
+  removes it from its startup environment, passes it only to the stored Notion children for that token, and redacts
   its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
   disables the loop before any child starts or any Notion request is made.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
   and existing status names; mapping `planning` requires mapping `ready`.
+
+Use `metronome source list WS --json` to see effective maps for paired connectors. It shows the
+current profile's mapping only while both targets still match the stored pair.
 
 For Notion, owners select an allowed `database`, supply comma-separated `ready_statuses`, and set
 at least one of `owner` (a fallback owner) and `owner_property`. Optional parameters are `done_statuses`,

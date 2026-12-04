@@ -18,6 +18,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -924,6 +925,43 @@ func TestBoardPageReviewRead(t *testing.T) {
 	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"]') && !document.querySelector(%q)`, dialog))
 }
 
+func TestBoardPageReviewHold(t *testing.T) {
+	boardBrowserPath(t)
+	eng, req := reviewHoldBoardFixture(t)
+	handler := api.Handler(eng)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
+	if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	page := openBoardBrowser(t, handler)
+	page.open("/?workstream=default")
+	const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"] [data-review-hold]')`
+	page.waitFor(card + `?.textContent === 'review held: a trusted review thread is unanswered · app.go:12'`)
+	page.check(`!` + card + `.querySelector('a') && !document.querySelector('[data-kind="slice"][data-id="I1.1"] a a')`)
+	page.open("/items/I1")
+	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"] [aria-label="Review threads"] a')?.href === %q`, req.Threads[0].URL))
+	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+	page.waitFor(`(` + nextStep + `)?.textContent.includes('Waiting on replies to 1 review thread(s).')`)
+}
+
+func TestBoardPageLoopHealthHeld(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	health := supervise.NewHealth(time.Now, nil)
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, nil)
+	loop := supervise.Loop{Name: "github poll", Kind: "github_poll", Every: time.Hour, Round: func(context.Context) error {
+		return errors.New("1 problem(s) in this poll round; held: 1 on unknown (I1.1: review activity unavailable); first: read failed")
+	}}
+	supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+		return context.Canceled
+	}})
+	page := openBoardBrowser(t, svc)
+	page.open("/?workstream=default")
+	page.waitFor(`document.querySelector('.loop-health')?.textContent.includes('held: 1 on unknown (I1.1: review activity unavailable); first: read failed')`)
+}
+
 func TestBoardPageDialogFitsLongContent(t *testing.T) {
 	boardBrowserPath(t)
 	eng, storage := boardEngine(t)
@@ -1216,6 +1254,212 @@ func TestBoardPageActivityDisclosureRefresh(t *testing.T) {
 	boardSetView(page, "/?workstream=example&label=other")
 	page.waitFor(`document.querySelector('#events button[aria-expanded="true"]') &&
 		document.querySelector('#events-list').textContent.includes('could not be placed in this view')`)
+}
+
+func TestBoardPageWorkstreamGroups(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(eng.CreateWorkstream(ctx, "pat", "", "billing", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "sam", "", "search", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "pat", "", "c", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "pat", "", "b-c", flow.PartialLimits{}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "billing", []string{"pat", "platform"}))
+	must(eng.SetWorkstreamGroups(ctx, "sam", "", "search", []string{"platform", "ungrouped"}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "c", []string{"a-b"}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "b-c", []string{"a"}))
+	must(eng.SyncBacklog(ctx, "pat", "", "billing", []flow.BacklogItem{{Ref: "ACME-1", Title: "Billing work", Owner: "pat"}}))
+	must(eng.SyncBacklog(ctx, "sam", "", "search", []flow.BacklogItem{{Ref: "ACME-2", Title: "Search work", Owner: "sam"}}))
+	must(eng.SyncBacklog(ctx, "operator", "", "default", []flow.BacklogItem{{Ref: "ACME-3", Title: "Default work", Owner: "lee"}}))
+	must(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskDecide, "Ship billing?", "pat"))
+	must(eng.RaiseFlag(ctx, "operator", "", flow.Subject{Kind: flow.SubjectItem, ID: "I3"}, flow.AskDecide, "Ship default?", "lee"))
+
+	clock := func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC) }
+	health := supervise.NewHealth(clock, nil)
+	loops := []supervise.Loop{
+		{Name: "intake c", Workstream: "c", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("synced")
+			return nil
+		}},
+		{Name: "intake b-c", Workstream: "b-c", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("synced")
+			return nil
+		}},
+	}
+	health.Register(loops)
+	supervise.Run(ctx, loops, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, nil)
+
+	page := openBoardBrowser(t, svc)
+	page.open("/")
+	page.waitFor(`Array.from(document.querySelectorAll('#workstreams .rail-group')).map(el => el.dataset.group).join(',') === 'a,a-b,pat,platform,ungrouped,' &&
+		document.querySelectorAll('.rail-group[data-group="pat"] .finder-link').length === 1 &&
+		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 2 &&
+		document.querySelectorAll('.overview-group').length === 6 &&
+		document.querySelectorAll('.overview-group[data-group="platform"] .overview-card').length === 2 &&
+		document.querySelectorAll('.overview-group[data-group="pat"] .overview-card[data-workstream="billing"]').length === 1 &&
+		Boolean(document.getElementById('finder-health:group:a-b:c')) &&
+		Boolean(document.getElementById('finder-health:group:a:b-c')) &&
+		document.getElementById('finder-health:group:a-b:c') !== document.getElementById('finder-health:group:a:b-c')`)
+
+	// Real group "ungrouped" and the Ungrouped section collapse independently without localStorage.
+	page.click(`[data-group-toggle="group:ungrouped"]`)
+	page.waitFor(`document.querySelector('[data-group-toggle="group:ungrouped"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelector('[data-group-toggle="group:ungrouped"]')?.getAttribute('aria-controls') === 'rail-group-list:group:ungrouped' &&
+		!document.getElementById('rail-group-list:group:ungrouped') &&
+		document.querySelectorAll('.rail-group[data-group="ungrouped"] .finder-link').length === 0 &&
+		document.querySelector('[data-group-toggle="ungrouped"]')?.getAttribute('aria-expanded') === 'true' &&
+		Boolean(document.getElementById('rail-group-list:ungrouped')) &&
+		document.querySelectorAll('.rail-group[data-group=""] .finder-link').length === 1 &&
+		localStorage.getItem('metronome.collapsedGroups') === null`)
+
+	page.click(`[data-group-toggle="group:platform"]`)
+	page.waitFor(`document.querySelector('[data-group-toggle="group:platform"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 0`)
+
+	// Searching expands collapsed groups and pressing Enter deduplicates a workstream shown in two groups.
+	page.focus("#search")
+	page.typeText("billing")
+	page.waitFor(`document.querySelectorAll('#workstreams [data-key^="ws:"].finder-link').length === 2`)
+	page.key("Enter")
+	page.waitFor(`location.search === '?workstream=billing' &&
+		document.getElementById('view-title')?.textContent === 'billing' &&
+		document.querySelector('[data-key="header-group:pat"]')?.textContent === 'pat' &&
+		document.querySelector('[data-key="header-group:platform"]')?.textContent === 'platform'`)
+
+	page.click(`[data-key="group:platform"]`)
+	page.waitFor(`location.search === '?group=platform' &&
+		document.getElementById('view-title')?.textContent === 'platform' &&
+		document.title.startsWith('platform · ') &&
+		document.querySelectorAll('.overview-card').length === 2 &&
+		!document.querySelector('.overview-card[data-workstream="default"]') &&
+		document.getElementById('tiles')?.textContent.includes('of 2 in group') &&
+		document.getElementById('attention')?.textContent.includes('pat · F1 needs an answer') &&
+		!document.getElementById('attention')?.textContent.includes('lee · F2')`)
+
+	page.click(`[data-key="overview:billing"]`)
+	page.waitFor(`location.search === '?workstream=billing'`)
+
+	page.click(`[data-key="header-group:pat"]`)
+	page.waitFor(`location.search === '?group=pat' &&
+		document.getElementById('view-title')?.textContent === 'pat' &&
+		document.querySelectorAll('.overview-card').length === 1 &&
+		Boolean(document.querySelector('.overview-card[data-workstream="billing"]'))`)
+
+	page.open("/?group=unknown")
+	page.waitFor(`document.getElementById('view-title')?.textContent === 'unknown' &&
+		document.getElementById('lanes')?.textContent.includes('No workstreams in group unknown')`)
+
+	page.open("/?group=")
+	page.waitFor(`location.search === '?group=' &&
+		document.getElementById('lanes')?.textContent.includes('No group specified') &&
+		Boolean(document.querySelector('[data-key="empty-group"]'))`)
+}
+
+func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	now := time.Now().UTC().Truncate(time.Second)
+	billingEvent := now.Add(-2 * time.Minute)
+	events := []flow.Event{
+		{Seq: 1, ID: "E1", Type: "item_added", At: billingEvent, Actor: "pat", Data: json.RawMessage(`{"item_id":"I1"}`)},
+		{Seq: 2, ID: "E2", Type: "item_added", At: now.Add(-time.Minute), Actor: "lee", Data: json.RawMessage(`{"item_id":"I2"}`)},
+		{Seq: 3, ID: "E3", Type: "item_updated", At: now, Actor: "pat", Data: json.RawMessage(`{"item_id":"I9"}`)},
+	}
+	snapshot := api.Board{
+		LeaseSeconds: 900,
+		Limits:       flow.Limits{PerApprover: 2},
+		Usage:        flow.Usage{PerApprover: map[string]int{"rev-outside": 3, "rev-shared": 3}},
+		Workstreams: []flow.WorkstreamView{
+			{Name: "billing", Groups: []string{"platform", "team"}, Limits: flow.DefaultConfig().Limits.Stages(), Usage: flow.StageUsage{Execute: 1, Review: 2}},
+			{Name: "default", Groups: []string{"example"}, Limits: flow.DefaultConfig().Limits.Stages(), Usage: flow.StageUsage{Review: 1}},
+		},
+		Items: []flow.Item{
+			{ID: "I1", Ref: "ACME-1", Title: "Billing PR", Workstream: "billing", Status: flow.ItemExecuting, Owner: "pat", Labels: []string{"review"}},
+			{ID: "I2", Ref: "ACME-2", Title: "Default PR", Workstream: "default", Status: flow.ItemExecuting, Owner: "lee", Labels: []string{"review"}},
+			{ID: "I3", Ref: "ACME-3", Title: "Billing execution", Workstream: "billing", Status: flow.ItemExecuting, Owner: "pat"},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Workstream: "billing", Title: "Billing slice", Status: flow.SliceInReview, HoldsReview: true, Approvers: []string{"rev-shared"}},
+			{ID: "I2.1", ItemID: "I2", Workstream: "default", Title: "Default slice", Status: flow.SliceInReview, HoldsReview: true, Approvers: []string{"rev-outside"}},
+			{ID: "I3.1", ItemID: "I3", Workstream: "billing", Title: "Running slice", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
+		},
+		Runs:  []flow.Run{{ID: "R1", SliceID: "I3.1", RunnerID: "builder", LeaseUntil: now.Add(15 * time.Minute)}},
+		Flags: []flow.Flag{},
+	}
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/events" {
+			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			entries := []flow.Event{}
+			for _, event := range events {
+				if event.Seq > after && len(entries) < limit {
+					entries = append(entries, event)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(entries); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		svc.ServeHTTP(w, r)
+	}))
+
+	const approvers = "Instance-wide approver load: rev-outside 3/2 over cap · rev-shared 3/2 over cap"
+	checkTiles := func(workstreams, attention, running, review string) {
+		t.Helper()
+		page.waitFor(fmt.Sprintf(`Array.from(document.querySelectorAll('#tiles .tile'), tile =>
+			Array.from(tile.children, node => node.textContent).join('|')).join(';') === %q`,
+			"Workstreams|"+workstreams+";Needs attention|"+attention+";Running|"+running+"|0 ready across view;In review|"+review+"|"+approvers))
+	}
+	page.open("/")
+	checkTiles("2|of 2 total", "2|2 over cap", "1", "2")
+	page.check(`document.querySelectorAll('.overview-card[data-workstream="billing"]').length === 2`)
+
+	page.open("/?group=platform")
+	checkTiles("1|of 1 in group", "1|1 over cap", "1", "1")
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.getElementById('attention-list')?.textContent === 'rev-shared · over reviewer cap (3/2)' &&
+		document.getElementById('reviewers')?.textContent.includes('rev-outside 3/2 over cap') &&
+		document.getElementById('reviewers')?.textContent.includes('rev-shared 3/2 over cap')`)
+	page.waitFor(fmt.Sprintf(`document.querySelector('#events button[aria-expanded="false"]') &&
+		document.getElementById('events').textContent.includes('1 event · latest') &&
+		document.querySelector('#events time')?.dateTime === %q`, billingEvent.Format(time.RFC3339)))
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelectorAll('#events-list li').length === 1 &&
+		document.getElementById('events-list').textContent.includes('Billing PR') &&
+		document.getElementById('events-list').textContent.includes('1 recent events could not be placed in this view')`)
+	boardSetView(page, "/?group=platform&label=review")
+	checkTiles("1|of 1 in group", "1|1 over cap", "1", "1")
+	boardSetView(page, "/?group=platform&label=other")
+	checkTiles("1|of 1 in group", "0|nothing waiting", "1", "0")
+	page.open("/?workstream=unknown")
+	page.check(`!document.getElementById('tiles')`)
 }
 
 func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {

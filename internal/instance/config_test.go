@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/notion"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -356,6 +357,78 @@ func TestTeamNotifyRouteConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyRoutePaths(t *testing.T) {
+	for _, test := range []struct {
+		fields          string
+		staged, invalid bool
+	}{
+		{}, {fields: `,"route_paths":false`}, {fields: `,"route_paths":true`, invalid: true},
+		{fields: `,"route_paths":null`, invalid: true}, {fields: `,"route_paths":"true"`, invalid: true},
+		{fields: `,"route_paths":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
+		{fields: `,"route_paths":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z","report_version":2`, staged: true},
+		{fields: `,"route_paths":false,"report_version":2`, staged: true},
+		{fields: `,"route_paths":true,"per_head":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
+	} {
+		var cfg Config
+		body := `{"team_notify":{"every":"1m","command":["tell"]` + test.fields + `},"teams":[{"name":"example","repos":["acme/app"],"channel":"room","mention":"team","since":"2026-12-03T00:00:00Z"}]}`
+		err := json.Unmarshal([]byte(body), &cfg)
+		if err == nil {
+			err = cfg.validateTeams()
+		}
+		if (err != nil) != test.invalid || err == nil && (cfg.TeamStaged() != test.staged || !slices.Equal(cfg.TeamStages("example"), []string{"ready"})) {
+			t.Fatalf("%s: staged=%v err=%v", test.fields, cfg.TeamStaged(), err)
+		}
+		if err == nil && !slices.Equal(cfg.TeamStages("unconfigured"), []string{"ready"}) {
+			t.Fatalf("%s: command-only team lost the ready default", test.fields)
+		}
+	}
+}
+
+func TestParsePathRouteReport(t *testing.T) {
+	repos := map[string]bool{"acme/app": true}
+	prs := map[string]bool{"acme/app#1": true, "acme/app#2": true}
+	const team = `{"team":"example","channel":"room","mention":"team"}`
+	const other = `{"team":"other","channel":"room","mention":"team","since":"2026-12-03T00:00:00Z"}`
+	const route = `{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`
+	entry := func(pr, teams string) string { return `{"pr":` + pr + `,"teams":` + teams + `}` }
+	good := entry(`"acme/app#1"`, `[`+team+`,`+other+`]`)
+	for _, suffix := range []string{"", `,"pr_routes":[]`, `,"pr_routes":[` + good + `]`} {
+		routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`]`+suffix+`}`), repos, prs)
+		if err != nil || len(routes) != 1 || strings.Contains(suffix, good) && (len(byPR["acme/app#1"]) != 2 || byPR["acme/app#1"][1].Since.IsZero()) {
+			t.Fatalf("%s: %v %v %v", suffix, routes, byPR, err)
+		}
+	}
+	second := func(value string) string { return good + "," + entry(`"acme/app#2"`, value) }
+	var teams []string
+	for index := range 11 {
+		teams = append(teams, strings.Replace(team, `"example"`, fmt.Sprintf(`"team-%d"`, index), 1))
+	}
+	teamList := func(count int) string { return `[` + strings.Join(teams[:count], ",") + `]` }
+	_, byPR, err := ParsePathRouteReport([]byte(`{"routes":[],"pr_routes":[`+second(teamList(10))+`]}`), repos, prs)
+	if err != nil || len(byPR["acme/app#2"]) != 10 {
+		t.Fatalf("ten distinct teams: %v (%v)", byPR, err)
+	}
+	for _, list := range []string{
+		`null`, `{}`, `[null]`, `[` + good + `,` + good + `]`,
+		`[` + entry(`"Acme/app#1"`, `[`+team+`]`) + `]`, `[` + entry(`"acme/app#3"`, `[`+team+`]`) + `]`,
+		`[` + strings.TrimSuffix(good, `}`) + `,"stages":["ready"]}]`,
+		`[` + strings.TrimSuffix(good, `}`) + `,"workstreams":["default"]}]`,
+		`[` + strings.TrimSuffix(good, `}`) + `,"pr":"acme/app#2"}]`,
+		`[` + second(`[]`) + `]`, `[` + second(`null`) + `]`, `[` + second(`[`+team+`,`+team+`]`) + `]`,
+		`[` + second(teamList(11)) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"repo":"acme/app"}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"stages":["ready"]}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"workstreams":["default"]}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"team":"dup"}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"since":"yesterday"}]`) + `]`,
+		`[` + second(`[ {"team":"example","channel":null,"mention":"team"} ]`) + `]`,
+	} {
+		if routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`],"pr_routes":`+list+`}`), repos, prs); err == nil || routes != nil || byPR != nil {
+			t.Fatalf("accepted %s: %v %v %v", list, routes, byPR, err)
+		}
+	}
+}
+
 func TestParseRouteReport(t *testing.T) {
 	const entry = `{"repo":"Acme/App","team":"example","channel":"#example","mention":"@example"}`
 	report := func(entries string) string { return `{"routes":[` + entries + `]}` }
@@ -437,6 +510,7 @@ func TestWorkstreamDefaultsUnknownFields(t *testing.T) {
 		{"name", `{"name":"team"}`},
 		{"adopt_label", `{"adopt_label":"team"}`},
 		{"repos", `{"repos":[]}`},
+		{"groups", `{"groups":[]}`},
 		{"reveiw", `{"reveiw":{}}`},
 		{"trusted_bot", `{"review":{"trusted_bot":[]}}`},
 		{"on_conficts", `{"merge":{"on_conficts":"ignore"}}`},
@@ -839,6 +913,12 @@ func TestNotionConnectorSource(t *testing.T) {
 					"--status-property=State", "--title-property=Title", "--intent-property=Intent", "--criteria-property=Criteria", "--owner-property=People",
 					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--owner=owner",
 				}}}
+			if tc.publish {
+				want.StateMap = tc.mapping
+				if tc.mapping == nil {
+					want.StateMap = notion.DefaultMapping()
+				}
+			}
 			actual, err := policy.ResolveSource("example", "alpha", profile.Name, values)
 			if err != nil || !reflect.DeepEqual(actual, want) {
 				t.Fatalf("resolved = %+v, %v; want %+v", actual, err, want)
@@ -848,6 +928,85 @@ func TestNotionConnectorSource(t *testing.T) {
 				t.Fatalf("owner_property without owner: %v", err)
 			}
 		})
+	}
+}
+
+func TestADOConnectorStateMaps(t *testing.T) {
+	const profile = `{"name":"boards","kind":"ado","org":"https://dev.azure.com/example","instance":"team","assignee":"team@example.com","projects":["Team"]`
+	params := map[string]string{"project": "Team", "query": "00000000-0000-0000-0000-000000000001"}
+	legacy := []string{"ado", "publish", "--org=https://dev.azure.com/example", "--project=Team", "--instance=team", "--assignee=team@example.com", "--process=scrum"}
+	for _, tc := range []struct {
+		name, config, fallback string
+		flags                  []string
+	}{
+		{"omitted", "", "Committed", nil},
+		{"empty", `,"state_map":{}`, "", []string{"--no-default-map"}},
+		{"flat", `,"state_map":{"done":"Done","claimed":"In Progress","adopted":"In Progress"}`, "In Progress", []string{"--no-default-map", "--map=adopted=In Progress", "--map=claimed=In Progress", "--map=done=Done"}},
+		{"type only", `,"state_map":{"Task":{},"Feature":{"done":"Done","claimed":"In Progress"}}`, "Committed", []string{"--map=Feature:claimed=In Progress", "--map=Feature:done=Done", "--map=Task:="}},
+		{"combined", `,"state_map":{"Feature":{"done":"Done"},"claimed":"Active"}`, "Active", []string{"--no-default-map", "--map=claimed=Active", "--map=Feature:done=Done"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connector, restored Connector
+			if err := json.Unmarshal([]byte(profile+tc.config+"}"), &connector); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(connector)
+			if err != nil || json.Unmarshal(encoded, &restored) != nil || !reflect.DeepEqual(connector.StateMap, restored.StateMap) {
+				t.Fatal(string(encoded), restored.StateMap, err)
+			}
+			policy, err := (Config{Connectors: []Connector{restored}}).LoopPolicy(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := policy.ResolveSource("example", "board", connector.Name, params)
+			if err != nil || !slices.Equal(resolved.Publish, append(slices.Clone(legacy), tc.flags...)) || resolved.StateMap == nil ||
+				resolved.StateMap["claimed"] != tc.fallback || !reflect.DeepEqual(resolved.TypeStateMaps, restored.StateMap.ByType) {
+				t.Fatal(resolved, err)
+			}
+			for _, pair := range []struct {
+				paired                bool
+				target, publishTarget string
+				valid                 bool
+			}{
+				{true, resolved.Target, resolved.PublishTarget, true},
+				{false, resolved.Target, resolved.PublishTarget, false},
+				{true, "previous intake", resolved.PublishTarget, false},
+				{true, resolved.Target, "previous publish", false},
+			} {
+				src := flow.StoredSource{SourceSpec: flow.SourceSpec{Name: "board", Command: connector.Name, Params: params},
+					Paired: pair.paired, Target: pair.target, PublishTarget: pair.publishTarget}
+				mapping := policy.SourceStateMap("example", src)
+				if pair.valid && (!reflect.DeepEqual(mapping.Fallback, resolved.StateMap) || !reflect.DeepEqual(mapping.ByType, resolved.TypeStateMaps)) ||
+					!pair.valid && (mapping.Fallback != nil || mapping.ByType != nil) {
+					t.Fatal(pair, mapping)
+				}
+			}
+		})
+	}
+	for _, value := range []string{
+		`null`, `[]`, `"Done"`, `42`, `{"claimed":null}`, `{"Feature":null}`, `{"Feature":{"done":[]}}`,
+		`{"claimed":"Done","claimed":"Ready"}`, `{"Feature":{},"Feature":{}}`, `{"Feature":{"done":"Done","done":"Ready"}}`,
+		`{},"STATE_MAP":{}`, `{"Feature":{},"feature":{}}`, `{"Taſk":{},"Task":{}}`, `{"Claimed":{}}`, `{"aſked":{}}`,
+		`{"unknown":"Done"}`, `{"Feature":{"unknown":"Done"}}`, `{"claimed":""}`, `{"claimed":" Done"}`,
+		`{"Feature":{"claimed":"Done\u0000"}}`, `{"claimed":"example-secret"}`, `{"example-secret":{}}`,
+		`{"":{}}`, `{" ":{}}`, `{"Feature ":{}}`, `{"Fea\nture":{}}`, `{"Feature:Task":{}}`, `{"Feature=Task":{}}`,
+	} {
+		var connector Connector
+		err := json.Unmarshal([]byte(profile+`,"state_map":`+value+"}"), &connector)
+		if err == nil {
+			_, err = (Config{Connectors: []Connector{connector}}).LoopPolicy(func(text string) string {
+				return strings.ReplaceAll(text, "example-secret", "[redacted]")
+			})
+		}
+		if err == nil || strings.Contains(err.Error(), "example-secret") {
+			t.Errorf("state map %s: %v", value, err)
+		}
+	}
+	for _, kind := range []string{"github", "http", "notion"} {
+		var connector Connector
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"kind":%q,"state_map":{}}`, kind)), &connector); err == nil {
+			t.Errorf("state_map accepted on %s", kind)
+		}
 	}
 }
 
