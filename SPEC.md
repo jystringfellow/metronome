@@ -141,6 +141,8 @@ Usage above the limit is Over limit (danger); a zero limit with no usage is No c
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
+The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
+Execute slot and raises no ask. This is not the Held lane or the `hold_asks` field.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -322,6 +324,15 @@ Send the plan back with the reason instead.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
+- The poller records that blocker on the exact slice PR and head as `review_hold` on `/v1/board`.
+  `threads` lists unanswered trusted threads; `pending` means replies are still queued and shows the current
+  scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
+  A snapshot with no checks can update this observation only when the tracker already has green checks on
+  that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
+- The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
+  closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
+  branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
+  state transition, without a GitHub terminal reason.
 - On first admission and after approval withdrawal, the hold starts command tracking in `pr_open`. Its floor
   is `ReadySince`: the first recorded green, non-draft checks time for the head. If checks were already green
   without that timestamp, the poller records the floor before starting the hold; an engine hold without a

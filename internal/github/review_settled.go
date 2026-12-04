@@ -33,56 +33,72 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, 
 	}
 	for _, pending := range sl.PendingReplies {
 		if pending.Head != "" && pending.Repo == snap.Repo && pending.Number == snap.Number {
-			return reviewNotReady("review replies are pending"), nil
+			return reviewNotReady(flow.ReviewPendingReason), nil
 		}
 	}
-	activity := read.Activity
+	for _, thread := range read.Activity.Threads {
+		opener, err := unansweredOpener(thread, settings, sl, snap, read.Activity, canWrite)
+		if err != nil {
+			return unknown("review permission unavailable"), err
+		}
+		if opener != nil {
+			return reviewNotReady(flow.ReviewThreadsReason), nil
+		}
+	}
+	return HumanReviewResult{Readiness: ReadinessReady, Reason: "review activity settled"}, nil
+}
+
+func UnansweredThreads(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) ([]flow.HeldThread, error) {
+	var threads []flow.HeldThread
+	for _, thread := range read.Activity.Threads {
+		opener, err := unansweredOpener(thread, settings, sl, snap, read.Activity, canWrite)
+		if err != nil {
+			return nil, err
+		}
+		if opener != nil {
+			threads = append(threads, flow.HeldThread{ID: thread.ID, URL: opener.URL, Path: thread.Path, Line: thread.Line})
+		}
+	}
+	return threads, nil
+}
+
+func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, activity *Activity, canWrite func(string) (bool, error)) (*Comment, error) {
+	if thread.Resolved || len(thread.Comments) == 0 {
+		return nil, nil
+	}
 	author := flow.NormalizeBotLogin(activity.Author.Login)
 	canAnswer := func(comment Comment) bool {
 		return isViewer(comment.Author, activity.Viewer) ||
 			(author != "" && author != "ghost" && author == flow.NormalizeBotLogin(comment.Author.Login))
 	}
-	for _, thread := range activity.Threads {
-		if thread.Resolved || len(thread.Comments) == 0 {
-			continue
-		}
-		first := thread.Comments[0].CreatedAt
-		for _, comment := range thread.Comments {
-			if comment.CreatedAt.Before(first) {
-				first = comment.CreatedAt
-			}
-		}
-		answered := false
-		for _, comment := range thread.Comments {
-			if comment.CreatedAt.After(first) && canAnswer(comment) {
-				answered = true
-				break
-			}
-		}
-		if answered {
-			continue
-		}
-		for _, opener := range thread.Comments {
-			if !opener.CreatedAt.Equal(first) || canAnswer(opener) {
-				continue
-			}
-			counted, err := Counted(opener, settings, sl, activity, canWrite)
-			if err != nil {
-				return unknown("review permission unavailable"), err
-			}
-			if counted {
-				hasCommand, err := holdsFixCommand(thread, settings, sl, snap, activity, canWrite, canAnswer)
-				if err != nil {
-					return unknown("review permission unavailable"), err
-				}
-				if hasCommand {
-					break
-				}
-				return reviewNotReady("a trusted review thread is unanswered"), nil
-			}
+	first := thread.Comments[0].CreatedAt
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.Before(first) {
+			first = comment.CreatedAt
 		}
 	}
-	return HumanReviewResult{Readiness: ReadinessReady, Reason: "review activity settled"}, nil
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.After(first) && canAnswer(comment) {
+			return nil, nil
+		}
+	}
+	for _, opener := range thread.Comments {
+		if !opener.CreatedAt.Equal(first) || canAnswer(opener) {
+			continue
+		}
+		counted, err := Counted(opener, settings, sl, activity, canWrite)
+		if err != nil {
+			return nil, err
+		}
+		if counted {
+			hasCommand, err := holdsFixCommand(thread, settings, sl, snap, activity, canWrite, canAnswer)
+			if hasCommand || err != nil {
+				return nil, err
+			}
+			return &opener, nil
+		}
+	}
+	return nil, nil
 }
 
 func holdsFixCommand(thread Thread, settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, activity *Activity, canWrite func(string) (bool, error), canAnswer func(Comment) bool) (bool, error) {

@@ -1,9 +1,9 @@
-import { Box, Button, Dialog, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
+import { Box, Button, Dialog, DialogContent, DialogTitle, Link, Stack, Typography } from '@mui/material';
 import { useRef, useState, type ReactNode } from 'react';
 import type { Item } from './api';
 import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 import { useNow } from './clock';
-import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText } from './Columns';
+import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
 import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { nextStep, proposalText, shellArg } from './nextStep';
@@ -149,7 +149,17 @@ function Details({ item, lookup, events, selection, actions }: {
       const run = lookup.openRuns.get(slice.id);
       return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
         <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
-        <SliceState {...{ slice, lookup }} />
+        <SliceState {...{ slice, lookup }} dialog />
+        {!!slice.review_hold?.threads?.length && <Box component="ul" sx={{ my: 0.5, pl: 2.5 }} aria-label="Review threads">
+          {slice.review_hold.threads.map(thread => {
+            const label = threadLocation(thread);
+            const href = /^https?:\/\//i.test(thread.url) && URL.canParse(thread.url) ? new URL(thread.url).href : undefined;
+            return <Typography component="li" variant="body2" key={thread.id}>
+              {href ? <Link href={href} target="_blank" rel="noopener noreferrer">{label}</Link> : label}
+              {!slice.review_hold?.threads_current && ' (stale evidence)'}
+            </Typography>;
+          })}
+        </Box>}
         {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
         {slice.pr && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}

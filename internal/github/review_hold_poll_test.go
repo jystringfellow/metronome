@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,9 +10,326 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 )
+
+func (test *commandPoll) unansweredThread() github.Thread {
+	comment := test.feedback()
+	comment.URL = "https://example.com/acme/app/pull/7#comment-1"
+	return github.Thread{ID: "T1", Path: "app.go", Line: 12, Comments: []github.Comment{comment}}
+}
+
+func (test *commandPoll) startReviewHold() flow.Slice {
+	test.t.Helper()
+	test.snap.HeadChecks = github.ChecksSuccess
+	test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
+	result := test.poll("pr-opened", "checks")
+	if len(result.Holds) != 1 || result.Holds[0].Type != flow.EvReviewHoldRecorded {
+		test.t.Fatal(result)
+	}
+	return slice(test.t, test.engine)
+}
+
+func TestPollReviewHoldBoard(t *testing.T) {
+	test := newCommandPoll(t, false)
+	test.startReviewHold()
+	var board api.Board
+	if err := test.poller.Client.Get(t.Context(), "/v1/board", &board); err != nil {
+		t.Fatal(err)
+	}
+	sl := board.Slices[0]
+	hold := sl.ReviewHold
+	want := flow.HeldThread{ID: "T1", URL: test.unansweredThread().Comments[0].URL, Path: "app.go", Line: 12}
+	if sl.Status != flow.SlicePROpen || !sl.HoldsExecute || len(board.Flags) != 0 || hold == nil ||
+		hold.Kind != "threads" || hold.Reason != "a trusted review thread is unanswered" || hold.Repo != "acme/app" || hold.Number != 7 ||
+		hold.Head != "head-a" || !hold.ThreadsCurrent || !slices.Equal(hold.Threads, []flow.HeldThread{want}) || !hold.Since.Equal(test.clock) {
+		t.Fatalf("slice %+v, hold %+v, asks %+v", sl, hold, board.Flags)
+	}
+	before := test.engine.LastSeq()
+	result := test.poll()
+	if len(result.Holds) != 0 || result.Held[sl.ID].Kind != "threads" || test.engine.LastSeq() != before {
+		t.Fatal(result)
+	}
+}
+
+func TestPollReviewHoldChecksNone(t *testing.T) {
+	test := newCommandPoll(t, false)
+	test.poll("pr-opened")
+	test.snap.HeadChecks = github.ChecksNone
+	test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
+	result := test.poll()
+	if len(result.Holds) != 0 || slice(t, test.engine).ReviewHold != nil {
+		t.Fatal(result)
+	}
+	checks, err := test.engine.ChecksCompleted(t.Context(), "github", "", "I1.1", "head-a", true)
+	must(t, checks, err)
+	result = test.poll()
+	if hold := slice(t, test.engine).ReviewHold; len(result.Holds) != 1 || hold == nil || hold.Kind != "threads" {
+		t.Fatal(result, hold)
+	}
+}
+
+func TestPollReviewHoldPendingReplacesThreads(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "sam", "Address A")}
+	test.poll("review-command", "review-rework")
+	test.submit(test.claim(), flow.ReviewReply{Comment: "A", Addressed: true})
+	test.snap.HeadSHA = "head-b"
+	test.reviews.commentErr = errors.New("reply unavailable")
+	test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
+	test.heldPoll(flow.ReviewPendingReason, 1, "pr-opened", "checks")
+	first := slice(t, test.engine).ReviewHold
+	if first == nil || first.Kind != "pending" || !first.ThreadsCurrent || len(first.Threads) != 1 || !first.ThreadsSince.Equal(test.clock) {
+		t.Fatal(first)
+	}
+	test.clock = test.clock.Add(time.Minute)
+	test.reviews.activity.Threads = nil
+	test.reviews.commentErr = errors.New("reply still unavailable")
+	test.heldPoll(flow.ReviewPendingReason, 1)
+	hold := slice(t, test.engine).ReviewHold
+	if hold == nil || hold.Kind != "pending" || !hold.ThreadsCurrent || len(hold.Threads) != 0 || !hold.ThreadsSince.IsZero() || !hold.Since.Equal(first.Since) {
+		t.Fatal(hold)
+	}
+}
+
+type selectiveHoldPermission struct{ *fakeReviews }
+
+func (selectiveHoldPermission) CanWrite(_ context.Context, _, login string) (bool, error) {
+	if login == "sam" {
+		return true, nil
+	}
+	return false, errors.New("permission read failed")
+}
+
+func TestPollReviewHoldRetainsStaleEvidence(t *testing.T) {
+	for _, scenario := range []struct {
+		reason string
+		errors int
+		block  func(*commandPoll)
+	}{
+		{"review activity unavailable", 1, func(test *commandPoll) { test.reviews.activityErr = errors.New("read failed") }},
+		{"review activity incomplete", 1, func(test *commandPoll) { test.reviews.activity.Truncated = true }},
+		{"viewer unknown", 0, func(test *commandPoll) { test.reviews.activity.Viewer = "" }},
+		{"review activity is not for the current head", 1, func(test *commandPoll) { test.reviews.head = func() string { return "other" } }},
+		{"no review source", 0, func(test *commandPoll) { test.poller.Reviews = nil }},
+		{"review permission unavailable", 1, func(test *commandPoll) {
+			test.reviews.activity.Visibility = "PUBLIC"
+			thread := test.unansweredThread()
+			thread.ID, thread.Comments[0].Author.Login = "T2", "other"
+			test.reviews.activity.Threads = append(test.reviews.activity.Threads, thread)
+			test.poller.Reviews = selectiveHoldPermission{test.reviews}
+		}},
+	} {
+		t.Run(scenario.reason, func(t *testing.T) {
+			test := newCommandPoll(t, false)
+			first := test.startReviewHold().ReviewHold
+			test.clock = test.clock.Add(time.Minute)
+			scenario.block(test)
+			for round := 0; round < 2; round++ {
+				before := test.engine.LastSeq()
+				out, err := test.poller.Once(t.Context())
+				hold := slice(t, test.engine).ReviewHold
+				if err != nil || len(out.Errors) != scenario.errors || len(out.Recorded) != 0 || len(out.Holds) != 1-round ||
+					test.engine.LastSeq() != before+int64(1-round) || hold == nil || hold.Kind != "unknown" || hold.Reason != scenario.reason ||
+					hold.ThreadsCurrent || !hold.Since.Equal(first.Since) || !hold.ThreadsSince.Equal(first.ThreadsSince) || !slices.Equal(hold.Threads, first.Threads) {
+					t.Fatal(out, err, hold)
+				}
+			}
+		})
+	}
+}
+
+type reviewHoldLookup struct {
+	t     *testing.T
+	pr    *github.PullRequest
+	err   error
+	reads int
+}
+
+func (source *reviewHoldLookup) PR(_ context.Context, repo string, number int) (*github.PullRequest, error) {
+	source.reads++
+	if repo != "acme/app" || number != 7 {
+		source.t.Errorf("lookup %s#%d, want acme/app#7", repo, number)
+	}
+	return source.pr, source.err
+}
+
+func (*reviewHoldLookup) LabelledPRs(context.Context, string, string) ([]github.LabelledPR, error) {
+	return nil, nil
+}
+
+type failedHoldBranchRead struct{}
+
+func (failedHoldBranchRead) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
+	return nil, errors.New("branch lookup failed")
+}
+
+func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
+	for _, tt := range []struct {
+		name, reason, action string
+		configure            func(*commandPoll, *reviewHoldLookup)
+		lookups, errors      int
+	}{
+		{name: "draft", reason: "PR is a draft", configure: func(test *commandPoll, _ *reviewHoldLookup) { test.snap.Draft = true }},
+		{name: "closed", reason: "PR closed", configure: func(test *commandPoll, _ *reviewHoldLookup) { test.snap.State = github.PRClosed }},
+		{name: "merged", action: "merged", configure: func(test *commandPoll, _ *reviewHoldLookup) {
+			test.snap.State, test.snap.MergedBy = github.PRMerged, "merger"
+		}},
+		{name: "merged without actor", reason: "PR merged", configure: func(test *commandPoll, _ *reviewHoldLookup) { test.snap.State = github.PRMerged }},
+		{name: "missing", reason: "PR not found", lookups: 1, configure: func(test *commandPoll, _ *reviewHoldLookup) { test.poller.Source = fakeGitHub{} }},
+		{name: "branch fetch failed", errors: 1, configure: func(test *commandPoll, _ *reviewHoldLookup) { test.poller.Source = failedHoldBranchRead{} }},
+		{name: "held fetch failed", errors: 1, lookups: 1, configure: func(test *commandPoll, lookup *reviewHoldLookup) {
+			test.poller.Source, lookup.err = fakeGitHub{}, errors.New("held PR lookup failed")
+		}},
+		{name: "look up closed held PR behind unrelated closed snapshot", reason: "PR closed", lookups: 1, configure: func(test *commandPoll, lookup *reviewHoldLookup) {
+			lookup.pr = &github.PullRequest{Snapshot: *test.snap}
+			lookup.pr.State, test.snap.State, test.snap.Number = github.PRClosed, github.PRClosed, 8
+		}},
+		{name: "newer draft replaces closed held PR", action: "pr-opened", configure: func(test *commandPoll, lookup *reviewHoldLookup) {
+			lookup.pr = &github.PullRequest{Snapshot: *test.snap}
+			lookup.pr.State = github.PRClosed
+			test.snap.Number, test.snap.Draft, test.snap.HeadChecks = 8, true, github.ChecksPending
+		}},
+		{name: "open replacement", action: "pr-opened", configure: func(test *commandPoll, _ *reviewHoldLookup) {
+			test.snap.Number, test.snap.HeadChecks = 8, github.ChecksPending
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			test := newCommandPoll(t, false)
+			original := test.startReviewHold()
+			lookup := &reviewHoldLookup{t: t}
+			test.poller.Adopt = lookup
+			tt.configure(test, lookup)
+			before := test.engine.LastSeq()
+			out, err := test.poller.Once(t.Context())
+			if err != nil || len(out.Errors) != tt.errors || lookup.reads != tt.lookups {
+				t.Fatal(out, err, lookup.reads)
+			}
+			if tt.action == "" {
+				wantRecorded(t, out)
+			} else {
+				wantRecorded(t, out, tt.action)
+			}
+			current := slice(t, test.engine)
+			if tt.errors > 0 {
+				if test.engine.LastSeq() != before || current.ReviewHold == nil || current.ReviewHoldGen != original.ReviewHoldGen || len(out.Holds) != 0 {
+					t.Fatal(out, current)
+				}
+				return
+			}
+			if current.ReviewHold != nil || current.ReviewHoldGen != original.ReviewHoldGen+1 || len(out.Held) != 0 {
+				t.Fatal(out, current)
+			}
+			if tt.action == "pr-opened" && (current.PR.Number != 8 || len(test.engine.EventsAfter(before, 0)) != 1) ||
+				tt.action == "merged" && current.Status != flow.SliceMerged {
+				t.Fatal(out, current)
+			}
+			if tt.reason == "" {
+				if len(out.Holds) != 0 {
+					t.Fatal(out)
+				}
+				return
+			}
+			var clear flow.ClearReviewHoldRequest
+			if current.Status != flow.SlicePROpen || current.PR.Number != 7 || test.engine.LastSeq() != before+1 || len(out.Holds) != 1 ||
+				out.Holds[0].Type != flow.EvReviewHoldCleared || json.Unmarshal(out.Holds[0].Data, &clear) != nil || clear.Reason != tt.reason ||
+				clear.Repo != original.PR.Repo || clear.Number != original.PR.Number || clear.Head != original.PR.HeadSHA || clear.Gen != original.ReviewHoldGen {
+				t.Fatal(out, current, clear)
+			}
+		})
+	}
+}
+
+func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
+	for _, admission := range []bool{false, true} {
+		path := "/v1/github/review-hold"
+		if admission {
+			path = "/v1/github/ready-for-review"
+		}
+		t.Run(path, func(t *testing.T) {
+			test := newCommandPoll(t, false)
+			original := test.startReviewHold()
+			bump := func() {
+				req := flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: original.ID, Repo: "acme/app", Number: 7, Head: "head-a", Gen: original.ReviewHoldGen}, Kind: "unknown", Reason: "viewer unknown"}
+				result, err := test.engine.RecordReviewHold(t.Context(), "github", "", req)
+				must(t, result, err)
+			}
+			if admission {
+				test.reviews.activity.Threads = nil
+			} else {
+				test.reviews.activity.Threads[0].Line++
+				test.reviews.head = func() string {
+					bump()
+					return test.snap.HeadSHA
+				}
+			}
+			var seen bool
+			test.before = func(request *http.Request) {
+				if request.URL.Path != path {
+					return
+				}
+				if admission {
+					bump()
+				}
+				seen = true
+				body, err := request.GetBody()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer body.Close()
+				var fence struct {
+					Gen          *int `json:"gen"`
+					AdmissionGen *int `json:"review_hold_gen"`
+				}
+				if err := json.NewDecoder(body).Decode(&fence); err != nil {
+					t.Fatal(err)
+				}
+				gen := fence.Gen
+				if admission {
+					gen = fence.AdmissionGen
+				}
+				if gen == nil || *gen != original.ReviewHoldGen || slice(t, test.engine).ReviewHoldGen != original.ReviewHoldGen+1 {
+					t.Fatalf("sent generation %v, original %d", gen, original.ReviewHoldGen)
+				}
+			}
+			out := test.poll()
+			current := slice(t, test.engine)
+			if !seen || len(out.Holds) != 0 || !strings.Contains(strings.Join(out.Notes, "\n"), "generation changed") &&
+				!strings.Contains(strings.Join(out.Notes, "\n"), "review hold changed") || current.Status != flow.SlicePROpen ||
+				current.Version != original.Version || current.ReviewHold.Kind != "unknown" {
+				t.Fatal(out, current)
+			}
+			test.before = nil
+			test.reviews.head = func() string { return test.snap.HeadSHA }
+			test.reviews.activity.Threads = nil
+			test.admit("ready-for-review")
+		})
+	}
+}
+
+func TestPollReviewHoldTerminalObservationKeepsOriginalGeneration(t *testing.T) {
+	test := newCommandPoll(t, false)
+	original := test.startReviewHold()
+	test.snap.Draft = true
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "sam", "Address A")}
+	test.reviews.head = func() string {
+		req := flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: original.ID, Repo: "acme/app", Number: 7, Head: "head-a", Gen: original.ReviewHoldGen}, Kind: "unknown", Reason: "viewer unknown"}
+		result, err := test.engine.RecordReviewHold(t.Context(), "github", "", req)
+		must(t, result, err)
+		return test.snap.HeadSHA
+	}
+	out := test.poll("review-command")
+	if sl := slice(t, test.engine); sl.ReviewHoldGen != original.ReviewHoldGen+1 || sl.ReviewHold == nil || len(out.Holds) != 0 {
+		t.Fatal(sl, out)
+	}
+	test.reviews.head = func() string { return test.snap.HeadSHA }
+	out = test.poll()
+	if sl := slice(t, test.engine); sl.ReviewHold != nil || len(out.Holds) != 1 || out.Holds[0].Type != flow.EvReviewHoldCleared {
+		t.Fatal(sl, out)
+	}
+}
 
 func (test *commandPoll) heldPoll(reason string, errorCount int, events ...string) {
 	test.t.Helper()

@@ -61,8 +61,14 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   const submitted = slices.find(slice => slice.status === 'submitted' && !slice.pr);
   if (submitted) return [`metronome github pr-opened --slice ${shellArg(submitted.id)} --repo ${validRepo(submitted.repo) ? submitted.repo : 'OWNER/NAME'} --number N --head SHA`, 'Record the opened pull request.'];
   if (blockedStages.size) return ['', `Waiting for capacity: ${[...blockedStages].map(stage => `${stage} (${capacity(workstream, stage)})`).join(', ')}.`];
-  const review = slices.find(slice => ['pr_open', 'in_review', 'approved'].includes(slice.status));
+  const review = slices.find(slice => slice.review_hold) ?? slices.find(slice => ['pr_open', 'in_review', 'approved'].includes(slice.status));
   if (review) {
+    const hold = review.review_hold;
+    if (hold) {
+      const text = hold.kind === 'threads' && hold.threads_current ? `Waiting on replies to ${hold.threads?.length ?? 0} review thread(s).` :
+        hold.kind === 'pending' ? 'Waiting for pending review replies to be posted.' : `Waiting for complete review evidence: ${hold.reason}.`;
+      return ['', text, '', review.pr];
+    }
     const reviewers = review.approvers?.join(', ');
     return ['', !review.pr?.checks_green ? 'Waiting on green checks.' : review.status === 'approved' ? 'Waiting for the PR to merge.' :
       `Waiting on review${reviewers ? ` by ${reviewers}` : ''}.`, '', review.pr];
