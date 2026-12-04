@@ -63,7 +63,7 @@ func TestAuthRouteTable(t *testing.T) {
 		}
 		routes = append(routes, route{method, target})
 	}
-	management := []string{"GET /owners", "POST /owners/add", "POST /owners/remove"}
+	management := []string{"GET /owners", "POST /owners/add", "POST /owners/remove", "GET /members", "POST /members/add", "POST /members/remove"}
 	for _, kind := range []string{"/sources", "/dispatchers"} {
 		management = append(management, "GET "+kind, "POST "+kind, "POST "+kind+"/{loop}", "POST "+kind+"/{loop}/remove")
 	}

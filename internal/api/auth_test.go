@@ -276,6 +276,15 @@ func TestLoopManagementAuthorization(t *testing.T) {
 			post(base+"/sources", `{"name":"alpha","command":["printf"]}`, "owner", "", 400)
 			post(base+"/sources", `{"name":"alpha","command":"example","unknown":true}`, "owner", "", 400)
 			post(base+"/owners/add", `{"actor":"restored"}`, "operator", "", 200)
+			post(base+"/members/add", `{"actor":"member"}`, "operator", "", 200)
+			post(base+"/members/add", `{"actor":"temporary"}`, "operator", "", 200)
+			post(base+"/members/remove", `{"actor":"temporary"}`, "operator", "", 200)
+			request("GET", base+"/members", "", "", ownRun, "", 403)
+			if mode == "oidc" {
+				request("GET", base+"/members", "", "", "", "", 401)
+				request("GET", "/v1/board", "", "", "", "", 200)
+				request("GET", workstreams, "", "", "", "", 200)
+			}
 			events := func() int {
 				t.Helper()
 				log, err := st.Load(ctx)
@@ -303,6 +312,8 @@ func TestLoopManagementAuthorization(t *testing.T) {
 				{"/groups", `{"groups":["platform"]}`},
 				{"/release", `{"claim_tiers":"all"}`},
 				{"/review", `{"quiet_seconds":120}`},
+				{"/members/add", `{"actor":"alternate"}`},
+				{"/members/remove", `{"actor":"alternate"}`},
 			} {
 				t.Run(op.path, func(t *testing.T) {
 					id := fmt.Sprintf("manage-%d", i)

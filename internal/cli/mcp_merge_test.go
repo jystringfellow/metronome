@@ -2,10 +2,13 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -29,6 +32,7 @@ env | awk '/^(GH_HOST|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRIS
 case "$*" in
   'pr view '*) fixture=pr_view ;;
   'api graphql '*isRequired*) fixture=graphql_required_checks ;;
+  'api graphql '*reviewThreads*) fixture=review_activity ;;
   'api graphql '*) fixture=graphql_merge_flags ;;
   *'/rules/branches/'*) fixture=rules_branches ;;
   *'/branches/'*) fixture=branches ;;
@@ -40,7 +44,7 @@ cat "$GH_FIXTURE_DIR/$fixture.json"
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, fixture := range []string{"pr_view", "graphql_required_checks", "graphql_merge_flags", "rules_branches", "branches", "merge_put"} {
+	for _, fixture := range []string{"pr_view", "graphql_required_checks", "graphql_merge_flags", "rules_branches", "branches", "merge_put", "review_activity"} {
 		data, err := os.ReadFile(filepath.Join("..", "github", "testdata", "merge", fixture+".json"))
 		if err != nil {
 			t.Fatal(err)
@@ -103,19 +107,27 @@ func TestMCPMergePinsLiveDetails(t *testing.T) {
 			{"method", "graphql_merge_flags", `"mergeCommitAllowed":true`, `"mergeCommitAllowed":false`},
 			{"title", "pr_view", `"Export records"`, `"Other change"`},
 			{"head", "pr_view", mcpMergeHead, strings.Repeat("c", 40)},
+			{"review", "review_activity", `"APPROVED"`, `"CHANGES_REQUESTED"`},
+			{"checks", "graphql_required_checks", `"SUCCESS"`, `"FAILURE"`},
+			{"new required context", "rules_branches", `[[]]`, `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Security"}]}}]]`},
 		} {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				scenario := writeFixture(t, "merge_pr")
 				before := scenario.engine.LastSeq()
+				var confirmed atomic.Bool
 				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: version,
 					elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 						if err := scenario.fake.replace(test.fixture, test.from, test.to); err != nil {
 							return nil, err
 						}
+						confirmed.Store(true)
 						return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
 					}}, mcpArgs("pat", "--write")...)
 				out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "merge_pr", Arguments: scenario.args})
 				assertToolError(t, out, err, "conflict", 409)
+				if !confirmed.Load() {
+					t.Fatal("preview did not reach confirmation")
+				}
 				assertNoWrite(t, scenario, before)
 				if test.name == "base" && !strings.Contains(scenario.fake.log(t), "<repos/acme/app/rules/branches/release%2Fv1>") {
 					t.Fatal("base branch was not escaped")
@@ -161,6 +173,58 @@ func TestMCPMergeEnvironment(t *testing.T) {
 			}
 			if strings.Contains(environment, "\nMETRONOME_") || strings.HasPrefix(environment, "METRONOME_") || !strings.Contains(environment, "GH_HOST="+host+"\n") || !strings.Contains(environment, "PATH=") || !strings.Contains(environment, "HOME=") {
 				t.Fatal("gh environment does not preserve cached-login setup or contains Metronome variables")
+			}
+		})
+	}
+}
+
+func TestMCPMergePinsTrackerApproval(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		drift  bool
+		mutate func(*api.Board)
+	}{
+		{"recorded approval mismatch", false, func(board *api.Board) { board.Slices[0].PR.ApprovedSHA = strings.Repeat("a", 40) }},
+		{"recorded target changed", true, func(board *api.Board) { board.Slices[0].PR.Number++ }},
+		{"required AI policy changed", true, func(board *api.Board) { board.Workstreams[0].Review.RequiredAIReviewers = []string{"review-bot"} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := writeFixture(t, "merge_pr")
+			board := scenario.env.board()
+			original, err := json.Marshal(board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.mutate(&board)
+			altered, err := json.Marshal(board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var changed atomic.Bool
+			changed.Store(!test.drift)
+			underlying := api.Handler(scenario.engine)
+			deps := scenario.env.deps()
+			deps.HTTP = &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/board" {
+					underlying.ServeHTTP(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if changed.Load() {
+					_, _ = w.Write(altered)
+				} else {
+					_, _ = w.Write(original)
+				}
+			})}}
+			before := scenario.engine.LastSeq()
+			peer := startMCPWith(t, deps, mcpClientOptions{elicit: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				changed.Store(true)
+				return acceptMCP(ctx, req)
+			}}, mcpArgs("pat", "--write")...)
+			peer.fails("merge_pr", scenario.args)
+			assertNoWrite(t, scenario, before)
+			if !test.drift && scenario.fake.log(t) != "" {
+				t.Fatal("unapproved recorded head accessed GitHub")
 			}
 		})
 	}

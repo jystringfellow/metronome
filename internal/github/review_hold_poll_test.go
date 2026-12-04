@@ -325,6 +325,18 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			test := newCommandPoll(t, false)
 			original := test.startReviewHold()
+			var replyAskID string
+			if tt.errors > 0 {
+				test.clock = test.clock.Add(30 * time.Minute)
+				test.poll()
+				test.engine.View(func(state *flow.State) {
+					asks := state.SliceView(original.ID).ReplyAsks
+					if len(asks) != 1 {
+						t.Fatal(asks)
+					}
+					replyAskID = asks[0].ID
+				})
+			}
 			lookup := &reviewHoldLookup{t: t}
 			test.poller.Adopt = lookup
 			tt.configure(test, lookup)
@@ -340,7 +352,12 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 			}
 			current := slice(t, test.engine)
 			if tt.errors > 0 {
-				if test.engine.LastSeq() != before || current.ReviewHold == nil || current.ReviewHoldGen != original.ReviewHoldGen || len(out.Holds) != 0 {
+				var board api.Board
+				if err := test.poller.Client.Get(t.Context(), "/v1/board", &board); err != nil {
+					t.Fatal(err)
+				}
+				if test.engine.LastSeq() != before || current.ReviewHold == nil || current.ReviewHoldGen != original.ReviewHoldGen || len(out.Holds) != 0 ||
+					len(board.Flags) != 1 || board.Flags[0].ID != replyAskID {
 					t.Fatal(out, current)
 				}
 				return
@@ -350,7 +367,7 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 			}
 			if tt.action == "pr-opened" {
 				events := test.engine.EventsAfter(before, 0)
-				if current.PR.Number != 8 || len(events) != 1 || events[0].Type != flow.EvPROpened {
+				if current.PR.Number != 8 || current.PR.HeadSHA != original.PR.HeadSHA || len(events) != 1 || events[0].Type != flow.EvPROpened {
 					t.Fatal(out, current, events)
 				}
 			}

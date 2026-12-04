@@ -11,7 +11,8 @@
   "mergeCommit": null,
   "mergedAt": null,
   "mergeable": "MERGEABLE",
-  "mergeStateStatus": "UNSTABLE",
+  "mergeStateStatus": "CLEAN",
+  "reviewDecision": "APPROVED",
   "commits": [],
   "reviews": [{
     "id": "PRR_example",

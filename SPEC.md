@@ -147,7 +147,9 @@ finder rail into collapsible group sections (plus Ungrouped when needed), groups
 and supports shareable `/?group=NAME` scoped views. When no workstream has groups, the board keeps its flat
 finder and overview layout.
 
-The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
+The board shows each stage's used/limit as a chip on overview workstream cards and on the corresponding Kanban
+column header, without usage pips or a repeated strip in the selected workstream header. The five columns fit side
+by side on desktop and stack on narrow screens.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
@@ -159,7 +161,8 @@ no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
-Execute slot and raises no ask. This is not the Held lane or the `hold_asks` field.
+Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
+can raise a separate reply ask for the item owner.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -167,11 +170,33 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
-Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
-Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
-column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
-failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
-shows removable chips backed by its comma-separated `metronome.me` value.
+The overview alone renders `#tiles`; workstream views omit it. Workstreams counts unique visible workstreams,
+with the group's total as the denominator on group overviews.
+Needs attention counts the scoped asks, leases that need attention, slice issues and over-cap reviewers, with a
+breakdown of nonzero categories. Running totals planning, execution and release runs across visible workstreams
+regardless of item filters. In review counts item-filtered slices in those workstreams whose status is `in_review`,
+not Review reservations. Its approver load/cap note and the standalone reviewer panel are instance-wide, even
+on group views where attention is group-scoped. The tile highlights approver load only when someone exceeds the cap.
+
+Needs attention and Recent activity start collapsed, with a first-item preview and waiting count for attention,
+and a matching count and latest timestamp for activity. Show/Hide controls reveal the full attention list and up
+to 30 newest matching events. Activity respects workstream or group scope and the board filters. When there are
+neither matching nor unplaced events, activity shows only its empty summary, without a disclosure control.
+Live updates refresh the summaries and lists without resetting their disclosure state.
+
+Kanban columns show one loop health dot if any loops applicable to the selected workstream match the column,
+including instance-wide loops: intake for Ready, dispatchers for Plan, Execute and Release by stage, and GitHub
+polling for Review. The dot shows the worst matching state. Hover or focus summarizes the matching loops;
+activating the dot opens details for all of them. The workstream health pill lists all applicable
+loops and the service start time when expanded. It resets on workstream change and opens on initial or newly failing
+or stopped health; a manual collapse survives subsequent polls while health remains unhealthy.
+
+On desktop, `#rail-toggle` hides or shows the workstream rail and saves `hidden` or `open` in `metronome.rail`.
+The narrow drawer ignores that preference. Pressing `/` opens the rail if needed and focuses Search on either layout.
+The local Me input shows one removable chip in `#me-chips` per trimmed nonempty comma-separated name. Removing a chip
+updates the field and `metronome.me`. In a signed-in board session, the field and chips instead show the read-only
+session identity, without changing the local preference. Long run chip text wraps; the item dialog shows labels as
+pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
@@ -603,8 +628,8 @@ records and pending proposals whose pins are not on the board. See [proposed act
 for permissions and audit visibility.
 
 An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
-changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
-already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a Slack address
+that matches ignoring ASCII letter case, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
 configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
@@ -617,7 +642,8 @@ explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remai
 The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
 the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
 can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
-must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+must match its recipient and, ignoring ASCII letter case only, the proposal addressee's lowercase mapped
+address. Under the engine lock,
 both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
 the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
 the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.
@@ -661,6 +687,17 @@ CLI and run-token replay keep their old rules. Sessions expire with the verified
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
 Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
 before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
+
+Workstream members are distinct from owners. Owners and instance operators manage a persistent runtime
+set; the instance file contributes a separate per-workstream list. Reads return the sorted union with
+file/runtime provenance and active status. Runtime removal clears only the runtime entry; it reports
+when the file still keeps it, and file-only removal conflicts without writing. Service identities and
+current `run_as` values anywhere in the instance block runtime adds and mark existing entries inactive,
+without blocking startup. Invalid identities and credentials are rejected. Startup checks file members
+against captured connector credentials before opening the store; runtime adds and removes use the
+same check. Membership itself grants neither a board session nor approvals, driver or assignment rights.
+The union is visible on the board and regular workstream reads under `anonymous_reads`; the member
+management routes still require OIDC in sign-in mode and never accept run tokens.
 
 Pending device flows are capped at 4 per client IP and 64 per replica, including discovery and
 uncollected completions. IPv6 keys use the full address, IPv4-mapped addresses use the equivalent IPv4
@@ -928,10 +965,17 @@ items of any status. Workstream members will be eligible once #233 lands. Run to
 recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
 
-Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
+Human-confirmed merges require the current merge ask and an approved slice whose recorded PR head
+matches its approved SHA. At preview and again before the SHA-conditioned GitHub write, they require
+the exact PR head, `MERGEABLE` and `CLEAN`, green required checks, complete current-head review evidence,
+required approvals, no changes requested or unresolved threads, and completion by required AI reviewers.
+Each read matches the head's check results against the active base-branch status check rules, including
+any required GitHub App source. Missing evidence blocks the merge even when GitHub reports `CLEAN`.
+The confirmed base and allowed method must still match. This is stricter than poller readiness heuristics
+and does not change the tracker merge-ask gate. These merges use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
-Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
-the tracker directly; its usual GitHub observation records the result.
+Merge queues, classic branch protection, and unreadable or unsupported branch rules are refused.
+A merge does not update the tracker directly; its usual GitHub observation records the result.
 
 With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
 form-confirmed `propose_action`, `confirm_proposal`, `decline_proposal`, `withdraw_proposal`, `add_rule`,

@@ -32,7 +32,9 @@ export function RunView({ run, state, now, leaseSeconds, full }: {
   const expired = lease === 'lease-expired';
   const countdown = expired ? `expired ${duration(-left)} ago · stale` :
     `${duration(Math.ceil(left))} left${lease === 'lease-expiring' ? ' · expiring' : ''}`;
-  const wrapChip = { height: 'auto', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25, lineHeight: 1.3 } };
+  const wrapChip = { height: 'auto', maxWidth: '100%', '& .MuiChip-label': {
+    whiteSpace: 'normal', overflowWrap: 'anywhere', textOverflow: 'clip', overflow: 'visible', py: 0.25, lineHeight: 1.3,
+  } };
   return <Stack gap={0.5} mt={1}>
     <Stack direction="row" gap={0.75} flexWrap="wrap">
       <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" sx={wrapChip} />
@@ -273,7 +275,7 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
         elevation={0} sx={{ flex: '1 1 180px', minWidth: 175, p: 1.5, bgcolor: theme => theme.palette.surface2,
           border: '1px solid var(--border)',
           '@media (max-width: 767px)': { flexBasis: 'auto', minWidth: 0 } }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" gap={0.5} pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={0.5} pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
           <Stack direction="row" alignItems="center" gap={0.25} minWidth={0}>
             <Typography id={`stage-${key}`} component="h2" variant="h6" sx={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text)' }}>
               {stage}

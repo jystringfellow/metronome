@@ -25,16 +25,19 @@ func (l Limits) readyRefillBelow(readyLimit int) int {
 }
 
 type Config struct {
-	WorkstreamDefaults WorkstreamDefaults `json:"-"`
-	Operators          []string           `json:"-"`
-	IntakeActors       []string           `json:"-"`
-	SignIn             bool               `json:"-"`
-	Loops              LoopPolicy         `json:"-"`
-	Limits             Limits             `json:"limits"`
-	Lease              time.Duration      `json:"lease"`
-	StallTimeout       time.Duration      `json:"stall_timeout"`
-	AskTimeout         time.Duration      `json:"ask_timeout"`
-	GitHubWebURL       string             `json:"-"`
+	WorkstreamDefaults WorkstreamDefaults  `json:"-"`
+	Operators          []string            `json:"-"`
+	IntakeActors       []string            `json:"-"`
+	Members            map[string][]string `json:"-"`
+	ServiceActors      map[string]bool     `json:"-"`
+	SafeIdentity       func(string) bool   `json:"-"`
+	SignIn             bool                `json:"-"`
+	Loops              LoopPolicy          `json:"-"`
+	Limits             Limits              `json:"limits"`
+	Lease              time.Duration       `json:"lease"`
+	StallTimeout       time.Duration       `json:"stall_timeout"`
+	AskTimeout         time.Duration       `json:"ask_timeout"`
+	GitHubWebURL       string              `json:"-"`
 }
 
 func (c Config) isOperator(who string) bool {

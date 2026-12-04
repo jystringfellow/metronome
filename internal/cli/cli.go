@@ -86,7 +86,9 @@ Workstreams:
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream list [--group NAME] [--json]  limits and usage per workstream
+  workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
+  workstream members list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
   dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--param KEY=VALUE ... | --no-params]
@@ -596,9 +598,22 @@ func (a *app) serve(ctx context.Context) error {
 			}
 		}
 	}
-	registry, err := cfg.LoopPolicy(func(value string) string { return redactSecrets(a.redact(value), connectorSecrets) }, a.auth != nil && a.auth.source != nil)
+	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
+	registry, err := cfg.LoopPolicy(func(value string) string {
+		if slices.ContainsFunc(connectorSecrets, func(secret string) bool { return strings.Contains(value, secret) }) {
+			return ""
+		}
+		return a.redact(value)
+	}, a.auth != nil && a.auth.source != nil)
 	if err != nil {
 		return usagef("config %s: %v", *configPath, err)
+	}
+	for index, ws := range cfg.Workstreams {
+		for _, member := range ws.Members {
+			if !registry.SafeIdentity(member) {
+				return usagef("workstream %d members: invalid member identity", index+1)
+			}
+		}
 	}
 	defaults, err := cfg.WorkstreamDefaults.Flow()
 	if err != nil {
@@ -611,7 +626,6 @@ func (a *app) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
 	if len(connectorSecrets) != 0 {
 		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
 		sortSecrets(a.intakeStderrSecrets)
@@ -654,9 +668,22 @@ func (a *app) serve(ctx context.Context) error {
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
+	engineConfig.SafeIdentity = registry.SafeIdentity
+	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
+	engineConfig.ServiceActors = map[string]bool{}
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
 			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
+			engineConfig.ServiceActors[actor] = true
+		}
+	}
+	for _, command := range cfg.Commands {
+		engineConfig.ServiceActors[command.Actor] = true
+	}
+	for _, ws := range cfg.Workstreams {
+		engineConfig.Members[ws.Name] = ws.Members
+		for _, dispatcher := range ws.Dispatch {
+			engineConfig.ServiceActors[dispatcher.Actor] = true
 		}
 	}
 	if a.auth != nil {
@@ -1849,11 +1876,17 @@ func mergeSource(source github.Source) github.MergeSource {
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|owners")
+		return usagef("usage: workstream create|set|list|show|owners|members")
 	}
 	sub := args[0]
 	if sub == "owners" {
 		return a.workstreamOwners(ctx, args[1:])
+	}
+	if sub == "members" {
+		return a.workstreamMembers(ctx, args[1:])
+	}
+	if sub == "show" {
+		return a.workstreamShow(ctx, args[1:])
 	}
 	fs := newFlags("workstream " + sub)
 	if sub == "list" {
@@ -1909,7 +1942,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list")
+		return usagef("usage: workstream create|set|list|show|owners|members")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string

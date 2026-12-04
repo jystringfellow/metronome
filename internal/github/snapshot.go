@@ -88,6 +88,7 @@ type Source interface {
 }
 
 type GH struct {
+	reviewHost       string
 	ReviewPageBudget int
 	Run              func(ctx context.Context, args ...string) ([]byte, error)
 	Environ          func(context.Context, string, []string) ([]string, error)

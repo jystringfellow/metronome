@@ -1,5 +1,5 @@
-import { Box, Button, IconButton, Popover, Stack, Typography } from '@mui/material';
-import { useState } from 'react';
+import { Box, Button, IconButton, Popover, Stack, Tooltip, Typography } from '@mui/material';
+import { useEffect, useId, useState } from 'react';
 import type { Board, Loop } from './api';
 import type { Stage } from './derive';
 import type { Tone } from './theme';
@@ -44,25 +44,32 @@ export function Dot({ tone }: { tone: Tone }) {
 }
 
 export function StageHealthDot({ stage, loops }: { stage: Stage; loops: Loop[] }) {
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const matched = stageLoops(loops, stage);
   const worst = worstLoop(matched);
-  if (!worst) return null;
-  const details = matched.map(loop => loopHealth(loop));
+  return worst ? <StageHealthDetails stage={stage} details={matched.map(loopHealth)} tone={loopHealth(worst).tone} /> : null;
+}
+
+function StageHealthDetails({ stage, details, tone }: { stage: Stage; details: ReturnType<typeof loopHealth>[]; tone: Tone }) {
+  const id = useId();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [hover, setHover] = useState(false);
   const summary = details.map(entry => `${entry.label}: ${entry.sentence}`).join(' · ');
-  const { tone } = loopHealth(worst);
   return <>
-    <IconButton size="small" aria-label={`${stage} loop health`} title={summary}
-      onClick={event => setAnchor(event.currentTarget)}
-      sx={{ p: 0.5, borderRadius: '50%' }}>
-      <Box component="span" aria-hidden="true" className="dot" data-tone={tone} sx={{
-        display: 'block', width: 8, height: 8, borderRadius: '50%', bgcolor: `var(--${tone})`,
-      }} />
-    </IconButton>
+    <Tooltip describeChild title={summary} open={hover && !anchor} onOpen={() => setHover(true)} onClose={() => setHover(false)}>
+      <IconButton size="small" aria-label={`${stage} loop health`} aria-haspopup="dialog" aria-expanded={Boolean(anchor)}
+        aria-controls={anchor ? id : undefined} onClick={event => { setHover(false); setAnchor(event.currentTarget); }}
+        sx={{ p: 0.5, borderRadius: '50%' }}>
+        <Box component="span" aria-hidden="true" className="dot" data-tone={tone} sx={{
+          display: 'block', width: 8, height: 8, borderRadius: '50%', bgcolor: `var(--${tone})`,
+        }} />
+      </IconButton>
+    </Tooltip>
     <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-      slotProps={{ paper: { sx: { p: 1.5, maxWidth: 360, border: '1px solid var(--border)', bgcolor: 'var(--surface)' } } }}>
-      <Typography variant="subtitle2" sx={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)', mb: 0.75 }}>
+      slotProps={{ paper: { id, role: 'dialog', 'aria-labelledby': `${id}-title`, sx: {
+        p: 1.5, maxWidth: 360, overflowWrap: 'anywhere', border: '1px solid var(--border)', bgcolor: 'var(--surface)',
+      } } }}>
+      <Typography id={`${id}-title`} variant="subtitle2" sx={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)', mb: 0.75 }}>
         {stage} loop health
       </Typography>
       <Stack component="ul" spacing={0.75} sx={{ m: 0, p: 0, listStyle: 'none' }}>
@@ -85,13 +92,15 @@ export function FinderHealth({ name, loops, id }: { name: string; loops: Loop[];
 }
 
 export function WorkstreamHealth({ board, name }: { board: Board; name: string }) {
-  const [toggled, setToggled] = useState<boolean | null>(null);
-  if (!board.loops?.length) return null;
   const loops = workstreamLoops(board, name);
-  if (!loops.length) return <Typography variant="body2" color="text.secondary">This service runs no loops for this workstream.</Typography>;
-  const worst = worstLoop(loops)!;
-  const unhealthy = worst.state === 'failing' || worst.state === 'stopped';
-  const open = toggled ?? unhealthy;
+  const worst = worstLoop(loops);
+  const unhealthy = worst?.state === 'failing' || worst?.state === 'stopped';
+  const [open, setOpen] = useState(unhealthy);
+  useEffect(() => {
+    if (unhealthy) setOpen(true);
+  }, [unhealthy]);
+  if (!board.loops?.length) return null;
+  if (!worst) return <Typography variant="body2" color="text.secondary">This service runs no loops for this workstream.</Typography>;
   const { tone, label } = loopHealth(worst);
   const kind = loopName({ ...worst, target: '' });
   const pillText = worst.state === 'healthy' ? `Loops healthy (${loops.length})` : worst.state === 'never_run' ? label :
@@ -100,7 +109,7 @@ export function WorkstreamHealth({ board, name }: { board: Board; name: string }
   return <Box>
     <Button data-key="health:toggle" aria-expanded={open} aria-controls="workstream-health-list"
       aria-label={open ? 'Hide loop health details' : 'Show loop health details'}
-      onClick={() => setToggled(!open)}
+      onClick={() => setOpen(!open)}
       sx={{
         minHeight: 28, py: 0.25, px: 1.25, borderRadius: '999px', fontSize: '0.75rem',
         borderColor: unhealthy ? `var(--${tone})` : 'var(--border)',
@@ -108,8 +117,8 @@ export function WorkstreamHealth({ board, name }: { board: Board; name: string }
       }}>
       <Dot tone={tone} />{pillText} {open ? '▾' : '▸'}
     </Button>
-    {open && <Box id="workstream-health-list" mt={1.25} p={1.5} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-m)', bgcolor: 'var(--surface)' }}>
-      <Stack component="ul" className="loop-health" aria-label="Loop health" spacing={0.5} sx={{ listStyle: 'none', m: 0, p: 0 }}>
+    {open && <Box id="workstream-health-list" className="loop-health" mt={1.25} p={1.5} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-m)', bgcolor: 'var(--surface)' }}>
+      <Stack component="ul" aria-label="Loop health" spacing={0.5} sx={{ listStyle: 'none', m: 0, p: 0 }}>
         {loops.map((loop, index) => {
           const entry = loopHealth(loop);
           return <Typography component="li" variant="body2" key={index}><Dot tone={entry.tone} /><strong>{entry.label}</strong> · {entry.sentence}</Typography>;

@@ -1053,11 +1053,26 @@ the tracker separately decides whether the signed-in actor may apply a proposal 
 `merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
 link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is
 an accepted gap under the cached-login rule. Exported GitHub tokens and Metronome environment settings
-are not passed to `gh`. The tool rechecks green checks, review at the recorded head, mergeability and the
-base rules. It refuses merge queues,
-classic branch protection or unknown queue status. From the repository's and branch rules' common
+are not passed to `gh`. The tool requires the current merge ask and an approved slice with matching
+recorded head and approval SHAs. It rechecks the tracker target and reviewer policy after confirmation,
+then rechecks live readiness and the confirmed base and method before submitting the exact head to GitHub.
+Unlike the poller's readiness heuristics, manual confirmation requires `MERGEABLE` and `CLEAN`, complete
+head-bound checks and reviews, required current-head approvals, no changes requested or unresolved threads,
+and all configured required AI reviewers done on that head. At preview and again after confirmation,
+it reads the active base-branch rules and requires green evidence for every required status check,
+including the specified GitHub App when a rule names one. A missing check blocks the merge even if
+GitHub still reports `CLEAN`. The tool refuses merge queues, classic branch protection, and rules it
+cannot read or evaluate. From the repository's and branch rules' common
 methods it prefers merge, then squash, then rebase. If the response is lost, check the PR before trying
 again. The usual GitHub poll records successful merges and closes their asks.
+
+If the maintainer merges directly on GitHub when repository rules allow it, verify the board's approved
+slice points to the exact repository and PR number. Verify that `pr.head_sha == pr.approved_sha` is
+nonempty and matches the live `headRefOid`. On that head require all current required checks green and
+the same clean merge and settled review conditions. If any fact is unknown or changes, stop. Use an
+expected-head merge (for example, `gh pr merge --match-head-commit SHA`) without bypassing protection.
+This does not relax the all-slices merge-ask gate. After the merge, the poller or an operator records
+it, never a runner; verify that the board shows it merged.
 
 ## Sign-in and child credentials
 
