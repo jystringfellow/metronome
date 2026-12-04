@@ -84,8 +84,11 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
   reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
-  as a dispatch failure. A person can still record completion with `release-done`, which supersedes an
-  open release claim and prevents a late report or ask.
+  as a dispatch failure. Manual `release-done` is allowed only for the owner of the open ask linked by
+  `Item.ReleaseSignoff` or an instance operator. Without an open linked sign-off, the item owner, named
+  approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
+  supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
+  block permission to finish by hand. Run tokens cannot finish a release by hand.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
@@ -723,13 +726,17 @@ and shows every move and run release plus any skips; releasing a claim does not 
 before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
 `change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
 on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
-when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
-open release run. It is distinct from the ask owner's `sign_off_release`. The release-done POST checks optional
+when the caller used to own the item. `finish_release` is direct by-hand completion under the rules in §2.6,
+not the ask owner's `sign_off_release`. On a fresh release-done POST the tracker checks authority before any
+implicit tick and before release-state or wait conflicts; an unauthorized actor gets 403 with no appended events.
+MCP can return 409 before posting if the target is stale or is not ready to finish. The POST checks optional
 `expected_wait` against the current wait: `run` with `run_id`, `verify` with `flag_id`, or `unclaimed` with neither
-ID. A mismatch returns conflict without applying the action. A conditioned `release_done` event records the wait
-for replay matching. Omitting either precondition from its API command preserves the legacy behavior.
+ID. A mismatch returns 409 without finishing the release. A conditioned `release_done` event records the wait
+for exact same-actor replay. Omitting either precondition from its API command skips that condition, not authorization.
 
 `assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
+The tracker allows the item owner, workstream owners, and instance operators to assign open items and unassign
+items of any status. Workstream members will be eligible once #233 lands. Run tokens are refused.
 `ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
 recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.

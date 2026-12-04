@@ -69,13 +69,20 @@ func checkConditionReplay[Payload any](res Result, err error, actor, requestID s
 	if err != nil || !res.Duplicate {
 		return res, err
 	}
-	for _, event := range res.Events {
-		var payload Payload
-		if event.Actor == actor && slices.Contains(eventTypes, event.Type) && json.Unmarshal(event.Data, &payload) == nil && match(payload) {
-			return res, nil
-		}
+	if matchesCommandEvent(res.Events, actor, eventTypes, match) {
+		return res, nil
 	}
 	return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+}
+
+func matchesCommandEvent[Payload any](events []Event, actor string, eventTypes []string, match func(Payload) bool) bool {
+	for _, event := range events {
+		var payload Payload
+		if event.Actor == actor && slices.Contains(eventTypes, event.Type) && json.Unmarshal(event.Data, &payload) == nil && match(payload) {
+			return true
+		}
+	}
+	return false
 }
 
 func proposalPrecondition(it *Item, revision *int64) (int64, error) {
@@ -214,10 +221,21 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 }
 
 func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
-	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, fn)
+	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, nil, fn)
 }
 
-func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, fn func(d *decider) error) (Result, error) {
+type commandCheck struct {
+	precheck   func(*State, string) error
+	matchRetry func([]Event, string) bool
+}
+
+func (e *Engine) executeChecked(ctx context.Context, actor, requestID string, check commandCheck, fn func(d *decider) error) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, &check, fn)
+}
+
+func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, check *commandCheck, fn func(d *decider) error) (Result, error) {
 	now := e.clock()
 	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
 	var lifetimeErr error
@@ -274,10 +292,21 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		if check, ok := ctx.Value(handoffReplayKey{}).(handoffReplayCheck); ok && !check(prior) {
 			return Result{}, fail(CodeConflict, "request ID was already used with different handoff arguments or candidates")
 		}
+		if check != nil && !check.matchRetry(prior, actor) {
+			if err := check.precheck(e.state, actor); CodeOf(err) == CodeForbidden {
+				return Result{}, err
+			}
+			return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+		}
 		return Result{Events: prior, Duplicate: true, ProposalID: proposalID}, nil
 	}
 	if lifetimeErr != nil {
 		return Result{}, lifetimeErr
+	}
+	if check != nil {
+		if err := check.precheck(e.state, actor); err != nil {
+			return Result{}, err
+		}
 	}
 	if managementWS != "" {
 		d := e.newDecider(now, actor, requestID)

@@ -263,7 +263,7 @@ func TestOwnerDriverSignInOff(t *testing.T) {
 		mode, actor string
 		transfer    bool
 	}{
-		{"assigned", "alice", true}, {"assigned", "operator", true}, {"assigned", "outsider", false},
+		{"assigned", "alice", true}, {"assigned", "operator", true}, {"assigned", "acme-team", false}, {"refused", "outsider", false},
 		{"self", "alice", false}, {"start", "alice", true}, {"start", "operator", true},
 	} {
 		t.Run(test.mode+"/"+test.actor, func(t *testing.T) {
@@ -271,6 +271,11 @@ func TestOwnerDriverSignInOff(t *testing.T) {
 			h.driverIntake(driverItem())
 			var result flow.Result
 			switch test.mode {
+			case "refused":
+				before := h.eng.LastSeq()
+				assignment, err := h.eng.Assign(ctx(), test.actor, "", "I1", "runner")
+				h.wantForbiddenWrite(before, assignment, err)
+				result = h.ok(h.eng.ClaimPlan(ctx(), "runner", "", "runner", "", "I1"))
 			case "assigned":
 				h.ok(h.eng.Assign(ctx(), test.actor, "", "I1", "runner"))
 				result = h.ok(h.eng.ClaimPlan(ctx(), "runner", "", "runner", "", "I1"))

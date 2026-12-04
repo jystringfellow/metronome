@@ -332,7 +332,9 @@ func TestServeRemoteReleaseRestart(t *testing.T) {
 			const donePath = "/v1/items/I1/release-done"
 			if outcome == "superseded-offline" {
 				client, _, stop = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "", 1, nil), cli.Deps{})
-				remotePlanPost(t, client, donePath, struct{}{})
+				owner := client
+				owner.Actor = "pat"
+				remotePlanPost(t, owner, donePath, struct{}{})
 				stop()
 			}
 			if outcome == "superseded-before-renewal" {
@@ -367,7 +369,9 @@ func TestServeRemoteReleaseRestart(t *testing.T) {
 					t.Fatalf("invalid resumed release brief: %+v, %v", resumed, err)
 				}
 				if wantClose == flow.CloseSuperseded {
-					remotePlanPost(t, client, donePath, struct{}{})
+					owner := client
+					owner.Actor = "pat"
+					remotePlanPost(t, owner, donePath, struct{}{})
 				}
 				writeServeConfig(t, filepath.Join(dir, "finish"), "")
 				if wantClose == flow.CloseSuperseded {
