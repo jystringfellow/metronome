@@ -18,7 +18,14 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-const testRoutePath = "src/example/private-name.go"
+const (
+	testRoutePath   = "src/example/private-name.go"
+	testRouteStdout = "example-private-route-stdout"
+)
+
+func hasPrivatePathRouteData(text string) bool {
+	return strings.Contains(text, testRoutePath) || strings.Contains(text, testRouteStdout) || hasPrivateTeamDetails(text)
+}
 
 type pathFixture struct {
 	*teamNotifyFixture
@@ -88,7 +95,9 @@ func (fixture *pathFixture) round(loop supervise.Loop, wantErr error, want ...st
 			fixture.t.Fatal(err)
 		}
 	}
-	if err := loop.Round(fixture.loopContext); err != nil && (wantErr == nil || err.Error() != wantErr.Error()) || err == nil && wantErr != nil {
+	if err := loop.Round(fixture.loopContext); err != nil && hasPrivatePathRouteData(err.Error()) {
+		fixture.t.Fatal("round error leaked private route data")
+	} else if (err == nil) != (wantErr == nil) || err != nil && err.Error() != wantErr.Error() {
 		fixture.t.Fatalf("round: got %v, want %v", err, wantErr)
 	}
 	var got []string
@@ -103,8 +112,8 @@ func (fixture *pathFixture) round(loop supervise.Loop, wantErr error, want ...st
 			if fixture.cfg.TeamNotify.PerHead && flow.TeamStagePerHead(notice.Stage) {
 				keyHead = notice.HeadSHA
 			}
-			if notice.ID != flow.TeamNoticeID(tuple+"|"+keyHead) || strings.Contains(string(delivery.Payload), testRoutePath) {
-				fixture.t.Fatalf("unexpected receipt identity or leaked path: %+v", notice)
+			if notice.ID != flow.TeamNoticeID(tuple+"|"+keyHead) || strings.Contains(string(delivery.Payload), testRoutePath) || strings.Contains(string(delivery.Payload), testRouteStdout) {
+				fixture.t.Fatal("unexpected receipt identity or leaked route data")
 			}
 			got = append(got, tuple)
 		}
@@ -126,7 +135,7 @@ func (fixture *pathFixture) round(loop supervise.Loop, wantErr error, want ...st
 		fixture.t.Fatal(err)
 	}
 	for _, text := range append(slices.Clone(fixture.wire), fixture.out.String()) {
-		if strings.Contains(text, testRoutePath) || hasPrivateTeamDetails(text) {
+		if hasPrivatePathRouteData(text) {
 			fixture.t.Fatal("route data leaked outside the subprocess")
 		}
 	}
@@ -141,7 +150,7 @@ func (fixture *pathFixture) markers() []flow.PRRouted {
 	}
 	var markers []flow.PRRouted
 	for _, event := range events {
-		if hasPrivateTeamDetails(string(event.Data)) || strings.Contains(string(event.Data), testRoutePath) {
+		if hasPrivatePathRouteData(string(event.Data)) {
 			fixture.t.Fatal("event leaked private route data")
 		}
 		if event.Type == flow.EvPRRouted {
@@ -541,9 +550,14 @@ func assertPathDeliveries(t *testing.T, fixture *pathFixture, tuples ...string) 
 }
 
 func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
-	fixture := newPathFixture(t, 3)
+	fixture := newPathFixture(t, 100)
+	fixture.flowConfig.Limits.Review = 206
+	fixture.restart()
 	fixture.cfg.TeamNotify.Stages = []string{"ready", "closed", "merged"}
 	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "merge-only", Stages: []string{"merged"}})
+	for index := range 200 {
+		fixture.add(fmt.Sprintf("acme/a%03d", index), 1, github.ChecksNone).Draft = true
+	}
 	const key, closingKey, reopeningKey = "acme/app#1", "acme/app#4", "acme/app#5"
 	fixture.add("acme/app", 1, github.ChecksNone)
 	fixture.add("acme/app", 2, github.ChecksNone).Draft = true
@@ -551,16 +565,20 @@ func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 	closing := fixture.add("acme/app", 4, github.ChecksNone)
 	reopening := fixture.add("acme/app", 5, github.ChecksNone)
 	fixture.add("acme/app", 6, github.ChecksNone)
-	fixture.report("", pathEntry(key, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie"), pathTeam("delta")))
+	fixture.report("")
 	loop := fixture.loop()
+	fixture.round(loop, nil)
+	fixture.round(loop, nil)
+	*fixture.cfg.TeamNotify.Batch = 3
+	good := pathEntry(key, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie"), pathTeam("delta"))
+	fixture.report("", good)
 	fixture.round(loop, nil, key+"|alpha|ready", key+"|bravo|ready", key+"|charlie|ready")
 	closing.State = github.PRClosed
 	marker := &flow.PRRouted{PR: reopeningKey, Head: reopening.HeadSHA, Base: reopening.BaseSHA, Teams: []string{"merge-only"}}
 	if _, err := fixture.engine.ObservePRRoutes(t.Context(), "instance", []flow.PRRouteObservation{{PR: reopeningKey, Head: marker.Head, Base: marker.Base, State: "closed", Routed: marker}}); err != nil {
 		t.Fatal(err)
 	}
-	good := pathEntry(key, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie"), pathTeam("delta"))
-	fixture.report("", good, pathEntry(closingKey, `{"team":"wrong","channel":"room","mention":"team","stages":["closed"]}`))
+	fixture.report("", good, pathEntry(closingKey, fmt.Sprintf(`{"team":%q,"channel":"room","mention":"team","stages":["closed"]}`, testRouteStdout)))
 	before := len(fixture.wire)
 	markers := len(fixture.markers())
 	lookup := fixture.round(loop, teamRouteErrors.report)
@@ -570,8 +588,10 @@ func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 	if len(fixture.wire) != before+2 || len(fixture.markers()) != markers || fixture.registered(closingKey).EndState != "" || fixture.registered(reopeningKey).EndState != "closed" {
 		t.Fatalf("invalid report changed state: %v", fixture.wire[before:])
 	}
-	if query := fixture.requests[1]; query.After == nil || query.After.Number != 3 || !slices.Equal(query.Carry, []string{key}) {
-		t.Fatalf("expected an advanced cursor and spill in the invalid round: %+v", query)
+	repoQuery := fixture.repoRequests[len(fixture.repoRequests)-1]
+	query := fixture.requests[len(fixture.requests)-1]
+	if repoQuery.After != "acme/a199" || query.After == nil || query.After.Repo != "acme/app" || query.After.Number != 3 || !slices.Equal(query.Carry, []string{key}) {
+		t.Fatalf("expected advanced repo and PR cursors and spill in the invalid round: %+v %+v", repoQuery, query)
 	}
 	failedQuery := fixture.wire[before:]
 	before = len(fixture.wire)

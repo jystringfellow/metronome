@@ -203,7 +203,8 @@ The loop stores a `pr_routed` marker with just `{pr,head,base,teams:[names]}` af
 An empty `teams` list means evaluated with no eligible destination. The marker is not a receipt;
 it records all eligible teams, including teams whose notices have not fit in the batch. A visit
 with unchanged head and base and no reached stage owed for any marked team skips files and the
-router for that PR. Routing adds up to three file pages and one extra PR read to the normal visit.
+router for that PR. Routing adds up to three file pages and one confirmation PR read to the normal
+visit. All PRs that need routing share one router invocation per round.
 If stage evaluation needs review evidence, teams share that evidence for the same snapshot; the
 confirmation read after files starts a new evaluation. Mapping edits alone are not picked up on a settled
 revision; a new eligible stage or a revision change triggers lookup on a later visit.

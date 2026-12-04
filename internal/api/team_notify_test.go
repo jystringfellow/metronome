@@ -217,6 +217,11 @@ func TestTeamNotifyPathObservation(t *testing.T) {
 	if err := client.Post(ctx, candidates, "", request, &page); err != nil || len(page.Candidates) != 1 || !page.Candidates[0].Routed.Matches(head, base) {
 		t.Fatalf("asked repo without a route: %+v (%v)", page, err)
 	}
+	fresh := request
+	fresh.Since = now.Add(time.Nanosecond)
+	if err := client.Post(ctx, candidates, "", fresh, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("fresh candidates ignored the discovery floor: %+v (%v)", page, err)
+	}
 	noRepos := []string{}
 	carry := request
 	carry.Repos, carry.Carry = &noRepos, []string{key}

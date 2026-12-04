@@ -405,6 +405,8 @@ Humans are a flag and an inbox, not a stage.
   its own identity cutoff and configured stages. Invalid reports do not mutate end, reopen, receipt,
   marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
   team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
+  invocation per round that needs a lookup.
   Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
   scoped and uses the same discovery cutoff without advancing the fresh cursor. Open PRs stay candidates. Ended PRs
   need a live observation of their routed revision plus a told,
