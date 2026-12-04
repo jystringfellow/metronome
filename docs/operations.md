@@ -138,7 +138,8 @@ curl -i http://127.0.0.1:7340/readyz
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
 - Other routes return 503 with `Retry-After: 1` until replay completes.
 
-Supervised loop health is on the board, not in the probes.
+Supervised loop health is on the board. `/healthz` also includes aggregate [Slack ask counts](slack.md#ask-dms)
+after the first configured Slack pass; those counts do not change its liveness status.
 
 `metronome --server URL version [--json]` shows both the CLI build and the server's `/healthz` build.
 It sends no Metronome credentials, refuses URLs containing userinfo, and does not follow redirects.

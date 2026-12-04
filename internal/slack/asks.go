@@ -1,0 +1,315 @@
+package slack
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
+)
+
+const (
+	askBatch       = 24
+	askPhaseTime   = 2 * time.Second
+	askPendingSize = 32
+	askPreviewSize = 240
+)
+
+type AskSender struct {
+	client                 *Client
+	capacity               int
+	pending                map[string]flow.SlackAskMessage
+	mapping                map[string]askMapping
+	team                   string
+	scanAt, postAt, editAt flow.SlackAskSpan
+}
+
+type askMapping struct{ recipient, reason string }
+
+func NewAskSender(client *Client) *AskSender {
+	return &AskSender{client: client, capacity: askPendingSize, pending: make(map[string]flow.SlackAskMessage), mapping: make(map[string]askMapping)}
+}
+
+type AskCounts struct {
+	Posted, Updated, Failed, Pending int
+	Skipped                          map[string]int
+}
+
+func (counts AskCounts) String() string {
+	return fmt.Sprintf("ask_posted=%d ask_updated=%d ask_failed=%d ask_pending=%d", counts.Posted, counts.Updated, counts.Failed, counts.Pending)
+}
+
+var askEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "｀", "*", "＊", "_", "＿", "~", "～")
+
+func askText(text string, limit int) string {
+	text = strings.Join(strings.Fields(strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) || unicode.Is(unicode.Cf, char) {
+			return ' '
+		}
+		return char
+	}, text)), " ")
+	runes := []rune(text)
+	if len(runes) > limit {
+		text = string(runes[:limit-1]) + "…"
+	}
+	return askEscaper.Replace(text)
+}
+
+func askMessage(board *url.URL, ask flow.SlackAsk) string {
+	flag := askText(ask.FlagID, 80)
+	if ask.Op == flow.SlackAskMove {
+		if ask.NextOwner == "" {
+			return "Metronome ask " + flag + ": No longer assigned."
+		}
+		return "Metronome ask " + flag + ": Moved to " + askText(ask.NextOwner, 160) + "."
+	}
+	if ask.Op == flow.SlackAskClose {
+		status := ask.Resolution
+		if ask.Resolver != "" {
+			status += " by " + askText(ask.Resolver, 160)
+		}
+		return "Metronome ask " + flag + ": " + status + "."
+	}
+	link := *board
+	link.Path = strings.TrimRight(link.Path, "/") + "/items/" + ask.ItemID
+	link.RawPath = strings.TrimRight(board.EscapedPath(), "/") + "/items/" + url.PathEscape(ask.ItemID)
+	hint := "Answer with `metronome answer " + flag + ` "your answer"` + "`."
+	switch {
+	case ask.Signoff:
+		hint = "Sign off with `metronome answer " + flag + ` "Signed off"` + "`."
+	case ask.Ask == flow.AskApprove && ask.SliceID == "":
+		hint = "Approve the plan with `metronome plan approve " + askText(ask.ItemID, 80) + "`."
+	case ask.Ask == flow.AskMerge:
+		hint = "Merge in GitHub."
+	case ask.Ask == flow.AskReview:
+		hint = "Review on GitHub."
+	}
+	subject := "item-level"
+	if ask.SliceID != "" {
+		subject = "slice " + askText(ask.SliceID, 80)
+	}
+	return fmt.Sprintf("Metronome: %s — %s (%s, %s ask %s)\n%s\n%s <%s|Open on the board>",
+		askText(ask.Ref, 160), askText(ask.Title, 160), subject, ask.Ask, flag,
+		askText(ask.Question, askPreviewSize), hint, strings.ReplaceAll(link.String(), "&", "&amp;"))
+}
+
+func askKey(ask flow.SlackAsk) string {
+	return (flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op}).RequestID()
+}
+
+func compareAskSpans(left, right flow.SlackAskSpan) int {
+	if order := cmp.Compare(left.FlagID, right.FlagID); order != 0 {
+		return order
+	}
+	return cmp.Compare(left.OwnedSeq, right.OwnedSeq)
+}
+
+func visitAsks(ctx context.Context, asks []flow.SlackAsk, cursor *flow.SlackAskSpan, visit func(flow.SlackAsk)) {
+	slices.SortFunc(asks, func(left, right flow.SlackAsk) int { return compareAskSpans(left.SlackAskSpan, right.SlackAskSpan) })
+	start, found := slices.BinarySearchFunc(asks, *cursor, func(ask flow.SlackAsk, key flow.SlackAskSpan) int {
+		return compareAskSpans(ask.SlackAskSpan, key)
+	})
+	if found {
+		start++
+	}
+	for step := 0; step < min(len(asks), askBatch) && ctx.Err() == nil; step++ {
+		ask := asks[(start+step)%len(asks)]
+		*cursor = ask.SlackAskSpan
+		visit(ask)
+	}
+}
+
+func (sender *AskSender) record(ctx context.Context, eng *flow.Engine, key string, counts *AskCounts) {
+	if _, err := eng.RecordSlackAskMessage(ctx, sender.pending[key]); err != nil {
+		counts.Failed++
+		return
+	}
+	delete(sender.pending, key)
+}
+
+func (sender *AskSender) canWrite(key string) bool {
+	_, pending := sender.pending[key]
+	return !pending && len(sender.pending) < sender.capacity
+}
+
+func (sender *AskSender) awaitingPost(ask flow.SlackAsk) bool {
+	if ask.Op != flow.SlackAskPost || ask.Post != (flow.SlackAskCoordinates{}) {
+		return false
+	}
+	_, pending := sender.pending[askKey(ask)]
+	return !pending
+}
+
+func (sender *AskSender) write(ctx context.Context, eng *flow.Engine, board *url.URL, ask flow.SlackAsk, coords flow.SlackAskCoordinates, counts *AskCounts) {
+	key := askKey(ask)
+	if !sender.canWrite(key) {
+		return
+	}
+	if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || ctx.Err() != nil {
+		return
+	}
+	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask))
+	if err != nil {
+		counts.Failed++
+		return
+	}
+	coords.TS = ts
+	sender.pending[key] = flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}
+	if ask.Op == flow.SlackAskPost {
+		counts.Posted++
+	} else {
+		counts.Updated++
+	}
+	sender.record(ctx, eng, key, counts)
+}
+
+func askActor(ask flow.SlackAsk, cfg instance.Config) (string, string) {
+	if ask.Person == "" {
+		return "", "no_owner"
+	}
+	return actorEmail(ask.Person, cfg.Auth.ActorDomain, cfg.Slack.EmailDomains)
+}
+
+func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg instance.Config) AskCounts {
+	counts := AskCounts{Skipped: map[string]int{}}
+	if cfg.Slack == nil || cfg.Auth == nil || cfg.Auth.ActorClaim != "email" || !cfg.Auth.RequireEmailVerified {
+		return counts
+	}
+	board, err := url.Parse(cfg.BoardURL)
+	if err != nil || board.Host == "" {
+		counts.Failed++
+		return counts
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*askPhaseTime)
+	defer cancel()
+	recordCtx, endRecord := context.WithTimeout(ctx, askPhaseTime)
+	for _, key := range slices.Sorted(maps.Keys(sender.pending)) {
+		if recordCtx.Err() != nil {
+			break
+		}
+		sender.record(recordCtx, eng, key, &counts)
+	}
+	endRecord()
+	var open, edits []flow.SlackAsk
+	for _, ask := range eng.SlackAsks() {
+		if sender.awaitingPost(ask) {
+			open = append(open, ask)
+		} else if ask.Op != flow.SlackAskPost {
+			edits = append(edits, ask)
+		}
+	}
+	var team string
+	var attempted bool
+	workspace := func(ctx context.Context) string {
+		if !attempted {
+			attempted = true
+			var err error
+			team, err = sender.client.workspace(ctx)
+			if err != nil {
+				counts.Failed++
+			} else if sender.team != team {
+				clear(sender.mapping)
+				sender.team = team
+			}
+		}
+		return team
+	}
+	editCtx, endEdit := context.WithTimeout(ctx, askPhaseTime)
+	visitAsks(editCtx, edits, &sender.editAt, func(ask flow.SlackAsk) {
+		if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || !sender.canWrite(askKey(ask)) {
+			return
+		}
+		if workspace(editCtx) == ask.Post.Team {
+			sender.write(editCtx, eng, board, ask, ask.Post, &counts)
+		}
+	})
+	endEdit()
+	if team == "" {
+		attempted = false
+	}
+	checked := make(map[string]askMapping)
+	current := func(ctx context.Context, ask flow.SlackAsk) bool {
+		latest, ok := eng.SlackAsk(ask.SlackAskSpan)
+		return ok && latest == ask && ctx.Err() == nil
+	}
+	lookup := func(ctx context.Context, ask flow.SlackAsk) askMapping {
+		email, reason := askActor(ask, cfg)
+		if reason != "" || !current(ctx, ask) || workspace(ctx) == "" || !current(ctx, ask) {
+			return askMapping{}
+		}
+		mapping, ok := checked[email]
+		if !ok {
+			member, err := sender.client.lookup(ctx, email)
+			if err != nil {
+				counts.Failed++
+			} else {
+				mapping.reason = checkUser(func(string) {}, member, email, team)
+				if mapping.reason == "" {
+					mapping.recipient = member.ID
+				}
+				sender.mapping[ask.Person] = mapping
+			}
+			checked[email] = mapping
+		}
+		return mapping
+	}
+	scanCtx, endScan := context.WithTimeout(ctx, askPhaseTime)
+	visitAsks(scanCtx, open, &sender.scanAt, func(ask flow.SlackAsk) { lookup(scanCtx, ask) })
+	endScan()
+	if team == "" {
+		attempted = false
+	}
+	var posts []flow.SlackAsk
+	for _, ask := range open {
+		if !ask.Off && len(sender.pending) < sender.capacity {
+			if _, reason := askActor(ask, cfg); reason == "" {
+				posts = append(posts, ask)
+			}
+		}
+	}
+	postCtx, endPost := context.WithTimeout(ctx, askPhaseTime)
+	defer endPost()
+	visitAsks(postCtx, posts, &sender.postAt, func(ask flow.SlackAsk) {
+		if !sender.canWrite(askKey(ask)) {
+			return
+		}
+		mapping := lookup(postCtx, ask)
+		if mapping.recipient == "" || !current(postCtx, ask) {
+			return
+		}
+		channel, err := sender.client.openDM(postCtx, mapping.recipient)
+		if err != nil {
+			counts.Failed++
+			return
+		}
+		sender.write(postCtx, eng, board, ask, flow.SlackAskCoordinates{Team: team, Channel: channel}, &counts)
+	})
+	active := make(map[string]bool)
+	for _, ask := range eng.SlackAsks() {
+		if !sender.awaitingPost(ask) {
+			continue
+		}
+		_, reason := askActor(ask, cfg)
+		if reason == "" {
+			active[ask.Person] = true
+			mapping := sender.mapping[ask.Person]
+			reason = mapping.reason
+			if reason == "" && mapping.recipient != "" && ask.Off {
+				reason = "off"
+			}
+		}
+		if reason != "" {
+			counts.Skipped[reason]++
+		}
+	}
+	maps.DeleteFunc(sender.mapping, func(person string, _ askMapping) bool { return !active[person] })
+	counts.Pending = len(sender.pending)
+	return counts
+}

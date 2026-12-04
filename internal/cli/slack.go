@@ -11,11 +11,15 @@ import (
 )
 
 func (a *app) slackLoop(cfg instance.Config, eng *flow.Engine, token string) supervise.Loop {
-	client := slack.New(token)
+	client := slack.NewWithTransport(token, a.slackTransport)
+	asks := slack.NewAskSender(client)
 	return supervise.Loop{Name: "slack", Kind: "slack", Every: cfg.Slack.Interval(), RetryOnSchedule: true, Redact: a.redact,
 		Round: func(ctx context.Context) error {
 			counts, err := client.Deliver(ctx, eng, cfg)
-			supervise.ReporterFrom(ctx).Summarize(counts.String())
+			askCounts := asks.Deliver(ctx, eng, cfg)
+			reporter := supervise.ReporterFrom(ctx)
+			reporter.SlackAskCounts(supervise.SlackAskStatus{Skipped: askCounts.Skipped, Failed: askCounts.Failed, Pending: askCounts.Pending})
+			reporter.Summarize(counts.String() + " " + askCounts.String())
 			return err
 		},
 	}

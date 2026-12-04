@@ -56,6 +56,8 @@ const (
 	EvActionConfirmed         = "action_confirmed"
 	EvActionClosed            = "action_closed"
 	EvSlackDelivery           = "slack_delivery"
+	EvSlackAskMessage         = "slack_ask_message"
+	EvPersonSettingSet        = "person_setting_set"
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
 	EvSliceClaimed            = "slice_claimed"
@@ -323,6 +325,10 @@ func (s *State) apply(e Event) error {
 		return s.applyProposal(e)
 	case EvSlackDelivery:
 		return s.applySlackDelivery(e)
+	case EvSlackAskMessage:
+		return s.applySlackAskMessage(e)
+	case EvPersonSettingSet:
+		return s.applyPersonSetting(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
@@ -516,7 +522,7 @@ func (s *State) apply(e Event) error {
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
-		return s.applyOwnerChange(p)
+		return s.applyOwnerChange(p, e.Seq)
 	case EvItemAssigned:
 		var p itemAssigned
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -850,6 +856,7 @@ func (s *State) apply(e Event) error {
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt,
 		}
+		s.slackAskOwners[p.FlagID] = []slackAskOwner{{person: p.Owner, seq: e.Seq}}
 		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {
 			var plan planProposed
 			if err := json.Unmarshal(s.lastEvent.Data, &plan); err != nil {

@@ -68,9 +68,12 @@ The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOM
 are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
 including any credentials that account can load from disk. Configure only commands you trust.
 
-[Slack proposal notices](slack.md) are separate from notification commands. The in-process sender keeps
-one link-only DM per recorded receipt up to date. People make decisions on the authenticated board; the
-Slack bot does not handle confirmations or execute actions.
+[Slack notices](slack.md) are separate from notification commands. The native sender keeps proposals
+link-only, and sends an ask DM with a question preview to the verified owner of an open flag. It edits
+sent DMs on moves and closes, without answer text, reports skips in health, and sends no reminders.
+The verified person's `settings slack off|each` preference is an exception to F129(7) for native Slack
+asks only; it changes neither proposal notices nor this command's protocol. Operators still configure
+the instance and control the notify command. The bot does not handle confirmations or execute actions.
 
 ## Personal rules
 

@@ -1,0 +1,330 @@
+package cli_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/cli"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
+	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
+)
+
+func TestServeConfigSlackAsks(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "events.db"), filepath.Join(dir, "instance.json")
+	st, err := store.OpenSQLite(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"pat"}
+	eng, err := flow.NewEngine(ctx, cfg, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(result flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	tier := 2
+	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Export <files>", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-2", Title: "Deploy", Owner: "pat", PredictedTier: &tier},
+	}))
+	openPR := func(item string, number int) string {
+		t.Helper()
+		must(eng.StartPlan(ctx, "pat", "", "", item))
+		must(eng.ProposePlan(ctx, "planner", "", item, []flow.SliceSpec{{Title: "Implement", Repo: "acme/app"}}, ""))
+		must(eng.ApprovePlan(ctx, "pat", "", item, nil))
+		claim, ok := flow.ClaimFrom(must(eng.Claim(ctx, "builder", "", "builder", "", item+".1")))
+		if !ok {
+			t.Fatal("missing claim")
+		}
+		must(eng.Submit(ctx, "builder", "", claim.RunID, "feature"))
+		must(eng.PROpened(ctx, "github", "", claim.SliceID, "acme/app", number, "abc"))
+		must(eng.ChecksCompleted(ctx, "github", "", claim.SliceID, "abc", true))
+		must(eng.ReadyForReview(ctx, "github", "", claim.SliceID))
+		return claim.SliceID
+	}
+	generic := openPR("I1", 1)
+	release := openPR("I2", 2)
+	must(eng.PRApproved(ctx, "github", "", release, "abc", "pat"))
+	must(eng.PRMerged(ctx, "github", "", release, ""))
+	claim, ok := flow.ReleaseClaimFrom(must(eng.ClaimRelease(ctx, "pat", "", flow.ReleaseClaimRequest{Runner: "deploy", Item: "I2"})))
+	if !ok {
+		t.Fatal("missing release claim")
+	}
+	must(eng.ReportRelease(ctx, "pat", "", claim.RunID, flow.ReleaseReport{Outcome: "released", Summary: "Deployed", Evidence: "https://example.com/deployments/2"}))
+	item := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
+	slice := flow.Subject{Kind: flow.SubjectSlice, ID: generic}
+	for _, ask := range []flow.AskType{flow.AskDecide, flow.AskAnswer, flow.AskApprove, flow.AskVerify} {
+		subject := slice
+		if ask == flow.AskApprove {
+			subject = item
+		}
+		must(eng.RaiseFlag(ctx, "pat", "", subject, ask, "Need <!here> "+strings.Repeat("界", 250)+" end-sentinel", ""))
+	}
+	var hasReviewWait bool
+	eng.View(func(s *flow.State) {
+		for _, wait := range s.Waits(flow.DefaultWorkstream) {
+			hasReviewWait = hasReviewWait || wait.SliceID == generic && strings.HasPrefix(wait.Wait, "review:")
+		}
+	})
+	if !hasReviewWait {
+		t.Fatal("fixture has no generic review wait")
+	}
+	for _, ask := range []flow.AskType{flow.AskMerge, flow.AskReview} {
+		data, _ := json.Marshal(map[string]any{"flag_id": "F-" + string(ask), "subject": slice, "ask": ask, "owner": "pat", "question": "GitHub pending"})
+		if _, err := st.Append(ctx, []flow.Event{{ID: "seed-" + string(ask), Type: flow.EvFlagRaised, At: time.Now(), Actor: "pat", Data: data}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Append(ctx, []flow.Event{{ID: "seed-unowned", Type: flow.EvFlagRaised, At: time.Now(), Actor: "pat",
+		Data: json.RawMessage(`{"flag_id":"F-unowned","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Nobody"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "slack-ask-test-token"
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", secret)
+	issuer := oidctest.New(t)
+	personToken := oidctest.Sign(t, "RS256", "first", map[string]any{
+		"iss": issuer.URL, "aud": "metronome", "sub": "pat-subject", "email": "pat@example.com", "email_verified": true, "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	child := filepath.Join(dir, "clean-child")
+	command, _ := json.Marshal([]string{"sh", "-ec", `test "${METRONOME_SLACK_BOT_TOKEN-unset}" = unset; touch "$1"; printf '%s\n' '{"items":[]}'`, "sh", child})
+	text := fmt.Sprintf(`{"version":1,"actor":"pat","operators":["pat"],"board_url":"https://board.example.com/nested/board/","auth":{"issuer":%q,"audience":"metronome","actor_claim":"email","actor_domain":"example.com","require_email_verified":true},"slack":{"email_domains":["example.com"],"every":"20ms"},"workstreams":[{"name":"example","intake":{"actor":"pat","every":"1h","command":%s}}]}`, issuer.URL, command)
+	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var messages []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			t.Error("wrong Slack credential")
+		}
+		switch r.URL.Path {
+		case "/api/auth.test":
+			fmt.Fprint(w, `{"ok":true,"team_id":"TEXAMPLE"}`)
+		case "/api/users.lookupByEmail":
+			if r.URL.Query().Get("email") != "pat@example.com" {
+				t.Error("unexpected Slack recipient")
+			}
+			fmt.Fprint(w, `{"ok":true,"user":{"id":"UPAT","team_id":"TEXAMPLE","profile":{"email":"pat@example.com"},"is_email_confirmed":true,"deleted":false,"is_bot":false,"is_restricted":false,"is_ultra_restricted":false}}`)
+		case "/api/conversations.open":
+			fmt.Fprint(w, `{"ok":true,"channel":{"id":"DPAT"}}`)
+		case "/api/chat.postMessage":
+			var body struct {
+				Text        string `json:"text"`
+				UnfurlLinks bool   `json:"unfurl_links"`
+				UnfurlMedia bool   `json:"unfurl_media"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.UnfurlLinks || body.UnfurlMedia {
+				t.Error("invalid message body", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			messages = append(messages, body.Text)
+			fmt.Fprintf(w, `{"ok":true,"channel":"DPAT","ts":"123.%06d"}`, len(messages))
+		default:
+			t.Errorf("unexpected Slack method: %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer fake.Close()
+	endpoint, _ := url.Parse(fake.URL)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mapped := r.Clone(r.Context())
+		mapped.URL.Scheme, mapped.URL.Host = endpoint.Scheme, endpoint.Host
+		return fake.Client().Transport.RoundTrip(mapped)
+	})
+	serveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	started, done := make(chan string, 1), make(chan int, 1)
+	var log runOutputBuffer
+	go func() {
+		done <- cli.RunWithDeps(serveCtx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+			serveOutput{&log, started}, &log, cli.Deps{SlackTransport: transport})
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exited %d: %s", code, log.String())
+		}
+	})
+	defer stop()
+	var address string
+	select {
+	case address = <-started:
+	case <-serveCtx.Done():
+		t.Fatal(log.String())
+	}
+	client := api.Client{BaseURL: address, Token: func(context.Context) (string, error) { return personToken, nil }}
+	var health struct {
+		SlackAsks *supervise.SlackAskStatus `json:"slack_asks"`
+	}
+	var eventFeed json.RawMessage
+	waitFor(t, func() bool {
+		if client.Get(serveCtx, "/healthz", &health) != nil || client.Get(serveCtx, "/v1/events", &eventFeed) != nil {
+			return false
+		}
+		return health.SlackAsks != nil && strings.Count(string(eventFeed), "redacted-slack-") == 7 && fileExists(child)
+	})
+	runSettings := func(args ...string) (int, string, string) {
+		var out, stderr bytes.Buffer
+		code := cli.RunWithDeps(serveCtx, append([]string{"--server", address}, args...), &out, &stderr, cli.Deps{Getenv: func(name string) string {
+			if name == "METRONOME_TOKEN" {
+				return personToken
+			}
+			return ""
+		}})
+		return code, out.String(), stderr.String()
+	}
+	cliSettings := func(want string, args ...string) {
+		t.Helper()
+		code, out, stderr := runSettings(append([]string{"settings"}, args...)...)
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("settings %v: exit %d, out %s, stderr %s", args, code, out, stderr)
+		}
+	}
+	for _, test := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"settings", "slack", "digest"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "weekly"}, 2, "settings slack off|each"},
+		{[]string{"--as", "sam", "settings", "show"}, 1, "does not match the signed-in actor"},
+		{[]string{"--as", "sam", "settings", "slack", "off"}, 1, "does not match the signed-in actor"},
+	} {
+		if code, out, stderr := runSettings(test.args...); code != test.code || out != "" || !strings.Contains(stderr, test.want) {
+			t.Fatalf("settings %v: exit %d, out %q, stderr %q", test.args, code, out, stderr)
+		}
+	}
+	cliSettings("each", "show")
+	cliSettings("off", "slack", "off")
+	cliSettings("off", "show")
+	skipOff := func(want int) bool {
+		health.SlackAsks = nil
+		return client.Get(serveCtx, "/healthz", &health) == nil && health.SlackAsks != nil && health.SlackAsks.Skipped["off"] == want
+	}
+	if !skipOff(0) {
+		t.Fatalf("delivered asks appeared as opt-out skips: %+v", health.SlackAsks)
+	}
+	const newQuestion = "Ask raised while delivery is off"
+	if err := client.Post(serveCtx, "/v1/flags", "", api.FlagRequest{Subject: item, Ask: flow.AskAnswer, Question: newQuestion}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return skipOff(1) })
+	mu.Lock()
+	postsWhileOff := len(messages)
+	mu.Unlock()
+	if postsWhileOff != 7 {
+		t.Fatalf("expected no new post while off, got %d total posts", postsWhileOff)
+	}
+	cliSettings("each", "slack", "each")
+	waitFor(t, func() bool {
+		return skipOff(0) && client.Get(serveCtx, "/v1/events", &eventFeed) == nil && strings.Count(string(eventFeed), "redacted-slack-") == 8
+	})
+	stop()
+	if len(messages) != 8 || strings.Count(strings.Join(messages, "\n"), newQuestion) != 1 {
+		t.Fatalf("expected one post per flag, not per generic review wait: %v", messages)
+	}
+	for _, match := range []string{"ACME-1 — Export &lt;files&gt; (slice I1.1, decide", "answer ask", "approve ask", "verify ask", "merge ask", "review ask", "&lt;!here&gt;", "…", "https://board.example.com/nested/board/items/I1|", "metronome plan approve I1", `"Signed off"`, "Merge in GitHub", "Review on GitHub"} {
+		if !strings.Contains(strings.Join(messages, "\n"), match) {
+			t.Errorf("missing %q in ask messages: %v", match, messages)
+		}
+	}
+	if strings.Contains(strings.Join(messages, "\n"), "end-sentinel") {
+		t.Fatal("question was not truncated")
+	}
+	skipped := health.SlackAsks.Skipped
+	if len(skipped) != 1 || skipped["no_owner"] != 1 {
+		t.Fatalf("unexpected ask skips: %v", skipped)
+	}
+	st, err = store.OpenSQLite(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	events, err := st.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, _ := json.Marshal(events)
+	healthJSON, _ := json.Marshal(health)
+	if strings.Contains(string(persisted)+string(healthJSON)+log.String()+string(eventFeed), secret) ||
+		strings.Contains(string(eventFeed), "DPAT") || strings.Contains(string(eventFeed), "slack-ask:") {
+		t.Fatal("exposed a Slack credential or receipt coordinate")
+	}
+}
+
+func TestServeConfigSlackAskStartupGates(t *testing.T) {
+	const slackBlock = `,"board_url":"https://board.example.com","slack":{"email_domains":["example.com"],"every":"20ms"}`
+	for _, test := range []struct{ name, block string }{{"unconfigured", ""}, {"auth off", slackBlock}} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config, db := filepath.Join(dir, "instance.json"), filepath.Join(dir, "events.db")
+			if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat"`+test.block+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "test-secret")
+			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("Slack request from unconfigured service")
+				return nil, fmt.Errorf("unexpected Slack request")
+			})
+			args := []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db}
+			if test.block != "" {
+				var out bytes.Buffer
+				if code := cli.RunWithDeps(t.Context(), args, &out, &out, cli.Deps{SlackTransport: transport}); code == 0 ||
+					!strings.Contains(out.String(), "slack requires auth") || strings.Contains(out.String(), "test-secret") {
+					t.Fatalf("invalid Slack configuration: exit %d, %s", code, out.String())
+				}
+				return
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			started, done := make(chan string, 1), make(chan int, 1)
+			var out runOutputBuffer
+			go func() {
+				done <- cli.RunWithDeps(ctx, args, serveOutput{&out, started}, &out, cli.Deps{SlackTransport: transport})
+			}()
+			defer func() {
+				cancel()
+				if code := <-done; code != 0 {
+					t.Errorf("serve exited %d: %s", code, out.String())
+				}
+			}()
+			select {
+			case address := <-started:
+				client := api.Client{BaseURL: address}
+				var board api.Board
+				waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil })
+				for _, loop := range board.Loops {
+					if loop.Kind == "slack" {
+						t.Fatalf("started Slack loop without configuration: %+v", loop)
+					}
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("serve did not start", out.String())
+			}
+		})
+	}
+}

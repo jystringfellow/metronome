@@ -432,6 +432,37 @@ func TestSliceItemDependenciesAffectOnlyThatSlice(t *testing.T) {
 	}
 }
 
+func TestApprovedSliceItemDependencyWaitsForRelease(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(2)
+	h.approvedItemAt("I1", 1, 2)
+	specs := dependencySpecs(nil)
+	specs[0].AfterItems = []string{"ACME-1"}
+	h.planWith("I2", specs)
+
+	assertBlocked := func(status flow.ItemStatus) {
+		t.Helper()
+		_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.1")
+		wantCode(t, err, flow.CodeConflict)
+		if !strings.Contains(err.Error(), fmt.Sprintf("item ACME-1 (I1, %s) to be done", status)) {
+			t.Fatal(err)
+		}
+	}
+	assertBlocked(flow.ItemExecuting)
+	if got := h.claim("laptop"); got.SliceID != "I1.1" {
+		t.Fatal(got)
+	}
+	h.mergeDependency("I1.1")
+	h.eng = h.reload()
+	assertBlocked(flow.ItemReleasing)
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	view := itemDependencyView(h, "I2.1")
+	if deps := view.ItemDependencies; len(deps) != 1 || deps[0].ItemID != "I1" || deps[0].Status != flow.ItemDone || deps[0].Waiting {
+		t.Fatal(view)
+	}
+	h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.1"))
+}
+
 func TestItemDependencyReleaseWhenTargetLeaves(t *testing.T) {
 	for _, scenario := range []string{"dropped", "missing", "claimed then missing"} {
 		t.Run(scenario, func(t *testing.T) {

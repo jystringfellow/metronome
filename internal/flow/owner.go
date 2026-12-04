@@ -79,7 +79,7 @@ func (s *State) subjectOnItem(subject Subject, itemID string) bool {
 	}
 }
 
-func (s *State) applyOwnerChange(p itemOwnerChanged) error {
+func (s *State) applyOwnerChange(p itemOwnerChanged, seq int64) error {
 	it := s.Items[p.ItemID]
 	if it == nil {
 		return errUnknown("item", p.ItemID)
@@ -109,6 +109,9 @@ func (s *State) applyOwnerChange(p itemOwnerChanged) error {
 		it.Approver = p.Owner
 	}
 	for _, id := range p.Flags {
+		if p.Owner != p.Previous {
+			s.slackAskOwners[id] = append(s.slackAskOwners[id], slackAskOwner{person: p.Owner, seq: seq})
+		}
 		s.Flags[id].Owner = p.Owner
 	}
 	return nil

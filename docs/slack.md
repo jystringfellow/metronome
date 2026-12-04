@@ -1,7 +1,8 @@
-# Slack proposal notices
+# Slack ask and proposal notices
 
 Metronome can DM the named recipient of a pending proposal a link to review it on the board. Slack
-gets generic status and the link, not the proposal's contents. With no Slack block, no sender runs.
+gets generic status and the link, not the proposal's contents. The same app can DM the current
+owner of an open ask. With no Slack block, no sender runs.
 With authentication disabled, Metronome rejects a Slack block and sends no Slack notices.
 
 ## Test setup
@@ -79,3 +80,39 @@ and its successful effect are recorded together today; if no result is recorded,
 decision. The sender never confirms a proposal or retries its effect. All notices are link-only regardless
 of tier; there are no Slack buttons, callbacks, or new action kinds. The link shows the pinned proposal,
 with Confirm and Decline only for the signed-in addressee while it remains pending.
+
+## Ask DMs
+
+A decide, answer, approve, verify, merge, or review ask flag gets one DM per ownership span. The message
+contains the item ref and title, slice or item-level label, ask type, up to 240 characters of the
+normalized question, a next-step hint, and an item link. Unlike proposal notices, these messages disclose
+a question preview to Slack; do not put secrets in questions. Merge and review hints point to GitHub.
+Generic PR review waits are not ask flags and are neither sent nor counted as skips. There are no reminders.
+
+When the ask moves, the old DM is edited to name the next owner (or say it is no longer assigned).
+The new owner gets a new DM if the ask is still open, even when it returns to a previous owner. A later
+close does not overwrite earlier move edits. A close edits the most recent DM with the recorded resolution
+and resolver, if any, but never the answer text. There is nothing to edit for an unsent span. Edits use
+the original workspace and continue even after the recipient opts out.
+
+`metronome settings show` shows your effective preference. `metronome settings slack off` stops new
+ask posts to you; `metronome settings slack each` (the default) enables posts for open spans without
+receipts. There is no digest. The corresponding API is `GET /v1/me/settings` and
+`POST /v1/me/settings/notify-slack` with `{"mode":"off"}` or `{"mode":"each"}`. Only the verified signed-in
+person can read or change their own setting. This is the personal native Slack **ask** exception to
+F129(7): operators still configure the instance and notify command, and this preference changes neither
+proposal DMs nor the notify-command protocol.
+
+In `/healthz`, `slack_asks.skipped` gives last-observed counts of open asks whose current owner has not
+received a DM. Posts with a receipt pending are reported separately, not counted as skips. An empty
+owner counts as `no_owner`; otherwise invalid actor, denied domain, missing Slack user, or denied Slack
+identity takes precedence over `off`. A missing key is zero. Verification rotates through large backlogs,
+so mapping results can reflect an earlier pass; a mapping that has not been checked does not count as
+`off`. Transport errors are not identity skips. Ask work has its own budget after proposal work, and
+Slack's `Retry-After` cools down only the affected API method.
+
+The event log stores the ownership span, operation, workspace, channel and timestamp, not the question,
+answer, or token. The public event feed redacts receipts. If Slack confirms a write but the tracker
+cannot confirm the receipt, the sender keeps it in a bounded in-memory queue and retries only recording.
+A full queue prevents further writes. A lost Slack response, a crash before a durable receipt, or a fenced
+ambiguous commit that did not land can still cause a duplicate. A committed receipt survives restart.

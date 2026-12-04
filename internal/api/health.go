@@ -94,10 +94,20 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
 			w.Header().Set("Cache-Control", "no-store")
+			var slackAsks *supervise.SlackAskStatus
+			if health := s.health.Load(); health != nil {
+				for _, loop := range health.Snapshot().Loops {
+					if loop.Kind == "slack" {
+						slackAsks = loop.SlackAsks
+						break
+					}
+				}
+			}
 			writeJSON(w, http.StatusOK, struct {
-				Status string `json:"status"`
+				Status    string                    `json:"status"`
+				SlackAsks *supervise.SlackAskStatus `json:"slack_asks,omitempty"`
 				buildinfo.Info
-			}{Status: "ok", Info: buildinfo.Get()})
+			}{Status: "ok", SlackAsks: slackAsks, Info: buildinfo.Get()})
 			return
 		case "/readyz":
 			w.Header().Set("Cache-Control", "no-store")

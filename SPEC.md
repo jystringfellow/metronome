@@ -466,7 +466,19 @@ will accept. The sender records a workspace, channel, message timestamp and rend
 source revision in the event log, then edits that message from the recorded decision and any linked result.
 It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
 Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
-with `slack:` are reserved and rejected at the HTTP boundary before authentication.
+with `slack:` or `slack-ask:` are reserved and rejected at the HTTP boundary before authentication.
+
+The same [Slack app](docs/slack.md) sends one DM per ownership span of an open ask flag, not for generic
+review waits. A DM includes the item and slice context, a bounded question preview, an item link, and a
+next-step hint. On a move it names the next owner; a close updates the last sent span with the resolution
+and resolver, if any, but never the answer. A move takes precedence over later closure for the former
+owner. The sender records receipts separately from proposal delivery and reports counts of skipped open
+asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
+their own native Slack ask preference to `off` or `each` (default).
+Mapping failures take precedence over `off`; opting out does not prevent edits of already sent DMs.
+There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+only: operators still configure the instance and control the notify command, and the setting affects
+neither proposal DMs nor the notify-command protocol.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). The server checks startup readiness, run-token and trusted local requests first,

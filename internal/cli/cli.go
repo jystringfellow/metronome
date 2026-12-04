@@ -145,6 +145,7 @@ People:
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
+  settings show | slack off|each  manage your Slack ask notifications
   rule add --workstream W --trigger T [--approver-only]
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W
@@ -232,6 +233,7 @@ type app struct {
 	wait               func(context.Context, time.Duration) error
 	envSecrets         []string
 	notifyRulesTimeout time.Duration
+	slackTransport     http.RoundTripper
 }
 
 type Deps struct {
@@ -253,6 +255,8 @@ type Deps struct {
 	Terminal      func() bool
 	Now           func() time.Time
 	Wait          func(context.Context, time.Duration) error
+
+	SlackTransport http.RoundTripper
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -340,6 +344,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		return a.credentials.token(ctx, *server)
 	}
 	a.adoPublisher = deps.ADOPublisher
+	a.slackTransport = deps.SlackTransport
 	a.notionBase = deps.NotionBaseURL
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	a.gh = gh
@@ -469,6 +474,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.answer(ctx, args)
 	case "proposal":
 		return a.proposal(ctx, args)
+	case "settings":
+		return a.personSettings(ctx, args)
 	case "slack":
 		return a.slack(ctx, args)
 	case "rule":
