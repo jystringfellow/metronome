@@ -24,17 +24,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
-	checkBase   = `{"version":1,"actor":"example"}`
-	checkSlack  = `"auth":{"issuer":"https://example.com","audience":"board","actor_claim":"email","require_email_verified":true},"board_url":"https://example.com/board","slack":{"email_domains":["example.com"]}`
-	checkNotion = `"connectors":[{"name":"notion","kind":"notion","databases":["aabbccddeeff00112233445566778899"],"token_env":"EXAMPLE_CREDENTIAL"}]`
-	checkGitHub = `"connectors":[{"name":"github","kind":"github","instance":"example","repos":["acme/app"],"projects":["acme/1"]}]`
+	checkBase          = `{"version":1,"actor":"example"}`
+	checkSlack         = `"auth":{"issuer":"https://example.com","audience":"board","actor_claim":"email","require_email_verified":true},"board_url":"https://example.com/board","slack":{"email_domains":["example.com"]}`
+	checkNotion        = `"connectors":[{"name":"notion","kind":"notion","databases":["aabbccddeeff00112233445566778899"],"token_env":"EXAMPLE_CREDENTIAL"}]`
+	checkNeutralNotion = `"connectors":[{"name":"notion","kind":"notion","databases":["aabbccddeeff00112233445566778899"],"token_env":"EXAMPLE_NOTION"}]`
+	checkGitHub        = `"connectors":[{"name":"github","kind":"github","instance":"example","repos":["acme/app"],"projects":["acme/1"]}]`
 )
 
 func writeCheckFile(t *testing.T, body string) string {
@@ -109,6 +112,8 @@ func TestConfigCheckParity(t *testing.T) {
 		{name: "wiql", body: checkFixture(`"connectors":[{"name":"ado","kind":"ado","instance":"example","org":"https://example.com/acme","assignee":"example","projects":["app"],"wiql":{"ready":"/not-present/example.wiql"}}]`), serveMessage: "WIQL entry", checkPath: "connectors.0.wiql.ready"},
 		{name: "app assignee", body: checkFixture(checkGitHub), setup: setCheckApp, serveMessage: "publishing requires assignee", checkPath: "connectors.0.assignee"},
 		{name: "policy veto", body: checkFixture(`"connectors":[{"name":"fixture-value","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_AUTH"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_AUTH", "fixture-value") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.0.name"},
+		{name: "policy veto with short Notion token", body: checkFixture(strings.TrimSuffix(checkNeutralNotion, "]") + `,{"name":"tiny","kind":"http","allowed_prefixes":["https://example.com/"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_NOTION", "tiny") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.1.name", hidden: "tiny"},
+		{name: "policy veto with mounted Notion token", body: checkFixture(strings.TrimSuffix(checkNeutralNotion, "]") + `,{"name":"feed-opaque-key","kind":"http","allowed_prefixes":["https://example.com/"]}]`), flags: []string{"--secret-file", "EXAMPLE_NOTION"}, setup: func(t *testing.T) { writeSecretTestFile(t, "EXAMPLE_NOTION", "opaque-key") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.1.name", hidden: "opaque-key"},
 		{name: "defaults", body: checkFixture(`"workstream_defaults":{"review":{"fix_command":"invalid"}}`), serveMessage: "workstream_defaults: invalid", checkPath: "workstream_defaults.review.fix_command"},
 		{name: "folded workstreams", body: checkFixture(`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`), serveMessage: "invalid review quiet_period", checkPath: "workstreams.0.review.quiet_period"},
 		{name: "folded defaults", body: checkFixture(`"workſtream_defaults":{"review":{"trust":[]}}`), serveMessage: "empty review trust list", checkPath: "workstream_defaults.review.trust"},
@@ -333,19 +338,68 @@ func TestConfigCheckCollectsAndRedacts(t *testing.T) {
 	}
 }
 
-func TestConfigCheckShortNeutralCredentialsDoNotVetoLoopPolicy(t *testing.T) {
+func TestConfigCheckShortNeutralNotionCredentialVetoesLoopPolicy(t *testing.T) {
 	clearCheckApp(t)
 	const token = "tiny"
-	t.Setenv("EXAMPLE_CREDENTIAL", token)
-	body := checkFixture(strings.ReplaceAll(checkNotion, `"token_env":`, `"publish":true,"status_map":{"claimed":"tiny"},"token_env":`))
+	body := checkFixture(strings.Replace(checkNeutralNotion, `"token_env":`, `"publish":true,"status_map":{"claimed":"tiny"},"token_env":`, 1))
 	path := writeCheckFile(t, body)
-	if code, stdout, diagnostic := checkRun(t, path); code != 0 || stdout != "configuration ok\n" || diagnostic != "" {
+	for _, mounted := range []bool{false, true} {
+		var flags []string
+		if mounted {
+			writeSecretTestFile(t, "EXAMPLE_NOTION", token)
+			flags = []string{"--secret-file", "EXAMPLE_NOTION"}
+		} else {
+			t.Setenv("EXAMPLE_NOTION", token)
+		}
+		code, stdout, diagnostic := checkRun(t, path, flags...)
+		if code != 3 || stdout != "" || !strings.Contains(diagnostic, "connectors.0.status_map.claimed:") || strings.Contains(diagnostic, token) {
+			t.Errorf("mounted=%t: exit=%d, stdout=%q, stderr=%q", mounted, code, stdout, diagnostic)
+		}
+	}
+}
+
+func TestConfigCheckUnrelatedShortNeutralMountDoesNotVetoLoopPolicy(t *testing.T) {
+	clearCheckApp(t)
+	writeSecretTestFile(t, "EXAMPLE_VALUE", "tiny")
+	path := writeCheckFile(t, checkFixture(`"connectors":[{"name":"tiny","kind":"http","allowed_prefixes":["https://example.com/"]}]`))
+	if code, stdout, diagnostic := checkRun(t, path, "--secret-file", "EXAMPLE_VALUE"); code != 0 || stdout != "configuration ok\n" || diagnostic != "" {
 		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, diagnostic)
 	}
-	unsetSecretTestEnv(t, "EXAMPLE_CREDENTIAL")
-	writeSecretTestFile(t, "EXAMPLE_CREDENTIAL", token)
-	if code, _, diagnostic := checkRun(t, path, "--secret-file", "EXAMPLE_CREDENTIAL"); code != 0 {
-		t.Fatalf("mounted short credential veto: exit=%d stderr=%q", code, diagnostic)
+}
+
+func TestConfigCheckRuntimeLoopParameterNotionVeto(t *testing.T) {
+	clearCheckApp(t)
+	path := writeCheckFile(t, checkFixture(checkNeutralNotion+`,"commands":[{"name":"backlog","kind":"intake","command":["example"],"params":[{"name":"project","pattern":".+","required":true}]}]`))
+	for _, mode := range []struct {
+		name string
+		all  bool
+	}{{"serve", false}, {"check", true}} {
+		for _, test := range []struct{ name, token, value string }{
+			{"short", "tiny", "feed-tiny"},
+			{"long", "opaque-key", "feed-opaque-key"},
+			{"equal to redaction mask", "[redacted]", "[redacted]"},
+		} {
+			t.Run(mode.name+"/"+test.name, func(t *testing.T) {
+				t.Setenv("EXAMPLE_NOTION", test.token)
+				a := &app{client: &api.Client{Actor: "example"}, auth: &appAuth{getenv: os.Getenv}, errOut: io.Discard}
+				if err := a.prepareServe([]string{"--config", path}); err != nil {
+					t.Fatal(err)
+				}
+				prepared, err := a.validateBeforeDB(a.startup, &validation.Issues{All: mode.all})
+				if err != nil {
+					t.Fatalf("pre-DB validation: %v", err)
+				}
+				validate := func(value string) error {
+					return prepared.registry.ValidateLoop("default", "feed", "intake", "backlog", map[string]string{"project": value})
+				}
+				if err := validate("safe-project"); err != nil {
+					t.Fatalf("safe parameter refused: %v", err)
+				}
+				if err := validate(test.value); err == nil || !strings.Contains(err.Error(), "invalid parameter project") || strings.Contains(err.Error(), test.token) {
+					t.Fatal("expected an invalid parameter error without the bearer")
+				}
+			})
+		}
 	}
 }
 

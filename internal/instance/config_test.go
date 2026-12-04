@@ -42,6 +42,7 @@ func TestFoldedReviewFields(t *testing.T) {
 	for _, test := range []struct{ fields, want string }{
 		{`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`, "invalid review quiet_period"},
 		{`"workſtream_defaults":{"review":{"trust":[]}}`, "empty review trust list"},
+		{`"worKstream_defaults":{"review":{"trust":[]}}`, "empty review trust list"},
 		{`"workſtream_defaults":{"review":{"trust":[]}},"workstream_defaults":{"review":null}`, "empty review trust list"},
 		{`"workſtreams":[{"name":"example","Review":{"quiet_period":"1s"}}],"workſtream_defaults":{"review":{"quiet_period":"2s"}}`, ""},
 	} {

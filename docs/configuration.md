@@ -476,8 +476,9 @@ connector actor counts as a configured intake actor for applying source owner ch
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
   profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,
   removes it from its startup environment, passes it only to the stored Notion children for that token, and redacts
-  its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
-  disables the loop before any child starts or any Notion request is made.
+  its value from runtime diagnostics. Both `serve` and `config check` reject loop policy values containing a
+  configured nonblank Notion bearer, even if it is shorter than eight bytes. A token that is unset, blank, or
+  shorter than eight bytes still disables the loop at runtime before any child starts or any Notion request is made.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions

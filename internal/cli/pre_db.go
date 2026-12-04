@@ -30,7 +30,7 @@ func loadInstanceBranding(cfg instance.Config, path string, issues *validation.I
 	return brand.LoadWith(cfg.Branding, filepath.Dir(path), issues)
 }
 
-func (a *app) connectorRedactor(cfg instance.Config, getenv func(string) string) ([]string, func(string) string) {
+func (a *app) connectorRedactor(cfg instance.Config, getenv func(string) string) ([]string, map[string]string, func(string) string) {
 	var secrets []string
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {
@@ -39,8 +39,14 @@ func (a *app) connectorRedactor(cfg instance.Config, getenv func(string) string)
 			}
 		}
 	}
+	notionTokens := a.captureNotionTokens(cfg.Connectors, getenv, &secrets)
 	environment := slices.Clone(a.environmentSecrets())
-	return secrets, func(value string) string { return redactSecrets(a.redactWithSecrets(value, environment), secrets) }
+	return secrets, notionTokens, func(value string) string {
+		if slices.ContainsFunc(secrets, func(secret string) bool { return strings.Contains(value, secret) }) {
+			return ""
+		}
+		return a.redactWithSecrets(value, environment)
+	}
 }
 
 func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues) (preparedServe, error) {
@@ -153,7 +159,7 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 		}
 	}
 	var redact func(string) string
-	prepared.connectorSecrets, redact = a.connectorRedactor(*cfg, getenv)
+	prepared.connectorSecrets, prepared.notionTokens, redact = a.connectorRedactor(*cfg, getenv)
 	loopIssues := issues
 	if !issues.All {
 		loopIssues = &validation.Issues{}
@@ -162,7 +168,6 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	if loopIssues.Stopped() {
 		return prepared, usagef("config %s: %v", *configPath, loopIssues.First())
 	}
-	prepared.notionTokens = a.captureNotionTokens(cfg.Connectors, getenv, &prepared.connectorSecrets)
 	identitySecrets := slices.Concat(a.environmentSecrets(), prepared.connectorSecrets)
 	prepared.safeIdentity = func(value string) bool {
 		return !slices.ContainsFunc(identitySecrets, func(secret string) bool {

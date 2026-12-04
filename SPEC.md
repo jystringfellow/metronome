@@ -254,7 +254,9 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   reduce the payload or use supported file-backed credentials without direct captured values.
   Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
   just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
-  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  from unrelated intake commands hosted by `serve`. In both `serve` and `config check`, loop policy refuses
+  values containing a configured nonblank Notion bearer of any length. At runtime, Notion loops require a
+  nonblank bearer of at least eight bytes.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
   restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
