@@ -41,6 +41,7 @@ type Connector struct {
 	TokenEnv        string            `json:"token_env,omitempty"`
 	Publish         bool              `json:"publish,omitempty"`
 	StatusMap       map[string]string `json:"status_map,omitzero"`
+	StateMap        StateMap          `json:"state_map,omitzero"`
 }
 
 func (c *Connector) UnmarshalJSON(data []byte) error {
@@ -59,7 +60,7 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 	case "github":
 		allowed = append(allowed, "instance", "assignee", "github_owner", "repos", "projects")
 	case "ado":
-		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql")
+		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql", "state_map")
 	case "http":
 		allowed = append(allowed, "allowed_prefixes", "token_envs")
 	case "notion":
@@ -74,6 +75,18 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("status_map must be a JSON object")
 		}
 	}
+	if !c.StateMap.IsZero() {
+		seen := false
+		return readObject(data, func(field string, _ json.RawMessage) error {
+			if strings.EqualFold(field, "state_map") {
+				if seen {
+					return fmt.Errorf("duplicate state_map field")
+				}
+				seen = true
+			}
+			return nil
+		})
+	}
 	return nil
 }
 
@@ -85,6 +98,8 @@ type ResolvedSource struct {
 	PublishTarget string
 	Provider      string
 	TokenEnv      string
+	StateMap      map[string]string
+	TypeStateMaps map[string]map[string]string
 }
 
 var (
@@ -244,6 +259,9 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.Publish || c.StatusMap != nil) {
 		return fmt.Errorf("Notion settings require a Notion connector")
 	}
+	if c.Kind != "ado" && !c.StateMap.IsZero() {
+		return fmt.Errorf("state_map requires an Azure DevOps connector")
+	}
 	switch c.Kind {
 	case "github":
 		if c.Org != "" || c.Process != "" || c.WIQL != nil || len(c.Repos) == 0 ||
@@ -273,6 +291,9 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 		}
 		if _, ok := ado.ProcessMapping(c.Process); !ok {
 			return fmt.Errorf("invalid Azure DevOps process")
+		}
+		if err := p.validateStateMap(c.StateMap); err != nil {
+			return err
 		}
 		for _, project := range c.Projects {
 			if project == "" || strings.TrimSpace(project) != project || !p.connectorValue(project) {
@@ -396,6 +417,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.Publish = optionalFlag(resolved.Publish, "status-field", params["status_field"])
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
 			resolved.PublishRepo = repo
+			resolved.StateMap = github.DefaultMapping()
 		}
 	case "ado":
 		query, wiql := params["query"], params["wiql"]
@@ -425,6 +447,28 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		resolved.Publish = append([]string{"ado", "publish"}, args...)
 		resolved.Publish = append(resolved.Publish, "--assignee="+c.Assignee, "--process="+c.Process)
 		resolved.Publish = optionalFlag(resolved.Publish, "take-assigned", params["take_assigned"])
+		resolved.StateMap, _ = ado.ProcessMapping(c.Process)
+		if c.StateMap.Flat != nil || !c.StateMap.IsZero() && len(c.StateMap.ByType) == 0 {
+			resolved.StateMap = make(map[string]string, len(c.StateMap.Flat))
+			maps.Copy(resolved.StateMap, c.StateMap.Flat)
+			resolved.Publish = append(resolved.Publish, "--no-default-map")
+			for _, transition := range slices.Sorted(maps.Keys(resolved.StateMap)) {
+				resolved.Publish = append(resolved.Publish, "--map="+transition+"="+resolved.StateMap[transition])
+			}
+		}
+		if len(c.StateMap.ByType) > 0 {
+			resolved.TypeStateMaps = make(map[string]map[string]string, len(c.StateMap.ByType))
+			for _, name := range slices.Sorted(maps.Keys(c.StateMap.ByType)) {
+				mapping := c.StateMap.ByType[name]
+				resolved.TypeStateMaps[name] = maps.Clone(mapping)
+				if len(mapping) == 0 {
+					resolved.Publish = append(resolved.Publish, "--map="+name+":=")
+				}
+				for _, transition := range slices.Sorted(maps.Keys(mapping)) {
+					resolved.Publish = append(resolved.Publish, "--map="+name+":"+transition+"="+mapping[transition])
+				}
+			}
+		}
 		resolved.Target = fmt.Sprintf("ado %s %s instance=%s", c.Org, project, c.Instance)
 		resolved.PublishTarget = resolved.Target
 	case "http":
@@ -470,7 +514,9 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.Publish = append([]string{"notion", "publish"}, args...)
 			resolved.Publish = optionalFlag(resolved.Publish, "status-property", params["status_property"])
 			resolved.Publish = optionalFlag(resolved.Publish, "links-property", params["links_property"])
+			resolved.StateMap = notion.DefaultMapping()
 			if c.StatusMap != nil {
+				resolved.StateMap = maps.Clone(c.StatusMap)
 				resolved.Publish = append(resolved.Publish, "--no-default-map")
 				for _, transition := range slices.Sorted(maps.Keys(c.StatusMap)) {
 					resolved.Publish = append(resolved.Publish, "--map="+transition+"="+c.StatusMap[transition])
@@ -502,4 +548,14 @@ func (p *LoopRegistry) ResolveSource(ws, name, command string, params map[string
 func (p *LoopRegistry) SourceTarget(ws, name, command string, params map[string]string) (string, string, error) {
 	resolved, err := p.ResolveSource(ws, name, command, params)
 	return resolved.Target, resolved.PublishTarget, err
+}
+
+func (p *LoopRegistry) SourceStateMap(ws string, src flow.StoredSource) flow.EffectiveStateMap {
+	if src.Paired {
+		resolved, err := p.ResolveSource(ws, src.Name, src.Command, src.Params)
+		if err == nil && len(resolved.Publish) > 0 && resolved.Target == src.Target && resolved.PublishTarget == src.PublishTarget {
+			return flow.EffectiveStateMap{Fallback: resolved.StateMap, ByType: resolved.TypeStateMaps}
+		}
+	}
+	return flow.EffectiveStateMap{}
 }

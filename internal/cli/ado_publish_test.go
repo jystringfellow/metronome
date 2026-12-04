@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,6 +16,28 @@ type adoPublisherStub func(ado.PublishOptions, io.Reader) error
 
 func (stub adoPublisherStub) Publish(_ context.Context, options ado.PublishOptions, input io.Reader, _, _ io.Writer) error {
 	return stub(options, input)
+}
+
+func TestADOPublisherTypeMaps(t *testing.T) {
+	base := []string{"ado", "publish", "--org=https://dev.azure.com/example", "--project=acme", "--instance=laptop-a", "--assignee=pat@example.com"}
+	var out, notes bytes.Buffer
+	stub := adoPublisherStub(func(options ado.PublishOptions, _ io.Reader) error {
+		if !reflect.DeepEqual(options.Mapping, map[string]string{"done": "Done"}) || !reflect.DeepEqual(options.TypeMapping, map[string]map[string]string{
+			"Feature": {"claimed": "In Progress", "done": ""}, "Task": {},
+		}) {
+			t.Fatal(options)
+		}
+		return nil
+	})
+	args := append(base, "--no-default-map", "--map=done=Done", "--map=Feature:claimed=In Progress", "--map=feature:done=", "--map=Task:=")
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 {
+		t.Fatal(code, notes.String())
+	}
+	for _, flags := range [][]string{{"--map=:claimed=Done"}, {"--map=Claimed:done=Done"}, {"--map=Feature:unknown=Done"}, {"--map=Feature:=Done"}, {"--map=Feature:=", "--map=feature:done=Done"}} {
+		if code := cli.RunWithDeps(t.Context(), append(base, flags...), &out, &notes, cli.Deps{ADOPublisher: stub}); code != 2 {
+			t.Fatal(flags, code, notes.String())
+		}
+	}
 }
 
 func TestADOPublisherFlags(t *testing.T) {

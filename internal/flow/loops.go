@@ -36,6 +36,22 @@ type SourceTargeter interface {
 	SourceTarget(workstream, name, command string, params map[string]string) (target, publishTarget string, err error)
 }
 
+type EffectiveStateMap struct {
+	Fallback map[string]string
+	ByType   map[string]map[string]string
+}
+
+type SourceStateMapper interface {
+	SourceStateMap(workstream string, source StoredSource) EffectiveStateMap
+}
+
+func (e *Engine) SourceStateMap(workstream string, source StoredSource) EffectiveStateMap {
+	if policy, ok := e.cfg.Loops.(SourceStateMapper); ok {
+		return policy.SourceStateMap(workstream, source)
+	}
+	return EffectiveStateMap{}
+}
+
 type SourceSpec struct {
 	Name    string            `json:"name"`
 	Command string            `json:"command"`

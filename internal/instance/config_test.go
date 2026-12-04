@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/notion"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -912,6 +913,12 @@ func TestNotionConnectorSource(t *testing.T) {
 					"--status-property=State", "--title-property=Title", "--intent-property=Intent", "--criteria-property=Criteria", "--owner-property=People",
 					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--owner=owner",
 				}}}
+			if tc.publish {
+				want.StateMap = tc.mapping
+				if tc.mapping == nil {
+					want.StateMap = notion.DefaultMapping()
+				}
+			}
 			actual, err := policy.ResolveSource("example", "alpha", profile.Name, values)
 			if err != nil || !reflect.DeepEqual(actual, want) {
 				t.Fatalf("resolved = %+v, %v; want %+v", actual, err, want)
@@ -921,6 +928,85 @@ func TestNotionConnectorSource(t *testing.T) {
 				t.Fatalf("owner_property without owner: %v", err)
 			}
 		})
+	}
+}
+
+func TestADOConnectorStateMaps(t *testing.T) {
+	const profile = `{"name":"boards","kind":"ado","org":"https://dev.azure.com/example","instance":"team","assignee":"team@example.com","projects":["Team"]`
+	params := map[string]string{"project": "Team", "query": "00000000-0000-0000-0000-000000000001"}
+	legacy := []string{"ado", "publish", "--org=https://dev.azure.com/example", "--project=Team", "--instance=team", "--assignee=team@example.com", "--process=scrum"}
+	for _, tc := range []struct {
+		name, config, fallback string
+		flags                  []string
+	}{
+		{"omitted", "", "Committed", nil},
+		{"empty", `,"state_map":{}`, "", []string{"--no-default-map"}},
+		{"flat", `,"state_map":{"done":"Done","claimed":"In Progress","adopted":"In Progress"}`, "In Progress", []string{"--no-default-map", "--map=adopted=In Progress", "--map=claimed=In Progress", "--map=done=Done"}},
+		{"type only", `,"state_map":{"Task":{},"Feature":{"done":"Done","claimed":"In Progress"}}`, "Committed", []string{"--map=Feature:claimed=In Progress", "--map=Feature:done=Done", "--map=Task:="}},
+		{"combined", `,"state_map":{"Feature":{"done":"Done"},"claimed":"Active"}`, "Active", []string{"--no-default-map", "--map=claimed=Active", "--map=Feature:done=Done"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connector, restored Connector
+			if err := json.Unmarshal([]byte(profile+tc.config+"}"), &connector); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(connector)
+			if err != nil || json.Unmarshal(encoded, &restored) != nil || !reflect.DeepEqual(connector.StateMap, restored.StateMap) {
+				t.Fatal(string(encoded), restored.StateMap, err)
+			}
+			policy, err := (Config{Connectors: []Connector{restored}}).LoopPolicy(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := policy.ResolveSource("example", "board", connector.Name, params)
+			if err != nil || !slices.Equal(resolved.Publish, append(slices.Clone(legacy), tc.flags...)) || resolved.StateMap == nil ||
+				resolved.StateMap["claimed"] != tc.fallback || !reflect.DeepEqual(resolved.TypeStateMaps, restored.StateMap.ByType) {
+				t.Fatal(resolved, err)
+			}
+			for _, pair := range []struct {
+				paired                bool
+				target, publishTarget string
+				valid                 bool
+			}{
+				{true, resolved.Target, resolved.PublishTarget, true},
+				{false, resolved.Target, resolved.PublishTarget, false},
+				{true, "previous intake", resolved.PublishTarget, false},
+				{true, resolved.Target, "previous publish", false},
+			} {
+				src := flow.StoredSource{SourceSpec: flow.SourceSpec{Name: "board", Command: connector.Name, Params: params},
+					Paired: pair.paired, Target: pair.target, PublishTarget: pair.publishTarget}
+				mapping := policy.SourceStateMap("example", src)
+				if pair.valid && (!reflect.DeepEqual(mapping.Fallback, resolved.StateMap) || !reflect.DeepEqual(mapping.ByType, resolved.TypeStateMaps)) ||
+					!pair.valid && (mapping.Fallback != nil || mapping.ByType != nil) {
+					t.Fatal(pair, mapping)
+				}
+			}
+		})
+	}
+	for _, value := range []string{
+		`null`, `[]`, `"Done"`, `42`, `{"claimed":null}`, `{"Feature":null}`, `{"Feature":{"done":[]}}`,
+		`{"claimed":"Done","claimed":"Ready"}`, `{"Feature":{},"Feature":{}}`, `{"Feature":{"done":"Done","done":"Ready"}}`,
+		`{},"STATE_MAP":{}`, `{"Feature":{},"feature":{}}`, `{"Taſk":{},"Task":{}}`, `{"Claimed":{}}`, `{"aſked":{}}`,
+		`{"unknown":"Done"}`, `{"Feature":{"unknown":"Done"}}`, `{"claimed":""}`, `{"claimed":" Done"}`,
+		`{"Feature":{"claimed":"Done\u0000"}}`, `{"claimed":"example-secret"}`, `{"example-secret":{}}`,
+		`{"":{}}`, `{" ":{}}`, `{"Feature ":{}}`, `{"Fea\nture":{}}`, `{"Feature:Task":{}}`, `{"Feature=Task":{}}`,
+	} {
+		var connector Connector
+		err := json.Unmarshal([]byte(profile+`,"state_map":`+value+"}"), &connector)
+		if err == nil {
+			_, err = (Config{Connectors: []Connector{connector}}).LoopPolicy(func(text string) string {
+				return strings.ReplaceAll(text, "example-secret", "[redacted]")
+			})
+		}
+		if err == nil || strings.Contains(err.Error(), "example-secret") {
+			t.Errorf("state map %s: %v", value, err)
+		}
+	}
+	for _, kind := range []string{"github", "http", "notion"} {
+		var connector Connector
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"kind":%q,"state_map":{}}`, kind)), &connector); err == nil {
+			t.Errorf("state_map accepted on %s", kind)
+		}
 	}
 }
 

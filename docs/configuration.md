@@ -393,6 +393,15 @@ connector actor counts as a configured intake actor for applying source owner ch
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
   maps names to readable nonempty **absolute** query files. Workstream owners can select a name, not
   supply a local path.
+  An optional `state_map` object with flat transition-to-State entries replaces the process preset;
+  `{}` disables State writes without disabling tags, assignments or PR links. A work item type key
+  can instead (or also) supply its own full replacement, for example
+  `"state_map":{"Feature":{"claimed":"In Progress","done":"Done"},"Task":{}}`.
+  Type lookup is case-insensitive. `Task` gets no State writes, and an unlisted or missing type uses
+  the flat entries if present or the process preset otherwise. Use known transitions and existing
+  State names. Type keys cannot contain `:` or `=` or match a transition name or another type key
+  case-insensitively. State and type names must be nonempty, trimmed and safe to display.
+  See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
@@ -411,6 +420,9 @@ connector actor counts as a configured intake actor for applying source owner ch
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
   and existing status names; mapping `planning` requires mapping `ready`.
+
+Use `metronome source list WS --json` to see effective maps for paired connectors. It shows the
+current profile's mapping only while both targets still match the stored pair.
 
 For Notion, owners select an allowed `database`, supply comma-separated `ready_statuses`, and set
 at least one of `owner` (a fallback owner) and `owner_property`. Optional parameters are `done_statuses`,

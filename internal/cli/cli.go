@@ -191,7 +191,7 @@ GitHub:
 Azure DevOps:
   ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]
                          print backlog JSON from a work item query, for intake; see docs/intake.md
-  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--map TRANSITION=STATE] [--take-assigned WHO,...]
+  ado publish --org URL --project NAME --instance NAME --assignee WHO [--process scrum|agile|basic|cmmi] [--no-default-map] [--map TRANSITION=STATE|TYPE:TRANSITION=STATE|TYPE:=] [--take-assigned WHO,...]
                          read transitions and update work item state, assignee, claim tag and PR links
 
 Notion:
