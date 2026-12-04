@@ -10,14 +10,15 @@ It publishes a multi-platform index with BuildKit SBOM and provenance attestatio
 the published digest with keyless Cosign using the GitHub Actions OIDC identity. Main builds are
 published separately; pull requests test the image without publishing or signing.
 
-Tag builds use the exact Git tag as the build version, including the leading `v` and any prerelease or
-build suffix. Main pushes and pull requests use `devel`. All three stamp the full Git SHA of the checkout
-(the merge SHA for pull requests) and report `modified: false` for a clean checkout.
+The current workflow does not pass build stamps or probe `/healthz` before signing. A follow-up will
+stamp tag builds with the exact Git tag, including the leading `v` and any prerelease or build suffix.
+Main pushes and pull requests will use `devel`. All three will use the full SHA of the checkout (the
+merge SHA for pull requests) and stamp `modified: false` for a clean tree or `true` for a dirty tree.
 
-The smoke job loads and probes `/healthz` on separate linux/amd64 and linux/arm64 images. Each must report
-the expected version and commit and `modified: false`. After pushing, the release job pulls and probes
-both architecture images by child digest from the exact published index before signing it. If either
-post-push probe fails, the tags stay published and this run does not sign. Pull requests do not publish or sign.
+The planned smoke check will load and probe separate linux/amd64 and linux/arm64 images for the expected
+version and commit and `modified: false`. After publishing, the planned signing gate will pull and probe
+both architecture images by child digest from the exact published index. If either post-push probe
+fails, the tags will stay published and that run will not sign the index.
 
 | Trigger | Image tags |
 | --- | --- |

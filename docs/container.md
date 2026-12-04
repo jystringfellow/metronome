@@ -144,9 +144,9 @@ docker build --build-arg VERSION="$version" --build-arg COMMIT="$commit" \
   -t metronome .
 ```
 
-The build context excludes `.git`. Default local builds without build args report `version: "devel"`,
-`commit: ""`, and `modified: null`. Older published images built with build reporting but before the
-release workflow began stamping also have no verifiable commit or modified state.
+The build context excludes `.git`. Local builds without build args and images published by the current
+release workflow are unstamped: they report `version: "devel"`, `commit: ""`, and `modified: null`.
+Images published before workflow stamping is wired in will remain unstamped.
 
 To exercise the native image export and the two-platform OCI export with SBOM and provenance,
 run `METRONOME_TEST_IMAGE_BUILD=1 go test -count=1 -timeout=30m -run '^TestContainerBuild$' ./cmd/metronome`.
