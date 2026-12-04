@@ -44,7 +44,7 @@ func (g GH) PRChangedFiles(ctx context.Context, repo string, number, changed int
 			paths = append(paths, file.Filename)
 			used += size
 		}
-		if len(paths) == maxPaths || used == maxBytes && len(files) == pageSize && len(paths) < changed {
+		if len(paths) == maxPaths || used == maxBytes {
 			return paths, len(paths) < changed, nil
 		}
 		if len(files) < pageSize || len(paths) == changed {

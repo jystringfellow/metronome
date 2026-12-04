@@ -191,8 +191,10 @@ Metronome requests 100 files per page from GitHub's
 [list-files endpoint](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files).
 It reads at most three pages and keeps at most 300 filenames or 64 KiB for the encoded `paths` JSON array,
 including escaping and separators. Paths are kept in GitHub's order without splitting a filename.
-`paths_truncated` means the list is a prefix: a router should not use the absence of a match as
-proof on that input. A page failure, missing revision metadata, or an incomplete list below
+`paths_truncated` is set when a limit excludes filenames, even if the array fits exactly on a short
+page and `changedFiles` reports more. A complete list that fits exactly is not truncated. A router
+should not use the absence of a match as proof on truncated input. A page failure, missing revision
+metadata, or an incomplete list below
 GitHub's `changedFiles` on either read without truncation skips that PR without carry or fallback. A second PR
 read must agree on both head and base, including when the list is empty or capped; its state and
 checks drive the notice. Metronome does not log or persist paths, route stdout or destinations.

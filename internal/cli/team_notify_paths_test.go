@@ -575,6 +575,13 @@ func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 	}
 	failedQuery := fixture.wire[before:]
 	before = len(fixture.wire)
+	fixture.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`, good,
+		pathEntry(closingKey, `{"team":"wrong","channel":"room","mention":"team","workstreams":["team"]}`))
+	fixture.round(loop, teamRouteErrors.report)
+	if !slices.Equal(fixture.wire[before:], failedQuery) || len(fixture.markers()) != markers || fixture.registered(closingKey).EndState != "" || fixture.registered(reopeningKey).EndState != "closed" {
+		t.Fatalf("report with a valid repo route and invalid PR route affected the round: %v", fixture.wire[before:])
+	}
+	before = len(fixture.wire)
 	fixture.report("", good)
 	fixture.round(loop, nil, key+"|delta|ready", closingKey+"|example|closed")
 	if !slices.Equal(fixture.wire[before:before+2], failedQuery) || fixture.registered(reopeningKey).EndState != "" {
@@ -665,6 +672,26 @@ func TestTeamNotifyPathsClosedWatchAndFinalMergeStop(t *testing.T) {
 	}
 	if markers := fixture.markers(); len(markers) != 1 {
 		t.Fatalf("unchanged route repeatedly recorded: %+v", markers)
+	}
+}
+
+func TestTeamNotifyPathsSameRevisionMergeWithNoStageOwed(t *testing.T) {
+	fixture := newPathFixture(t, 2)
+	const key = "acme/app#1"
+	pr := fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.routeReport("ok")
+	loop := fixture.loop()
+	fixture.round(loop, nil, key+"|example|ready")
+	pr.State, pr.MergedAt = github.PRMerged, fixture.now
+	reads, files := len(fixture.source.reads), len(fixture.files)
+	if lookup := fixture.round(loop, nil); len(lookup.PRs) != 0 || len(fixture.files) != files || len(fixture.source.reads) != reads+1 || fixture.registered(key).EndState != "merged" {
+		t.Fatal("same-revision merge did not record its end using only the normal PR read")
+	}
+	fixture.restart()
+	reads = len(fixture.source.reads)
+	fixture.round(fixture.loop(), nil)
+	if len(fixture.source.reads) != reads || len(fixture.markers()) != 1 {
+		t.Fatal("settled merge returned to the scan after restart or recorded another marker")
 	}
 }
 

@@ -325,8 +325,11 @@ func TestParsePathRouteReport(t *testing.T) {
 		t.Fatalf("ten distinct teams: %v (%v)", byPR, err)
 	}
 	for _, list := range []string{
-		`null`, `[null]`, `[` + good + `,` + good + `]`,
+		`null`, `{}`, `[null]`, `[` + good + `,` + good + `]`,
 		`[` + entry(`"Acme/app#1"`, `[`+team+`]`) + `]`, `[` + entry(`"acme/app#3"`, `[`+team+`]`) + `]`,
+		`[` + strings.TrimSuffix(good, `}`) + `,"stages":["ready"]}]`,
+		`[` + strings.TrimSuffix(good, `}`) + `,"workstreams":["default"]}]`,
+		`[` + strings.TrimSuffix(good, `}`) + `,"pr":"acme/app#2"}]`,
 		`[` + second(`[]`) + `]`, `[` + second(`null`) + `]`, `[` + second(`[`+team+`,`+team+`]`) + `]`,
 		`[` + second(teamList(11)) + `]`,
 		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"repo":"acme/app"}]`) + `]`,

@@ -60,13 +60,32 @@ func TestPRChangedFiles(t *testing.T) {
 
 func TestPRChangedFilesEncodedByteCap(t *testing.T) {
 	name := strings.Repeat("é\"<", 6553) + "ab"
-	reader := GH{Run: func(context.Context, ...string) ([]byte, error) {
-		return json.Marshal([]map[string]string{{"filename": name}, {"filename": "next"}})
-	}}
-	paths, truncated, err := reader.PRChangedFiles(t.Context(), "acme/app", 7, 2)
-	encoded, _ := json.Marshal(paths)
-	if err != nil || !truncated || !slices.Equal(paths, []string{name}) || len(encoded) != 64<<10 {
-		t.Fatalf("paths=%d encoded=%d truncated=%v err=%v", len(paths), len(encoded), truncated, err)
+	for _, test := range []struct {
+		label     string
+		changed   int
+		extra     bool
+		truncated bool
+	}{
+		{label: "another filename exceeds cap", changed: 2, extra: true, truncated: true},
+		{label: "exact fit complete", changed: 1},
+		{label: "exact fit with more expected", changed: 2, truncated: true},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			calls := 0
+			reader := GH{Run: func(context.Context, ...string) ([]byte, error) {
+				calls++
+				files := []map[string]string{{"filename": name}}
+				if test.extra {
+					files = append(files, map[string]string{"filename": "next"})
+				}
+				return json.Marshal(files)
+			}}
+			paths, truncated, err := reader.PRChangedFiles(t.Context(), "acme/app", 7, test.changed)
+			encoded, _ := json.Marshal(paths)
+			if calls != 1 || err != nil || truncated != test.truncated || !slices.Equal(paths, []string{name}) || len(encoded) != 64<<10 {
+				t.Fatalf("calls=%d paths=%d encoded=%d truncated=%v err=%v", calls, len(paths), len(encoded), truncated, err)
+			}
+		})
 	}
 }
 
