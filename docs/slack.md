@@ -62,7 +62,8 @@ metronome slack check --config instance.json --email pat@example.com
 The check reports received, missing, or denied fields without printing email addresses, workspace and
 user IDs, or the token. A recipient must have the same `team_id` as `auth.test` and a `profile.email`
 equal to the input once ASCII letters in both are lowercased, so `Pat@Example.com` matches `pat@example.com`
-but no other case folding applies; its domain must be in `email_domains`. Slack must
+but no other case folding applies. The input address, which must be lowercase, must have its domain in
+`email_domains`. Slack must
 return `is_email_confirmed: true` and explicit false values for `deleted`, `is_bot`, `is_restricted` and
 `is_ultra_restricted` in its [user object](https://docs.slack.dev/reference/objects/user-object/).
 A true value for any of `is_external`, `is_stranger`, `is_workflow_bot` or `is_app_user` also denies

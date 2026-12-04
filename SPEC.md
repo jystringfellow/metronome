@@ -607,7 +607,8 @@ explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remai
 The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
 the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
 can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
-must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+must match its recipient and, ignoring ASCII letter case only, the proposal addressee's lowercase mapped
+address. Under the engine lock,
 both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
 the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
 the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.
