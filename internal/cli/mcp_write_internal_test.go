@@ -59,6 +59,11 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	for _, op := range []string{"remove", "share", "unshare", "copy"} {
 		check(verifiedConfirmedTool(session, op+"_rule", prepareRuleAction(op), commitRuleAction(op))(ctx, request, ruleIDInput{}))
 	}
+	check(confirmedTool(session, "change_owner", prepareChangeOwner, commitChangeOwner)(ctx, request, changeOwnerInput{}))
+	check(confirmedTool(session, "finish_release", prepareFinishRelease, commitFinishRelease)(ctx, request, itemInput{}))
+	check(confirmedTool(session, "assign_runner", prepareAssignRunner, commitAssignment)(ctx, request, assignRunnerInput{}))
+	check(confirmedTool(session, "unassign_runner", prepareUnassignRunner, commitAssignment)(ctx, request, itemInput{}))
+	check(confirmedTool(session, "ask_question", prepareAskQuestion, commitAskQuestion)(ctx, request, askQuestionInput{}))
 }
 
 func TestMCPCommitResult(t *testing.T) {
@@ -68,8 +73,14 @@ func TestMCPCommitResult(t *testing.T) {
 	}{
 		{"plan_declined", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvPlanDeclined}},
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
+		{"planning_started", []string{flow.EvPlanStarted, flow.EvItemOwnerChanged, flow.EvActionClosed}},
 		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},
 		{"sent_back", []string{flow.EvPlanSentBack}},
+		{"owner_changed", []string{flow.EvItemOwnerChanged, flow.EvActionClosed}},
+		{"owner_changed", []string{flow.EvActionClosed, flow.EvItemOwnerChanged}},
+		{"released", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvReleaseDone}},
+		{"assigned", []string{flow.EvItemAssigned}},
+		{"unassigned", []string{flow.EvItemUnassigned}},
 	} {
 		t.Run(test.status, func(t *testing.T) {
 			for _, duplicate := range []bool{false, true} {
@@ -77,7 +88,11 @@ func TestMCPCommitResult(t *testing.T) {
 				var events []mcpEvent
 				for index, kind := range test.types {
 					seq := int64(index + 1)
-					result.Events = append(result.Events, flow.Event{Seq: seq, Type: kind})
+					event := flow.Event{Seq: seq, Type: kind}
+					if kind == flow.EvActionClosed {
+						event.Data = json.RawMessage(`{"proposal_id":"P1","status":"stale"}`)
+					}
+					result.Events = append(result.Events, event)
 					events = append(events, mcpEvent{Seq: seq, Type: kind})
 				}
 				want := map[string]any{"changed": true, "status": test.status, "events": events}

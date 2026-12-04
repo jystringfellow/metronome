@@ -45,7 +45,8 @@ applying. Unlike the CLI's explicit replay path, MCP only offers to apply a pend
 Drafting a plan approval uses the board's current proposal revision and its open approval ask ID, not
 another approval ask on the same item.
 Closing previews the ID and an editable reason, not private proposal details. It does not require a
-successful detail lookup: close authorization is separate from read visibility and is checked before status.
+successful detail lookup: an unrelated caller can receive 404 on lookup but 403 on decline or withdraw,
+even for a non-pending proposal. The tracker checks close authorization before returning a status conflict.
 
 ## API and permissions
 

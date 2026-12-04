@@ -28,15 +28,22 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "merge_pr", "propose_action", "remove_rule", "send_back_plan", "share_rule", "sign_off_release", "start_plan", "unassign_runner", "unshare_rule", "withdraw_proposal"}
+	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
-		if slices.Contains([]string{"list_proposals", "get_proposal", "list_rules"}, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+		if slices.Contains(readOnly, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
 			t.Errorf("%s is not annotated read-only", tool.Name)
+		}
+		if slices.Contains(confirmed, tool.Name) && (tool.Annotations == nil || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint) {
+			t.Errorf("%s must advertise destructiveHint: true", tool.Name)
 		}
 	}
 	slices.Sort(got)
-	want := []string{"add_rule", "answer_ask", "approve_plan", "ask_human", "confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "drop_work", "get_brief", "get_item", "get_proposal", "list_proposals", "list_rules", "list_work", "merge_pr", "my_inbox", "next_work", "propose_action", "propose_plan", "remove_rule", "renew", "report", "send_back_plan", "share_rule", "sign_off_release", "start_plan", "submit_work", "unshare_rule", "withdraw_proposal"}
+	want := append([]string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}, confirmed...)
+	want = append(want, readOnly...)
+	slices.Sort(want)
 	if !slices.Equal(got, want) || peer.close() != 0 {
 		t.Fatal(got, peer.stderr.String())
 	}
@@ -494,7 +501,7 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 				}
 				before := engine.LastSeq()
 				peer := startMCPWith(t, env.deps(), mcpClientOptions{version: version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-					if variant == "not ready" || variant == "drop not planning" {
+					if variant == "not ready" || variant == "PR-backed" || variant == "drop not planning" {
 						t.Error("ineligible item opened a form")
 					}
 					for _, text := range formText {
@@ -686,17 +693,21 @@ func boardResponse(t *testing.T, board api.Board) *http.Response {
 
 func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"start status", "authored scope", "authored removed", "authored added", "drop status", "drop run", "drop revision", "pending send-back revision"} {
+		for _, variant := range []string{"start status", "authored scope", "authored removed", "authored added", "authored intake", "drop status", "drop run", "drop revision", "pending send-back revision"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app", Criteria: []string{"Keep record order"}}}
 				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
-				if variant == "authored scope" || variant == "authored removed" {
+				if strings.HasPrefix(variant, "authored ") && variant != "authored added" {
 					entry.Slices = specs
 				}
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
-				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				if variant == "authored intake" {
+					check(engine.IntakeBacklog(ctx, "operator", "", "default", []flow.BacklogItem{entry}))
+				} else {
+					check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				}
 				tool := "start_plan"
 				args := map[string]any{"item_id": "I1"}
 				if strings.HasPrefix(variant, "drop") || variant == "pending send-back revision" {
@@ -718,7 +729,7 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 					if req.Method == http.MethodPost {
 						t.Errorf("stale confirmation sent POST %s", req.URL.Path)
 					}
-					if strings.HasPrefix(variant, "authored ") && req.URL.Path == "/v1/board" && changed.Load() {
+					if strings.HasPrefix(variant, "authored ") && variant != "authored intake" && req.URL.Path == "/v1/board" && changed.Load() {
 						board := env.board()
 						switch variant {
 						case "authored scope":
@@ -737,6 +748,9 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 					switch variant {
 					case "start status":
 						_, err = engine.StartPlan(ctx, "pat", "", "", "I1")
+					case "authored intake":
+						entry.PRs = []string{"acme/app#7"}
+						_, err = engine.IntakeBacklog(ctx, "operator", "intake-pr", "default", []flow.BacklogItem{entry})
 					case "drop status":
 						_, err = engine.DropPlan(ctx, "pat", "", "I1")
 					case "drop run":
@@ -755,6 +769,11 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 				assertToolError(t, result, err, "conflict", 409)
 				if !changed.Load() || engine.LastSeq() != afterChange.Load() {
 					t.Fatal("stale confirmation wrote or did not prompt")
+				}
+				if variant == "authored intake" {
+					if item := env.board().Items[0]; item.Status != flow.ItemReady || len(item.PRs) != 1 || len(item.Proposal) != 0 {
+						t.Fatal(item)
+					}
 				}
 				if strings.HasSuffix(variant, "revision") {
 					if item := env.board().Items[0]; item.ProposalRevision <= oldRevision || item.Status != flow.ItemPlanning || len(item.Proposal) != 1 {
