@@ -44,8 +44,11 @@ opened directly cannot run scripts. The board's own CSP is unchanged.
 ## Stable theme properties
 
 `theme.css` loads after the board's bundled stylesheet (`/assets/index.css`). Set light colors on `:root`
-and dark colors on `:root` inside `@media (prefers-color-scheme: dark)`. A light-only override also
-applies in dark mode unless your theme sets a dark value. Omit properties to retain the built-in values.
+and dark colors on `:root` inside `@media (prefers-color-scheme: dark)` (and on `:root[data-theme="dark"]`
+so the board's Light/Dark switch picks up your dark colors too; scope the media query to
+`:root:where(:not([data-theme="light"]))` so switching to light mode on a dark OS uses your light colors).
+A light-only override also applies in dark mode unless your theme sets a dark value. Omit properties to
+retain the built-in values.
 
 | Group | Supported custom properties |
 | --- | --- |

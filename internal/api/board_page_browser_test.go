@@ -764,3 +764,25 @@ func TestBoardPageDialog(t *testing.T) {
 	page.key("Escape")
 	page.waitFor(restored)
 }
+
+func TestBoardPageThemeModeToggle(t *testing.T) {
+	boardBrowserPath(t)
+	defaultLight, defaultDark := boardThemeDefaults(t, "../../ui/src/theme-defaults.css")
+	page := openBoardBrowser(t, boardBadgeServer(t, nil))
+	page.open("/?workstream=example")
+	bgProp := boardThemeProperty{"--bg", "body", "background-color", true}
+	page.waitFor(`document.getElementById('mode')?.textContent === 'Dark' && document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to dark mode'`)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultLight))
+
+	page.click("#mode")
+	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark' && localStorage.getItem('metronome.theme') === 'dark' && document.getElementById('mode')?.textContent === 'Light'`)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultDark))
+
+	page.open("/?workstream=example")
+	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark' && document.getElementById('mode')?.textContent === 'Light'`)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultDark))
+
+	page.click("#mode")
+	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'light' && localStorage.getItem('metronome.theme') === 'light' && document.getElementById('mode')?.textContent === 'Dark'`)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultLight))
+}

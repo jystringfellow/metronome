@@ -136,6 +136,7 @@ a positive limit is Full (warning); other stages show the counts without a state
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The board turns off transitions and animations when the browser prefers reduced motion.
+The board follows the browser's color scheme by default and offers a Light/Dark toggle whose choice is stored in `localStorage` under `metronome.theme` via `data-theme` on the document root.
 
 ## 4. Work model and backward transitions
 
