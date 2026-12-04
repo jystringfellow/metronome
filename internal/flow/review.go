@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -247,41 +249,59 @@ func validFooter(footer string) bool {
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 
-func normalizeLogins(values []string, bots bool) ([]string, error) {
+func normalizeLogins(values []string, bots bool, issues *validation.Issues, indexed bool) []string {
 	result := []string{}
-	for _, value := range values {
+	for index, value := range values {
 		value = strings.ToLower(strings.TrimSpace(value))
 		if bots {
 			value = strings.TrimSuffix(value, "[bot]")
 		}
 		if !loginPattern.MatchString(value) {
-			return nil, fail(CodeInvalid, "invalid GitHub login %q", value)
+			field := ""
+			if indexed {
+				field = validation.Path("", index)
+			}
+			if issues.Add(field, fail(CodeInvalid, "invalid GitHub login %q", value), "invalid GitHub login") {
+				return nil
+			}
+			continue
 		}
 		result = append(result, value)
 	}
 	slices.Sort(result)
-	return slices.Compact(result), nil
+	return slices.Compact(result)
 }
 
-func normalizeIdentities(values []string) ([]string, error) {
+func normalizeIdentities(values []string, issues *validation.Issues) []string {
 	result := []string{}
-	for _, value := range values {
+	for index, value := range values {
 		if !ValidActor(value) || !ValidIdentity(value) {
-			return nil, fail(CodeInvalid, "invalid fallback approver %q", value)
+			if issues.Add(validation.Path("", index), fail(CodeInvalid, "invalid fallback approver %q", value), "invalid fallback approver") {
+				return nil
+			}
+			continue
 		}
 		result = append(result, value)
 	}
 	slices.Sort(result)
-	return slices.Compact(result), nil
+	return slices.Compact(result)
 }
 
 func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, error) {
+	issues := &validation.Issues{}
+	result := p.MergeWith(settings, issues, "")
+	return result, issues.First()
+}
+
+func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *validation.Issues, path string) ReviewSettings {
 	if p.ReadyRequires != nil {
 		switch *p.ReadyRequires {
 		case ReadyRequiresChecks, ReadyRequiresCompleteActivity, ReadyRequiresNoOpenThreads:
 			settings.ReadyRequires = *p.ReadyRequires
 		default:
-			return settings, fail(CodeInvalid, "review ready_requires must be checks, complete_activity or no_open_threads")
+			if issues.Add(validation.Path(path, "ready_requires"), fail(CodeInvalid, "review ready_requires must be checks, complete_activity or no_open_threads")) {
+				return settings
+			}
 		}
 	}
 	if p.ChangesRequested != nil {
@@ -300,12 +320,14 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 		case "auto", "all", "write", "approvers":
 		case "logins":
 			if p.Logins == nil {
-				return settings, fail(CodeInvalid, "trust logins requires a login list")
+				if issues.Add(validation.Path(path, "trust"), fail(CodeInvalid, "trust logins requires a login list")) {
+					return settings
+				}
 			}
 		default:
-			logins, err := normalizeLogins(strings.Split(settings.Trust, ","), false)
-			if err != nil {
-				return settings, err
+			logins := normalizeLogins(strings.Split(settings.Trust, ","), false, issues.Scope(validation.Path(path, "trust"), ""), false)
+			if issues.Stopped() {
+				return settings
 			}
 			settings.Trust = "logins"
 			settings.Logins = logins
@@ -313,35 +335,39 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 	}
 	if p.Logins != nil {
 		if p.Trust != nil && *p.Trust != "logins" {
-			return settings, fail(CodeInvalid, "login list cannot be combined with a trust mode")
+			if issues.Add(validation.Path(path, "trust"), fail(CodeInvalid, "login list cannot be combined with a trust mode")) {
+				return settings
+			}
 		}
-		logins, err := normalizeLogins(*p.Logins, false)
-		if err != nil {
-			return settings, err
+		logins := normalizeLogins(*p.Logins, false, issues.Scope(validation.Path(path, "trust"), ""), true)
+		if issues.Stopped() {
+			return settings
 		}
-		if len(logins) == 0 {
-			return settings, fail(CodeInvalid, "empty trust login list")
+		if len(*p.Logins) == 0 {
+			if issues.Add(validation.Path(path, "trust"), fail(CodeInvalid, "empty trust login list")) {
+				return settings
+			}
 		}
 		settings.Trust, settings.Logins = "logins", logins
 	}
 	if p.TrustedBots != nil {
-		bots, err := normalizeLogins(*p.TrustedBots, true)
-		if err != nil {
-			return settings, err
+		bots := normalizeLogins(*p.TrustedBots, true, issues.Scope(validation.Path(path, "trusted_bots"), ""), true)
+		if issues.Stopped() {
+			return settings
 		}
 		settings.TrustedBots = bots
 	}
 	if p.RequiredAIReviewers != nil {
-		reviewers, err := normalizeLogins(*p.RequiredAIReviewers, true)
-		if err != nil {
-			return settings, err
+		reviewers := normalizeLogins(*p.RequiredAIReviewers, true, issues.Scope(validation.Path(path, "required_ai_reviewers"), ""), true)
+		if issues.Stopped() {
+			return settings
 		}
 		settings.RequiredAIReviewers = reviewers
 	}
 	if p.FallbackApprovers != nil {
-		approvers, err := normalizeIdentities(*p.FallbackApprovers)
-		if err != nil {
-			return settings, err
+		approvers := normalizeIdentities(*p.FallbackApprovers, issues.Scope(validation.Path(path, "fallback_approvers"), ""))
+		if issues.Stopped() {
+			return settings
 		}
 		settings.FallbackApprovers = approvers
 	}
@@ -349,25 +375,33 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 		settings.ReplyFooter = string(*p.ReplyFooter)
 	}
 	if !validFooter(settings.ReplyFooter) {
-		return settings, fail(CodeInvalid, "invalid reply footer")
+		if issues.Add(validation.Path(path, "reply_footer"), fail(CodeInvalid, "invalid reply footer")) {
+			return settings
+		}
 	}
 	if p.PRFooter != nil {
 		settings.PRFooter = string(*p.PRFooter)
 	}
 	if !validFooter(settings.PRFooter) {
-		return settings, fail(CodeInvalid, "invalid PR footer")
+		if issues.Add(validation.Path(path, "pr_footer"), fail(CodeInvalid, "invalid PR footer")) {
+			return settings
+		}
 	}
 	if settings.QuietSeconds < 0 || settings.QuietSeconds > 7*24*3600 {
-		return settings, fail(CodeInvalid, "quiet period must be between zero and seven days")
+		if issues.Add(validation.Path(path, "quiet_period"), fail(CodeInvalid, "quiet period must be between zero and seven days")) {
+			return settings
+		}
 	}
 	cmd := settings.Command
 	invalidCommandCharacter := func(char rune) bool {
 		return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) || (unicode.IsSpace(char) && char != ' ')
 	}
 	if cmd != "" && (!strings.HasPrefix(cmd, "/") || len(cmd) > 100 || strings.TrimSpace(cmd) != cmd || strings.ContainsFunc(cmd, invalidCommandCharacter) || !utf8.ValidString(cmd)) {
-		return settings, fail(CodeInvalid, "invalid review command")
+		if issues.Add(validation.Path(path, "fix_command"), fail(CodeInvalid, "invalid review command")) {
+			return settings
+		}
 	}
-	return settings, nil
+	return settings
 }
 
 type reviewSettingsSet struct {

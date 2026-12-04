@@ -10,7 +10,28 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestCanonicalDefaultsCollectsIndependentErrors(t *testing.T) {
+	incorrect, negative := "invalid", -1
+	settings := flow.WorkstreamDefaults{
+		Review:  flow.PartialReviewSettings{ReadyRequires: &incorrect, Command: &incorrect},
+		Limits:  flow.PartialLimits{Ready: &negative, Release: &negative},
+		Release: &flow.ReleaseSettings{ClaimTiers: incorrect},
+	}
+	issues := &validation.Issues{All: true}
+	if result := settings.CanonicalWith(issues); !reflect.DeepEqual(result, flow.WorkstreamDefaults{}) {
+		t.Fatal("invalid defaults produced a canonical result")
+	}
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"review.ready_requires", "review.fix_command", "limits.ready", "limits.release", "release.claim_tiers"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+}
 
 func workstreamView(eng *flow.Engine, name string) flow.WorkstreamView {
 	var view flow.WorkstreamView

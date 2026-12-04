@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Dispatcher struct {
@@ -46,10 +47,16 @@ func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
 }
 
 func (dispatcher Dispatcher) Validate() error {
+	issues := &validation.Issues{}
+	dispatcher.check(issues)
+	return issues.First()
+}
+
+func (dispatcher Dispatcher) check(issues *validation.Issues) {
 	settings := flow.DispatcherSettings{
 		Runner: dispatcher.Runner, Stage: dispatcher.Stage, Assigned: dispatcher.Assigned, Concurrency: dispatcher.Concurrency,
 		Idle: dispatcher.Idle, MaxIdle: dispatcher.MaxIdle, MaxFailures: dispatcher.MaxFailures, Remote: dispatcher.Remote,
 		Poll: dispatcher.Poll, OpenPR: dispatcher.OpenPR, PRBase: dispatcher.PRBase, Draft: dispatcher.Draft,
 	}
-	return settings.Validate(dispatcher.Every, len(dispatcher.Command) != 0 && dispatcher.Command[0] != "")
+	settings.Check(dispatcher.Every, len(dispatcher.Command) != 0 && dispatcher.Command[0] != "", issues)
 }

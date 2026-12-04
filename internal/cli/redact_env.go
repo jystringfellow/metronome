@@ -50,7 +50,7 @@ func (a *app) redactSlackTokens(getenv func(string) string) (string, string) {
 	return bot, application
 }
 
-func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
+func (a *app) captureNotionTokens(profiles []instance.Connector, getenv func(string) string, connectorSecrets *[]string) map[string]string {
 	tokens := map[string]string{}
 	for _, profile := range profiles {
 		if profile.Kind != "notion" {
@@ -60,7 +60,7 @@ func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecret
 		if _, seen := tokens[name]; seen {
 			continue
 		}
-		value := a.serveGetenv(name)
+		value := getenv(name)
 		tokens[name] = value
 		if strings.TrimSpace(value) != "" {
 			*connectorSecrets = append(*connectorSecrets, value)

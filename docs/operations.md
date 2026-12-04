@@ -80,6 +80,29 @@ which older servers also reject as unknown fields.
 If `GET /v1/board` has no `review_reads` field, the poller skips posting incomplete-review notes and keeps
 reporting review-read errors as before. An older poller never sends these notes, even to an upgraded server.
 
+## Pre-checking a deployment
+
+Run `metronome config check FILE` before starting `serve`. Pass the deployment's `--db` or `--db-env`,
+repeatable `--secret-file`, `--secret-files-only` and `--auth-*` flags. Exit `0` means the local check
+passed; `1` means the target `FILE` was unreadable; `2` means command or flag syntax was invalid;
+`3` means validation failed, including missing referenced branding, WIQL or secret/key files.
+It reports one decode error or, after decoding, all independent errors with their paths.
+
+Use the pod flags, environment and mounts where possible. With no file `actor`, the fallback is
+`--as`, `METRONOME_ACTOR`, then `$USER`; a CI runner with `$USER` can pass where a container without
+it fails. The check evaluates the invoking environment's `METRONOME_GITHUB_APP_*` settings when
+activated, required Slack bot token (when configured), connector secret env vars (presence is stricter
+than `serve`), declared secret mounts, explicit `--db-env` and `--secret-files-only` policy. For an
+offline pre-check use `metronome --as example config check FILE` with nonblank placeholders where only
+presence is checked; App keys must still be valid and files-only delivery must obey the guard.
+
+Continue with normal deployment validation. The offline check validates file members but cannot
+detect clashes involving stored or runtime identities. It doesn't open a DB, replay events or
+acquire a lock, or check post-replay `applyInstance` limits or release settings, stored
+`adopt_label` collisions, owner seeding, stored-loop clashes or target drift, the under-eight-byte
+Notion token runtime disable, or live provider access (`metronome slack check`, for example).
+See [instance configuration](configuration.md#check-an-instance-before-startup) for examples.
+
 ## Startup secret handling
 
 On Linux and macOS, `serve` captures the `--db-env` value, the four GitHub App settings (ID,

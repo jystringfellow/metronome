@@ -15,7 +15,56 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/notion"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestReviewSemanticChecksFollowDecode(t *testing.T) {
+	body := []byte(`{"version":1,"workstreams":[{"name":"example","review":{"quiet_period":"bad","trust":[],"fix_command":"bad"}}]}`)
+	cfg, err := Decode(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := &validation.Issues{All: true}
+	cfg.Check(body, issues)
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"workstreams.0.review.quiet_period", "workstreams.0.review.trust", "workstreams.0.review.fix_command"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if _, err := ParseWith(body); err == nil || !strings.Contains(err.Error(), "invalid review quiet_period") {
+		t.Fatalf("fail-fast parse: %v", err)
+	}
+}
+
+func TestFoldedReviewFields(t *testing.T) {
+	for _, test := range []struct{ fields, want string }{
+		{`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`, "invalid review quiet_period"},
+		{`"workſtream_defaults":{"review":{"trust":[]}}`, "empty review trust list"},
+		{`"worKstream_defaults":{"review":{"trust":[]}}`, "empty review trust list"},
+		{`"workſtream_defaults":{"review":{"trust":[]}},"workstream_defaults":{"review":null}`, "empty review trust list"},
+		{`"workſtreams":[{"name":"example","Review":{"quiet_period":"1s"}}],"workſtream_defaults":{"review":{"quiet_period":"2s"}}`, ""},
+	} {
+		cfg, err := ParseWith([]byte(`{"version":1,"actor":"example",` + test.fields + `}`))
+		if test.want != "" {
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("%s: got %v, want %q", test.fields, err, test.want)
+			}
+		} else if err != nil || len(cfg.Workstreams) != 1 || cfg.Workstreams[0].Review == nil || cfg.WorkstreamDefaults.Review == nil {
+			t.Fatalf("valid folded fields did not decode: %v", err)
+		}
+	}
+}
+
+func TestScopedLoopPolicyRefusesInvalidRegistry(t *testing.T) {
+	issues := &validation.Issues{All: true}
+	cfg := Config{Connectors: []Connector{{Name: "example", Kind: "invalid"}}}
+	registry := cfg.CheckLoopPolicy(nil, AppInactive, issues.Scope("instance", ""))
+	if registry != nil || issues.Count() != 1 || issues.List[0].Path != "instance.connectors.0.kind" {
+		t.Fatalf("expected scoped connector issue and no registry, got %+v", issues.List)
+	}
+}
 
 func TestWorkstreamMemberConfig(t *testing.T) {
 	for _, test := range []struct {
@@ -36,7 +85,9 @@ func TestWorkstreamMemberConfig(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := Config{Version: 1, Actor: "metronome", Workstreams: []Workstream{{Name: "default", Members: test.members}}}
-			err := cfg.validate()
+			issues := &validation.Issues{}
+			cfg.Check(nil, issues)
+			err := issues.First()
 			if test.valid {
 				if err != nil {
 					t.Fatal(err)
