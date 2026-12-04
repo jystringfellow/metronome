@@ -117,17 +117,18 @@ type Item struct {
 	TierDefaulted   bool             `json:"tier_defaulted,omitempty"`
 	PlannedSlices   []SliceSpec      `json:"planned_slices,omitempty"`
 	ConfirmedTier   int              `json:"confirmed_tier"`
-	Rank            int              `json:"rank"`
-	Status          ItemStatus       `json:"status"`
-	ShelvedReason   string           `json:"shelved_reason,omitempty"`
-	ClaimedBy       string           `json:"claimed_by,omitempty"`
-	HoldsPlan       bool             `json:"holds_plan"`
-	HoldsRelease    bool             `json:"holds_release"`
-	Front           bool             `json:"front"`
-	Proposal        []SliceSpec      `json:"proposal,omitempty"`
-	Approver        string           `json:"approver,omitempty"`
-	Slices          []string         `json:"slices"`
-	AddedAt         time.Time        `json:"added_at"`
+	tierConfirmed   bool
+	Rank            int         `json:"rank"`
+	Status          ItemStatus  `json:"status"`
+	ShelvedReason   string      `json:"shelved_reason,omitempty"`
+	ClaimedBy       string      `json:"claimed_by,omitempty"`
+	HoldsPlan       bool        `json:"holds_plan"`
+	HoldsRelease    bool        `json:"holds_release"`
+	Front           bool        `json:"front"`
+	Proposal        []SliceSpec `json:"proposal,omitempty"`
+	Approver        string      `json:"approver,omitempty"`
+	Slices          []string    `json:"slices"`
+	AddedAt         time.Time   `json:"added_at"`
 
 	ProposalRevision int64 `json:"proposal_revision,omitempty"`
 	ApprovedRevision int64 `json:"-"`

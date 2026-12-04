@@ -402,20 +402,21 @@ func randomID() string {
 }
 
 type decider struct {
-	holdRelease bool
-	s           *State
-	cfg         Config
-	now         time.Time
-	actor       string
-	requestID   string
-	events      []Event
-	notes       []string
-	newItems    int
-	newRuns     int
-	newFlags    int
-	runToken    string
-	runGrant    RunGrant
-	proposalID  string
+	slackDecision *SlackDecisionAudit
+	holdRelease   bool
+	s             *State
+	cfg           Config
+	now           time.Time
+	actor         string
+	requestID     string
+	events        []Event
+	notes         []string
+	newItems      int
+	newRuns       int
+	newFlags      int
+	runToken      string
+	runGrant      RunGrant
+	proposalID    string
 
 	closedFlags map[string]bool
 	gateEvents  map[int]bool

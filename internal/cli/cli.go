@@ -45,7 +45,7 @@ Service:
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
         The instance configuration's branding block customizes the board (docs/theming.md).
-  slack check --config FILE --email ADDR  check a test workspace and send and edit a test DM if eligible
+  slack check --config FILE --email ADDR  check Socket Mode and send and edit a test DM if eligible
 
 Sign-in:
   login [--server URL] [--no-browser]  sign in using the provider's device flow
@@ -495,6 +495,10 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 var instanceApplied = func(engineStart, applied int64) {}
 
 func (a *app) serve(ctx context.Context, args []string) error {
+	slackToken, slackAppToken, err := a.takeSlackTokens()
+	if err != nil {
+		return err
+	}
 	fs := newFlags("serve")
 	addr := fs.String("addr", "127.0.0.1:7340", "")
 	dbPath := fs.String("db", "metronome.db", "")
@@ -503,10 +507,6 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	configPath := fs.String("config", "", "")
 	mergeAuth := authFlags(fs)
 	if err := parse(fs, args, 0); err != nil {
-		return err
-	}
-	slackToken, err := a.takeSlackToken()
-	if err != nil {
 		return err
 	}
 	health := supervise.NewHealth(a.now, a.redact)
@@ -642,7 +642,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if *configPath != "" {
 		loops = a.instanceLoops(cfg)
 		if cfg.Slack != nil && cfg.Auth != nil {
-			loops = append(loops, a.slackLoop(cfg, eng, slackToken))
+			loops = append(loops, a.slackLoops(cfg, eng, slackToken, slackAppToken)...)
 		}
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
 	} else {

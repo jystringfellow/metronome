@@ -16,7 +16,9 @@ import (
 
 func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
 	const token = "slack-token-sentinel"
+	const appToken = "slack"
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", token)
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", appToken)
 	var logs bytes.Buffer
 	app := &app{errOut: &logs, now: time.Now}
 	if err := app.serve(t.Context(), []string{"--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil {
@@ -25,10 +27,13 @@ func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
 	if _, found := os.LookupEnv("METRONOME_SLACK_BOT_TOKEN"); found {
 		t.Fatal("serve did not remove its Slack token before loading configuration")
 	}
+	if _, found := os.LookupEnv("METRONOME_SLACK_APP_TOKEN"); found {
+		t.Fatal("serve did not remove its app token before loading configuration")
+	}
 	health := supervise.NewHealth(time.Now, app.redact)
 	supervise.Run(t.Context(), []supervise.Loop{{
 		Name: "example", Redact: app.redact, Every: time.Minute,
-		Round: func(context.Context) error { return errors.New("diagnostic: " + token) },
+		Round: func(context.Context) error { return errors.New("diagnostic: " + token + "/" + appToken) },
 	}}, supervise.Options{
 		Health: health, Err: &logs,
 		Wait: func(context.Context, time.Duration) error { return context.Canceled },
@@ -38,7 +43,7 @@ func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, result := range []string{string(report), logs.String()} {
-		if strings.Contains(result, token) || !strings.Contains(result, "diagnostic: [redacted]") {
+		if strings.Contains(result, token) || strings.Contains(result, appToken) || !strings.Contains(result, "diagnostic: [redacted]/[redacted]") {
 			t.Fatal("supervised health or log did not redact the captured Slack token")
 		}
 	}

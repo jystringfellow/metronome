@@ -21,18 +21,24 @@ func globalEnvSecret(value string) bool {
 	return len(value) >= minSecretLength && strings.TrimSpace(value) != ""
 }
 
-func (a *app) takeSlackToken() (string, error) {
-	token := os.Getenv(processenv.SlackBotToken)
-	if strings.TrimSpace(token) == "" {
-		token = ""
-	} else {
-		a.envSecrets = append(a.environmentSecrets(), token)
-		sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+func (a *app) takeSlackTokens() (bot, application string, err error) {
+	a.envSecrets = a.environmentSecrets()
+	take := func(name string) (string, error) {
+		value := os.Getenv(name)
+		if strings.TrimSpace(value) == "" {
+			value = ""
+		} else {
+			a.envSecrets = append(a.envSecrets, value)
+		}
+		return value, os.Unsetenv(name)
 	}
-	if err := os.Unsetenv(processenv.SlackBotToken); err != nil {
-		return "", err
+	bot, botErr := take(processenv.SlackBotToken)
+	application, appErr := take(processenv.SlackAppToken)
+	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	if botErr != nil {
+		return "", "", botErr
 	}
-	return token, nil
+	return bot, application, appErr
 }
 
 func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
@@ -76,10 +82,14 @@ func environmentSecrets(environ []string) []string {
 }
 
 func redactSecrets(value string, secrets []string) string {
+	var replacements []string
 	for _, secret := range secrets {
 		if secret != "" && strings.Contains(value, secret) {
-			value = strings.ReplaceAll(value, secret, "[redacted]")
+			replacements = append(replacements, secret, "[redacted]")
 		}
+	}
+	if len(replacements) != 0 {
+		value = strings.NewReplacer(replacements...).Replace(value)
 	}
 	if strings.Contains(value, "://") {
 		value = urlPassword.ReplaceAllString(value, "${1}[redacted]@")

@@ -128,7 +128,9 @@ func (c *Client) deliverOne(ctx context.Context, eng *flow.Engine, proposal flow
 	if eng.Seen(flow.SlackRequestID(proposal.ID, update, proposal.Revision)) {
 		return "", fmt.Errorf("Slack delivery key already exists without a matching projection")
 	}
-	channel, ts := proposal.Receipt.Channel, proposal.Receipt.TS
+	receipt := proposal.Receipt
+	channel, ts := receipt.Channel, receipt.TS
+	var buttonsFor string
 	if !update {
 		member, err := c.lookup(ctx, email)
 		if err != nil {
@@ -147,14 +149,18 @@ func (c *Client) deliverOne(ctx context.Context, eng *flow.Engine, proposal flow
 		if !current() {
 			return "proposal-changed", nil
 		}
+		receipt.Recipient = member.ID
+		receipt.Buttons = proposal.ButtonsEligible && c.buttons.Load()
+		if receipt.Buttons {
+			buttonsFor = proposal.ID
+		}
 	}
-	ts, err := c.writeDM(ctx, channel, ts, messageText(board, proposal))
+	ts, err := c.writeDM(ctx, channel, ts, messageText(board, proposal), buttonsFor)
 	if err != nil {
 		return "", err
 	}
-	if _, err := eng.RecordSlackDelivery(ctx, proposal.ID, update, flow.SlackReceipt{
-		Team: team, Channel: channel, TS: ts, Revision: proposal.Revision,
-	}); err != nil {
+	receipt.Team, receipt.Channel, receipt.TS, receipt.Revision = team, channel, ts, proposal.Revision
+	if _, err := eng.RecordSlackDelivery(ctx, proposal.ID, update, receipt); err != nil {
 		return "", fmt.Errorf("could not record Slack delivery receipt")
 	}
 	return "", nil

@@ -783,13 +783,14 @@ func TestServeConfig(t *testing.T) {
 	t.Setenv("METRONOME_TOKEN", "example-personal-bearer")
 	t.Setenv("METRONOME_RUN_TOKEN", "example-run-bearer")
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	writeConfig := func(text string) {
 		t.Helper()
 		if err := os.WriteFile(config, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	noCredentials := `test "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:unset:none; `
+	noCredentials := `test "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:unset:unset:none; `
 	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})

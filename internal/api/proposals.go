@@ -135,7 +135,7 @@ func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) erro
 				continue
 			}
 			p := st.ProposalForEvent(ev.ID)
-			if p == nil || (verified && p.IsParty(actor)) || ev.Type == flow.EvActionConfirmed {
+			if p == nil || (verified && p.IsParty(actor)) {
 				continue
 			}
 			events[index].Data, err = redactProposalEvent(ev, p)
@@ -153,6 +153,10 @@ func redactProposalEvent(ev flow.Event, p *flow.Proposal) (json.RawMessage, erro
 		return nil, err
 	}
 	switch ev.Type {
+	case flow.EvActionConfirmed:
+		if _, exists := data["via"]; !exists {
+			return ev.Data, nil
+		}
 	case flow.EvActionProposed, flow.EvActionClosed:
 		delete(data, "args")
 		delete(data, "note")
@@ -170,6 +174,9 @@ func redactProposalEvent(ev flow.Event, p *flow.Proposal) (json.RawMessage, erro
 	default:
 		return ev.Data, nil
 	}
+	delete(data, "via")
+	delete(data, "slack_team_id")
+	delete(data, "slack_user_id")
 	data["redacted"] = json.RawMessage("true")
 	return json.Marshal(data)
 }

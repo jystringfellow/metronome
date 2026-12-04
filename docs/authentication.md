@@ -25,9 +25,9 @@ An optional actor domain strips a matching `@domain` suffix (case-insensitive), 
 With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
 `email_verified: true`; missing claims, `false`, strings, and other types are refused. This applies to
 CLI bearer verification and board sign-in and does not lowercase or otherwise change the mapped actor.
-Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery and its
-diagnostic](slack.md) require this setting and `actor_claim: "email"`, and separately check Slack's own
-confirmation field. An auth-off instance cannot send Slack notices.
+Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery,
+decisions and diagnostics](slack.md) require this setting and `actor_claim: "email"`, and separately
+check Slack's own confirmation field. An auth-off instance cannot send notices or accept Slack decisions.
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.

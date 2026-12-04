@@ -30,10 +30,11 @@ func TestRunChildDoesNotInheritBearer(t *testing.T) {
 	t.Setenv("METRONOME_TOKEN", "example-token")
 	t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	var out bytes.Buffer
 	code := cli.RunWithDeps(t.Context(), []string{"--server", "https://metronome.example.com", "--as", "pat",
 		"run", "--runner", "example", "--", "sh", "-ec",
-		`test -z "${METRONOME_TOKEN-}"; test "$METRONOME_CREDENTIALS" = none; test "${METRONOME_SLACK_BOT_TOKEN-unset}" = unset
+		`test -z "${METRONOME_TOKEN-}"; test "$METRONOME_CREDENTIALS" = none; test "${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}" = unset:unset
 case "$METRONOME_RUN_TOKEN" in mrt_R1_*) ;; *) exit 2 ;; esac
 printf '%s\n' "$METRONOME_RUN_TOKEN"
 printf '%s\n' example > "$METRONOME_BRANCH_FILE"`},

@@ -383,6 +383,39 @@ func TestBoardSessionProposalDecisionAndSlackReceiptReplay(t *testing.T) {
 	}
 }
 
+func TestSlackDecisionAuditOnlyVisibleToProposalParties(t *testing.T) {
+	f := newBoardFixture(t, false)
+	ctx := t.Context()
+	ok := boardRequireResult(t)
+	tier := 0
+	ok(f.eng.AddOwner(ctx, "operator", "", "default", "pat"))
+	ok(f.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Export", Owner: "pat", PredictedTier: &tier}}))
+	ok(f.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+	proposed, err := f.eng.ProposeAction(flow.WithAuth(ctx, f.issuer.URL, "bot-sub"), "bot", "propose", flow.ProposalRequest{
+		Kind: flow.ProposalAnswer, FlagID: "F1", Args: json.RawMessage(`{"answer":"Draft answer"}`),
+	})
+	ok(proposed, err)
+	id := proposed.ProposalID
+	pending, _ := f.eng.SlackProposal(id)
+	receipt := flow.SlackReceipt{Team: "TSECRET", Recipient: "USECRET", Channel: "DSECRET", TS: "123.001", Buttons: true, Revision: pending.Revision}
+	ok(f.eng.RecordSlackDelivery(ctx, id, false, receipt))
+	ok(f.eng.ConfirmAction(flow.WithSlackDecision(ctx, flow.SlackDecision{Team: receipt.Team, User: receipt.Recipient, Channel: receipt.Channel, TS: receipt.TS}), "pat", "slack:"+id+":confirm", id))
+	for _, actor := range []string{"operator", "pat"} {
+		cookie := f.signIn(actor, actor+"-sub", time.Hour)
+		response := f.request(boardRequest{method: "GET", path: "/v1/events", cookies: []*http.Cookie{cookie}})
+		response.check(t, 200)
+		payload := string(response.data)
+		if strings.Contains(payload, receipt.Channel) || strings.Contains(payload, receipt.TS) {
+			t.Fatal("the event feed exposed a routing receipt")
+		}
+		for _, field := range []string{receipt.Team, receipt.Recipient, `"via":"slack"`, "Draft answer"} {
+			if strings.Contains(payload, field) != (actor == "pat") {
+				t.Fatalf("incorrect audit visibility for %s: %s", actor, field)
+			}
+		}
+	}
+}
+
 func TestOwnerOnClaimBoardSessionAssignment(t *testing.T) {
 	f := newBoardFixture(t, false)
 	f.cfg.SignIn = true

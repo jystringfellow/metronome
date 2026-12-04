@@ -20,6 +20,7 @@ func TestSlackCommandDisabledWithoutEffectiveAuth(t *testing.T) {
 	}{
 		{"auth override", "slack requires auth", []string{"serve", "--config", path, "--auth-issuer="}},
 		{"blank token", "slack requires METRONOME_SLACK_BOT_TOKEN", []string{"serve", "--config", path}},
+		{"diagnostic without app token", "slack check requires METRONOME_SLACK_APP_TOKEN", []string{"slack", "check", "--config", path, "--email", "pat@example.com"}},
 		{"diagnostic without Slack", "slack check requires a slack block", nil},
 		{"diagnostic without auth", "slack requires auth", nil},
 	} {
@@ -37,6 +38,7 @@ func TestSlackCommandDisabledWithoutEffectiveAuth(t *testing.T) {
 				args = []string{"slack", "check", "--config", probe, "--email", "pat@example.com"}
 			}
 			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+			t.Setenv("METRONOME_SLACK_APP_TOKEN", "")
 			if tc.name == "blank token" {
 				t.Setenv("METRONOME_SLACK_BOT_TOKEN", "    ")
 			}
