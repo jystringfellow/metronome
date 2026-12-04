@@ -295,16 +295,17 @@ claimant can propose through the run, and a different actor must approve.
 While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
 check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,
 Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
-The finder and workstream view show supervised loop health, so an empty column can distinguish missing
-work from a failing loop.
+The finder, column headers and collapsible workstream health pill show supervised loop health, so an empty column can distinguish missing
+work from a failing loop (the pill auto-expands when any loop is failing or stopped).
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
-Capacity chips on each overview card, workstream header and column show used/limit. Over limit uses the danger
+Capacity chips on each overview card and column show used/limit. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
+Needs attention and Recent activity start collapsed with Show/Hide controls, and the workstream rail can be hidden on desktop.
 Item cards show PR check results and merge readiness as chips.
-Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs
-you. Stars and identity stay in your browser and do not authenticate you.
+Star workstreams for Favorites and enter your login, email or runner names in **Me** (shown as removable chips backed by a comma-separated list) to see work that needs
+you. Stars, identity, rail state and theme mode stay in your browser and do not authenticate you.
 
-The board follows the system light or dark theme, stacks columns on small screens and pauses live refreshes
+The board follows the system light or dark theme (with a header Light/Dark switch), stacks columns on small screens and pauses live refreshes
 when hidden. It turns off transitions and animations when the browser prefers reduced motion.
 Press `/` to search, use the arrow keys to move between search results or board cards, and press
 Escape to close item details. It ships inside the binary and works with anonymous reads where enabled.

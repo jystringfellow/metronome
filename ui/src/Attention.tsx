@@ -49,37 +49,51 @@ export function attentionSummary(rows: AttentionRow[]): string {
   return parts.join(' · ');
 }
 
+function AttentionLink({ row, selection, keyPrefix }: { row: AttentionRow; selection: Selection; keyPrefix: string }) {
+  return row.item ? <BoardLink data-key={`${keyPrefix}:${row.key}`} underline="hover"
+    sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+    selection={{ ...selection, workstream: row.item.workstream, item: row.item.id }}>{row.text}</BoardLink> :
+    <Link href="#reviewers" underline="hover" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Link>;
+}
+
 export function Attention({ board, lookup, selection, now }: { board: Board; lookup: Lookup; selection: Selection; now: number }) {
   const [open, setOpen] = useState(false);
   const rows = attentionRows(board, lookup, now);
   return <Box id="attention">{!!rows.length && <Paper component="section" variant="outlined"
     sx={{ px: 2, py: 1.25, borderColor: 'var(--focus)', bgcolor: 'var(--surface)' }}>
-    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"
+      sx={{ cursor: 'pointer' }}
+      onClick={event => {
+        if (event.target instanceof Element && event.target.closest('a, button')) return;
+        setOpen(!open);
+      }}>
       <Stack direction="row" alignItems="center" gap={1} minWidth={0} flex={1}>
         <Box component="span" aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'var(--focus)', flex: 'none' }} />
         <Typography component="h2" variant="h6" sx={{ textTransform: 'uppercase', fontSize: '0.75rem', letterSpacing: '0.06em', color: 'var(--accent-text)', flex: 'none' }}>
-          Needs attention · {rows.length}
+          Needs attention
         </Typography>
-        {!open && <Typography variant="body2" color="text.secondary" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {rows[0].text}{rows.length > 1 ? ` (+${rows.length - 1} more)` : ''}
-        </Typography>}
+        {!open && <Stack direction="row" alignItems="center" gap={0.75} minWidth={0} flex={1} sx={{ fontSize: '0.8125rem' }}>
+          <AttentionLink row={rows[0]} selection={selection} keyPrefix="attention-preview" />
+          {rows.length > 1 && <Typography variant="body2" color="text.secondary" sx={{ flex: 'none' }}>
+            (+{rows.length - 1} more)
+          </Typography>}
+        </Stack>}
       </Stack>
       <Stack direction="row" alignItems="center" gap={1}>
         <Chip size="small" data-tone="warn" label={`${rows.length} waiting`} />
-        <Button data-key="attention:toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button data-key="attention:toggle" aria-expanded={open} aria-controls="attention-list"
+          aria-label={open ? 'Hide needs attention' : 'Show needs attention'} onClick={() => setOpen(!open)}>
           {open ? 'Hide' : 'Show'}
         </Button>
       </Stack>
     </Stack>
-    {open && <Box component="ul" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-      {rows.map(({ item, key, text }) => <Box component="li" key={key} sx={{
+    {open && <Box component="ul" id="attention-list" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+      {rows.map(row => <Box component="li" key={row.key} sx={{
         display: 'flex', alignItems: 'center', gap: 1, pt: 0.75, borderTop: '1px solid var(--border)',
         '&:first-of-type': { pt: 0, borderTop: 0 },
       }}>
         <Box component="span" aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'var(--focus)', flex: 'none' }} />
-        {item ? <BoardLink data-key={`attention:${key}`} underline="hover"
-          selection={{ ...selection, workstream: item.workstream, item: item.id }}>{text}</BoardLink> :
-          <Link href="#reviewers" underline="hover">{text}</Link>}
+        <AttentionLink row={row} selection={selection} keyPrefix="attention" />
       </Box>)}
     </Box>}
   </Paper>}</Box>;
