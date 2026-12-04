@@ -547,7 +547,22 @@ Socket Mode acknowledges the envelope before a bounded worker tries to commit. A
 a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
 automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
 decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
-starting with `slack:` are reserved at the HTTP and MCP boundaries.
+starting with `slack:` or `slack-ask:` are reserved at the HTTP and MCP boundaries.
+
+The same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
+and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
+resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
+former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
+open asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
+their own native Slack ask preference to `off` or `each` (default).
+The ask work budget limits when a write can start, not how long an already-started write can wait for
+Slack's acknowledgement within the normal request timeout.
+Identity rejections take precedence over `off`; unchecked mappings and Slack transport failures are
+not identity skips. Opting out does not prevent edits of already sent DMs.
+There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+only: operators still configure the instance and control the notify command, and the setting affects
+neither proposal DMs nor the notify-command protocol.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no

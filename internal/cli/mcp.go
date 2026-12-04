@@ -167,6 +167,9 @@ func (s *mcpSession) hold(b brief) {
 // lockClaim waits until no other call in this session is claiming with requestID. Without a request ID the
 // tracker never replays, so nothing is serialized.
 func (s *mcpSession) lockClaim(ctx context.Context, requestID string) (func(), error) {
+	if flow.ReservedSlackRequestID(requestID) {
+		return nil, usagef("reserved idempotency key")
+	}
 	if requestID == "" {
 		return func() {}, nil
 	}
@@ -634,6 +637,9 @@ func (s *mcpSession) nextWork(ctx context.Context, _ *mcp.CallToolRequest, in ne
 }
 
 func (s *mcpSession) post(ctx context.Context, id, action, requestID string, body any) (heldRun, flow.Result, error) {
+	if flow.ReservedSlackRequestID(requestID) {
+		return heldRun{}, flow.Result{}, usagef("reserved idempotency key")
+	}
 	path, err := runPath(id, action)
 	if err != nil {
 		return heldRun{}, flow.Result{}, err

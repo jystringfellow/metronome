@@ -71,9 +71,14 @@ It also does not inherit the captured `--db-env` URL or any configured HTTP or N
 including any credentials that account can load from disk. Configure only commands you trust.
 See [startup secret handling](operations.md#startup-secret-handling) for same-UID and container PID 1 limits.
 
-[Slack proposal notices](slack.md) are separate from notification commands. The in-process sender keeps
-the DM for each recorded receipt up to date. The authenticated board is always available for decisions;
-with Socket Mode enabled, eligible new DMs also allow the named recipient to confirm or decline.
+[Slack notices](slack.md) are separate from notification commands. The authenticated board is always
+available for proposal decisions; with Socket Mode enabled, eligible new proposal DMs also allow the
+named recipient to confirm or decline. The native sender sends a buttonless DM with a question preview
+to the verified owner of an open ask flag. It edits sent DMs on moves and closes, without answer text,
+reports skips in health, and sends no reminders.
+The verified person's `settings slack off|each` preference is an exception to F129(7) for native Slack
+asks only; it changes neither proposal notices nor this command's protocol. Operators still configure
+the instance and control the notify command.
 
 ## Personal rules
 
