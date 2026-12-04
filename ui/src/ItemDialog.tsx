@@ -60,6 +60,7 @@ function Details({ item, lookup, events, selection, actions }: {
   const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
   const noPR = slices.every(slice => !slice.pr && !slice.adopted);
   const canWithdraw = untouched && noPR && !authored;
+  const canWithdrawAuto = canWithdraw && (!actions || actions.actor === item.owner);
   const proposal = actions?.proposal;
   const proposalRevision = proposal?.revision ?? item.proposal_revision;
   const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
@@ -109,7 +110,7 @@ function Details({ item, lookup, events, selection, actions }: {
     </li>)}</ol></Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
-      {canWithdraw && (actions ? actions.actor === item.owner && sendBackForm : <pre><code>{sendBack}</code></pre>)}
+      {canWithdrawAuto && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
     </Section> : item.plan_approved_by && <Section title="Plan approval">
       <Typography>Approved by {item.plan_approved_by}.</Typography>
       {canWithdraw && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
@@ -139,8 +140,9 @@ function Details({ item, lookup, events, selection, actions }: {
     </Section>
     <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
       <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong>
-      <Typography>{ask.id === item.auto_approval?.notice_id && !canWithdraw ?
-        'Answer to acknowledge the automatic plan approval.' : ask.question}</Typography>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
+        ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
+          'Answer to acknowledge.') : ask.question}</Typography>
       {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
       {actions?.actor === ask.owner && canAnswerAsk(ask) &&
         <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}

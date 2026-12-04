@@ -3,6 +3,7 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ func TestPlanProposeParsing(t *testing.T) {
 				{"trailing array input", array + ` {}`, path == "hand", false},
 				{"decisions object", decisionPlan, true, true},
 				{"unknown field", strings.TrimSuffix(decisionPlan, "}") + `,"extra":true}`, false, false},
+				{"unknown decision field", strings.Replace(decisionPlan, `"assumed":"CSV"`, `"assumed":"CSV","extra":true`, 1), false, false},
 				{"trailing object input", decisionPlan + ` {}`, false, false},
 				{"empty slices", `{"slices":[]}`, false, false},
 				{"missing slices", `{"decisions":[]}`, false, false},
@@ -76,6 +78,25 @@ func TestApprovePlanDecisionsCLI(t *testing.T) {
 	}
 }
 
+func TestApprovePlanDecisionsCLISendBack(t *testing.T) {
+	env := mcpDecisionPlan(t)
+	revision := strconv.FormatInt(env.board().Items[0].ProposalRevision, 10)
+	if out, code := env.run("pat", "plan", "approve", "I1", "--revision", revision, "--decide", "2=JSON"); code == 0 || !strings.Contains(out, "affects slices") {
+		t.Fatal(code, out)
+	}
+	env.ok("pat", "plan", "send-back", "I1", "--reason", "Use JSON")
+	brief := decodeBrief(t, env.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1", "--json"))
+	if brief["history"]["send_back_reason"] != "Use JSON" {
+		t.Fatal(brief)
+	}
+	corrected := strings.ReplaceAll(decisionPlan, `"CSV"`, `"JSON"`)
+	env.ok("planner", "plan", "propose", "I1", "--run", brief["claim"]["run_id"].(string), "--slices", env.file("replacement.json", json.RawMessage(corrected)))
+	env.ok("pat", "plan", "approve", "I1")
+	if answers := env.board().Items[0].Decisions; len(answers) != 2 || answers[1].Answer != "JSON" {
+		t.Fatal(answers)
+	}
+}
+
 func mcpDecisionPlan(t *testing.T) *env {
 	t.Helper()
 	env := newEnv(t)
@@ -110,6 +131,31 @@ func TestInboxDecisions(t *testing.T) {
 }
 
 func TestApprovePlanDecisionsMCP(t *testing.T) {
+	t.Run("replacement while confirming", func(t *testing.T) {
+		env := mcpDecisionPlan(t)
+		revision := env.board().Items[0].ProposalRevision
+		file := env.file("replacement.json", json.RawMessage(strings.ReplaceAll(decisionPlan, `"CSV"`, `"JSON"`)))
+		var replacementEvents string
+		peer := startMCPWith(t, env.deps(), mcpClientOptions{
+			caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+			elicit: func(_ context.Context, _ *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				if out, code := env.run("planner", "plan", "propose", "I1", "--slices", file); code != 0 {
+					return nil, fmt.Errorf("replace proposal: %s", out)
+				}
+				out, code := env.run("pat", "events")
+				if code != 0 {
+					return nil, fmt.Errorf("read events: %s", out)
+				}
+				replacementEvents = out
+				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+			},
+		}, mcpArgs("pat", "--write")...)
+		peer.fails("approve_plan", map[string]any{"item_id": "I1", "revision": revision, "decisions": []flow.DecisionOverride{{Decision: 1, Answer: "Download"}}}, "changed: revision")
+		item := env.board().Items[0]
+		if env.ok("pat", "events") != replacementEvents || item.Status != flow.ItemPlanning || item.ProposalRevision == revision || len(item.Decisions) != 0 || len(item.ProposalDecisions) != 2 || item.ProposalDecisions[1].Assumed != "JSON" {
+			t.Fatal(item)
+		}
+	})
 	t.Run("confirm and pin", func(t *testing.T) {
 		env := mcpDecisionPlan(t)
 		revision := env.board().Items[0].ProposalRevision

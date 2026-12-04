@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -60,13 +61,21 @@ func inboxTools(board api.Board, flag flow.Flag, item *flow.Item) (string, []str
 		case flag.Ask == flow.AskApprove:
 			return "approve_plan", []string{"send_back_plan"}, item.ProposalRevision
 		case item.AutoApproval != nil && item.AutoApproval.NoticeID == flag.ID:
-			if _, err := materialisedSlices(board, item, true); err != nil {
+			if _, err := autoPlanSendBackSlices(board, item, flag.Owner); err != nil {
 				return "answer_ask", nil, item.ProposalRevision
 			}
 			return "answer_ask", []string{"send_back_plan"}, item.ProposalRevision
 		}
 	}
 	return "answer_ask", nil, 0
+}
+
+func inboxQuestion(flag flow.Flag, item *flow.Item, otherTools []string) string {
+	if item != nil && flag.Subject.Kind == flow.SubjectItem && item.AutoApproval != nil &&
+		item.AutoApproval.NoticeID == flag.ID && !slices.Contains(otherTools, "send_back_plan") {
+		return strings.Replace(flag.Question, fmt.Sprintf("Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back %s --reason TEXT.", item.ID), "Answer to acknowledge.", 1)
+	}
+	return flag.Question
 }
 
 type inboxAsk struct {
@@ -123,6 +132,7 @@ func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 		}
 		item := inboxItem(board, ask.ItemID)
 		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(board, flag, item)
+		ask.Question = inboxQuestion(flag, item, ask.OtherTools)
 		if item != nil && flag.Subject.Kind == flow.SubjectItem {
 			switch {
 			case flag.Ask == flow.AskApprove:

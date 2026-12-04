@@ -59,6 +59,9 @@ to restore its previous assignments. See [runner handoff](docs/runners.md#hand-o
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
+Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners or operators
+take item ownership when they drive work out of Ready into planning. The default is `keep`; a new source
+owner still wins. See [workstream settings](docs/configuration.md#file-contract).
 
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
@@ -113,7 +116,12 @@ private and internal repositories, and only people with write access on public r
 explicit allowlist because they can quote text they did not write. Set `--reply-footer TEXT` to identify
 automated replies the poller posts for that workstream. See [review comments](docs/runners.md#review-comments).
 The poller watches merge readiness on open PRs, including after approval: by default conflicts queue rework and
-branches GitHub marks as behind are updated automatically. Only required checks count when GitHub reports
+mergeable branches GitHub marks as behind are updated only after approval (`merge.update_behind: approved`).
+They can still get a human-review ask while behind, but not a merge ask. Set `--update-behind always` to update
+before approval too. A refused update can queue rework; permission 403s name the requirements to check and
+queue rework at most once per observed base head. Unknown outcomes wait up to 15 minutes for the head to move.
+Timeouts at an already capped base record a refusal instead of queuing rework again.
+Only required checks count when GitHub reports
 any; optional failures are poll notes, not review or merge blockers. If none are required or the read is
 unavailable, all checks count. An unavailable read is noted in poll health without itself failing the round.
 Metronome reruns failed jobs at most once per head, only in runs with failing required checks when any are

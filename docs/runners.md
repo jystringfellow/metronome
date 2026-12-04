@@ -27,7 +27,7 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`
-- `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`
+- `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -204,6 +204,13 @@ An assignment covers planning and all existing and future slices of the item, in
 shows the runner and who assigned it. With sign-in on, the assigner is the mapped sign-in identity (for
 example, `pat@example.com`); otherwise it is the request actor (`--as`, `METRONOME_ACTOR` or `$USER`).
 
+With the workstream setting `owner_on_claim: driver`, a planning claim that takes a source-owned item out
+of Ready can make its eligible assigner the owner. For unassigned work it can make the signed-in claimant
+the owner. `plan start` uses its caller instead. `keep` is the default. A handoff uses the handoff actor's
+sign-in evidence; take-back restores the previous assigner's evidence. Legacy evidence-free assignments can
+qualify only with sign-in off. The transfer does not change the runner, `assigned_by`, or claim prerequisites.
+See [ownership on claim](authentication.md#ownership-on-claim) for the eligibility rules.
+
 Runner IDs and pool names match exactly, including case. `--assigned` on `next`, `run` and `dispatch`
 restricts claims to items assigned to that runner, including explicit `--slice` or `--item` requests.
 Without the flag, a runner can claim unassigned items and its own assignments, but skips other runners'
@@ -300,10 +307,11 @@ Run tokens cannot set the gate or send plans back. This setting does not change 
 
 ## Merge readiness
 
-The poller continues checking approved PRs. Workstreams choose three independent policies with `workstream set`:
+The poller continues checking approved PRs. Workstreams choose these policies with `workstream set`:
 
 - `--on-conflict rework|ignore` (default `rework`): queue work on conflicting PRs and withdraw approval.
-- `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base. The poller requests a branch update, falling back to rework on failure.
+- `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base.
+- `--update-behind approved|always` (default `approved`): with `--on-behind update`, wait until the slice is approved. `always` also updates open PRs before approval. With the defaults, an otherwise reviewable BEHIND PR can raise or keep a human-review ask, but cannot raise a merge ask.
 - `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed jobs once in the Actions runs with failing required checks; if they fail again or cannot be rerun, withdraw approval and queue rework. A known scope never widens to other runs.
 
 Metronome reads GitHub's required-check flags for each open PR head. If any checks are required, only those
@@ -313,9 +321,39 @@ rerun can target all failed Actions runs. An unavailable read adds a poll note a
 itself failing the round. Merge confirmation uses the same check state and fallback. A slice enters review
 or records approval only if checks are green on the current snapshot head, even if it was previously green.
 
-Drafts are skipped by these policies, and unknown mergeability is retried next round. The poller records an attempt
-before requesting a branch update or rerun, at most once per head. If an accepted request has no new result after
-15 minutes (the branch remains behind or the old failure remains), the poller queues rework. Pending checks wait.
+Drafts are skipped by these policies, and unknown mergeability is retried next round. Red checks after approval
+are handled before reading the base for a branch update. The poller records a rerun attempt at most once per
+head and records each update attempt before calling GitHub. A different PR head or known base head allows a new
+update attempt, with a new ordinal even when a base returns to an earlier SHA. If the base cannot be read, the
+poller notes the failure, records checks as usual, and checks for an earlier attempt by PR head alone. The base
+is the one Metronome observed; the update itself only guards against the PR head changing.
+
+- A successful update request (HTTP 202) waits for the head to move. HTTP 422 queues rework immediately.
+- A permission HTTP 403 records GitHub's message and names Contents write as the documented requirement to
+  check. Metronome compares the PR head to the observed base and names Workflows write if a changed or renamed
+  file is under `.github/workflows/`. If the compare fails, reaches the 300-file limit, or has no observed base,
+  the note says that Metronome could not check. It does not claim which grants are missing.
+- A 403 whose message says “rate limit,” HTTP 429, server errors, and transport failures have unknown outcomes.
+  The poller notes the unknown outcome without recording acceptance or immediately queuing rework. If the PR
+  is still behind at the same attempt after 15 minutes, rework says the head did not move after the request,
+  not that GitHub accepted it. An unchanged rerun result also queues rework after 15 minutes. Pending checks wait.
+
+Permission refusals queue rework at most once per observed base head per slice, even after resubmission or a
+tracker restart. A slice resubmitted after permission rework can try again, even at the same head and base.
+A repeat refusal at that base, or a refusal when the base is unavailable, records a refusal
+without changing status. Later polls show the note without queuing rework. After an unavailable-base refusal,
+reading a known base or observing a new PR head permits a fresh attempt. Otherwise, check the installation's
+permissions and wait for the base to move, update the branch manually, or use `--on-behind rework`.
+
+If recording an attempt fails, the poller does not call GitHub. It retries an unrecorded attempt with the same
+request ID if the head and base are unchanged. If the tracker recorded the attempt but its acknowledgment was
+lost, the poller will not resend the GitHub update and uses the same 15-minute recovery. If the outcome write
+fails, the tracker either already has the outcome or the attempt waits for the neutral timeout, which uses the
+same outcome request ID. If permission rework already happened at the attempt's base, the tracker records
+a refusal with the neutral timeout detail instead of queuing more work. It cannot tell a lost permission
+write from another unconfirmed outcome. A confirmed HTTP 422 still queues rework. Stale outcomes cannot
+change a superseding attempt.
+
 A green rerun keeps approval or, if rework for failed checks after approval was queued, restores the recorded
 approval with the original approver while the slice is still waiting. If recorded commands for the current PR
 are waiting for a brief, the green rerun queues command rework instead and leaves approval withdrawn. Unknown mergeability, or a conflict or
@@ -357,8 +395,9 @@ With a non-empty `required_ai_reviewers` list and a GitHub review activity sourc
 green checks on the snapshot head under the [merge readiness](#merge-readiness) rules. It must be mergeable
 and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a `REVIEW_REQUIRED` decision. `UNSTABLE` is allowed only when a
 complete read shows at least one required check, all required checks green, and at least one optional check
-failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is not ready even
-if mergeability is unknown.
+failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is allowed for
+human review only when GitHub reports `MERGEABLE` and the workstream uses `on_behind: update` and
+`update_behind: approved`. Other readiness checks still apply, and a BEHIND PR is never ready to merge.
 
 Every required AI reviewer must have submitted an approval, request for changes, or comment review on that head.
 Dismissed reviews do not count. An unresolved thread opened by a required reviewer blocks readiness, including
@@ -579,6 +618,9 @@ open run. Without `--owner`, `--run` sends the ask to the person who assigned th
 (the run's `assigned_by`), or to the item owner if the run was claimed without an assignment.
 Asks via `--item` or `--slice` default to the item owner. The workstream's `run_as` service identity
 is not used to route asks.
+After a driver transfer, an unassigned run's default ask recipient is the new owner; assigned runs still
+use their claim-time assigner. Open asks to the old owner move to the new one, and pending proposals on
+those asks become stale.
 
 | Type | When to use it |
 | --- | --- |
@@ -1337,7 +1379,9 @@ Approval accepts the assumptions by default. The board displays them read-only. 
 or `my_inbox`; `K` is the 1-based decision number. The API takes `revision` and `decisions` entries with
 `decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts. In this
 slice a changed answer with `affects` also conflicts without changing the pending plan; use
-`metronome plan send-back I1 --reason TEXT` and explain what needs to change instead.
+`metronome plan send-back I1 --reason TEXT` and explain what needs to change instead. Then claim planning
+again with `metronome next --stage plan --runner laptop --item I1`, revise the plan, and run
+`metronome plan propose I1 --run NEW --slices plan.json` using the new claim's run ID in place of `NEW`.
 
 ## Release work
 

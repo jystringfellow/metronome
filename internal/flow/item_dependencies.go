@@ -142,6 +142,11 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.BranchUpdate != nil {
+		attempt := *sl.BranchUpdate
+		sl.BranchUpdate = &attempt
+	}
+	sl.PermissionReworkBases = slices.Clone(sl.PermissionReworkBases)
 	sl.ReviewCommands = slices.Clone(sl.ReviewCommands)
 	if sl.CommandTracking != nil {
 		tracking := *sl.CommandTracking

@@ -151,7 +151,7 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 		return confirmation[askPin]{}, err
 	}
 	item := inboxItem(board, flag.Subject.ID)
-	tool, _, revision := inboxTools(board, flag, item)
+	tool, otherTools, revision := inboxTools(board, flag, item)
 	switch tool {
 	case "":
 		return confirmation[askPin]{}, errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")
@@ -160,7 +160,7 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	case "merge_pr", "sign_off_release":
 		return confirmation[askPin]{}, fmt.Errorf("this ask cannot be answered directly; use %s", tool)
 	}
-	message := fmt.Sprintf("Answer ask %s?\nQuestion: %q", flag.ID, flag.Question)
+	message := fmt.Sprintf("Answer ask %s?\nQuestion: %q", flag.ID, inboxQuestion(flag, item, otherTools))
 	if revision != 0 {
 		slices, err := materialisedSlices(board, item, false)
 		if err != nil {
@@ -201,6 +201,16 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input pla
 	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier, Overrides: overrides}, message: message.String()}, nil
 }
 
+func autoPlanSendBackSlices(board api.Board, item *flow.Item, actor string) (string, error) {
+	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
+		return "", errors.New("only the item owner can send back an executing, automatically approved plan")
+	}
+	if len(item.PlannedSlices) > 0 && item.Started == "" || item.ProposalSource == "backlog" {
+		return "", errors.New("an authored backlog plan cannot be sent back")
+	}
+	return materialisedSlices(board, item, true)
+}
+
 func prepareSendBack(ctx context.Context, client api.Client, actor string, input sendBackInput) (confirmation[planPin], error) {
 	board, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
 	if err != nil {
@@ -209,10 +219,7 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 	if item.Status == flow.ItemPlanning && len(item.Proposal) != 0 {
 		return confirmation[planPin]{}, errors.New("sending back a pending plan is not supported yet over MCP; use `metronome plan send-back` or the board")
 	}
-	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
-		return confirmation[planPin]{}, errors.New("only the item owner can send back an executing, automatically approved plan")
-	}
-	slices, err := materialisedSlices(board, item, true)
+	slices, err := autoPlanSendBackSlices(board, item, actor)
 	if err != nil {
 		return confirmation[planPin]{}, err
 	}

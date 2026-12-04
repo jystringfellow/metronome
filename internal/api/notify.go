@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -97,6 +99,38 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 
 type TeamNotifyReopenedRequest struct {
 	PR string `json:"pr"`
+}
+
+func redactTeamThreads(events []flow.Event) []flow.Event {
+	cloned := false
+	for index, event := range events {
+		if event.Type != flow.EvPRStageNoticesRecorded {
+			continue
+		}
+		var data struct {
+			Notices  []map[string]json.RawMessage `json:"notices"`
+			Redacted bool                         `json:"redacted,omitempty"`
+		}
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			data.Notices, data.Redacted = nil, true
+		}
+		for _, notice := range data.Notices {
+			for field := range notice {
+				if strings.EqualFold(field, "thread") {
+					delete(notice, field)
+					data.Redacted = true
+				}
+			}
+		}
+		if data.Redacted {
+			if !cloned {
+				events = slices.Clone(events)
+				cloned = true
+			}
+			events[index].Data, _ = json.Marshal(data)
+		}
+	}
+	return events
 }
 
 func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) http.HandlerFunc {

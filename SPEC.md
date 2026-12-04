@@ -145,6 +145,26 @@ The board turns off transitions and animations when the browser prefers reduced 
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
+- Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
+  planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
+  uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
+  defaulted owner). A manual change, even back to the source value, does not restore eligibility. Adoption,
+  shelving and claims of already-Planning items do not transfer ownership.
+  The gate is membership in the item's workstream owners or the instance operators. Only owners and
+  operators can grant ownership of an existing workstream at runtime; operator membership comes from
+  instance configuration, which can also seed workstream owners. Operators can already make themselves item
+  owner. `driver` deliberately gives workstream owners item-owner powers on work they drive, including plan
+  approval and release sign-off, subject to the usual rules. Refusing intake actors (including the instance
+  actor), any workstream's `run_as`, `[bot]` identities, effective `review.trusted_bots` and
+  `review.required_ai_reviewers`, and run tokens keeps known machines from collecting approval asks; these
+  filters are not the authorization gate.
+  With sign-in on, the driver needs issuer and subject from the request or the recorded assignment, not the
+  assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the original
+  assignment. Legacy assignments without that evidence do not transfer. With sign-in off, an eligible
+  assigner or `plan start` caller can transfer without sign-in evidence, but an unassigned claimant cannot.
+- Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
+  alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
+  or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -192,6 +212,18 @@ The board turns off transitions and animations when the browser prefers reduced 
   is settled: a complete read, no pending replies, and no unanswered trusted review thread. A rework event ID
   binds a request to restoring that occurrence at the recorded head; a manual restore without one targets the current
   occurrence. Metronome reruns checks at most once per head.
+  With `merge.on_behind: update`, `merge.update_behind` defaults to `approved`: the tracker allows a
+  branch update only after approval. `always` also allows updates before approval. In `approved` mode a
+  mergeable BEHIND PR can be ready for human review but is not ready to merge. Red checks after approval
+  take precedence over branch updates. The poller records each update by PR head, observed base head and
+  attempt ordinal; if the base read fails it checks for an existing attempt at that head alone. GitHub's
+  request guards the PR head, not the observed base. A 422 queues rework; accepted or unknown results
+  wait for the head to move, then normally rework after 15 minutes without assuming acceptance. A permission 403
+  names the documented Contents write requirement and checks for workflow changes. It queues rework at
+  most once per observed base head per slice, even across new PR heads and restarts. Repeat permission
+  refusals and permission refusals with no observed base are recorded without changing the slice's status.
+  A timeout at a previously capped base also records a refusal without changing status, because a permission
+  outcome may have been lost before the tracker recorded it.
   The poller reads GitHub's required-check flags for the current head. When at least one check is required,
   only required checks set the head's check state; failing optional checks are named in a poll note but
   don't trigger rework or reruns or block review or merge. When none are required, or when the read is
@@ -224,8 +256,8 @@ or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revis
 MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
 assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
 an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
-duplicate; changing the overrides, including adding or removing one, or dropping the revision from an
-override-carrying retry conflicts.
+duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
+conflicts. Approvals originally made without a revision still support revisionless retries.
 
 In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
 Send the plan back with the reason instead; automatic amendment is not part of this slice.
@@ -320,6 +352,11 @@ Humans are a flag and an inbox, not a stage.
 
 - Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
 - A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
+- A driver transfer uses the normal owner-change routing: open asks and plan approvals addressed to the old
+  owner move, and pending action proposals on moved asks become stale. If `plan start` transfers ownership
+  while proposing an authored plan, the new owner is its approver and receives the approval ask.
+  A later source owner change moves that routing but does not make direct approval of a backlog-authored
+  plan owner-only. The current-owner guard still applies to approvals of plans proposed with a run token.
 - Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
 - The inbox is a query per person, oldest first, not a column.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
@@ -355,6 +392,8 @@ Humans are a flag and an inbox, not a stage.
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
+  the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list

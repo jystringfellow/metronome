@@ -329,10 +329,10 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					case !d.cfg.mayApplySourceOwner(d.actor):
 						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
 					case it.SourceOwner == "":
-						d.changeOwner(it, bi.Owner, true)
+						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)
 					default:
-						d.changeOwner(it, bi.Owner, true)
+						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source changed owner from %s to %s", it.Ref, it.ID, it.SourceOwner, bi.Owner)
 					}
 				}
@@ -521,8 +521,13 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+		approver := it.Owner
+		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
+			d.changeOwner(it, driver, false, true)
+			approver = driver
+		}
 		if it.backlogAuthored() && !it.hasEarlierWork() {
-			d.proposePlan(it, it.PlannedSlices, nil, it.Owner, proposalBacklog, "")
+			d.proposePlan(it, it.PlannedSlices, nil, approver, proposalBacklog, "")
 		}
 		return nil
 	})
@@ -760,7 +765,7 @@ func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, ite
 		if err == nil && res.Duplicate {
 			for _, event := range res.Events {
 				var payload planApproved
-				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && !slices.Equal(payload.Overrides, overrides) {
+				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && (payload.Revision != 0 || !slices.Equal(payload.Overrides, overrides)) {
 					return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
 				}
 			}

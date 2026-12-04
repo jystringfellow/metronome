@@ -19,6 +19,7 @@ import (
 const adoQuery = `{"queryType":"flat","queryResultType":"workItem","workItems":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5}]}`
 const adoBatch = `{"count":5,"value":[{"id":1,"fields":{"System.Title":"Export","System.State":"New","System.Description":"<p>Export &quot;all&quot; &lt;records&gt;</p><p>Repo: acme/app</p>","Microsoft.VSTS.Common.AcceptanceCriteria":"<ul><li>CSV &amp; JSON</li><li>Keep &lt;tags&gt;</li></ul>","System.Tags":"tier:1; export","Microsoft.VSTS.Common.BacklogPriority":1},"relations":[{"rel":"System.LinkTypes.Dependency-Reverse","url":"https://dev.azure.com/example/_apis/wit/workItems/5"},{"rel":"System.LinkTypes.Dependency-Reverse","url":"https://dev.azure.com/example/_apis/wit/workItems/99"}]},{"id":2,"fields":{"System.Title":"Finished","System.State":"Done"}},{"id":3,"fields":{"System.Title":"Claimed","System.State":"New","System.AssignedTo":{"displayName":"rev"}}},{"id":4,"fields":{"System.Title":"Committed","System.State":"Committed"}},{"id":5,"fields":{"System.Title":"Import","System.State":"Approved"}}]}`
 const adoGUID = "12345678-1234-1234-1234-123456789abc"
+const adoSavedQuery = `{"id":"12345678-1234-1234-1234-123456789abc","isFolder":false,"wiql":"SELECT [System.Id] FROM WorkItems"}`
 
 func adoArgs() []string {
 	return []string{"ado", "items", "--org", "https://dev.azure.com/example/", "--project", "acme", "--query", adoGUID, "--owner", "pat"}
@@ -26,6 +27,9 @@ func adoArgs() []string {
 
 func TestADOItemsInstance(t *testing.T) {
 	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[7] == "queries" {
+			return []byte(adoSavedQuery), nil
+		}
 		if args[7] == "wiql" {
 			return []byte(`{"queryResultType":"workItem","workItems":[{"id":12}]}`), nil
 		}
@@ -65,6 +69,8 @@ func TestADOItemsInstance(t *testing.T) {
 func TestADOItemsRejectsMixedProjectsForBuiltIn(t *testing.T) {
 	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		switch args[7] {
+		case "queries":
+			return []byte(adoSavedQuery), nil
 		case "wiql":
 			return []byte(`{"queryResultType":"workItem","workItems":[{"id":1},{"id":2}]}`), nil
 		case "workitemsbatch":
@@ -167,8 +173,14 @@ func TestADOItemsFailuresAndEmpty(t *testing.T) {
 				if test.fail {
 					return nil, errors.New("az denied")
 				}
+				if args[7] == "queries" {
+					if !slices.Contains(args, "query="+adoGUID) || !slices.Contains(args, "GET") {
+						t.Fatal(args)
+					}
+					return []byte(adoSavedQuery), nil
+				}
 				if args[7] == "wiql" {
-					if !slices.Contains(args, "id="+adoGUID) || !slices.Contains(args, "GET") {
+					if !slices.Contains(args, "POST") {
 						t.Fatal(args)
 					}
 					return []byte(test.data), nil
@@ -203,7 +215,7 @@ func TestADOItemsUsage(t *testing.T) {
 func TestADOItemsRunsAZFromPath(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "az")
-	text := "#!/bin/sh\ncase \"$8\" in\nwiql) printf '%s\\n' '" + adoQuery + "';;\nworkitemsbatch) printf '%s\\n' '" + adoBatch + "';;\n*) exit 1;;\nesac\n"
+	text := "#!/bin/sh\ncase \"$8\" in\nqueries) printf '%s\\n' '" + adoSavedQuery + "';;\nwiql) printf '%s\\n' '" + adoQuery + "';;\nworkitemsbatch) printf '%s\\n' '" + adoBatch + "';;\n*) exit 1;;\nesac\n"
 	if err := os.WriteFile(script, []byte(text), 0700); err != nil {
 		t.Fatal(err)
 	}

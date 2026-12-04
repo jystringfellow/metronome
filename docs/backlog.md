@@ -21,8 +21,8 @@ an [intake command](intake.md).
 | `details` | string | No | `""` | Longer source description, at most 4000 runes. Intake rejects control characters other than newline and tab, and mirrors details on Ready items. |
 | `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
-| `owner` | string | Yes | — | Person responsible for the item and its plan approval. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |
-| `owner_defaulted` | boolean | No | `false` | True when `owner` is a fallback rather than a source assignment. Intake uses it for new items but does not use it to change an existing owner. |
+| `owner` | string | Yes | — | Identity responsible for the item and its plan approval; the source can name a team. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |
+| `owner_defaulted` | boolean | No | `false` | True when `owner` is a fallback rather than a source assignment. Intake uses it for new items but does not use it to change an existing owner. A fallback on a new item still allows a driver transfer. |
 | `value` | number | No | `0` | Item value. |
 | `predicted_tier` | integer, 0 to 3 | No | `1` | Tier proposed for confirmation. If absent or `null`, the approval ask explains the default; explicit `0` stays 0. |
 | `slices` | array of slices | No | empty | Pre-planned slices. Absent, `null` or `[]` means the plan must be proposed in Plan. |
@@ -139,9 +139,13 @@ Known references are skipped in their entirety, including any new slices or tier
 add-only refill, use [intake](intake.md), which requires an explicit workstream and a non-null `items` array.
 The built-in `metronome github issues` and `metronome ado items` commands produce this contract; see [intake](intake.md).
 `plan start` proposes authored backlog slices and raises an approval ask for the owner, who can approve
-even if they started the plan. A person can replace the proposal with `plan propose`, but a hand proposal
-needs a different actor to approve it. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
-without `--tier`, the predicted tier is confirmed.
+even if they started the plan. With `owner_on_claim: driver`, an eligible caller who takes ownership gets
+the approval ask; if no transfer occurs, the current owner gets it. A person can replace the proposal
+with `plan propose`, but a hand proposal needs a different actor to approve it. `plan approve ITEM [--tier N]`
+approves the plan and confirms the tier; without `--tier`, the predicted tier is confirmed.
+If intake changes the owner while an authored plan is pending, the approver and open approval ask move
+to the new owner. This is routing, not a restriction on direct approval of an authored plan: the person
+who started it can still approve it. A plan proposed with a run token instead requires the current owner.
 For an item without `started` whose backlog entry lists slices, the plan is those authored slices. It
 cannot be declined or withdrawn with `plan send-back`, whether pending, approved, or replaced by a hand
 proposal. To change the plan, edit the backlog item. Authored slices do not block send-back on started items.

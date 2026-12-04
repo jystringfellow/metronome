@@ -167,7 +167,9 @@ func TestApproveDecisions(t *testing.T) {
 		}
 		label := flow.DecisionOverride{Decision: 1, Answer: "Download"}
 		format := flow.DecisionOverride{Decision: 2, Answer: "CSV"}
-		stale := revision - 1
+		stale := revision
+		h.ok(h.eng.ProposePlanWithDecisions(ctx(), "planner", "replacement", "I1", gateTestSlices, exampleDecisions(), ""))
+		revision = h.item("I1").ProposalRevision
 		seq, pending := h.eng.LastSeq(), h.item("I1")
 		for _, test := range []struct {
 			rev       *int64
@@ -202,6 +204,21 @@ func TestApproveDecisions(t *testing.T) {
 		wantCode(t, err, flow.CodeConflict)
 		if result := h.ok(approve("approval", &revision, label)); !result.Duplicate || h.eng.LastSeq() != seq {
 			t.Fatal(result)
+		}
+	})
+	t.Run("explicit assumption is not omission", func(t *testing.T) {
+		h, revision := setup(t)
+		assumption := []flow.DecisionOverride{{Decision: 2, Answer: "CSV"}}
+		h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "assumptions", "I1", nil, &revision))
+		seq := h.eng.LastSeq()
+		_, err := h.eng.ApprovePlanDecisions(ctx(), "pat", "assumptions", "I1", nil, &revision, assumption)
+		wantCode(t, err, flow.CodeConflict)
+		_, err = h.eng.ApprovePlanDecisions(ctx(), "pat", "new request", "I1", nil, &revision, assumption)
+		wantCode(t, err, flow.CodeConflict)
+		_, err = h.eng.ApprovePlan(ctx(), "pat", "assumptions", "I1", nil)
+		wantCode(t, err, flow.CodeConflict)
+		if h.eng.LastSeq() != seq {
+			t.Fatal("refused retries appended events")
 		}
 	})
 }
@@ -239,4 +256,32 @@ func TestPlanGateDecisions(t *testing.T) {
 			t.Fatal(notice)
 		}
 	})
+	_, err = h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Too late")
+	wantCode(t, err, flow.CodeConflict)
+	h.ok(h.eng.FlagRun(ctx(), "builder", "", execution.RunID, flow.AskAnswer, "Which endpoint?", ""))
+	_, err = h.eng.Claim(ctx(), "another", "", "remote", "", execution.SliceID)
+	wantCode(t, err, flow.CodeConflict)
+	var askID string
+	h.eng.View(func(state *flow.State) {
+		inbox := state.Inbox("pat")
+		if len(inbox) != 1 || inbox[0].Question != "Which endpoint?" {
+			t.Fatal(inbox)
+		}
+		askID = inbox[0].ID
+	})
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", askID, "Use v2"))
+	resumed := h.claim("another")
+	if history := h.history(resumed.RunID); resumed.SliceID != execution.SliceID || history.Reason != flow.ResumeAnswered || len(history.Asks) != 1 || history.Asks[0].Answer != "Use v2" {
+		t.Fatal(resumed, history)
+	}
+	h.clock.advance(h.cfg.Lease)
+	h.ok(h.eng.Tick(ctx()))
+	if slice := h.slice(execution.SliceID); slice.Status != flow.SliceStalled || !slice.HoldsExecute || !slice.HoldsReview {
+		t.Fatal(slice)
+	}
+	reclaimed := h.claim("builder")
+	h.eng = h.reload()
+	if history := h.history(reclaimed.RunID); reclaimed.SliceID != execution.SliceID || history.Reason != flow.ResumeLeaseExpired || history.PreviousRun != resumed.RunID || !reflect.DeepEqual(history.Decisions, item.Decisions) {
+		t.Fatal(reclaimed, history)
+	}
 }

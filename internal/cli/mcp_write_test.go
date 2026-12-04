@@ -187,7 +187,11 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", planning.RunID, "I1", writeSpec))
+	var decisions []flow.PlanDecision
+	if tool == "notice" || tool == "notice_with_pr" {
+		decisions = []flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}
+	}
+	check(eng.ProposeRunPlan(flow.WithRunGrant(ctx, grant), "planner", "", planning.RunID, "I1", writeSpec, decisions))
 	if tool == "send_back_pr" || tool == "notice_with_pr" {
 		check(eng.PROpened(ctx, "github", "pr-opened", "I1.1", "acme/app", 7, "head"))
 	}
@@ -200,7 +204,11 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	if tool == "notice" || tool == "notice_with_pr" {
 		flag := e.board().Flags[0]
 		scenario.target, scenario.args, scenario.event, scenario.edit = flag.ID, map[string]any{"ask_id": flag.ID, "answer": "Draft"}, flow.EvFlagResolved, "answer"
-		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: %q\nAutomatically approved plan for \"Export\" (I1), revision %d, tier 2.", flag.ID, flag.Question, item.ProposalRevision) + materialised
+		question := flag.Question
+		if tool == "notice_with_pr" {
+			question = strings.Replace(question, "Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back I1 --reason TEXT.", "Answer to acknowledge.", 1)
+		}
+		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: %q\nAutomatically approved plan for \"Export\" (I1), revision %d, tier 2.", flag.ID, question, item.ProposalRevision) + materialised
 	} else {
 		scenario.target, scenario.args, scenario.event, scenario.edit = item.ID, map[string]any{"item_id": item.ID, "reason": "Draft", "revision": item.ProposalRevision}, flow.EvPlanSentBack, "reason"
 		scenario.msg = fmt.Sprintf("Send back the automatically approved plan for \"Export\" (I1)?\nRevision: %d\nTier: 2", item.ProposalRevision) + materialised
@@ -622,6 +630,10 @@ func TestMCPInbox(t *testing.T) {
 					SliceID            string   `json:"slice_id"`
 					Other              []string `json:"other_tools"`
 					Revision           int64    `json:"proposal_revision"`
+					Decisions          []struct {
+						Question, Assumed, Answer string
+						AnsweredBy                string `json:"answered_by"`
+					}
 				}
 			}
 			peer.ok("my_inbox", nil, &output)
@@ -634,6 +646,7 @@ func TestMCPInbox(t *testing.T) {
 			tool := kind
 			var other []string
 			var revision int64
+			question := flag.Question
 			switch kind {
 			case "notice", "approve_plan":
 				other, revision = []string{"send_back_plan"}, board.Items[0].ProposalRevision
@@ -642,6 +655,12 @@ func TestMCPInbox(t *testing.T) {
 				}
 			case "notice_with_pr":
 				tool, revision = "answer_ask", board.Items[0].ProposalRevision
+				question = strings.Replace(question, "Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back I1 --reason TEXT.", "Answer to acknowledge.", 1)
+			}
+			if kind == "notice" || kind == "notice_with_pr" {
+				if len(ask.Decisions) != 1 || ask.Decisions[0].Question != "Which format?" || ask.Decisions[0].Assumed != "CSV" || ask.Decisions[0].Answer != "CSV" || ask.Decisions[0].AnsweredBy != "metronome" || !strings.Contains(ask.Question, "Which format?\n   Answer: CSV") {
+					t.Fatal(ask)
+				}
 			}
 			sliceID := ""
 			if kind == "merge_pr" || kind == "review" {
@@ -651,7 +670,7 @@ func TestMCPInbox(t *testing.T) {
 			if kind != "review" {
 				wantTool = &tool
 			}
-			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != flag.Question || !reflect.DeepEqual(ask.Tool, wantTool) || ask.Revision != revision ||
+			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != question || !reflect.DeepEqual(ask.Tool, wantTool) || ask.Revision != revision ||
 				ask.ItemID != "I1" || ask.SliceID != sliceID || !reflect.DeepEqual(ask.Other, other) {
 				t.Fatal(ask, flag)
 			}

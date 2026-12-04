@@ -226,6 +226,16 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 		}
 		if it.Status == ItemReady {
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+			driverActor, auth, granted, selfClaim := d.actor, AuthFrom(ctx), d.runGrant.RunID != "", true
+			if assignment := it.Assignment; assignment != nil {
+				driverActor, auth, granted, selfClaim = assignment.By, nil, false, false
+				if assignment.Issuer != "" && assignment.Subject != "" {
+					auth = &EventAuth{Issuer: assignment.Issuer, Subject: assignment.Subject}
+				}
+			}
+			if driver, ok := d.ownerDriver(it, driverActor, auth, granted, selfClaim); ok {
+				d.changeOwner(it, driver, false, true)
+			}
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
