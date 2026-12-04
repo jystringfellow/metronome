@@ -404,10 +404,10 @@ export function App() {
             </Alert>}
             <Attention board={scoped} {...{ lookup, selection, now }} />
             <Box id="lanes">
-              {selected ? <Stack spacing={1.5}>
+              {selected ? <Stack key={selected.name} spacing={1.5}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
-                <WorkstreamHealth key={selected.name} board={board} name={selected.name} />
-                <Columns key={selected.name} board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
+                <WorkstreamHealth board={board} name={selected.name} />
+                <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
               </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
                 selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>
                 {myWork.length > 0 && <Box component="section" className="my-work">

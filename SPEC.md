@@ -168,9 +168,10 @@ to 30 newest matching events. When there are neither matching nor unplaced event
 summary, without a disclosure control. Live updates refresh the summaries and lists without resetting their
 disclosure state.
 
-Kanban columns show loop health dots for matching loops applicable to the selected workstream, including instance-wide
-loops: intake for Ready, the matching dispatcher for Plan, Execute and Release, and GitHub polling for Review.
-Hover or focus shows a summary; activating the dot opens details. The workstream health pill lists all applicable
+Kanban columns show one loop health dot if any loops applicable to the selected workstream match the column,
+including instance-wide loops: intake for Ready, dispatchers for Plan, Execute and Release by stage, and GitHub
+polling for Review. The dot shows the worst matching state. Hover or focus summarizes the matching loops;
+activating the dot opens details for all of them. The workstream health pill lists all applicable
 loops and the service start time when expanded. It resets on workstream change and opens on initial or newly failing
 or stopped health; a manual collapse survives subsequent polls while health remains unhealthy.
 

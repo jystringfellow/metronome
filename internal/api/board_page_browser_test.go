@@ -423,7 +423,7 @@ func TestBoardPageOverviewTiles(t *testing.T) {
 	page.viewport(1440, 900)
 	page.open("/")
 	const instanceLoad = "Instance-wide approver load: reviewer 2/1 over cap · sam 1/1"
-	checkTiles := func(streams, attention, note, running, review, approvers string, highlighted bool) {
+	checkTiles := func(page *boardBrowser, streams, attention, note, running, review, approvers string, highlighted bool) {
 		t.Helper()
 		page.waitFor(fmt.Sprintf(`(() => {
 			const tiles = [...document.querySelectorAll('#tiles .tile')];
@@ -432,16 +432,16 @@ func TestBoardPageOverviewTiles(t *testing.T) {
 		})()`, "Workstreams|"+streams+"|of 2 total;Needs attention|"+attention+"|"+note+
 			";Running|"+running+"|0 ready across view;In review|"+review+"|"+approvers, highlighted))
 	}
-	checkTiles("2", "2", "1 ask · 1 over cap", "1", "1", instanceLoad, true)
+	checkTiles(page, "2", "2", "1 ask · 1 over cap", "1", "1", instanceLoad, true)
 	page.check(fmt.Sprintf(`[...document.querySelectorAll('.overview-card [data-capacity="review"]')].map(chip => chip.textContent).join(',') === 'Review · 1/%d,Review · 1/%d'`, limits.Review, limits.Review))
 	boardSetView(page, "/?label=review")
-	checkTiles("2", "1", "1 over cap", "1", "1", instanceLoad, true)
+	checkTiles(page, "2", "1", "1 over cap", "1", "1", instanceLoad, true)
 	boardSetView(page, "/?label=other")
-	checkTiles("2", "1", "1 over cap", "1", "0", instanceLoad, true)
+	checkTiles(page, "2", "1", "1 over cap", "1", "0", instanceLoad, true)
 	boardSetView(page, "/")
 	page.focus("#search")
 	page.typeText("example")
-	checkTiles("1", "2", "1 ask · 1 over cap", "1", "0", instanceLoad, true)
+	checkTiles(page, "1", "2", "1 ask · 1 over cap", "1", "0", instanceLoad, true)
 	page.open("/?workstream=example")
 	page.check(fmt.Sprintf(`(() => {
 		const card = document.getElementById('card-slice-I1.1').closest('article');
@@ -452,6 +452,24 @@ func TestBoardPageOverviewTiles(t *testing.T) {
 			style.textOverflow !== 'ellipsis' && label.scrollWidth <= label.clientWidth &&
 			label.getBoundingClientRect().right <= card.getBoundingClientRect().right;
 	})()`, runner))
+
+	withLease := snapshot
+	withLease.Workstreams = append([]flow.WorkstreamView(nil), snapshot.Workstreams...)
+	withLease.Workstreams[0].Usage.Execute++
+	withLease.Workstreams[0].Usage.Review++
+	withLease.Items = append(withLease.Items, flow.Item{ID: "I3", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-3", Title: "More execution work"})
+	withLease.Slices = append(withLease.Slices,
+		flow.Slice{ID: "I3.1", ItemID: "I3", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
+		flow.Slice{ID: "I3.2", ItemID: "I3", Status: flow.SliceStalled})
+	withLease.Runs = append(withLease.Runs, flow.Run{ID: "R2", SliceID: "I3.1", RunnerID: "builder", LeaseUntil: time.Now().Add(2 * time.Minute)})
+	leasePage := openBoardBrowser(t, boardSnapshotServer(t, nil, withLease))
+	leasePage.open("/")
+	checkTiles(leasePage, "2", "4", "1 ask · 1 lease · 1 blocked slice · 1 over cap", "2", "1", instanceLoad, true)
+	leasePage.click(`[data-key="attention:toggle"]`)
+	leasePage.waitFor(`document.querySelector('#attention-list').textContent.includes('R2 · lease expiring soon') &&
+		document.querySelector('#attention-list').textContent.includes('I3.2 · stalled')`)
+	boardSetView(leasePage, "/?label=review")
+	checkTiles(leasePage, "2", "1", "1 over cap", "2", "1", instanceLoad, true)
 
 	snapshot.Flags = nil
 	snapshot.Usage.PerApprover = map[string]int{"sam": 1}
@@ -1234,5 +1252,7 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 		document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'true'`)
 
 	page.click(`[data-key="ws:default"]`)
-	page.waitFor(`document.querySelector('[data-key="health:toggle"]')?.getAttribute('aria-expanded') === 'false' && !document.getElementById('workstream-health-list')`)
+	page.waitFor(`document.getElementById('view-title')?.textContent === 'default' &&
+		document.querySelectorAll('[data-key="health:toggle"]').length === 1 &&
+		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.getElementById('workstream-health-list')`)
 }

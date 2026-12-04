@@ -299,9 +299,9 @@ The overview shows Workstreams, Needs attention, Running and In review tiles; se
 Needs attention breaks down waiting asks, lease warnings, slice issues and over-cap reviewers. Running counts all runs
 in visible workstreams even when item filters hide their cards. In review counts filtered slices actually in review,
 not Review slot reservations, and notes instance-wide approver load against the cap.
-Matching Kanban column headers show health dots for loops applicable to that workstream: hover or focus for a summary,
-or activate for details. The workstream health pill lists all applicable loops when expanded and opens when a loop
-first fails or stops; you can collapse it without the next unhealthy refresh reopening it.
+Each matching Kanban column shows one dot for the worst state among its applicable loops: hover or focus for a summary,
+or activate for details on every matching loop. The workstream health pill lists all applicable loops when expanded
+and opens when a loop first fails or stops; you can collapse it without the next unhealthy refresh reopening it.
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
 Capacity chips on each overview card and Kanban column header show used/limit, without a repeated strip in the
 selected workstream header. Over limit uses the danger

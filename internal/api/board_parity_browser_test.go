@@ -942,6 +942,12 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 			supervise.ReporterFrom(ctx).Summarize("no work to claim")
 			return nil
 		},
+	}, {
+		Name: "dispatch team/reserve", Kind: "dispatch", Workstream: "team", Target: "reserve", Stage: "execute", Every: time.Hour,
+		Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Stopped(errors.New("runner needs a restart"))
+			return nil
+		},
 	}}
 	supervise.Run(ctx, append(dispatchers, poll), options)
 	refresh(`document.querySelector('[data-empty="ready"]').textContent.startsWith('Ready is empty because intake has been failing') &&
@@ -953,7 +959,19 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 		document.querySelector('#finder-health-default').textContent === 'GitHub polling failing'`)
 	page.check(`/^Execute is empty: dispatch builder last ran .+ ago; no work to claim\.$/.test(document.querySelector('[data-empty="execute"]').textContent)`)
 	page.waitFor(`document.querySelector('[data-key="health:toggle"][aria-expanded="true"]') &&
-		document.querySelectorAll('.loop-health li').length === 4 && document.querySelector('.loop-health').textContent.includes('Loop health since')`)
+		document.querySelectorAll('.loop-health li').length === 5 && document.querySelector('.loop-health').textContent.includes('Loop health since')`)
+	const executeButton = `[data-stage="execute"] button[aria-label="Execute loop health"]`
+	page.check(`document.querySelectorAll('` + executeButton + `').length === 1 &&
+		document.querySelector('` + executeButton + ` .dot[data-tone="warn"]')`)
+	page.click(executeButton)
+	page.waitFor(`(() => {
+		const rows = [...document.querySelectorAll('[role="dialog"] li')];
+		return rows.length === 2 && rows.some(row => row.textContent.startsWith('Healthy · dispatch builder')) &&
+			rows.some(row => row.textContent.startsWith('Stopped · dispatch reserve') && row.textContent.includes('runner needs a restart'));
+	})()`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+
 	const pollButton = `[data-stage="review"] button[aria-label="Review loop health"]`
 	var point struct{ X, Y float64 }
 	page.decode(page.eval(`(() => {
