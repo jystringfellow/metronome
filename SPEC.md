@@ -601,7 +601,8 @@ and flag ID. For an automatic approval, the inbox offers send-back and the tool 
 if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The tool does not withdraw human-approved plans. `start_plan` names a ready
-item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
+item explicitly and never claims a run; omitted, empty and whitespace-only IDs are refused, not treated as the
+next ready item. `drop_plan` drops a planning item. Both re-read the shown details before
 sending the write to the tracker. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
@@ -610,10 +611,14 @@ person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an 
 Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
 the tracker directly; its usual GitHub observation records the result.
 
-Confirmation inside the local MCP client remains local to that client. An agent acting from another channel
-can instead use [proposed actions](docs/proposals.md): the agent signs in with its own identity and proposes,
-and the addressee signs in separately to confirm through Metronome. Trusted-local requests and scoped run
-tokens cannot use this tracker-checked channel. This does not change permissions on direct commands.
+With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
+form-confirmed `propose_action`, `confirm_proposal`, `decline_proposal`, `withdraw_proposal`, `add_rule`,
+`remove_rule`, `share_rule`, `unshare_rule` and `copy_rule`. Trusted-local requests and scoped run tokens
+cannot use these tools. Confirmation in the person's own MCP client grants no new permission: it only lets
+the client submit the request. For [proposed actions](docs/proposals.md), the tracker separately decides
+whether the signed-in actor may apply the pinned action. An agent acting from another channel signs in as
+itself to propose, and the addressee signs in separately to confirm. Read visibility is not close authority.
+For [personal rules](docs/notify.md#personal-rules), the tracker still enforces ownership and copy eligibility.
 
 Adapter anatomy:
 

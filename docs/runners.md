@@ -917,10 +917,26 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices at the shown revision and tier. |
 | `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. Only the owner can send back an automatically approved plan, and only before any slice is claimed or has a PR. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Does not claim a run. |
+| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses omitted, empty and whitespace-only item IDs without falling back to the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
+| `propose_action` | An answer or plan approval to draft, with the resolved target, arguments and note. |
+| `confirm_proposal` | The pending proposal and its pinned question or plan revision, tier and slices. |
+| `decline_proposal`, `withdraw_proposal` | The proposal ID and an editable reason. |
+| `add_rule` | The workstream, trigger and approver filter. |
+| `remove_rule`, `share_rule`, `unshare_rule`, `copy_rule` | The workstream and rule ID, with settings if the rule is visible to you. |
+
+`--write` also adds these read-only tools:
+
+| Tool | What you see |
+| --- | --- |
+| `list_proposals` | Proposals you are a party to, or all proposals with non-party records redacted if you are an operator and set `all: true`. |
+| `get_proposal` | A proposal by ID, subject to tracker visibility. |
+| `list_rules` | Your rules in the named workstream, or the live shared rules with `shared: true`. |
+
+All [proposed action](proposals.md) and [personal rule](notify.md#personal-rules) tools need verified sign-in;
+`--write`, a trusted-local request or an actor header is not a verified sign-in.
 
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
@@ -928,6 +944,8 @@ are single-use, and must be requested again if the shown details change.
 
 Confirmation protects against an agent acting through someone else's MCP client. It does not protect
 against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
+Confirming in your own client grants no new permission. The form only permits sending an API call;
+the tracker separately decides whether the signed-in actor may apply a proposal or change a rule.
 
 `merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
 link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is

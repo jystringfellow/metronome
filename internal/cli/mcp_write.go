@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -330,22 +331,64 @@ func postInboxAction(ctx context.Context, client api.Client, path, nonce string,
 	if err := client.Post(ctx, path, "mcp-confirm:"+nonce, payload, &result); err != nil {
 		return nil, err
 	}
-	if status == "" {
-		return mcpCommitResult(result), nil
+	output := mcpCommitResult(result)
+	if status != "" {
+		output["status"] = status
 	}
-	return map[string]any{"changed": true, "events": newChange("", result).Events, "status": status}, nil
+	return output, nil
+}
+
+func postMCPRecord(ctx context.Context, client api.Client, path, nonce string, payload any, eventType, idField, noChangeID string) (any, error) {
+	var result flow.Result
+	if err := client.Post(ctx, path, "mcp-confirm:"+nonce, payload, &result); err != nil {
+		return nil, err
+	}
+	output := mcpCommitResult(result)
+	switch {
+	case len(result.Events) == 0 && noChangeID != "":
+		output[idField] = noChangeID
+	case !slices.ContainsFunc(result.Events, func(event flow.Event) bool { return event.Type == eventType }) || output[idField] == nil:
+		return nil, fmt.Errorf("server did not return %s in %s", idField, eventType)
+	}
+	return output, nil
 }
 
 func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
 		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
+		flow.EvActionProposed: "proposed", flow.EvActionConfirmed: "confirmed",
+		flow.EvRuleAdded: "added", flow.EvRuleRemoved: "removed", flow.EvRuleShared: "shared", flow.EvRuleUnshared: "unshared",
 	}
-	output := map[string]any{"changed": true, "events": newChange("", result).Events}
+	output := map[string]any{"changed": len(result.Events) != 0, "events": newChange("", result).Events}
+	if len(result.Events) == 0 {
+		output["status"] = "no_change"
+	}
 	for _, event := range result.Events {
+		switch event.Type {
+		case flow.EvActionProposed, flow.EvActionConfirmed, flow.EvActionClosed,
+			flow.EvRuleAdded, flow.EvRuleRemoved, flow.EvRuleShared, flow.EvRuleUnshared:
+			var record struct {
+				ProposalID string `json:"proposal_id"`
+				RuleID     string `json:"rule_id"`
+				Status     string `json:"status"`
+			}
+			if json.Unmarshal(event.Data, &record) == nil {
+				if record.ProposalID != "" {
+					output["proposal_id"] = record.ProposalID
+				}
+				if record.RuleID != "" {
+					output["rule_id"] = record.RuleID
+				}
+				if event.Type == flow.EvActionClosed {
+					output["status"] = record.Status
+				}
+			}
+		}
 		if status, ok := primary[event.Type]; ok {
-			output["status"] = status
-			break
+			if _, hasStatus := output["status"]; !hasStatus || event.Type == flow.EvActionConfirmed {
+				output["status"] = status
+			}
 		}
 	}
 	if result.Duplicate {

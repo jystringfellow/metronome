@@ -75,6 +75,12 @@ live shared rules in the same workstream. Rules start private. Only the rule's o
 unshare or remove it, not a workstream owner or operator acting on someone else's behalf.
 An actor header or a run token is not a sign-in.
 
+`metronome mcp --write` also needs verified sign-in for `list_rules` (read-only, with `shared: true`
+for live shared rules) and the form-confirmed `add_rule`, `remove_rule`, `share_rule`, `unshare_rule`
+and `copy_rule`. Confirming in your own client only permits sending the request and grants no new
+permission. The tracker still decides who may change or copy the rule. MCP re-reads visible settings
+before sending the write and asks for a new confirmation if they changed.
+
 ```sh
 metronome login
 metronome rule add --workstream example --trigger pr_ready_for_review --approver-only

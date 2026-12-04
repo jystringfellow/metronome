@@ -31,9 +31,12 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		if slices.Contains([]string{"list_proposals", "get_proposal", "list_rules"}, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+			t.Errorf("%s is not annotated read-only", tool.Name)
+		}
 	}
 	slices.Sort(got)
-	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_plan", "drop_work", "get_brief", "get_item", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "start_plan", "submit_work"}
+	want := []string{"add_rule", "answer_ask", "approve_plan", "ask_human", "confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "drop_work", "get_brief", "get_item", "get_proposal", "list_proposals", "list_rules", "list_work", "merge_pr", "my_inbox", "next_work", "propose_action", "propose_plan", "remove_rule", "renew", "report", "send_back_plan", "share_rule", "sign_off_release", "start_plan", "submit_work", "unshare_rule", "withdraw_proposal"}
 	if !slices.Equal(got, want) || peer.close() != 0 {
 		t.Fatal(got, peer.stderr.String())
 	}
@@ -615,13 +618,13 @@ func boardResponse(t *testing.T, board api.Board) *http.Response {
 
 func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"start status", "authored scope", "drop status", "drop run", "drop revision", "pending send-back revision"} {
+		for _, variant := range []string{"start status", "authored scope", "authored removed", "authored added", "drop status", "drop run", "drop revision", "pending send-back revision"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
-				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app", Criteria: []string{"Keep record order"}}}
 				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
-				if variant == "authored scope" {
+				if variant == "authored scope" || variant == "authored removed" {
 					entry.Slices = specs
 				}
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -647,9 +650,16 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 					if req.Method == http.MethodPost {
 						t.Errorf("stale confirmation sent POST %s", req.URL.Path)
 					}
-					if variant == "authored scope" && req.URL.Path == "/v1/board" && changed.Load() {
+					if strings.HasPrefix(variant, "authored ") && req.URL.Path == "/v1/board" && changed.Load() {
 						board := env.board()
-						board.Items[0].PlannedSlices[0].Notes = "Revised scope"
+						switch variant {
+						case "authored scope":
+							board.Items[0].PlannedSlices[0].Criteria[0] = "Sort records"
+						case "authored removed":
+							board.Items[0].PlannedSlices = nil
+						case "authored added":
+							board.Items[0].PlannedSlices = specs
+						}
 						return boardResponse(t, board), nil
 					}
 					return transport.RoundTrip(req)

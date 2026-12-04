@@ -46,6 +46,7 @@ type BoardProposal struct {
 	Source       string `json:"source"`
 	HandProposer string `json:"hand_proposer,omitempty"`
 	Revision     int64  `json:"revision"`
+	FlagID       string `json:"flag_id,omitempty"`
 }
 
 type BacklogRequest struct {
@@ -676,7 +677,11 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 				if b.Proposals == nil {
 					b.Proposals = make(map[string]BoardProposal)
 				}
-				b.Proposals[it.ID] = BoardProposal{Source: it.ProposalSource, HandProposer: it.HandProposer, Revision: it.ProposalRevision}
+				proposal := BoardProposal{Source: it.ProposalSource, HandProposer: it.HandProposer, Revision: it.ProposalRevision}
+				if flag := st.Flags[it.ProposalFlag]; flag != nil && !flag.Closed {
+					proposal.FlagID = flag.ID
+				}
+				b.Proposals[it.ID] = proposal
 			}
 		}
 		for _, sl := range st.Slices {
