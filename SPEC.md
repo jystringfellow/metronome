@@ -136,7 +136,12 @@ a positive limit is Full (warning); other stages show the counts without a state
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The board turns off transitions and animations when the browser prefers reduced motion.
-The board follows the browser's color scheme by default and offers a Light/Dark toggle whose choice is stored in `localStorage` under `metronome.theme` via `data-theme` on the document root.
+Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
+The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
+that choice, including on reload. The switch labels the mode it will select.
+Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
+Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
+[scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
 
 ## 4. Work model and backward transitions
 

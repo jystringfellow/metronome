@@ -43,12 +43,19 @@ opened directly cannot run scripts. The board's own CSP is unchanged.
 
 ## Stable theme properties
 
-`theme.css` loads after the board's bundled stylesheet (`/assets/index.css`). Set light colors on `:root`
-and dark colors on `:root` inside `@media (prefers-color-scheme: dark)` (and on `:root[data-theme="dark"]`
-so the board's Light/Dark switch picks up your dark colors too; scope the media query to
-`:root:where(:not([data-theme="light"]))` so switching to light mode on a dark OS uses your light colors).
-A light-only override also applies in dark mode unless your theme sets a dark value. Omit properties to
-retain the built-in values.
+Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the
+document root. The header's Light/Dark switch sets `data-theme` to `light` or `dark` and saves the
+choice in `localStorage` under `metronome.theme` so it survives reloads.
+
+`theme.css` loads after the board's bundled stylesheet (`/assets/index.css`). Built-in mode selectors
+have the same specificity as `:root`, so a base override on `:root` applies in both modes unless your
+theme sets a dark value. Omit properties to retain the built-in values.
+
+Put dark rules after the base rules. Use `:root:where([data-theme="dark"])` outside the media query to
+apply dark colors when a user selects Dark, even on a light OS. In the dark media query, use
+`:root:where(:not([data-theme="light"]))` to keep the light palette when a user selects Light.
+An existing unscoped `:root` rule in a dark media query still works, but it applies on a dark OS
+even when the user selects Light, which can leave dark-mode text colors on light surfaces.
 
 | Group | Supported custom properties |
 | --- | --- |
@@ -73,8 +80,15 @@ Acme's `brand/theme.css`:
   --font: system-ui, sans-serif;
 }
 
+:root:where([data-theme="dark"]) {
+  --accent: #18433d;
+  --accent-text: #adf6e5;
+  --focus: #81dec8;
+  --brand-pendulum: #81dec8;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:where(:not([data-theme="light"])) {
     --accent: #18433d;
     --accent-text: #adf6e5;
     --focus: #81dec8;

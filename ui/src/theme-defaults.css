@@ -51,11 +51,11 @@
   }
 }
 
-:root[data-theme="light"] {
+:root:where([data-theme="light"]) {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
+:root:where([data-theme="dark"]) {
   color-scheme: dark;
   --bg: #11141e;
   --surface: #1a1f2c;
