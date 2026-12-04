@@ -253,6 +253,57 @@ direct in-cluster access to the pod's port 7340; a proxy is not a network policy
 For private diagnostics with the proxy enabled, forward the Deployment's port 7340 locally rather
 than the Service port. Only trusted operators should have permission to do this.
 
+### Service mesh ingress and sidecar
+
+With local-bind or redirect interception, an inbound mesh sidecar can open the connection to
+Metronome from a local address. If the peer check below confirms those addresses, set
+`config.auth.trusted_proxies` to `["127.0.0.6/32"]` for IPv4-only or `["127.0.0.6/32", "::6/128"]`
+for dual-stack. Which addresses appear depends on the cluster's IP families and the mesh's interception
+mode; `::6/128` is harmless when IPv6 is unused. Transparent interception (TPROXY) can preserve the
+upstream source address, and a sidecarless or ambient path has no pod-local sidecar doing this handoff.
+Verify the cluster's mesh configuration rather than reusing these loopback values for those paths.
+
+The chart injects `["127.0.0.1/32", "::1/128"]` only when `authProxy.enabled` and
+`config.auth.board_origin` are set and `config.auth.trusted_proxies` is absent. An explicit list is
+preserved whether `authProxy` is on or off and replaces, rather than extends, the default, so list
+only actual, trusted peers and hops on the path Metronome sees.
+
+For this topology, verify that the ingress gateway appends its downstream peer to `X-Forwarded-For`
+and that the inbound sidecar passes the header through without appending. Strip or overwrite
+client-supplied forwarding headers at the outer HTTP trust boundary (the gateway, or a fronting
+layer-7 load balancer) and preserve the sanitized hop order thereafter. If the app-facing peer
+matches `auth.trusted_proxies`, Metronome walks `X-Forwarded-For` from right to left, skipping
+trusted CIDRs and selecting the first untrusted IP. It does not consult the gateway's hop count.
+
+For example, a layer-7 balancer supplies the sanitized client IP `198.51.100.10`. The gateway
+appends its balancer peer `192.0.2.25`, and Metronome sees `198.51.100.10, 192.0.2.25` from
+`127.0.0.6`. Trust both `127.0.0.6/32` and `192.0.2.25/32`: the walk skips the balancer and
+keys on `198.51.100.10`. Without the balancer CIDR the key is `192.0.2.25`; adding that CIDR is
+safe only if the balancer supplies a trustworthy client hop. Set any gateway trusted-hop count
+to match the actual trusted upstream chain. Add other trusted proxy CIDRs only if they appear as
+peers or header hops; the gateway's own IP does not appear in this example.
+
+Another meshed pod that reaches the board through the same trusted sidecar peer can forge
+`X-Forwarded-For`, spread starts across client buckets and exhaust the 64-pending-flow replica cap.
+Forwarded headers never affect identity, authorization or origin checks. Require strict mTLS and a
+mesh authorization policy admitting only the ingress gateway's authenticated workload identity
+across the board's entire inbound path, with no bypass. Use network controls to restrict direct
+unmeshed access to port `7340`, while preserving kubelet `/healthz` and `/readyz` probes without
+exempting board or API traffic.
+
+For the operator staging check described above, verify the mesh path and then run the two-client test:
+
+1. For both known client IPs, verify the actual peer and sanitized `X-Forwarded-For` reaching
+   Metronome on port `7340`. Inspect the sidecar's app-facing upstream source and header passthrough
+   configuration or observe the app-facing traffic directly; the inbound listener's bind address is
+   not enough. Apply the CIDR walk to confirm the peer is trusted, every trusted header hop is skipped,
+   and each key is the known client IP, not an intermediary that could also yield separate buckets.
+2. Use two distinct client IPs through the real ingress (and layer-7 balancer if present), routing
+   both to the same clean replica. Send `POST /v1/session/start` with the configured `Origin`,
+   `X-Metronome-Board: 1` and no `Authorization` header. Keep client A's first four successful
+   starts pending without letting them expire. Confirm A's fifth returns Metronome's `429` JSON error
+   with `code: rate_limited`, not an ingress-generated `429`, and that client B's first start succeeds.
+
 ## Branding
 
 Create a ConfigMap in the release namespace using the files from the [theming example](theming.md):
