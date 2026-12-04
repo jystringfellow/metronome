@@ -20,6 +20,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/notion"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type Connector struct {
@@ -134,7 +135,7 @@ func ValidDBEnv(name string) bool {
 		"METRONOME_ITEM_ID", "METRONOME_NOTIFY_PHASE", "METRONOME_PLAN_FILE", "METRONOME_PUBLISHER",
 		"METRONOME_PUBLISHER_REPO", "METRONOME_PUBLISHER_STATE", "METRONOME_RELEASE_FILE", "METRONOME_REPLIES_FILE",
 		"METRONOME_REPOS", "METRONOME_RUNNER", "METRONOME_RUN_AS", "METRONOME_RUN_ID", "METRONOME_RUN_TOKEN",
-		"METRONOME_SECRET_HANDOFF", "METRONOME_SLICE_ID", "METRONOME_STAGE", "METRONOME_STYLE_NONCE",
+		"METRONOME_SECRET_HANDOFF", processenv.SlackBotToken, "METRONOME_SLICE_ID", "METRONOME_STAGE", "METRONOME_STYLE_NONCE",
 		"METRONOME_SUMMARY_FILE", "METRONOME_TASK", "METRONOME_TEAM_NOTICES", "METRONOME_TOKEN", "METRONOME_URL",
 		"METRONOME_WAITS", "METRONOME_WORKSTREAM":
 		return false

@@ -37,7 +37,8 @@ func TestBrowserOpenerArgumentsAndEnvironment(t *testing.T) {
 			dir := t.TempDir()
 			result := filepath.Join(dir, "result")
 			t.Setenv("PATH", dir)
-			script := `printf '%s\n' "${0##*/}" "$#" "$@" "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_CREDENTIALS-}" "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" > "$RESULT.tmp"
+			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+			script := `printf '%s\n' "${0##*/}" "$#" "$@" "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_CREDENTIALS-}" "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" > "$RESULT.tmp"
 echo LAUNCHER-OUTPUT
 echo LAUNCHER-OUTPUT >&2
 /bin/mv "$RESULT.tmp" "$RESULT"
@@ -47,13 +48,13 @@ exit 3
 				writeBrowserLauncher(t, filepath.Join(dir, name), script)
 			}
 			opener := browserOpener(test.goos, func() []string {
-				return []string{"RESULT=" + result, "DISPLAY=:0", "METRONOME_TOKEN=secret-a", "METRONOME_RUN_TOKEN=secret-b", "METRONOME_GITHUB_APP_PRIVATE_KEY=secret-c", "METRONOME_CREDENTIALS=example"}
+				return []string{"RESULT=" + result, "DISPLAY=:0", "METRONOME_TOKEN=secret-a", "METRONOME_RUN_TOKEN=secret-b", "METRONOME_GITHUB_APP_PRIVATE_KEY=secret-c", "METRONOME_CREDENTIALS=example", "METRONOME_SLACK_BOT_TOKEN=" + os.Getenv("METRONOME_SLACK_BOT_TOKEN")}
 			})
 			target := `https://issuer.example.com/device?a=1&b=c%20d;e$f'g"h|i`
 			if err := opener(target); err != nil {
 				t.Fatalf("a non-zero launcher exit must not affect launch: %v", err)
 			}
-			want := test.name + "\n1\n" + target + "\nunset:unset:none\nunset\n"
+			want := test.name + "\n1\n" + target + "\nunset:unset:unset:none\nunset\n"
 			if got := browserResult(t, result); got != want {
 				t.Fatal("launcher received the wrong command, URL argument, or environment")
 			}

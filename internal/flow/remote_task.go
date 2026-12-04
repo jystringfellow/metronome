@@ -50,7 +50,7 @@ func ValidRemoteTask(task string, status []string) bool {
 func (e *Engine) RecordRemoteTask(ctx context.Context, actor, requestID, runID, task string, status []string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		run := d.s.Runs[runID]
-		if run == nil || run.Closed || (run.Stage != "" && run.Stage != "plan") || run.Claimant != actor || run.RemoteTask != "" || !d.now.Before(run.LeaseUntil) {
+		if run == nil || run.Closed || (run.Stage != "" && run.Stage != "plan" && run.Stage != "release") || run.Claimant != actor || run.RemoteTask != "" || !d.now.Before(run.LeaseUntil) {
 			return fail(CodeConflict, "run cannot record a remote task")
 		}
 		ref := DispatcherFrom(ctx)

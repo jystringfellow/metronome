@@ -113,6 +113,7 @@ type HeadAttempt struct {
 	BaseSHA  string    `json:"base_sha,omitempty"`
 	Seq      int       `json:"seq,omitempty"`
 	Refused  bool      `json:"refused,omitempty"`
+	Resolved bool      `json:"resolved,omitempty"`
 	Detail   string    `json:"detail,omitempty"`
 	At       time.Time `json:"at"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
@@ -165,7 +166,7 @@ func (e *Engine) BranchUpdateRequested(ctx context.Context, actor, requestID, sl
 }
 
 func (a *HeadAttempt) MatchesUpdate(head, base string) bool {
-	return a != nil && a.HeadSHA == head && (base == "" || a.BaseSHA == base)
+	return a != nil && a.HeadSHA == head && (base == "" || a.BaseSHA == base || (a.BaseSHA == "" && !a.Refused && !a.Resolved))
 }
 
 func approvedFailure(sl *Slice) bool {
@@ -213,9 +214,11 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 			(outcome.Attempt == 0 && (outcome.Permission || outcome.BaseSHA != "")) || (outcome.Permission && outcome.TimedOut) {
 			return fail(CodeInvalid, "invalid branch-update outcome")
 		}
-		if reason == ResumeBranchUpdateFailed && (outcome.Attempt > 0 || sl.BranchUpdates > 0 || outcome.TimedOut) {
+		if reason == ResumeBranchUpdateFailed {
 			attempt := sl.BranchUpdate
-			if attempt == nil || attempt.Seq != outcome.Attempt || attempt.HeadSHA != headSHA || attempt.BaseSHA != outcome.BaseSHA || attempt.Refused {
+			bound := attempt != nil && attempt.Seq == outcome.Attempt && attempt.HeadSHA == headSHA && attempt.BaseSHA == outcome.BaseSHA
+			requiresBinding := outcome.Attempt > 0 || sl.BranchUpdates > 0 || outcome.TimedOut
+			if (requiresBinding && (!bound || attempt.Refused)) || (bound && attempt.Resolved) {
 				return fail(CodeConflict, "branch-update attempt %d is superseded", outcome.Attempt)
 			}
 		}

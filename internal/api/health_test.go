@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,47 @@ import (
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+type unexpectedSlackKeyAuth struct{ t *testing.T }
+
+func (auth unexpectedSlackKeyAuth) Authenticate(context.Context, string) (oidc.Identity, error) {
+	auth.t.Error("a reserved Slack key reached authentication")
+	return oidc.Identity{}, fmt.Errorf("unexpected authentication")
+}
+
+func TestReservedSlackRequestID(t *testing.T) {
+	db := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"handler", "starting", "bootstrapping", "ready"} {
+		t.Run(state, func(t *testing.T) {
+			var handler http.Handler = api.Handler(eng)
+			if state != "handler" {
+				svc := api.NewService(api.AuthOptions{Authenticator: unexpectedSlackKeyAuth{t}})
+				if state == "bootstrapping" {
+					svc.Bootstrap(eng, db)
+				} else if state == "ready" {
+					svc.Ready(eng, db)
+				}
+				handler = svc
+			}
+			for _, keys := range [][]string{{"slack:internal"}, {"slack:internal", "normal"}, {"normal", "slack:internal"}, {"normal, slack:internal"}} {
+				req := httptest.NewRequest(http.MethodPost, "/v1/proposals", nil)
+				req.Header.Set("Authorization", "Bearer example")
+				for _, key := range keys {
+					req.Header.Add(api.HeaderRequestID, key)
+				}
+				res := httptest.NewRecorder()
+				handler.ServeHTTP(res, req)
+				if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "reserved idempotency key") || strings.Contains(res.Body.String(), "slack:internal") {
+					t.Fatalf("reserved key returned %d: %s", res.Code, res.Body.String())
+				}
+			}
+		})
+	}
+}
 
 func TestHealthReportsBuild(t *testing.T) {
 	for _, state := range []string{"starting", "ready", "authenticated service"} {

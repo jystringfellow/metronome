@@ -35,9 +35,9 @@ stop the upgraded service and restore a pre-upgrade backup before starting the o
 the loop from configuration does not remove events already written.
 
 An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
-hosted remote execute and planning dispatchers. To roll back across that event boundary, restore a
-pre-upgrade backup before starting the older binary. Binaries that only recover execute tasks won't
-adopt recorded planning runs; drain them before rolling back if their results must be collected.
+hosted remote execute, planning, and release dispatchers. To roll back across that event boundary, restore a
+pre-upgrade backup before starting the older binary. A binary that does not support recovery for a stage
+will not adopt its recorded runs; drain those runs before rolling back if their results must be collected.
 Older binaries ignore the optional `dispatcher` on claims and `note` on run closures.
 
 `workstream_dispatcher_paused` and `workstream_dispatcher_resumed` are also forward-only. To roll back
@@ -84,6 +84,7 @@ and values to the new image through a private pipe. Process tests on both platfo
 captured names and values are gone from the serving image's initial environment (`/proc/<pid>/environ`
 on Linux, `ps eww -p <pid>` on macOS). The internal handoff marker is not a secret and is not inherited
 by children. A FIFO configuration only needs one writer; `serve` does not reopen it after replacement.
+Slack's bot token is filtered separately from child environments and is not covered by the handoff.
 
 The database URL and HTTP bearers no longer go to unrelated children. A `--db-env` name cannot be
 a reserved process, GitHub, App or Metronome setting, or a configured HTTP or Notion token name.

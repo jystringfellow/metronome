@@ -1,9 +1,48 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
+	const token = "slack-token-sentinel"
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", token)
+	var logs bytes.Buffer
+	app := &app{errOut: &logs, now: time.Now, auth: &appAuth{getenv: func(string) string { return "" }}}
+	if err := app.dispatch(t.Context(), "serve", []string{"--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil || !strings.Contains(err.Error(), "missing.json") {
+		t.Fatal("serve unexpectedly accepted a missing configuration file")
+	}
+	if _, found := os.LookupEnv("METRONOME_SLACK_BOT_TOKEN"); found {
+		t.Fatal("serve did not remove its Slack token before loading configuration")
+	}
+	health := supervise.NewHealth(time.Now, app.redact)
+	supervise.Run(t.Context(), []supervise.Loop{{
+		Name: "example", Redact: app.redact, Every: time.Minute,
+		Round: func(context.Context) error { return errors.New("diagnostic: " + token) },
+	}}, supervise.Options{
+		Health: health, Err: &logs,
+		Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	report, err := json.Marshal(health.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []string{string(report), logs.String()} {
+		if strings.Contains(result, token) || !strings.Contains(result, "diagnostic: [redacted]") {
+			t.Fatal("supervised health or log did not redact the captured Slack token")
+		}
+	}
+}
 
 func TestEnvironmentSecretsAreRedacted(t *testing.T) {
 	key := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"

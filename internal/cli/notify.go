@@ -198,7 +198,7 @@ func runReportWithStart(ctx context.Context, args []string, envName, fileName st
 	if err != nil || os.WriteFile(file, data, 0600) != nil {
 		return errs.input
 	}
-	cmd := loopCommand(ctx, args, true)
+	cmd := loopCommand(ctx, args, "notify")
 	env := githubapp.WithoutCredentials(withoutMetronomeCredentials(os.Environ()))
 	env = slices.DeleteFunc(env, func(entry string) bool {
 		return strings.HasPrefix(entry, "METRONOME_CREDENTIALS=")

@@ -1483,3 +1483,230 @@ func TestPollPermissionReworkCapSurvivesBaseCyclesAndRestart(t *testing.T) {
 		})
 	}
 }
+
+type liveBaseReworkTransport struct {
+	handlerTransport
+	posts int
+}
+
+func (transport *liveBaseReworkTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method == http.MethodPost && request.URL.Path == "/v1/github/pr-rework" {
+		transport.posts++
+	}
+	return transport.handlerTransport.RoundTrip(request)
+}
+
+type liveBasePoll struct {
+	t                 *testing.T
+	clock             time.Time
+	events            *store.Memory
+	eng               *flow.Engine
+	poller            github.Poller
+	head, stale, tip  string
+	updateErr         error
+	updates, compares []string
+	tracker           liveBaseReworkTransport
+}
+
+func newLiveBasePoll(t *testing.T) *liveBasePoll {
+	t.Helper()
+	fixture := &liveBasePoll{
+		t: t, clock: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC), events: store.NewMemory(),
+		head: strings.Repeat("a", 40), stale: strings.Repeat("b", 40), tip: strings.Repeat("c", 40),
+	}
+	fixture.reload()
+	submittedSlice(t, fixture.eng)
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: fixture.head, State: github.PROpen, HeadChecks: github.ChecksSuccess,
+		Mergeable: "MERGEABLE", MergeState: "CLEAN"}
+	fixture.poller.Source = fakeGitHub{"acme/app metronome/I1.1": snap}
+	fixture.poller.Reviews = settledReviews(snap)
+	fixture.poller.Now = func() time.Time { return fixture.clock }
+	fixture.poller.Merges = github.GH{Run: fixture.runGH}
+	pollMerge(t, fixture.poller)
+	fixture.approve()
+	snap.MergeState = "BEHIND"
+	return fixture
+}
+
+func (fixture *liveBasePoll) reload() {
+	fixture.t.Helper()
+	eng, err := flow.NewEngine(fixture.t.Context(), flow.DefaultConfig(), fixture.events, func() time.Time { return fixture.clock })
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	fixture.eng = eng
+	fixture.poller.Client = mergePollClient(eng)
+	fixture.tracker.handlerTransport = handlerTransport{api.Handler(eng)}
+	fixture.poller.Client.HTTP.Transport = &fixture.tracker
+}
+
+func (fixture *liveBasePoll) approve() {
+	fixture.t.Helper()
+	result, err := fixture.eng.PRApproved(fixture.t.Context(), "github", "", "I1.1", fixture.head, "rev")
+	must(fixture.t, result, err)
+}
+
+func (fixture *liveBasePoll) resubmit() {
+	fixture.t.Helper()
+	ctx := fixture.t.Context()
+	result, err := fixture.eng.Claim(ctx, "laptop", "", "laptop", "", "")
+	must(fixture.t, result, err)
+	result, err = fixture.eng.Submit(ctx, "laptop", "", "R2", "metronome/I1.1")
+	must(fixture.t, result, err)
+	pollMerge(fixture.t, fixture.poller)
+	fixture.approve()
+}
+
+func (fixture *liveBasePoll) runGH(_ context.Context, args ...string) ([]byte, error) {
+	switch call := strings.Join(args, " "); call {
+	case "api repos/acme/app/pulls/7":
+		return fmt.Appendf(nil, `{"base":{"ref":"main","sha":%q}}`, fixture.stale), nil
+	case "api repos/acme/app/git/ref/heads/main":
+		if fixture.tip == "" {
+			return nil, errors.New("base ref unavailable")
+		}
+		return fmt.Appendf(nil, `{"object":{"sha":%q}}`, fixture.tip), nil
+	case "api -X PUT repos/acme/app/pulls/7/update-branch -f expected_head_sha=" + fixture.head:
+		fixture.updates = append(fixture.updates, fixture.tip)
+		return nil, fixture.updateErr
+	case "api repos/acme/app/compare/" + fixture.head + "..." + fixture.tip:
+		fixture.compares = append(fixture.compares, call)
+		return []byte(`{"files":[{"filename":".github/workflows/check.yml"}]}`), nil
+	default:
+		fixture.t.Fatalf("unexpected gh call: %s", call)
+		return nil, nil
+	}
+}
+
+func (fixture *liveBasePoll) wantUpdate(action github.Action, base string, ordinal int) {
+	fixture.t.Helper()
+	keyBase := ""
+	if base != "" {
+		keyBase = ":" + base
+	}
+	key := fmt.Sprintf("github:I1.1:acme/app#7:update:%s%s:%d", fixture.head, keyBase, ordinal)
+	if action.Request.HeadSHA != fixture.head || action.Request.BaseSHA != base || action.Request.Attempt != ordinal || action.RequestID != key {
+		fixture.t.Fatalf("update = %+v, want head %s, base %q, ordinal %d and key %s", action, fixture.head, base, ordinal, key)
+	}
+}
+
+func TestPollBranchUpdateTracksLiveBaseTip(t *testing.T) {
+	fixture := newLiveBasePoll(t)
+	first, second := fixture.tip, strings.Repeat("d", 40)
+	for index, tip := range []string{first, second} {
+		fixture.tip = tip
+		result := pollMerge(t, fixture.poller)
+		wantRecorded(t, result, "branch-update")
+		fixture.wantUpdate(result.Recorded[0], tip, index+1)
+		wantRecorded(t, pollMerge(t, fixture.poller))
+	}
+	if !slices.Equal(fixture.updates, []string{first, second}) {
+		t.Fatal(fixture.updates)
+	}
+}
+
+func TestPollPermissionReworkUsesLiveBaseTip(t *testing.T) {
+	fixture := newLiveBasePoll(t)
+	fixture.updateErr = errors.New("Resource not accessible by integration (HTTP 403)")
+	result := pollMerge(t, fixture.poller)
+	wantRecorded(t, result, "branch-update", "pr-rework")
+	fixture.wantUpdate(result.Recorded[0], fixture.tip, 1)
+	request := result.Recorded[1].Request
+	if !request.Permission || request.BaseSHA != fixture.tip || !strings.Contains(request.Detail, "and Workflows: write, because") ||
+		!slices.Equal(fixture.compares, []string{"api repos/acme/app/compare/" + fixture.head + "..." + fixture.tip}) {
+		t.Fatal(request, fixture.compares)
+	}
+	if sl := slice(t, fixture.eng); sl.Status != flow.SliceQueued || !slices.Equal(sl.PermissionReworkBases, []string{fixture.tip}) {
+		t.Fatal(sl)
+	}
+}
+
+func TestPollEmptyBasePermissionRefusalAllowsKnownTip(t *testing.T) {
+	fixture := newLiveBasePoll(t)
+	tip := fixture.tip
+	fixture.tip, fixture.updateErr = "", errors.New("Resource not accessible by integration (HTTP 403)")
+	first := pollMerge(t, fixture.poller)
+	wantRecorded(t, first, "branch-update", "branch-update-refused")
+	fixture.wantUpdate(first.Recorded[0], "", 1)
+	if sl := slice(t, fixture.eng); sl.Status != flow.SliceApproved || !sl.BranchUpdate.Refused || sl.BranchUpdate.Resolved || len(sl.PermissionReworkBases) != 0 {
+		t.Fatal(sl)
+	}
+	wantRecorded(t, pollMerge(t, fixture.poller))
+	fixture.tip, fixture.updateErr = tip, nil
+	second := pollMerge(t, fixture.poller)
+	wantRecorded(t, second, "branch-update")
+	fixture.wantUpdate(second.Recorded[0], tip, 2)
+	wantRecorded(t, pollMerge(t, fixture.poller))
+	if !slices.Equal(fixture.updates, []string{"", tip}) {
+		t.Fatal(fixture.updates)
+	}
+}
+
+func TestPollEmptyBaseBranchUpdateResolution(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		update   error
+		timedOut bool
+	}{
+		{"accepted", nil, true},
+		{"unknown", errors.New("connection lost"), true},
+		{"confirmed 422", errors.New("Head sha was modified (HTTP 422)"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newLiveBasePoll(t)
+			tip := fixture.tip
+			fixture.tip, fixture.updateErr = "", test.update
+			first := pollMerge(t, fixture.poller)
+			terminal := first
+			if test.timedOut {
+				wantRecorded(t, first, "branch-update")
+				fixture.tip = tip
+				fixture.clock = fixture.clock.Add(github.AttemptGrace - time.Second)
+				waiting := pollMerge(t, fixture.poller)
+				wantRecorded(t, waiting)
+				if !strings.Contains(strings.Join(waiting.Notes, "\n"), "waiting for branch update") || fixture.tracker.posts != 0 {
+					t.Fatal(waiting, fixture.tracker.posts)
+				}
+				fixture.clock = fixture.clock.Add(time.Second)
+				terminal = pollMerge(t, fixture.poller)
+				wantRecorded(t, terminal, "pr-rework")
+			} else {
+				wantRecorded(t, first, "branch-update", "pr-rework")
+			}
+			fixture.wantUpdate(first.Recorded[0], "", 1)
+			rework := terminal.Recorded[len(terminal.Recorded)-1]
+			request := rework.Request
+			if request.Reason != flow.ResumeBranchUpdateFailed || request.BaseSHA != "" || request.Attempt != 1 ||
+				request.TimedOut != test.timedOut || request.Permission || fixture.tracker.posts != 1 || !slices.Equal(fixture.updates, []string{""}) ||
+				!strings.HasSuffix(rework.RequestID, "rework:"+flow.ResumeBranchUpdateFailed+":"+fixture.head+":1") {
+				t.Fatal(rework, fixture.tracker.posts, fixture.updates)
+			}
+			if test.timedOut && request.Detail != "the head did not move within 15m of the branch-update request" {
+				t.Fatal(request.Detail)
+			}
+			fixture.reload()
+			queued := slice(t, fixture.eng)
+			if queued.Status != flow.SliceQueued || queued.FailedHead != fixture.head || queued.ReworkReason != flow.ResumeBranchUpdateFailed ||
+				queued.BranchUpdate == nil || !queued.BranchUpdate.Resolved || queued.BranchUpdate.BaseSHA != "" || queued.BranchUpdate.Seq != 1 {
+				t.Fatal(queued)
+			}
+			fixture.tip, fixture.updateErr = "", nil
+			fixture.resubmit()
+			fixture.clock = fixture.clock.Add(github.AttemptGrace)
+			suppressed := pollMerge(t, fixture.poller)
+			wantRecorded(t, suppressed)
+			if after := slice(t, fixture.eng); after.Status != flow.SliceApproved || after.BranchUpdate == nil || *after.BranchUpdate != *queued.BranchUpdate ||
+				!strings.Contains(strings.Join(suppressed.Notes, "\n"), "already failed") || fixture.tracker.posts != 1 || len(fixture.updates) != 1 {
+				t.Fatal(after, suppressed, fixture.tracker.posts, fixture.updates)
+			}
+			fixture.tip = tip
+			fresh := pollMerge(t, fixture.poller)
+			wantRecorded(t, fresh, "branch-update")
+			fixture.wantUpdate(fresh.Recorded[0], tip, 2)
+			wantRecorded(t, pollMerge(t, fixture.poller))
+			if fixture.tracker.posts != 1 || !slices.Equal(fixture.updates, []string{"", tip}) {
+				t.Fatal(fixture.tracker.posts, fixture.updates)
+			}
+		})
+	}
+}

@@ -150,6 +150,50 @@ func (f *proposalAPI) create(key, body string) flow.Result {
 	return result
 }
 
+func TestPlanApprovalProposalShowsOnlyPinnedAssumptions(t *testing.T) {
+	f := newProposalAPI(t)
+	ctx := t.Context()
+	f.ok(f.eng.StartPlan(ctx, "planner", "", "", "I1"))
+	specs := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}
+	f.ok(f.eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs,
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "JSON only"}}, "pat"))
+	proposal := f.create("", `{"kind":"plan_approve","item_id":"I1","args":{"tier":2}}`)
+	path := "/v1/proposals/" + proposal.ProposalID
+	for _, actor := range []string{"pat", "bot", "operator"} {
+		var view struct {
+			Target *struct{ Decisions []flow.PlanDecision }
+		}
+		f.request("GET", path, actor, "", "", 200, &view)
+		if actor == "operator" {
+			if view.Target != nil {
+				t.Fatalf("non-party saw target: %+v", view.Target)
+			}
+		} else if view.Target == nil || !reflect.DeepEqual(view.Target.Decisions,
+			[]flow.PlanDecision{{Question: "Which format?", Assumed: "JSON only"}}) {
+			t.Fatalf("%s received wrong assumptions: %+v", actor, view.Target)
+		}
+	}
+	f.ok(f.eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs,
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "CSV only"}}, "pat"))
+	stale := f.request("GET", path, "pat", "", "", 200, nil).Body.String()
+	if !strings.Contains(stale, `"status":"stale"`) || strings.Contains(stale, `"target"`) {
+		t.Fatalf("superseded proposal exposed a target: %s", stale)
+	}
+	before := f.eng.LastSeq()
+	f.request("POST", path+"/confirm", "pat", "", "{}", 409, nil)
+	if f.eng.LastSeq() != before {
+		t.Fatal("superseded proposal wrote confirmation events")
+	}
+	replacement := f.create("", `{"kind":"plan_approve","item_id":"I1","args":{"tier":2}}`)
+	f.request("POST", "/v1/proposals/"+replacement.ProposalID+"/confirm", "pat", "", "{}", 200, nil)
+	f.eng.View(func(state *flow.State) {
+		answers := state.Items["I1"].Decisions
+		if len(answers) != 1 || answers[0].Answer != "CSV only" || answers[0].AnsweredBy != "pat" {
+			t.Errorf("recorded answers = %+v", answers)
+		}
+	})
+}
+
 func TestProposalRoutesRequireVerifiedBearer(t *testing.T) {
 	f := newProposalAPI(t)
 	id := f.create("create", answerProposalBody).ProposalID

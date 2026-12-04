@@ -209,7 +209,7 @@ func (a *app) waitRemote(ctx context.Context, task remoteTask, env []string, pol
 }
 
 func (a *app) recordRemoteTask(ctx context.Context, b brief, task *remoteTask, dir string) bool {
-	if !bytes.Equal(bytes.TrimSpace(task.Resumable), []byte("true")) || !a.group || b.Release != nil || flow.DispatcherFrom(ctx) == nil {
+	if !bytes.Equal(bytes.TrimSpace(task.Resumable), []byte("true")) || !a.group || flow.DispatcherFrom(ctx) == nil {
 		return false
 	}
 	unsafe := func(value string) bool {
@@ -277,10 +277,14 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 	lease := monitor.stop()
 	var branch string
 	if outcome.succeeded {
-		if b.Plan != nil {
+		switch {
+		case b.Plan != nil:
 			branch = branchPath
 			outcome.reason = "no plan in $METRONOME_PLAN_FILE"
-		} else {
+		case b.Release != nil:
+			branch = branchPath
+			outcome.reason = "no report in $METRONOME_RELEASE_FILE"
+		default:
 			var refused bool
 			branch, refused = a.readBranch(branchPath, b.runToken)
 			if refused {
@@ -290,7 +294,7 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 		}
 	}
 	if lease.closed || lease.expired {
-		if b.Plan != nil {
+		if b.Plan != nil || b.Release != nil {
 			branch = branchPath
 		}
 		if task.Task == "" && strings.HasPrefix(outcome.reason, "remote submit printed no valid task:") {

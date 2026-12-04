@@ -92,8 +92,6 @@ func (d DispatcherSettings) Validate(every string, executable bool) error {
 		return errors.New("poll must be positive and requires remote")
 	case d.OpenPR && d.Stage != "execute":
 		return errors.New("open-pr requires stage execute")
-	case d.Remote && d.Stage == "release":
-		return errors.New("remote is not supported for stage release")
 	case !d.OpenPR && (d.Draft || d.PRBase != ""):
 		return errors.New("pr-base and draft require open-pr")
 	}

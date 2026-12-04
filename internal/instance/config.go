@@ -22,6 +22,8 @@ type Config struct {
 	Commands           []RegisteredCommand `json:"commands"`
 	Connectors         []Connector         `json:"connectors"`
 	Auth               *Auth               `json:"auth,omitempty"`
+	Slack              *Slack              `json:"slack,omitempty"`
+	BoardURL           string              `json:"board_url,omitempty"`
 	Branding           *brand.Config       `json:"branding,omitempty"`
 	Version            int                 `json:"version"`
 	Actor              string              `json:"actor"`
@@ -334,7 +336,7 @@ func ParseWith(data []byte, override ...func(*Config)) (Config, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Config{}, fmt.Errorf("expected exactly one JSON value")
 	}
-	if err := rejectDuplicateKeys(data, "teams", "team_notify"); err != nil {
+	if err := rejectDuplicateKeys(data, "teams", "team_notify", "board_url", "slack"); err != nil {
 		return Config{}, err
 	}
 	if wire.Operators != nil {
@@ -411,6 +413,9 @@ func (cfg Config) validate() error {
 		if err := cfg.Auth.Validate(); err != nil {
 			return err
 		}
+	}
+	if err := cfg.validateSlack(); err != nil {
+		return err
 	}
 	if cfg.Branding != nil {
 		if err := cfg.Branding.Validate(); err != nil {

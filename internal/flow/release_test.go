@@ -727,3 +727,26 @@ func TestReleaseReportWrongStageAndManualSignoffOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestReleaseReportCannotDisplaceLaterClaim(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+	first := h.claimRelease("runner", "")
+	h.ok(h.eng.ReleaseRun(ctx(), "runner", "", first.RunID))
+	current := h.claimRelease("runner", "")
+	h.eng = h.reload()
+	before := h.eng.LastSeq()
+	_, err := h.eng.ReportRelease(ctx(), "runner", "", first.RunID, released)
+	wantCode(t, err, flow.CodeConflict)
+	if item := h.item("I1"); item.ReleaseRunID != current.RunID || item.ReleaseSignoff != "" || h.eng.LastSeq() != before {
+		t.Fatal(item)
+	}
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	_, err = h.eng.ReportRelease(ctx(), "runner", "", current.RunID, released)
+	wantCode(t, err, flow.CodeConflict)
+	if history := h.releaseHistory(); len(history.Attempts) != 2 || history.Attempts[1].Outcome != "superseded" {
+		t.Fatal(history)
+	}
+}

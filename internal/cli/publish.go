@@ -167,7 +167,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			return err
 		}
 	}
-	cmd := loopCommand(ctx, args, options.provider != "")
+	cmd := loopCommand(ctx, args, options.provider)
 	stdout := &redactingOutput{writer: a.out, redact: a.redact}
 	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = &input, stdout, stderr
