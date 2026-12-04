@@ -35,6 +35,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   such as /learn and the flake manager, are `generated`. A `generated` item cannot satisfy this exit gate until
   its owner has edited or confirmed the intent, which sets `edited`. Authored beats generated applies to the
   inputs of a plan as well as to docs.
+  Intake may report `authored` or `generated` and never `edited`: only the owner's confirm action sets it,
+  and the tracker records who confirmed and when. An absent value means `authored`. The item drawer shows the
+  value, and the card shows a badge for `generated` and `edited` only.
 
 ### 2.2 Plan and refine
 
@@ -52,6 +55,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   A slice predicted above the ceiling returns to /slice before it can take an Execute slot, unless the plan
   approver accepts it explicitly. WIP limits count items, so this bounds how much each one asks of a
   reviewer. A PR whose measured size exceeds twice the ceiling raises an Answer ask to the item owner.
+  One ceiling covers every slice, docs included, and a workstream can override it. A separate docs ceiling
+  waits for a month of review-time data.
 
 ### 2.3 Execute
 
@@ -772,6 +777,10 @@ How a tier is set:
   tier 1 automatic approvals, and 10% of plans approved by the plan gate. Tiers 2 and 3 always have a human
   approver. A failed audit counts as a release with an escaped defect for earned trust of that change type.
   Rates are per workstream and are never set to zero by default.
+  Selection is deterministic: hash the item or PR ID with a per-workstream secret salt and compare the
+  result with the rate, so a retry or replayed event gives the same answer and the choice can be recomputed.
+  The salt is never in runner-visible context. The first 5 changes of a new change type are always audited. A
+  failed audit doubles that change type's rate, up to 100%, until 5 consecutive audits are clean.
 
 ## 7. Review: one contract, swappable reviewers
 
