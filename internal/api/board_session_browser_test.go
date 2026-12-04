@@ -218,9 +218,16 @@ func TestBoardPageSlackProposalLink(t *testing.T) {
 					t.Fatal("signed-out browser fetched the proposal")
 				}
 			}
-			fixture.signInAndWait(`document.body.textContent.includes('Private draft answer') && (` + button + `) && !(` + button + `).disabled`)
+			page.eval(`Object.defineProperty(document, 'hidden', {value: true})`)
+			fixture.signInAndWait(`document.querySelector('#updated')?.textContent.startsWith('Last updated ') &&
+				document.body.textContent.includes('Private draft answer')`)
 			page.check(`location.search === ` + strconv.Quote(selector) + ` && document.body.textContent.includes('Pinned question')`)
-			page.eval(button + `.click()`)
+			page.waitFor(`(() => {
+				const target = ` + button + `;
+				if (!target || target.disabled) return false;
+				target.click();
+				return true;
+			})()`)
 			done := strings.TrimSuffix(strings.ToLower(action), "e") + "ed"
 			page.waitFor(`document.body.textContent.includes(` + strconv.Quote("Status: "+done) + `) && !(` + button + `)`)
 			posts := fixture.requests.apiPosts()
@@ -249,16 +256,42 @@ func TestBoardPageSlackProposalWithoutControls(t *testing.T) {
 				Kind: flow.ProposalAnswer, FlagID: "F2", Args: json.RawMessage(`{"answer":"Private draft answer"}`),
 			})
 			ok(proposed, err)
+			path := "/v1/proposals/" + proposed.ProposalID
 			if test.stale {
 				ok(fixture.eng.ResolveFlag(ctx, "pat", "", "F2", "Answered elsewhere"))
 			} else {
-				page.allowErrors(browserErrorEntry{"/v1/proposals/" + proposed.ProposalID, 404})
+				notFound := browserErrorEntry{path, http.StatusNotFound}
+				page.allowErrors(notFound)
+				page.allowOptionalErrors(notFound)
 			}
 			page.navigate("/?proposal=" + proposed.ProposalID)
-			fixture.signInAndWait(`document.body.textContent.includes(` + strconv.Quote(test.expected) + `)`)
-			page.check(`!Array.from(document.querySelectorAll('button')).some(button => ['Confirm','Decline'].includes(button.textContent))`)
+			statusShown := `document.body.textContent.includes(` + strconv.Quote(test.expected) + `)`
+			fixture.signInAndWait(statusShown)
 			if !test.stale {
+				page.waitFor(`document.querySelector('#updated')?.textContent.startsWith('Last updated ')`)
+				page.eval(`performance.mark('proposal-refresh'); true`)
+				boardRefresh(page)
+				page.waitFor(statusShown + ` && performance.getEntriesByName(location.origin + ` + strconv.Quote(path) + `, 'resource')
+					.some(entry => entry.startTime >= performance.getEntriesByName('proposal-refresh', 'mark')[0].startTime)`)
+				reads := 0
+				for _, read := range fixture.requests.apiReads() {
+					if read.Path == path {
+						reads++
+						if read.Status != http.StatusNotFound {
+							t.Errorf("wrong actor read %s: status %d, want 404", path, read.Status)
+						}
+					}
+				}
+				if reads < 2 {
+					t.Errorf("wrong actor read %s %d times, want at least two reads across refresh", path, reads)
+				}
 				page.check(`!document.body.textContent.includes('Private draft answer')`)
+			}
+			page.check(`!Array.from(document.querySelectorAll('button')).some(button => ['Confirm','Decline'].includes(button.textContent))`)
+			for _, post := range fixture.requests.apiPosts() {
+				if strings.HasPrefix(post.Path, path+"/") {
+					t.Errorf("unexpected proposal decision: %+v", post.browserRequest)
+				}
 			}
 		})
 	}
