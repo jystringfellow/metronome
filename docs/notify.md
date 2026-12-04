@@ -63,14 +63,17 @@ and persons in its payload; the event envelope dates the record.
 
 Metronome parses stdout only as the report and never forwards it. It discards all stderr. Health and
 service logs expose counts or fixed failure text, not child arguments, environment, or output.
-The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOME_RUN_TOKEN`, `METRONOME_SLACK_BOT_TOKEN`,
-`GH_TOKEN`, `GITHUB_TOKEN`, or GitHub App and enterprise token settings. Other environment variables
-are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
+The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOME_RUN_TOKEN`,
+`METRONOME_SLACK_BOT_TOKEN`, `METRONOME_SLACK_APP_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, or GitHub App and
+enterprise token settings.
+It also does not inherit the captured `--db-env` URL or any configured HTTP or Notion bearer from
+`serve`. Other environment variables are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
 including any credentials that account can load from disk. Configure only commands you trust.
+See [startup secret handling](operations.md#startup-secret-handling) for same-UID and container PID 1 limits.
 
 [Slack proposal notices](slack.md) are separate from notification commands. The in-process sender keeps
-one link-only DM per recorded receipt up to date. People make decisions on the authenticated board; the
-Slack bot does not handle confirmations or execute actions.
+the DM for each recorded receipt up to date. The authenticated board is always available for decisions;
+with Socket Mode enabled, eligible new DMs also allow the named recipient to confirm or decline.
 
 ## Personal rules
 

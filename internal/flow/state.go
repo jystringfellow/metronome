@@ -117,17 +117,18 @@ type Item struct {
 	TierDefaulted   bool             `json:"tier_defaulted,omitempty"`
 	PlannedSlices   []SliceSpec      `json:"planned_slices,omitempty"`
 	ConfirmedTier   int              `json:"confirmed_tier"`
-	Rank            int              `json:"rank"`
-	Status          ItemStatus       `json:"status"`
-	ShelvedReason   string           `json:"shelved_reason,omitempty"`
-	ClaimedBy       string           `json:"claimed_by,omitempty"`
-	HoldsPlan       bool             `json:"holds_plan"`
-	HoldsRelease    bool             `json:"holds_release"`
-	Front           bool             `json:"front"`
-	Proposal        []SliceSpec      `json:"proposal,omitempty"`
-	Approver        string           `json:"approver,omitempty"`
-	Slices          []string         `json:"slices"`
-	AddedAt         time.Time        `json:"added_at"`
+	tierConfirmed   bool
+	Rank            int         `json:"rank"`
+	Status          ItemStatus  `json:"status"`
+	ShelvedReason   string      `json:"shelved_reason,omitempty"`
+	ClaimedBy       string      `json:"claimed_by,omitempty"`
+	HoldsPlan       bool        `json:"holds_plan"`
+	HoldsRelease    bool        `json:"holds_release"`
+	Front           bool        `json:"front"`
+	Proposal        []SliceSpec `json:"proposal,omitempty"`
+	Approver        string      `json:"approver,omitempty"`
+	Slices          []string    `json:"slices"`
+	AddedAt         time.Time   `json:"added_at"`
 
 	ProposalRevision int64 `json:"proposal_revision,omitempty"`
 	ApprovedRevision int64 `json:"-"`
@@ -927,6 +928,7 @@ type Workstream struct {
 	Dispatchers  map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
 	Paused       map[string]bool              `json:"-"`
 	Repos        []string                     `json:"repos,omitempty"`
+	Groups       []string                     `json:"groups,omitempty"`
 	RunAs        string                       `json:"run_as,omitempty"`
 	OwnerOnClaim string                       `json:"owner_on_claim,omitempty"`
 	AdoptLabel   string                       `json:"adopt_label,omitempty"`
@@ -951,6 +953,7 @@ type WorkstreamView struct {
 	Owners       []string          `json:"owners,omitempty"`
 	Release      ReleaseSettings   `json:"release"`
 	Repos        []string          `json:"repos,omitempty"`
+	Groups       []string          `json:"groups,omitempty"`
 	Merge        MergeSettings     `json:"merge"`
 	Review       ReviewSettings    `json:"review"`
 	RunAs        string            `json:"run_as,omitempty"`
@@ -964,7 +967,7 @@ type WorkstreamView struct {
 func (s *State) WorkstreamViews() []WorkstreamView {
 	out := make([]WorkstreamView, 0, len(s.Workstreams))
 	for name, ws := range s.Workstreams {
-		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Name: name, Limits: ws.Limits(), Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, OwnerOnClaim: ws.OwnerOnClaimSetting(), Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings(), PlanGate: ws.PlanGateSetting(), Sources: ws.SourcesForSettings()})
+		out = append(out, WorkstreamView{Owners: ws.Owners, Repos: ws.Repos, Groups: slices.Clone(ws.Groups), Name: name, Limits: ws.Limits(), Usage: s.StageUsage(name), AdoptLabel: ws.AdoptLabel, RunAs: ws.RunAs, OwnerOnClaim: ws.OwnerOnClaimSetting(), Review: ws.ReviewSettings(), Merge: ws.MergeSettings(), Release: ws.ReleaseSettings(), PlanGate: ws.PlanGateSetting(), Sources: ws.SourcesForSettings()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

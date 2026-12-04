@@ -18,6 +18,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -378,6 +379,123 @@ func TestBoardPageCapacity(t *testing.T) {
 		return card.querySelector('[data-capacity="execute"]').textContent === 'Execute · 1/5' &&
 			card.querySelector('[data-capacity="ready"]').textContent === 'Ready · 30/35';
 	})()`)
+}
+
+func TestBoardPageSlotHolders(t *testing.T) {
+	boardBrowserPath(t)
+	snapshot := api.Board{
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-1", Title: "Running item"},
+			{ID: "I2", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-2", Title: "Submitted item", Labels: []string{"team"}},
+			{ID: "I3", Workstream: "example", Status: flow.ItemAwaitingRelease, Ref: "EX-3", Title: "Waiting item", Labels: []string{"team"}},
+			{ID: "I4", Workstream: "release", Status: flow.ItemReleasing, Ref: "EX-4", Title: "Releasing item", HoldsRelease: true},
+			{ID: "I5", Workstream: "stalled", Status: flow.ItemExecuting, Ref: "EX-5", Title: "Stalled item"},
+			{ID: "I6", Workstream: "siblings", Status: flow.ItemExecuting, Ref: "EX-6", Title: "Item with siblings", Labels: []string{"team"}},
+			{ID: "I7", Workstream: "siblings", Status: flow.ItemExecuting, Ref: "EX-7", Title: "Rework item"},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Title: "Running slice", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
+			{ID: "I2.1", ItemID: "I2", Title: "Submitted slice", Status: flow.SliceSubmitted, HoldsExecute: true, HoldsReview: true},
+			{ID: "I3.1", ItemID: "I3", Title: "Merged slice", Status: flow.SliceMerged, HoldsReview: true},
+			{ID: "I4.1", ItemID: "I4", Title: "Approved release slice", Status: flow.SliceApproved},
+			{ID: "I5.1", ItemID: "I5", Title: "Stalled slice", Status: flow.SliceStalled, HoldsReview: true, Rework: true},
+			{ID: "I6.1", ItemID: "I6", Title: "Approved sibling", Status: flow.SliceApproved},
+			{ID: "I6.2", ItemID: "I6", Title: "Unapproved sibling", Status: flow.SlicePROpen, HoldsReview: true},
+			{ID: "I7.1", ItemID: "I7", Title: "Queued rework slice", Status: flow.SliceQueued, HoldsReview: true, Rework: true},
+		},
+	}
+	items := make(map[string]flow.Item)
+	usage := make(map[string]flow.StageUsage)
+	for _, item := range snapshot.Items {
+		items[item.ID] = item
+		if item.HoldsRelease {
+			usage[item.Workstream] = flow.StageUsage{Release: 1}
+		}
+	}
+	for _, slice := range snapshot.Slices {
+		stream := items[slice.ItemID].Workstream
+		used := usage[stream]
+		if slice.HoldsExecute {
+			used.Execute++
+		}
+		if slice.HoldsReview {
+			used.Review++
+		}
+		usage[stream] = used
+	}
+	for _, stream := range []string{"example", "release", "stalled", "siblings"} {
+		snapshot.Workstreams = append(snapshot.Workstreams, flow.WorkstreamView{Name: stream,
+			Limits: flow.StageLimits{Execute: 5, Review: 8, Release: 2}, Usage: usage[stream]})
+	}
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	const example = "/?workstream=example"
+	page.open(example)
+	page.reducedMotion(true)
+	textIs := func(selector, text string) string {
+		return fmt.Sprintf(`document.querySelector(%q)?.textContent === %q`, selector, text)
+	}
+	column := func(stage string) string { return fmt.Sprintf(`[data-stage=%q]`, stage) }
+	disclosure := func(stage string) string { return column(stage) + ` [data-slot-holders]` }
+	summary := func(stage string) string { return disclosure(stage) + ` button[aria-expanded]` }
+	type holder struct{ sliceID, itemID, title, location string }
+	running := holder{"I1.1", "I1", "Running slice", "here"}
+	submitted := holder{"I2.1", "I2", "Submitted slice", "in Review"}
+	merged := holder{"I3.1", "I3", "Merged slice", "with no slice card"}
+	checkHolders := func(stage, chip, split, path string, rows ...holder) {
+		page.waitFor(textIs(column(stage)+` [data-capacity]`, chip) + ` && ` + textIs(summary(stage), "Slot holders: "+split))
+		if string(page.eval(fmt.Sprintf(`document.querySelector(%q).getAttribute('aria-expanded') === 'false'`, summary(stage)))) == "true" {
+			page.click(summary(stage))
+		}
+		page.waitFor(fmt.Sprintf(`document.querySelector(%q).getAttribute('aria-expanded') === 'true' &&
+			document.querySelectorAll(%q).length === %d`, summary(stage), disclosure(stage)+` li`, len(rows)))
+		for _, row := range rows {
+			item := items[row.itemID]
+			link := fmt.Sprintf(`%s a[data-key=%q]`, disclosure(stage), "holder:"+stage+":"+row.sliceID)
+			page.check(fmt.Sprintf(`(() => {
+				const link = document.querySelector(%q);
+				return link?.textContent === %q && link.closest('li').textContent === %q;
+			})()`, link, item.Ref, strings.Join([]string{row.sliceID, row.title, item.Ref, row.location}, " · ")))
+			page.focus(link)
+			page.key("Enter")
+			page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"]')?.textContent.includes(%q) &&
+				location.pathname + location.search === %q`, item.Title, "/items/"+item.ID+strings.TrimPrefix(path, "/")))
+			page.key("Escape")
+			page.waitFor(fmt.Sprintf(`!document.querySelector('[role="dialog"]') && location.pathname + location.search === %q &&
+				document.activeElement === document.querySelector(%q)`, path, link))
+		}
+	}
+	page.waitFor(`document.querySelector('[data-stage="execute"] [data-id="I1.1"]') &&
+		document.querySelector('[data-stage="review"] [data-id="I2.1"]') && !document.querySelector('[data-id="I3.1"]') &&
+		document.querySelectorAll('[data-slot-holders] button[aria-expanded="false"]').length === 2`)
+	checkHolders("execute", "2/5", "1 here, 1 in Review", example, running, submitted)
+	running.location, submitted.location = "in Execute", "here"
+	checkHolders("review", "3/8", "1 here, 1 in Execute, 1 with no slice card", example, running, submitted, merged)
+
+	const filtered = example + "&label=team"
+	boardSetView(page, filtered)
+	page.waitFor(`!document.querySelector('[data-card="I1"]') && document.querySelector('[data-id="I2.1"]')`)
+	running.location = "in Execute (hidden by filter)"
+	checkHolders("review", "3/8", "1 here, 1 in Execute (hidden by filter), 1 with no slice card", filtered, running, submitted, merged)
+	submitted.location = "in Review"
+	checkHolders("execute", "2/5", "1 in Execute (hidden by filter), 1 in Review", filtered, running, submitted)
+
+	for _, test := range []struct{ stream, stage, chip, note, sliceID string }{
+		{"release", "review", "0/8", "1 card here holds no Review slot", "I4.1"},
+		{"stalled", "execute", "0/5", "1 card here holds no Execute slot", "I5.1"},
+	} {
+		boardSetView(page, "/?workstream="+test.stream)
+		stage := column(test.stage)
+		page.waitFor(textIs(stage+` [data-capacity]`, test.chip) + ` && ` + textIs(stage+` [data-slot-note]`, test.note))
+		page.check(fmt.Sprintf(`!document.querySelector(%q) && !!document.querySelector(%q)`, disclosure(test.stage),
+			fmt.Sprintf(`%s [data-id=%q]`, stage, test.sliceID)))
+	}
+
+	const siblings = "/?workstream=siblings"
+	boardSetView(page, siblings)
+	checkHolders("review", "2/8", "1 here, 1 in Execute’s Up next (not counted). 1 card here holds none", siblings,
+		holder{"I6.2", "I6", "Unapproved sibling", "here"}, holder{"I7.1", "I7", "Queued rework slice", "in Execute’s Up next (not counted)"})
+	page.check(textIs(column("execute")+` [data-capacity]`, "0/5") + ` && !document.querySelector('[data-stage="execute"] [data-slot-holders]') &&
+		!!document.querySelector('[data-stage="review"] [data-id="I6.1"]')`)
 }
 
 func boardBadgeBoard() api.Board {
@@ -918,6 +1036,168 @@ func TestBoardPageCollapsibleSectionsAndMeChips(t *testing.T) {
 	page.waitFor(`!document.getElementById('rail') && localStorage.getItem('metronome.rail') === 'hidden'`)
 	page.click("#rail-toggle-desktop")
 	page.waitFor(`Boolean(document.getElementById('rail')) && localStorage.getItem('metronome.rail') === 'shown'`)
+}
+
+func TestBoardPageWorkstreamGroups(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(eng.CreateWorkstream(ctx, "pat", "", "billing", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "sam", "", "search", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "pat", "", "c", flow.PartialLimits{}))
+	must(eng.CreateWorkstream(ctx, "pat", "", "b-c", flow.PartialLimits{}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "billing", []string{"pat", "platform"}))
+	must(eng.SetWorkstreamGroups(ctx, "sam", "", "search", []string{"platform", "ungrouped"}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "c", []string{"a-b"}))
+	must(eng.SetWorkstreamGroups(ctx, "pat", "", "b-c", []string{"a"}))
+	must(eng.SyncBacklog(ctx, "pat", "", "billing", []flow.BacklogItem{{Ref: "ACME-1", Title: "Billing work", Owner: "pat"}}))
+	must(eng.SyncBacklog(ctx, "sam", "", "search", []flow.BacklogItem{{Ref: "ACME-2", Title: "Search work", Owner: "sam"}}))
+	must(eng.SyncBacklog(ctx, "operator", "", "default", []flow.BacklogItem{{Ref: "ACME-3", Title: "Default work", Owner: "lee"}}))
+	must(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskDecide, "Ship billing?", "pat"))
+	must(eng.RaiseFlag(ctx, "operator", "", flow.Subject{Kind: flow.SubjectItem, ID: "I3"}, flow.AskDecide, "Ship default?", "lee"))
+
+	clock := func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC) }
+	health := supervise.NewHealth(clock, nil)
+	loops := []supervise.Loop{
+		{Name: "intake c", Workstream: "c", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("synced")
+			return nil
+		}},
+		{Name: "intake b-c", Workstream: "b-c", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("synced")
+			return nil
+		}},
+	}
+	health.Register(loops)
+	supervise.Run(ctx, loops, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, nil)
+
+	page := openBoardBrowser(t, svc)
+	page.open("/")
+	page.waitFor(`Array.from(document.querySelectorAll('#workstreams .rail-group')).map(el => el.dataset.group).join(',') === 'a,a-b,pat,platform,ungrouped,' &&
+		document.querySelectorAll('.rail-group[data-group="pat"] .finder-link').length === 1 &&
+		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 2 &&
+		document.querySelectorAll('.overview-group').length === 6 &&
+		document.querySelectorAll('.overview-group[data-group="platform"] .overview-card').length === 2 &&
+		document.querySelectorAll('.overview-group[data-group="pat"] .overview-card[data-workstream="billing"]').length === 1 &&
+		Boolean(document.getElementById('finder-health:group:a-b:c')) &&
+		Boolean(document.getElementById('finder-health:group:a:b-c')) &&
+		document.getElementById('finder-health:group:a-b:c') !== document.getElementById('finder-health:group:a:b-c')`)
+
+	// Real group "ungrouped" and the Ungrouped section collapse independently without localStorage.
+	page.click(`[data-group-toggle="group:ungrouped"]`)
+	page.waitFor(`document.querySelector('[data-group-toggle="group:ungrouped"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelector('[data-group-toggle="group:ungrouped"]')?.getAttribute('aria-controls') === 'rail-group-list:group:ungrouped' &&
+		!document.getElementById('rail-group-list:group:ungrouped') &&
+		document.querySelectorAll('.rail-group[data-group="ungrouped"] .finder-link').length === 0 &&
+		document.querySelector('[data-group-toggle="ungrouped"]')?.getAttribute('aria-expanded') === 'true' &&
+		Boolean(document.getElementById('rail-group-list:ungrouped')) &&
+		document.querySelectorAll('.rail-group[data-group=""] .finder-link').length === 1 &&
+		localStorage.getItem('metronome.collapsedGroups') === null`)
+
+	page.click(`[data-group-toggle="group:platform"]`)
+	page.waitFor(`document.querySelector('[data-group-toggle="group:platform"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 0`)
+
+	// Searching expands collapsed groups and pressing Enter deduplicates a workstream shown in two groups.
+	page.focus("#search")
+	page.typeText("billing")
+	page.waitFor(`document.querySelectorAll('#workstreams [data-key^="ws:"].finder-link').length === 2`)
+	page.key("Enter")
+	page.waitFor(`location.search === '?workstream=billing' &&
+		document.getElementById('view-title')?.textContent === 'billing' &&
+		document.querySelector('[data-key="header-group:pat"]')?.textContent === 'pat' &&
+		document.querySelector('[data-key="header-group:platform"]')?.textContent === 'platform'`)
+
+	page.click(`[data-key="group:platform"]`)
+	page.waitFor(`location.search === '?group=platform' &&
+		document.getElementById('view-title')?.textContent === 'platform' &&
+		document.title.startsWith('platform · ') &&
+		document.querySelectorAll('.overview-card').length === 2 &&
+		!document.querySelector('.overview-card[data-workstream="default"]') &&
+		document.getElementById('tiles')?.textContent.includes('of 2 in group') &&
+		document.getElementById('attention')?.textContent.includes('pat · F1 needs an answer') &&
+		!document.getElementById('attention')?.textContent.includes('lee · F2')`)
+
+	page.click(`[data-key="overview:billing"]`)
+	page.waitFor(`location.search === '?workstream=billing'`)
+
+	page.click(`[data-key="header-group:pat"]`)
+	page.waitFor(`location.search === '?group=pat' &&
+		document.getElementById('view-title')?.textContent === 'pat' &&
+		document.querySelectorAll('.overview-card').length === 1 &&
+		Boolean(document.querySelector('.overview-card[data-workstream="billing"]'))`)
+
+	page.open("/?group=unknown")
+	page.waitFor(`document.getElementById('view-title')?.textContent === 'unknown' &&
+		document.getElementById('lanes')?.textContent.includes('No workstreams in group unknown')`)
+
+	page.open("/?group=")
+	page.waitFor(`location.search === '?group=' &&
+		document.getElementById('lanes')?.textContent.includes('No group specified') &&
+		Boolean(document.querySelector('[data-key="empty-group"]'))`)
+}
+
+func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	snapshot := api.Board{
+		Limits: flow.Limits{PerApprover: 2},
+		Usage:  flow.Usage{PerApprover: map[string]int{"rev-outside": 3, "rev-shared": 3}},
+		Workstreams: []flow.WorkstreamView{
+			{Name: "billing", Groups: []string{"platform"}, Limits: flow.StageLimits{Ready: 10, Plan: 3, Execute: 5, Review: 8, Release: 2}, Usage: flow.StageUsage{Review: 1}},
+			{Name: "default", Limits: flow.StageLimits{Ready: 10, Plan: 3, Execute: 5, Review: 8, Release: 2}, Usage: flow.StageUsage{Review: 5}},
+		},
+		Items: []flow.Item{
+			{ID: "I1", Ref: "ACME-1", Title: "Billing PR", Workstream: "billing", Status: flow.ItemExecuting, Owner: "pat"},
+			{ID: "I2", Ref: "ACME-2", Title: "Default PR", Workstream: "default", Status: flow.ItemExecuting, Owner: "lee"},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Workstream: "billing", Title: "Billing slice", Status: flow.SliceInReview, Approvers: []string{"rev-shared"}},
+			{ID: "I2.1", ItemID: "I2", Workstream: "default", Title: "Default slice", Status: flow.SliceInReview, Approvers: []string{"rev-outside"}},
+		},
+		Runs:  []flow.Run{},
+		Flags: []flow.Flag{},
+	}
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		svc.ServeHTTP(w, r)
+	}))
+
+	page.open("/")
+	page.waitFor(`document.getElementById('tiles')?.textContent.includes('rev-outside 3/2 over cap') &&
+		document.getElementById('tiles')?.textContent.includes('rev-shared 3/2 over cap')`)
+
+	page.open("/?group=platform")
+	page.waitFor(`document.getElementById('tiles')?.textContent.includes('rev-shared 3/2 over cap') &&
+		!document.getElementById('tiles')?.textContent.includes('rev-outside') &&
+		document.getElementById('attention')?.textContent.includes('rev-shared · over reviewer cap (3/2)') &&
+		!document.getElementById('attention')?.textContent.includes('rev-outside') &&
+		document.getElementById('reviewers')?.textContent.includes('rev-outside 3/2 over cap') &&
+		document.getElementById('reviewers')?.textContent.includes('rev-shared 3/2 over cap')`)
 }
 
 func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {

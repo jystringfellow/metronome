@@ -47,6 +47,7 @@ const (
 	EvPlanStarted             = "plan_started"
 	EvPlanClaimed             = "plan_claimed"
 	EvWorkstreamReposSet      = "workstream_repos_set"
+	EvWorkstreamGroupsSet     = "workstream_groups_set"
 	EvPlanProposed            = "plan_proposed"
 	EvPlanApproved            = "plan_approved"
 	EvPlanDropped             = "plan_dropped"
@@ -83,6 +84,7 @@ const (
 	EvPRNoticesRecorded       = "pr_notices_recorded"
 	EvPRStageNoticesRecorded  = "pr_stage_notices_recorded"
 	EvPRReopened              = "pr_reopened"
+	EvPRRouted                = "pr_routed"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
@@ -381,6 +383,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is not ready", it.ID)
 		}
 		it.Status, it.ConfirmedTier, it.PredictedTier, it.Front = ItemExecuting, p.ConfirmedTier, p.ConfirmedTier, false
+		it.tierConfirmed = !it.TierDefaulted && !p.TierDefaulted
 		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
@@ -710,6 +713,7 @@ func (s *State) apply(e Event) error {
 		it.Decisions = answerDecisions(it.ProposalDecisions, p.Overrides, e.Actor, e.At)
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
+		it.tierConfirmed = true
 		for i, spec := range it.Proposal {
 			if i >= len(p.SliceIDs) {
 				return fmt.Errorf("plan approval for %s is missing slice %d", it.ID, i+1)
@@ -806,6 +810,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
+		it.tierConfirmed = false
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
@@ -923,6 +928,20 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		ws.Repos = p.Repos
+	case EvWorkstreamGroupsSet:
+		var p workstreamGroups
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		normal, err := NormaliseGroups(p.Groups)
+		if err != nil {
+			return err
+		}
+		ws.Groups = normal
 	case EvPlanClaimed, EvReleaseClaimed:
 		var p itemClaimed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1461,6 +1480,8 @@ func (s *State) apply(e Event) error {
 		return s.applyPRStageNoticesRecorded(e)
 	case EvPRReopened:
 		return s.applyPRReopened(e)
+	case EvPRRouted:
+		return s.applyPRRouted(e)
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

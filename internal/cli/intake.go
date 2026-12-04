@@ -130,7 +130,11 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, arg
 		return err
 	}
 	cmd.Env = withLoopEnv(cmd.Env, options.env)
-	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
+	redact := a.redact
+	if a.intakeStderrSecrets != nil {
+		redact = func(value string) string { return a.redactWithSecrets(value, a.intakeStderrSecrets) }
+	}
+	stderr := &redactingOutput{writer: a.errOut, redact: redact}
 	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()

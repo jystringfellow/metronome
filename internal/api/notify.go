@@ -45,12 +45,33 @@ type RuleRecordRequest struct {
 type RuleRecordResponse = flow.RuleRecordResult
 
 type TeamNotifyCandidatesRequest struct {
-	Routes      []flow.TeamRoute `json:"routes"`
+	Routes      []flow.TeamRoute `json:"routes,omitempty"`
+	Repos       *[]string        `json:"repos,omitempty"`
+	CarryRepos  []string         `json:"carry_repos,omitempty"`
+	Since       time.Time        `json:"since,omitzero"`
 	After       *flow.PRCursor   `json:"after,omitempty"`
 	Carry       []string         `json:"carry"`
 	Limit       int              `json:"limit"`
 	Workstreams []string         `json:"workstreams,omitempty"`
 	flow.TeamStagesPolicy
+}
+
+func (req *TeamNotifyCandidatesRequest) UnmarshalJSON(data []byte) error {
+	var selectors struct {
+		Routes     json.RawMessage `json:"routes"`
+		Repos      json.RawMessage `json:"repos"`
+		CarryRepos json.RawMessage `json:"carry_repos"`
+	}
+	if err := json.Unmarshal(data, &selectors); err != nil {
+		return err
+	}
+	if selectors.Routes != nil && (selectors.Repos != nil || selectors.CarryRepos != nil) {
+		return fmt.Errorf("candidate query cannot mix routes and repos")
+	}
+	type request TeamNotifyCandidatesRequest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*request)(req))
 }
 
 type TeamNotifyReposRequest struct {
@@ -99,6 +120,10 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 
 type TeamNotifyReopenedRequest struct {
 	PR string `json:"pr"`
+}
+
+type TeamNotifyObserveRequest struct {
+	Observations []flow.PRRouteObservation `json:"observations"`
 }
 
 func redactTeamThreads(events []flow.Event) []flow.Event {
@@ -190,7 +215,20 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 		return eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
+		if req.RoutePaths && req.Repos != nil && req.Routes == nil {
+			return eng.TeamNotifyPathCandidates(*req.Repos, req.CarryRepos, req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+		}
+		if req.Repos != nil || req.CarryRepos != nil || !req.Since.IsZero() {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "invalid team candidate query"}
+		}
 		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/observe", localNotify(TeamNotifyObserveRequest{}, func(r *http.Request, req TeamNotifyObserveRequest) (any, error) {
+		actor := r.Header.Get(HeaderActor)
+		if actor == "" {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		return eng.ObservePRRoutes(r.Context(), actor, req.Observations)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/ended", localNotify(TeamNotifyEndedRequest{}, func(r *http.Request, req TeamNotifyEndedRequest) (any, error) {
 		actor := r.Header.Get(HeaderActor)
