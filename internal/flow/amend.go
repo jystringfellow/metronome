@@ -295,11 +295,15 @@ func (d *decider) approveAmend(it *Item, revision *int64, tier *int, overrides [
 	if len(overrides) != 0 || (tier != nil && *tier != it.ConfirmedTier) {
 		return fail(CodeInvalid, "amend approval does not change decisions or tier")
 	}
-	if err := d.s.planApprovalRefusal(&Item{Owner: it.Owner, ProposalSource: amend.Source, ProposalRun: amend.RunID, ProposedBy: amend.ProposedBy, HandProposer: amend.ProposedBy}, d.actor); err != nil {
-		return err
+	if amend.Source != proposalRun && d.actor == amend.ProposedBy {
+		return fail(CodeConflict, "an amend proposed without a run token needs a different actor to approve it")
 	}
-	if amend.Source == proposalHand && d.actor != amend.Approver {
-		return fail(CodeForbidden, "only the named approver can approve this amend")
+	if amend.Source == proposalHand {
+		if d.actor != amend.Approver {
+			return fail(CodeForbidden, "only the named approver can approve this amend")
+		}
+	} else if d.actor != it.Owner {
+		return fail(CodeConflict, "only the item owner can approve an amend proposed through a run")
 	}
 	if err := d.validateAmend(it, amend.Patch); err != nil {
 		return err

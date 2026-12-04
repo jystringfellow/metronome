@@ -36,6 +36,10 @@ func validateSQLitePath(path string) error {
 }
 
 func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string) (string, error) {
+	return resolveDBWith(fs, directFlag, direct, envFlag, env, os.Getenv)
+}
+
+func resolveDBWith(fs *flag.FlagSet, directFlag, direct, envFlag, env string, lookup func(string) string) (string, error) {
 	var directSet, envSet bool
 	fs.Visit(func(option *flag.Flag) {
 		if option.Name == directFlag {
@@ -51,7 +55,7 @@ func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string) (strin
 	if directSet {
 		return "", usagef("--%s and --%s are mutually exclusive", directFlag, envFlag)
 	}
-	value := os.Getenv(env)
+	value := lookup(env)
 	if value == "" {
 		return "", usagef("environment variable %q is unset or empty", env)
 	}

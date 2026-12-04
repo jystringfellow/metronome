@@ -2,12 +2,107 @@ package api_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 )
+
+func TestAmendApprovalRejectsOutsiderForOwnerClaimant(t *testing.T) {
+	for _, mode := range []string{"no sign-in", "verified sign-in"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			engine, storage := boardEngine(t)
+			auth := api.AuthOptions{}
+			var issuerURL string
+			if mode == "verified sign-in" {
+				issuer := oidctest.New(t)
+				issuerURL = issuer.URL
+				auth.Authenticator = oidc.Issuers{issuerURL: {
+					Keys: &oidc.KeySet{Issuer: issuerURL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+				}}
+			}
+			service := api.NewService(auth)
+			service.Ready(engine, storage)
+			server := httptest.NewServer(service)
+			defer server.Close()
+			client := func(actor string) api.Client {
+				client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: actor}
+				if issuerURL != "" {
+					token := oidctest.Sign(t, "RS256", "first", map[string]any{
+						"iss": issuerURL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
+						"sub": actor + "-id", "preferred_username": actor,
+					})
+					client.Token = func(context.Context) (string, error) { return token, nil }
+				}
+				return client
+			}
+			owner, planner, outsider, approver := client("pat"), client("planner"), client("jo"), client("lee")
+			var identity api.Identity
+			if err := outsider.Get(ctx, "/v1/whoami", &identity); err != nil || identity.Actor != "jo" || identity.Authenticated != (issuerURL != "") {
+				t.Fatal(identity, err)
+			}
+			post := func(client api.Client, path string, body, result any) {
+				t.Helper()
+				if err := client.Post(ctx, path, "", body, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			board := func() api.Board {
+				t.Helper()
+				var result api.Board
+				if err := owner.Get(ctx, "/v1/board", &result); err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			const planPath = "/v1/items/I1/plan/"
+			post(owner, "/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}, nil)
+			post(planner, "/v1/plan/start", api.PlanStartRequest{ItemID: "I1"}, nil)
+			post(planner, planPath+"propose", api.ProposeRequest{
+				Slices: []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}, Decisions: proposalDecisions,
+			}, nil)
+			baseline := board().Items[0].ProposalRevision
+			post(owner, planPath+"approve", api.ApproveRequest{Revision: &baseline}, nil)
+			post(owner, planPath+"decide", api.DecideRequest{
+				Revision: &baseline, Decisions: []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}},
+			}, nil)
+			var claimed flow.Result
+			post(owner, "/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &claimed)
+			claim, ok := flow.PlanClaimFrom(claimed)
+			if !ok {
+				t.Fatal(claimed)
+			}
+			patch := []flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "acme/app"}}
+			post(owner, "/v1/runs/"+claim.RunID+"/propose", api.RunProposeRequest{ItemID: "I1", Slices: patch}, nil)
+			before, seq := board(), engine.LastSeq()
+			amend := before.Items[0].Amend
+			if amend == nil || amend.Source != "claimant" || amend.Approver != "pat" || !before.Slices[0].AmendHold || before.Usage.Plan != 1 {
+				t.Fatal(before)
+			}
+			var status *api.StatusError
+			if err := outsider.Post(ctx, planPath+"approve", "", api.ApproveRequest{Revision: &amend.Revision}, nil); !errors.As(err, &status) || status.Code != http.StatusConflict {
+				t.Fatalf("outsider approval: got %v, want HTTP 409", err)
+			}
+			if after := board(); engine.LastSeq() != seq || !reflect.DeepEqual(after, before) {
+				t.Fatal("refused approval changed the board or event log")
+			}
+			post(owner, planPath+"propose", api.ProposeRequest{Slices: patch, Approver: "lee"}, nil)
+			current := board().Items[0].Amend.Revision
+			post(approver, planPath+"approve", api.ApproveRequest{Revision: &current}, nil)
+			if after := board(); after.Items[0].Amend != nil || after.Slices[0].AmendHold || after.Slices[0].Title != "Export JSON" || after.Usage.Plan != 0 {
+				t.Fatal(after)
+			}
+		})
+	}
+}
 
 func TestAmendClaimAndBrief(t *testing.T) {
 	owner, board := decisionAPIPlan(t, proposalDecisions)

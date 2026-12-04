@@ -239,7 +239,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		return files, nil, nil, err
 	}
 	files.dir, files.branch = dir, branchPath
-	env := append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(os.Environ())),
+	env := append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(a.secretFileEnv(os.Environ()))),
 		"METRONOME_RUN_ID="+b.Claim.RunID,
 		"METRONOME_RUN_AS="+b.Claim.RunAs,
 		"METRONOME_SLICE_ID="+b.Claim.SliceID,
@@ -276,7 +276,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		}
 		env = append(env, "METRONOME_SUMMARY_FILE="+files.summary.Name(), "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
 	}
-	return files, env, cleanup, nil
+	return files, a.extendChildEnv(env), cleanup, nil
 }
 
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {

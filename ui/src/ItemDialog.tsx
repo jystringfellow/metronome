@@ -74,9 +74,8 @@ function Details({ item, lookup, events, selection, actions }: {
   const amendRevision = amend?.revision;
   const amendDecliner = !actions || (actions.actor === item.owner || actions.actor === amend?.approver) &&
     (amend?.source === 'run' || actions.actor !== amend?.proposed_by);
-  const amendApprover = !actions || (amend?.source === 'run' ? actions.actor === item.owner :
-    actions.actor !== amend?.proposed_by && (amend?.source === 'hand' ? actions.actor === amend?.approver :
-      amend?.proposed_by === item.owner || actions.actor === item.owner));
+  const amendApprover = !actions || actions.actor === (amend?.source === 'hand' ? amend.approver : item.owner) &&
+    (amend?.source === 'run' || actions.actor !== amend?.proposed_by);
   const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
     args={proposal && { revision: proposal.revision }} />;
   return <DialogContent dividers sx={{

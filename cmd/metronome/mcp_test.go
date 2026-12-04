@@ -194,6 +194,7 @@ func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
 				args = append(args, "--write")
 				want = append(want, "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan",
 					"finish_release", "hand_off", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff", "unassign_runner")
+				want = append(want, "list_proposals", "get_proposal", "list_rules", "propose_action", "confirm_proposal", "decline_proposal", "withdraw_proposal", "add_rule", "remove_rule", "share_rule", "unshare_rule", "copy_rule")
 			}
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)
 			cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "METRONOME_") })
@@ -229,6 +230,9 @@ func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
 			for _, tool := range result.Tools {
 				got = append(got, tool.Name)
 				if mode == "write" {
+					if slices.Contains([]string{"list_proposals", "get_proposal", "list_rules"}, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+						t.Errorf("%s is not annotated read-only", tool.Name)
+					}
 					continue
 				}
 				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {

@@ -579,7 +579,7 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 
 func TestBoardPageSessionAmend(t *testing.T) {
 	boardBrowserPath(t)
-	for _, action := range []string{"approve", "send-back"} {
+	for _, action := range []string{"approve", "send-back", "outsider"} {
 		t.Run(action, func(t *testing.T) {
 			fixture := newBoardSessionBrowser(t, true, false)
 			ctx, page := t.Context(), fixture.page
@@ -608,9 +608,26 @@ func TestBoardPageSessionAmend(t *testing.T) {
 				revision = item.DecisionRevision
 			})
 			ok(fixture.eng.DecidePlan(ctx, "pat", "", "I2", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+			patch := []flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "example/app"}}
+			if action == "outsider" {
+				result, err := fixture.eng.ClaimPlan(ctx, "pat", "", "laptop", "default", "I2")
+				ok(result, err)
+				amend, found := flow.PlanClaimFrom(result)
+				if !found {
+					t.Fatal(result)
+				}
+				ok(fixture.eng.ProposePlanForRun(ctx, "pat", "", amend.RunID, "I2", patch))
+				fixture.issue("jo", time.Now().Add(time.Hour))
+				page.open("/")
+				fixture.signIn()
+				boardSetView(page, "/items/I2?workstream=default")
+				section := boardDialogSection("Plan amend")
+				page.waitFor(section + `?.textContent.includes('Replace position 1: Export JSON')`)
+				page.check(`!` + section + `?.querySelector('[data-action="approve"], [data-action="send-back"]')`)
+				return
+			}
 			amend := claimRun()
-			ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, amend), "planner", "", amend.RunID, "I2",
-				[]flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "example/app"}}))
+			ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, amend), "planner", "", amend.RunID, "I2", patch))
 			fixture.eng.View(func(state *flow.State) { revision = state.Items["I2"].Amend.Revision })
 			page.open("/")
 			fixture.signIn()
