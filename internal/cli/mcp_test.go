@@ -1058,3 +1058,57 @@ func TestMCPRedactsEchoedCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPListWorkGroups(t *testing.T) {
+	t.Setenv("METRONOME_RUNNER", "")
+	e := newEnv(t)
+	e.ok("pat", "workstream", "create", "billing")
+	e.ok("sam", "workstream", "create", "search")
+	e.ok("pat", "workstream", "set", "billing", "--groups", "Platform,pat")
+	e.ok("sam", "workstream", "set", "search", "--groups", "platform")
+	e.ok("pat", "backlog", "sync", "--workstream", "billing", e.file("billing.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Billing task", Owner: "pat"}}}))
+	e.ok("sam", "backlog", "sync", "--workstream", "search", e.file("search.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-2", Title: "Search task", Owner: "sam"}}}))
+	e.ok("operator", "backlog", "sync", "--workstream", "default", e.file("default.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-3", Title: "Default task", Owner: "lee"}}}))
+
+	p := startMCP(t, e.deps(), mcpArgs("pat")...)
+	type workResult struct {
+		Workstreams []struct {
+			Name   string   `json:"name"`
+			Groups []string `json:"groups"`
+		} `json:"workstreams"`
+		Items []struct {
+			Ref        string `json:"ref"`
+			Workstream string `json:"workstream"`
+		} `json:"items"`
+	}
+
+	var all workResult
+	p.ok("list_work", nil, &all)
+	byName := map[string][]string{}
+	for _, ws := range all.Workstreams {
+		byName[ws.Name] = ws.Groups
+	}
+	if !slices.Equal(byName["billing"], []string{"pat", "platform"}) || !slices.Equal(byName["search"], []string{"platform"}) || len(byName["default"]) != 0 {
+		t.Fatalf("unexpected groups in unfiltered list_work: %+v", all.Workstreams)
+	}
+
+	var patGroup workResult
+	p.ok("list_work", map[string]any{"group": "pat"}, &patGroup)
+	if len(patGroup.Workstreams) != 1 || patGroup.Workstreams[0].Name != "billing" || !slices.Equal(patGroup.Workstreams[0].Groups, []string{"pat", "platform"}) ||
+		len(patGroup.Items) != 1 || patGroup.Items[0].Ref != "ACME-1" {
+		t.Fatalf("unexpected pat group list_work: %+v", patGroup)
+	}
+
+	var platformGroup workResult
+	p.ok("list_work", map[string]any{"group": "Platform"}, &platformGroup)
+	if len(platformGroup.Workstreams) != 2 || platformGroup.Workstreams[0].Name != "billing" || platformGroup.Workstreams[1].Name != "search" || len(platformGroup.Items) != 2 {
+		t.Fatalf("unexpected platform group list_work: %+v", platformGroup)
+	}
+
+	p.fails("list_work", map[string]any{"workstream": "billing", "group": "platform"}, "workstream and group cannot be combined")
+	p.fails("list_work", map[string]any{"group": "bad/group"}, "invalid group")
+
+	if code := p.close(); code != 0 {
+		t.Fatalf("exit %d: %s", code, p.stderr.String())
+	}
+}

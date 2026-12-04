@@ -912,7 +912,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 
 | Tool | Does |
 | --- | --- |
-| `list_work` | Workstreams with limits and usage, open items and slices, and open asks. Read-only. |
+| `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
 | `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review asks have no tool; review the PR on GitHub. Read-only. |
