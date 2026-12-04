@@ -67,7 +67,8 @@ DB and App key are not sent to children; a declared connector token goes only to
 Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
 the selected `--db-env` name, configured connector names or names that look secret. It accepts the
 declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
-Slack still requires a direct `METRONOME_SLACK_BOT_TOKEN`; do not use `config.slack` with this flag.
+Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
+in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
 It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
 for chart checks and image upgrades.
 
@@ -150,7 +151,8 @@ for chart checks and image upgrades.
   that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
   The block requires `board_url`, effective OIDC auth with `actor_claim: "email"`,
   and `require_email_verified: true`. An auth-disabling override rejects the config. No token belongs in
-  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured.
+  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured. The optional
+  `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
@@ -270,8 +272,9 @@ Never put secret values in the file or command arguments. There is no `env` or t
 the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
-`serve` removes `METRONOME_SLACK_BOT_TOKEN` before starting work, even without a Slack block, and retains
-the value only in memory for redaction. Child launchers also filter it for standalone commands.
+`serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
+without a Slack block, and retains their values in memory for operation and redaction. Child launchers
+also filter both for standalone commands.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision

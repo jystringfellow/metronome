@@ -1042,9 +1042,9 @@ with the wrapper's credentials.
 After hosted remote recovery, the host status command gets no run token. The remote agent can still
 use the original token it received at submit to ask on the same open run.
 
-Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` or
-`METRONOME_SLACK_BOT_TOKEN` and get `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and
-publish get no run token.
+Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN`,
+`METRONOME_SLACK_BOT_TOKEN` or `METRONOME_SLACK_APP_TOKEN` and get `METRONOME_CREDENTIALS=none` to skip
+the person's cache. Intake and publish get no run token.
 This default is not a sandbox: a same-user process can still read the user's configuration
 directory. See [authentication](authentication.md#run-tokens).
 

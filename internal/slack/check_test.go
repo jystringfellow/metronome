@@ -59,6 +59,11 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 					} else {
 						fmt.Fprintf(w, `{"ok":true,"user":{%s}}`, strings.Replace(member, tc.old, tc.replacement, 1))
 					}
+				case "/users.info":
+					if r.Method != http.MethodGet || r.URL.Query().Get("user") != "U123" {
+						t.Error("users.info did not verify the looked-up recipient")
+					}
+					fmt.Fprintf(w, `{"ok":true,"user":{%s}}`, member)
 				case "/conversations.open", "/chat.postMessage", "/chat.update":
 					var data map[string]any
 					if err := json.NewDecoder(r.Body).Decode(&data); err != nil || r.Method != http.MethodPost {
@@ -76,7 +81,7 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 						}
 						fmt.Fprint(w, `{"ok":true,"channel":"D123","ts":"123.45"}`)
 					case "/chat.update":
-						if len(data) != 5 || data["text"] != "Metronome Slack test message (updated)." || data["channel"] != "D123" || data["ts"] != "123.45" || data["unfurl_links"] != false || data["unfurl_media"] != false {
+						if len(data) != 6 || data["text"] != "Metronome Slack test message (updated)." || data["channel"] != "D123" || data["ts"] != "123.45" || data["unfurl_links"] != false || data["unfurl_media"] != false {
 							t.Error("test did not edit the original DM")
 						}
 						fmt.Fprint(w, `{"ok":true,"channel":"D123","ts":"123.45"}`)
@@ -102,7 +107,7 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 				want = []string{"/auth.test", "/users.lookupByEmail"}
 			}
 			if tc.name == "eligible" {
-				want = append(want, "/conversations.open", "/chat.postMessage", "/chat.update")
+				want = append(want, "/users.info", "/conversations.open", "/chat.postMessage", "/chat.update")
 			}
 			close(calls)
 			var got []string

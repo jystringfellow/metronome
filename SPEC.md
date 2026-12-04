@@ -475,13 +475,26 @@ changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additio
 already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
-configured and authentication enabled, a single supervised sender posts generic link-only DMs opening the
-pinned proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation
-will accept. The sender records a workspace, channel, message timestamp and rendered
-source revision in the event log, then edits that message from the recorded decision and any linked result.
-It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
-Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
-with `slack:` are reserved and rejected at the HTTP boundary before authentication.
+configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
+proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation will
+accept. An optional Slack app token enables Socket Mode. Only new pending DMs posted after the first
+`hello` can carry buttons, and only when the maximum of the item's predicted and confirmed tiers and any
+pinned proposal tier is known and below 3. A defaulted tier requires recorded confirmation, including an
+explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remain link-only.
+
+The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
+the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
+can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
+must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
+the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
+the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.
+
+Socket Mode acknowledges the envelope before a bounded worker tries to commit. ACK is not a decision: after
+a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
+automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
+decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
+starting with `slack:` are reserved at the HTTP and MCP boundaries.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
@@ -681,9 +694,10 @@ setup. Restart to rotate credentials. The overlay respects existing child creden
 App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
 go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
 environment values under known credential names, the `--db-env` name, configured connector credential names
-and secret-pattern names, except declared paths and the native App key path. Slack requires a direct
-`METRONOME_SLACK_BOT_TOKEN` and cannot be configured in file-only mode. Generated paths cannot double as
-connector credential names. This keeps the values out of initial container/PID 1 environment, but does not
+and secret-pattern names, except declared paths and the native App key path. Slack's required bot token
+and optional app token are direct environment values; Slack cannot be configured in file-only mode.
+Generated paths cannot double as connector credential names. This keeps the values out of initial
+container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.

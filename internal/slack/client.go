@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,6 +18,7 @@ const maxResponse = 1 << 20
 type Client struct {
 	base, token string
 	http        http.Client
+	buttons     atomic.Bool
 }
 
 func New(token string) *Client {
@@ -116,6 +118,16 @@ func (c *Client) lookup(ctx context.Context, email string) (*user, error) {
 	return result.User, nil
 }
 
+func (c *Client) userInfo(ctx context.Context, id string) (*user, error) {
+	var result struct {
+		User *user `json:"user"`
+	}
+	if _, err := c.call(ctx, "users.info", url.Values{"user": {id}}, nil, &result); err != nil {
+		return nil, err
+	}
+	return result.User, nil
+}
+
 func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
 	var dm struct {
 		Channel struct {
@@ -131,12 +143,22 @@ func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
 	return dm.Channel.ID, nil
 }
 
-func (c *Client) writeDM(ctx context.Context, channel, ts, text string) (string, error) {
+func (c *Client) writeDM(ctx context.Context, channel, ts, text, buttonsFor string) (string, error) {
 	method := "chat.postMessage"
 	body := map[string]any{"channel": channel, "text": text, "unfurl_links": false, "unfurl_media": false}
 	if ts != "" {
 		method = "chat.update"
 		body["ts"] = ts
+		body["blocks"] = []any{}
+	} else if buttonsFor != "" {
+		button := func(id, label string) map[string]any {
+			return map[string]any{"type": "button", "action_id": id, "value": buttonsFor,
+				"text": map[string]string{"type": "plain_text", "text": label}}
+		}
+		body["blocks"] = []any{
+			map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": text}},
+			map[string]any{"type": "actions", "elements": []any{button(confirmButton, "Confirm"), button(declineButton, "Decline")}},
+		}
 	}
 	var message struct {
 		Channel string `json:"channel"`
@@ -156,10 +178,10 @@ func (c *Client) testDM(ctx context.Context, recipient string) error {
 	if err != nil {
 		return err
 	}
-	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.")
+	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.", "")
 	if err != nil {
 		return err
 	}
-	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).")
+	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).", "")
 	return err
 }
