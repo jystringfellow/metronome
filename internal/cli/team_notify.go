@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -133,7 +134,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 				roundCarry = repos.Carry
 			}
 			var err error
-			roundRoutes, destinations, err = lookupTeamRoutes(ctx, cfg.TeamNotify, teams, repos.Repos, roundCarry)
+			roundRoutes, destinations, err = lookupTeamRoutes(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify, teams, repos.Repos, roundCarry)
 			if err != nil {
 				return err
 			}
@@ -178,7 +179,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 	}
 }
 
-func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams map[string]instance.Team, repos, carry []string) ([]flow.TeamRoute, map[string]instance.Team, error) {
+func lookupTeamRoutes(ctx context.Context, base []string, notify *instance.TeamNotify, teams map[string]instance.Team, repos, carry []string) ([]flow.TeamRoute, map[string]instance.Team, error) {
 	asked := make(map[string]bool, len(repos)+len(carry))
 	for _, repo := range repos {
 		asked[repo] = true
@@ -198,7 +199,7 @@ func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams ma
 	}
 	slices.Sort(payload.Repos)
 	var reported []instance.RoutedTeam
-	err := runReportCommand(ctx, notify.RouteCommand, "METRONOME_REPOS", "repos.json", payload, nil, teamRouteErrors, func(body []byte) bool {
+	err := runReportCommand(ctx, base, notify.RouteCommand, "METRONOME_REPOS", "repos.json", payload, nil, teamRouteErrors, func(body []byte) bool {
 		if len(body) >= maxNotifyReport {
 			return false
 		}
@@ -333,7 +334,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		return nil, endErr
 	}
 	if cfg.TeamNotify.ThreadReports() {
-		threads, err := runThreadDeliveryCommand(ctx, cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+		threads, err := runThreadDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
 		if err != nil {
 			return carry, err
 		}
@@ -342,7 +343,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 				record.StageNotices[index].Thread = threads[notice.ID]
 			}
 		}
-	} else if err := runDeliveryCommand(ctx, cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
+	} else if err := runDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
 		return carry, err
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

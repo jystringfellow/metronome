@@ -250,6 +250,34 @@ func TestGitHubAppDiscoveryServe(t *testing.T) {
 	}
 }
 
+func TestGitHubAppServeSecretFile(t *testing.T) {
+	appFixture(t)
+	const name = "METRONOME_GITHUB_APP_PRIVATE_KEY"
+	key := os.Getenv(name)
+	dir := t.TempDir()
+	config := map[string]any{"version": 1, "actor": "operator"}
+	appLine := func(log string) string {
+		for _, line := range strings.Split(log, "\n") {
+			if strings.HasPrefix(line, "github app:") {
+				return line
+			}
+		}
+		t.Fatal("missing GitHub App startup line")
+		return ""
+	}
+	client, log, stop := startStoredLoopService(t, filepath.Join(dir, "env.db"), filepath.Join(dir, "config.json"), config, cli.Deps{})
+	waitServeReady(t, client)
+	stop()
+	want := appLine(log.String())
+	serveSecretFile(t, name, key)
+	client, log, stop = startStoredLoopService(t, filepath.Join(dir, "file.db"), filepath.Join(dir, "config.json"), config, cli.Deps{}, "--secret-file", name)
+	waitServeReady(t, client)
+	stop()
+	if appLine(log.String()) != want || strings.Contains(log.String(), key) {
+		t.Fatal("file-delivered key changed App startup or was logged")
+	}
+}
+
 func testGitHubAppDiscoveryServe(t *testing.T, setting, suffix string) {
 	appFixture(t)
 	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")

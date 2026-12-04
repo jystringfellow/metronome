@@ -96,7 +96,7 @@ func ValidHTTPTokenEnv(name string) bool {
 		!slices.Contains([]string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}, name)
 }
 
-func reservedProcessEnv(name string) bool {
+func ReservedProcessEnv(name string) bool {
 	if slices.Contains([]string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR",
 		"TERM", "LANG", "LANGUAGE", "TZ", "TMP", "TEMP", "ENV", "BASH_ENV", "CDPATH", "SHELLOPTS", "BASHOPTS",
 		"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"}, name) ||
@@ -262,7 +262,7 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 			databases = append(databases, id)
 		}
 		c.Databases = databases
-		if !ValidHTTPTokenEnv(c.TokenEnv) || reservedProcessEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
+		if !ValidHTTPTokenEnv(c.TokenEnv) || ReservedProcessEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
 			return fmt.Errorf("invalid Notion token environment name")
 		}
 		if c.StatusMap != nil && !c.Publish {

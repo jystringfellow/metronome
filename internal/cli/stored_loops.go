@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -123,7 +122,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 				cmd.Command = append(slices.Clone(s.app.self), cmd.Command...)
 			}
 			if tokenName := spec.Params["token_env"]; err == nil && resolved.Provider == "http" && tokenName != "" {
-				bearer = os.Getenv(tokenName)
+				bearer = s.app.secretLookup(tokenName)
 			}
 			if err == nil && resolved.Provider == "notion" {
 				bearer = s.tokens[resolved.TokenEnv]
@@ -153,6 +152,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		} else {
 			if resolved.Provider == "notion" {
 				env = append(env, resolved.TokenEnv+"="+bearer)
+			}
+			if name := spec.Params["token_env"]; resolved.Provider == "http" && s.app.fileSecrets[name] != "" {
+				env = append(env, name+"="+bearer)
 			}
 			redactArgs = slices.Clone(s.app.self)
 			for _, arg := range cmd.Command[len(s.app.self):] {
