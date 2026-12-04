@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -91,6 +92,8 @@ func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{Name: "send_back_plan", Description: "Decline a pending plan or send back an automatically approved plan before any slice is claimed or has a PR, after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "send_back_plan", prepareSendBack, commitSendBack))
 	mcp.AddTool(server, &mcp.Tool{Name: "start_plan", Description: "Start planning an explicit ready item after the person confirms, without claiming a run.", Annotations: annotations}, s.startPlan)
+	mcp.AddTool(server, &mcp.Tool{Name: "hand_off", Description: "Move your work to another runner and optionally release your source runs after confirmation.", Annotations: annotations}, s.handOff)
+	mcp.AddTool(server, &mcp.Tool{Name: "take_back_handoff", Description: "Restore assignments from a handoff after confirmation.", Annotations: annotations}, s.takeBackHandoff)
 	mcp.AddTool(server, &mcp.Tool{Name: "drop_plan", Description: "Drop a planning item after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "drop_plan", prepareDropPlan, commitDropPlan))
 	mcp.AddTool(server, &mcp.Tool{Name: "sign_off_release", Description: "Sign off the release named by an open ask after the person confirms.", Annotations: annotations},
@@ -207,10 +210,10 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input app
 	fmt.Fprintf(&message, "Approve plan for %q (%s)?\nRevision: %d\nTier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
 	writeProposedSlices(&message, item.Proposal)
 	for index, decision := range item.ProposalDecisions {
-		fmt.Fprintf(&message, "\nDecision %d: %s\nAssumed: %s", index+1, decision.Question, decision.Assumed)
+		fmt.Fprintf(&message, "\nDecision %d: %q\nAssumed: %q", index+1, decision.Question, decision.Assumed)
 		for _, override := range overrides {
 			if override.Decision == index+1 {
-				fmt.Fprintf(&message, "\nAnswer: %s", override.Answer)
+				fmt.Fprintf(&message, "\nAnswer: %q", override.Answer)
 			}
 		}
 	}
@@ -273,6 +276,7 @@ type startPlanPin struct {
 	Target        api.PlanStartRequest
 	Started       string
 	EarlierWork   bool
+	PRs           []string
 	PlannedSlices []flow.SliceSpec
 }
 
@@ -291,6 +295,9 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	if item.Status != flow.ItemReady {
 		return confirmation[startPlanPin]{}, planStatusError(item, flow.ItemReady)
 	}
+	if len(item.PRs) > 0 && !item.EarlierWork {
+		return confirmation[startPlanPin]{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("item %s names PR %s; github poll adopts it rather than planning fresh work", item.ID, strings.Join(item.PRs, ", "))}
+	}
 	index := slices.IndexFunc(board.Workstreams, func(stream flow.WorkstreamView) bool { return stream.Name == item.Workstream })
 	if index < 0 {
 		return confirmation[startPlanPin]{}, fmt.Errorf("unknown workstream %s", item.Workstream)
@@ -299,13 +306,15 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	var message strings.Builder
 	fmt.Fprintf(&message, "Start planning %q (%s)?\nRef: %s\nWorkstream: %s\nOwner: %s\nPredicted tier: %d\nPlan usage: %d/%d",
 		item.Title, item.ID, item.Ref, stream.Name, item.Owner, item.PredictedTier, stream.Usage.Plan, stream.Limits.Plan)
+	authored := &flow.PlanStartAuthored{}
 	if len(item.PlannedSlices) > 0 && item.Started == "" && !item.EarlierWork {
+		authored.Propose, authored.Slices = true, item.PlannedSlices
 		message.WriteString("\nStarting this item also proposes its backlog-authored slices:")
 		writeProposedSlices(&message, item.PlannedSlices)
 	}
 	return confirmation[startPlanPin]{pin: startPlanPin{
-		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name}, Started: item.Started,
-		EarlierWork: item.EarlierWork, PlannedSlices: item.PlannedSlices,
+		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name, ExpectedAuthored: authored}, Started: item.Started,
+		EarlierWork: item.EarlierWork, PRs: item.PRs, PlannedSlices: item.PlannedSlices,
 	}, message: message.String()}, nil
 }
 
@@ -378,12 +387,23 @@ func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
 		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
+		flow.EvItemHandedOff: "handed_off", flow.EvItemHandoffTakenBack: "taken_back",
+		flow.EvItemOwnerChanged: "owner_changed", flow.EvReleaseDone: "released",
+		flow.EvItemAssigned: "assigned", flow.EvItemUnassigned: "unassigned",
 	}
-	output := map[string]any{"changed": true, "events": newChange("", result).Events}
+	output := map[string]any{"changed": len(result.Events) != 0, "events": newChange("", result).Events}
 	for _, event := range result.Events {
 		if status, ok := primary[event.Type]; ok {
 			output["status"] = status
 			break
+		}
+		if event.Type == flow.EvRunClosed {
+			var data struct {
+				Via string `json:"via"`
+			}
+			if json.Unmarshal(event.Data, &data) == nil && data.Via == "handoff" {
+				output["status"] = "runs_released"
+			}
 		}
 	}
 	if result.Duplicate {

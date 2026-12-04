@@ -419,9 +419,7 @@ func (d *decider) noteBacklogDifferences(it *Item, bi BacklogItem) {
 	if bi.PredictedTier != nil {
 		tier = *bi.PredictedTier
 	}
-	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, func(left, right SliceSpec) bool {
-		return left.Notes == right.Notes && left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
-	})
+	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, equalSliceSpec)
 	if it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
 		d.note("%s (%s): the source changed value, tier or slices; intake updates only rank, title, intent and labels, plus PR references, after and owner", it.Ref, it.ID)
 	}
@@ -466,6 +464,28 @@ func (d *decider) directlyAdopted(it *Item) bool {
 }
 
 func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, itemID string) (Result, error) {
+	return e.StartPlanExpected(ctx, actor, requestID, workstream, itemID, nil)
+}
+
+type PlanStartAuthored struct {
+	Propose bool        `json:"propose"`
+	Slices  []SliceSpec `json:"slices,omitempty"`
+}
+
+func (scope PlanStartAuthored) equal(other PlanStartAuthored) bool {
+	return scope.Propose == other.Propose && slices.EqualFunc(scope.Slices, other.Slices, equalSliceSpec)
+}
+
+func equalSliceSpec(left, right SliceSpec) bool {
+	return left.Title == right.Title && left.Repo == right.Repo && left.Notes == right.Notes &&
+		slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) &&
+		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
+}
+
+func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, expected *PlanStartAuthored) (Result, error) {
+	if expected != nil && strings.TrimSpace(itemID) == "" {
+		return Result{}, fail(CodeInvalid, "a conditioned plan start requires an item ID")
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		if workstream != "" && d.s.Workstreams[workstream] == nil {
 			return errUnknown("workstream", workstream)
@@ -520,14 +540,21 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 				return err
 			}
 		}
+		var authored PlanStartAuthored
+		if it.backlogAuthored() && !it.hasEarlierWork() {
+			authored = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}
+		}
+		if expected != nil && !expected.equal(authored) {
+			return fail(CodeConflict, "backlog-authored proposal scope changed; confirm the plan start again")
+		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		approver := it.Owner
 		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
 			d.changeOwner(it, driver, false, true)
 			approver = driver
 		}
-		if it.backlogAuthored() && !it.hasEarlierWork() {
-			d.proposePlan(it, it.PlannedSlices, nil, approver, proposalBacklog, "")
+		if authored.Propose {
+			d.proposePlan(it, authored.Slices, nil, approver, proposalBacklog, "")
 		}
 		return nil
 	})
@@ -765,7 +792,7 @@ func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, ite
 		if err == nil && res.Duplicate {
 			for _, event := range res.Events {
 				var payload planApproved
-				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && (payload.Revision != 0 || !slices.Equal(payload.Overrides, overrides)) {
+				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && !slices.Equal(payload.Overrides, overrides) {
 					return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
 				}
 			}
@@ -919,7 +946,7 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 				return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 			}
 			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
-			d.finishRelease(it, it.LastReleaseRun, f.ID)
+			d.finishRelease(it, it.LastReleaseRun, f.ID, nil)
 			return nil
 		}
 	}
@@ -1547,10 +1574,20 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 }
 
 func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.ReleaseDoneIf(ctx, actor, requestID, itemID, nil)
+}
+
+func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID string, expected *ReleaseWaitRef) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
+		}
+		if expected != nil {
+			wait := d.s.releaseWait(it)
+			if wait == nil || wait.Ref() != *expected {
+				return fail(CodeConflict, "the release wait for %s changed", itemID)
+			}
 		}
 		if (it.Status == ItemExecuting || it.Status == ItemDone) && !it.needsRelease() {
 			return fail(CodeConflict, "item %s is at tier %d, so it has no release: it is done when its last slice merges (it is %s)", it.ID, it.ConfirmedTier, it.Status)
@@ -1567,8 +1604,14 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 			d.emit(EvRunClosed, runClosed{RunID: it.ReleaseRunID, Reason: CloseSuperseded})
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "release finished by hand")
-		d.finishRelease(it, "", "")
+		d.finishRelease(it, "", "", expected)
 		return nil
+	})
+	if expected == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvReleaseDone}, func(payload releaseDone) bool {
+		return payload.ItemID == itemID && payload.ExpectedWait != nil && *payload.ExpectedWait == *expected
 	})
 }
 

@@ -145,6 +145,7 @@ func TestBoardPageTheme(t *testing.T) {
 		}
 	}
 	defaultLight, defaultDark := boardThemeDefaults(t, "../../ui/src/theme-defaults.css")
+	accentProp := boardThemeProperty{"--accent", `#workstreams a[aria-current="page"]`, "background-color", true}
 	for _, property := range boardThemeProperties {
 		if defaultDark[property.name] == "" {
 			defaultDark[property.name] = defaultLight[property.name]
@@ -180,8 +181,44 @@ func TestBoardPageTheme(t *testing.T) {
 					}
 				}
 			}
+			if fixture.name == "hosted" {
+				page.media("dark")
+				page.eval(`document.documentElement.setAttribute('data-theme', 'dark')`)
+				page.waitFor(boardStyleCheck(t, accentProp, dark))
+				page.media("light")
+				page.waitFor(boardStyleCheck(t, accentProp, light))
+			}
 		})
 	}
+
+	t.Run("base-only", func(t *testing.T) {
+		branding := boardBrand()
+		branding.Theme = []byte(`:root { --accent: #d7f3ed; }`)
+		page := openBoardBrowser(t, boardBadgeServer(t, branding))
+		page.open("/?workstream=example")
+		page.eval(`document.documentElement.setAttribute('data-theme', 'dark')`)
+		page.waitFor(boardStyleCheck(t, accentProp, map[string]string{"--accent": "#d7f3ed"}))
+		accentTextProp := boardThemeProperty{"--accent-text", accentProp.selector, "color", true}
+		page.waitFor(boardStyleCheck(t, accentTextProp, defaultDark))
+	})
+
+	t.Run("scoped", func(t *testing.T) {
+		branding := boardBrand()
+		branding.Theme = []byte(`
+:root { --accent: #d7f3ed; }
+:root:where([data-theme="dark"]) { --accent: #18433d; }
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) { --accent: #18433d; }
+}`)
+		page := openBoardBrowser(t, boardBadgeServer(t, branding))
+		page.media("dark")
+		page.open("/?workstream=example")
+		page.eval(`document.documentElement.setAttribute('data-theme', 'light')`)
+		page.waitFor(boardStyleCheck(t, accentProp, map[string]string{"--accent": "#d7f3ed"}))
+		page.media("light")
+		page.eval(`document.documentElement.setAttribute('data-theme', 'dark')`)
+		page.waitFor(boardStyleCheck(t, accentProp, map[string]string{"--accent": "#18433d"}))
+	})
 }
 
 func boardStyleCheck(t *testing.T, property boardThemeProperty, palette map[string]string) string {
@@ -763,4 +800,33 @@ func TestBoardPageDialog(t *testing.T) {
 	page.waitFor(opened)
 	page.key("Escape")
 	page.waitFor(restored)
+}
+
+func TestBoardPageThemeModeToggle(t *testing.T) {
+	boardBrowserPath(t)
+	defaultLight, defaultDark := boardThemeDefaults(t, "../../ui/src/theme-defaults.css")
+	page := openBoardBrowser(t, boardBadgeServer(t, nil))
+	page.media("light")
+	page.open("/?workstream=example")
+	bgProp := boardThemeProperty{"--bg", "body", "background-color", true}
+	accentProp := boardThemeProperty{"--accent", `#workstreams a[aria-current="page"]`, "background-color", true}
+	const nextDark = `document.getElementById('mode')?.textContent === 'Dark' && document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to dark mode'`
+	const nextLight = `document.getElementById('mode')?.textContent === 'Light' && document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to light mode'`
+	page.waitFor(`!document.documentElement.hasAttribute('data-theme') && ` + nextDark)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultLight))
+
+	page.click("#mode")
+	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark' && localStorage.getItem('metronome.theme') === 'dark' && ` + nextLight)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultDark))
+	page.waitFor(boardStyleCheck(t, accentProp, defaultDark))
+
+	page.open("/?workstream=example")
+	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark' && ` + nextLight)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultDark))
+
+	page.media("dark")
+	page.click("#mode")
+	page.waitFor(`document.documentElement.getAttribute('data-theme') === 'light' && localStorage.getItem('metronome.theme') === 'light' && ` + nextDark)
+	page.waitFor(boardStyleCheck(t, bgProp, defaultLight))
+	page.waitFor(boardStyleCheck(t, accentProp, defaultLight))
 }
