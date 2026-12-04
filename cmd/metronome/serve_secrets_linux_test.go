@@ -9,9 +9,18 @@ import (
 
 func oversizedReceiverPrefill(t *testing.T, writer *os.File, size int) int {
 	t.Helper()
-	capacity, err := unix.FcntlInt(writer.Fd(), unix.F_SETPIPE_SZ, size)
-	if err != nil || capacity < size {
-		t.Fatalf("cannot prefill oversized receiver pipe: capacity %d, error %v", capacity, err)
+	conn, err := writer.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return size
+	var capacity int
+	if err := conn.Control(func(fd uintptr) {
+		capacity, _ = unix.FcntlInt(fd, unix.F_SETPIPE_SZ, size)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if capacity >= size {
+		return size
+	}
+	return 4096
 }

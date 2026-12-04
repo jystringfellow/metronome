@@ -51,6 +51,12 @@ func buildSecretsTestBinary(t *testing.T) string {
 
 const testControl = "EXAMPLE_CONTROL=survives-secret-handoff"
 
+const (
+	fixtureHTTPBearer       = "example-http-credential"
+	fixtureMatchingBearer   = "example-matching-bearer"
+	fixtureStderrDiagnostic = "registered intake stderr: "
+)
+
 func serveTestEnv(dir string) []string {
 	return []string{"PATH=/usr/bin:/bin", "USER=owner", "HOME=" + dir, "TMPDIR=" + dir, testControl}
 }
@@ -63,7 +69,7 @@ type serveEnvironmentProbe struct {
 
 func writeServeEnvironmentProbe(mode, path string) error {
 	probe := serveEnvironmentProbe{ParentPID: os.Getppid(), Own: os.Environ()}
-	if mode == "intake" {
+	if mode == "intake" || mode == "intake-stderr" {
 		var data []byte
 		var err error
 		if runtime.GOOS == "darwin" {
@@ -86,7 +92,10 @@ func writeServeEnvironmentProbe(mode, path string) error {
 	if err := os.Rename(path+".tmp", path); err != nil {
 		return err
 	}
-	if mode == "intake" {
+	if mode == "intake-stderr" {
+		fmt.Fprintln(os.Stderr, fixtureStderrDiagnostic+fixtureHTTPBearer+" and "+fixtureMatchingBearer)
+	}
+	if mode == "intake" || mode == "intake-stderr" {
 		_, err = fmt.Fprintln(os.Stdout, `{"items":[{"ref":"EXAMPLE-1","title":"Example","owner":"owner"},{"ref":"EXAMPLE-2","title":"Another item","owner":"owner"}]}`)
 	} else if mode == "runner" {
 		err = os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte("example/work\n"), 0600)
@@ -277,11 +286,15 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 			}))
 			defer feed.Close()
 			stream := map[string]any{"name": "default", "owners": []string{"owner"}}
-			cfg := instance.Config{Version: 1, Actor: "owner", Commands: []instance.RegisteredCommand{{Name: "probe", Kind: "intake", GitHubPermissions: permissions, Command: probeCommand("intake", intakePath)}}}
-			github := []string{"GH_TOKEN=example-ambient-gh", "GITHUB_TOKEN=example-ambient-github"}
+			probeMode := "intake"
+			if !app {
+				probeMode = "intake-stderr"
+			}
+			cfg := instance.Config{Version: 1, Actor: "owner", Commands: []instance.RegisteredCommand{{Name: "probe", Kind: "intake", GitHubPermissions: permissions, Command: probeCommand(probeMode, intakePath)}}}
+			github := []string{"GH_TOKEN=example-ambient-gh", "GITHUB_TOKEN=example-ambient-github",
+				"GH_ENTERPRISE_TOKEN=example-ambient-enterprise-gh", "GITHUB_ENTERPRISE_TOKEN=example-ambient-enterprise-github"}
 			captured := []string{"METRONOME_TEST_DB=file:" + db}
 			if app {
-				github = github[:1]
 				for _, entry := range appEnv {
 					if limit || !strings.HasPrefix(entry, "METRONOME_GITHUB_APP_INSTALLATION_ID=") {
 						captured = append(captured, entry)
@@ -291,10 +304,11 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 				stream["notify"] = map[string]any{"every": "40ms", "command": probeCommand("notify", notifyPath)}
 				cfg.Commands = append(cfg.Commands, instance.RegisteredCommand{Name: "worker", Kind: "dispatch", Command: probeCommand("runner", runnerPath)})
 				cfg.Connectors = []instance.Connector{
-					{Name: "feeds", Kind: "http", AllowedPrefixes: []string{feed.URL + "/"}, TokenEnvs: []string{"EXAMPLE_FEED", "EXAMPLE_SHORT", "EXAMPLE_MISSING"}},
+					{Name: "feeds", Kind: "http", AllowedPrefixes: []string{feed.URL + "/"}, TokenEnvs: []string{"EXAMPLE_FEED", "EXAMPLE_SHORT", "EXAMPLE_MISSING", "EXAMPLE_EMPTY", "EXAMPLE_MATCHING_TOKEN"}},
 					{Name: "notion", Kind: "notion", Databases: []string{"00000000-0000-0000-0000-000000000001"}, TokenEnv: "EXAMPLE_NOTION"},
 				}
-				captured = append(captured, "EXAMPLE_FEED=example-http-credential", "EXAMPLE_SHORT=~Q~", "EXAMPLE_NOTION=example-notion-credential")
+				captured = append(captured, "EXAMPLE_FEED="+fixtureHTTPBearer, "EXAMPLE_MATCHING_TOKEN="+fixtureMatchingBearer,
+					"EXAMPLE_SHORT=~Q~", "EXAMPLE_NOTION=example-notion-credential", "EXAMPLE_EMPTY=")
 			}
 			data, err := json.Marshal(struct {
 				instance.Config
@@ -338,7 +352,15 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 			if probe.ParentPID != cmd.Process.Pid || !strings.Contains(probe.Parent, testControl) || !strings.Contains(probe.Parent, secretenv.Marker+"=") {
 				t.Fatal("initial environment does not belong to the scrubbed original PID")
 			}
-			assertNoEnvironmentValues(t, probe.Parent, append(slices.Clone(captured), github...))
+			parentEntries := strings.FieldsFunc(probe.Parent, func(char rune) bool { return char == '\x00' || char == ' ' || char == '\n' })
+			parentCaptured := append(slices.Clone(captured), github...)
+			assertNoEnvironmentValues(t, probe.Parent, parentCaptured)
+			for _, entry := range parentCaptured {
+				name, _, _ := strings.Cut(entry, "=")
+				if slices.ContainsFunc(parentEntries, func(field string) bool { return strings.HasPrefix(field, name+"=") }) {
+					t.Errorf("parent still has captured name %s", name)
+				}
+			}
 			assertNoEnvironmentValues(t, strings.Join(probe.Own, "\x00"), captured)
 			for _, entry := range probe.Own {
 				if strings.HasPrefix(entry, secretenv.Marker+"=") || strings.HasPrefix(entry, "METRONOME_GITHUB_APP_") {
@@ -366,6 +388,15 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 				checkServeSecretLoops(t, child, client, feed.URL, headers, &authLock, captured, github, notifyPath, runnerPath)
 			}
 			child.stop(t, app)
+			if !app {
+				notes := child.notes.String()
+				if strings.Contains(notes, fixtureHTTPBearer) || strings.Contains(notes, fixtureMatchingBearer) {
+					t.Error("registered intake stderr exposed a configured HTTP bearer")
+				}
+				if !strings.Contains(notes, fixtureStderrDiagnostic+"[redacted] and [redacted]") {
+					t.Error("registered intake stderr did not preserve the redacted diagnostic")
+				}
+			}
 		})
 	}
 	t.Run("startup validation", func(t *testing.T) { checkServeStartupValidation(t, bin, appEnv) })
@@ -403,7 +434,7 @@ func checkServeSecretLoops(t *testing.T, child *secretsProcess, client api.Clien
 	valid, short := headers["/valid"], headers["/short"]
 	_, requestedMissing := headers["/missing"]
 	lock.Unlock()
-	if valid != "Bearer example-http-credential" || short != "Bearer ~Q~" || requestedMissing {
+	if valid != "Bearer "+fixtureHTTPBearer || short != "Bearer ~Q~" || requestedMissing {
 		t.Fatal("HTTP children did not use exactly their configured bearer")
 	}
 	postServeFixture(t, client, "/v1/flags", api.FlagRequest{Ask: "answer", Question: "Example?", Subject: flow.Subject{Kind: flow.SubjectItem, ID: items["EXAMPLE-2"]}})
@@ -636,16 +667,10 @@ func checkServeReceiver(t *testing.T, bin string) {
 				if _, err := writer.Write(wire[:prefill]); err != nil {
 					t.Fatal(err)
 				}
-				if prefill < len(wire) {
-					writerDone := make(chan struct{})
-					go func() {
-						defer close(writerDone)
-						_, _ = writer.Write(wire[prefill:])
-						_ = writer.Close()
-					}()
-					defer func() { _ = writer.Close(); <-writerDone }()
-				} else if fault != "writer open" {
+				if prefill == len(wire) && fault != "writer open" {
 					_ = writer.Close()
+				} else if fault == "over limit" {
+					t.Log("pipe cannot hold 65,537 bytes; checking rejection of an incomplete transfer and covering the size boundary in TestReadBounded")
 				}
 			}
 			child := startSecretsProcess(t, cmd)

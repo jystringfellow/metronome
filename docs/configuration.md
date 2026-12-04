@@ -235,11 +235,13 @@ the host uses the installation for `open_pr`.
 Never put secret values in the file or command arguments. There is no `env` or token field.
 Commands inherit the service environment **minus captured startup values** and get their
 [intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
-`--db-env` value or HTTP bearers. Without an App, GitHub consumers, registered commands and runners still
-receive the ambient GitHub tokens where allowed; notify commands do not. See [startup secret handling](operations.md#startup-secret-handling)
-for which variables are captured, the 64 KiB handoff limit and what this does not protect. Arguments are passed
-directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
-must still read secrets from their environment. Commands must not print secrets or include them in output.
+`--db-env` value or HTTP bearers. If a custom command relied on those values, configure a separate,
+least-privilege credential for that command, for example through a mounted secret file. Without an App,
+GitHub consumers, registered commands and runners still receive the ambient GitHub tokens where allowed;
+notify commands do not. See [startup secret handling](operations.md#startup-secret-handling) for which
+variables are captured, the 64 KiB handoff limit and what this does not protect. Arguments are passed
+directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice.
+Commands must not print secrets or include them in output.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision
@@ -335,8 +337,9 @@ connector actor counts as a configured intake actor for applying source owner ch
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
   bearer credentials. Reserved process (for example `PATH` or `LD_PRELOAD`), Metronome and GitHub
   variables are not allowed. `serve` captures these values and passes only the selected, nonempty bearer to
-  its stored HTTP child. Even short bearers are masked in loop diagnostics; an unset or empty bearer is a
-  loop failure. Standalone `http items --token-env` is unchanged. Use separate profiles for unrelated feeds.
+  its stored HTTP child. Even short bearers are masked in loop diagnostics and in stderr from intake commands
+  hosted by `serve`, including unrelated registered commands. An unset or empty bearer is a loop failure.
+  Standalone `http items --token-env` is unchanged. Use separate profiles for unrelated feeds.
 - `notion`: bind at least one ID in `databases` and an uppercase `token_env`. Dashed and 32-hex
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
   profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,

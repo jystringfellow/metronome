@@ -158,7 +158,11 @@ func (a *app) environmentSecrets() []string {
 }
 
 func (a *app) redact(value string) string {
-	value = redactSecrets(value, a.environmentSecrets())
+	return a.redactWithSecrets(value, a.environmentSecrets())
+}
+
+func (a *app) redactWithSecrets(value string, secrets []string) string {
+	value = redactSecrets(value, secrets)
 	if a.credentials != nil {
 		value = a.credentials.redact(value)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,25 @@ import (
 	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"golang.org/x/sys/unix"
 )
+
+func TestNames(t *testing.T) {
+	config := []byte(`{"connectors":[
+		{"kind":"ado","wiql":{"default":"/not-read.wiql"}},
+		{"kind":"http","token_envs":["EXAMPLE_FEED","PATH","EXAMPLE_FEED"]},
+		{"kind":"notion","token_env":"EXAMPLE_NOTION"}
+	]}`)
+	want := []string{"EXAMPLE_FEED", "EXAMPLE_NOTION", "GH_ENTERPRISE_TOKEN", "GH_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITHUB_TOKEN",
+		"METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID", "METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE"}
+	if got := Names("PATH", config); !slices.Equal(got, want) {
+		t.Fatalf("reserved DB name or connector name included, or unexpected name order: %q", got)
+	}
+	if got := Names("METRONOME_TEST_DB", config); !slices.Equal(got, append(want, "METRONOME_TEST_DB")) {
+		t.Fatalf("permitted DB name missing: %q", got)
+	}
+	if got := Names("", append(config, '!')); !slices.Equal(got, want[2:]) {
+		t.Fatalf("malformed config contributed names: %q", got)
+	}
+}
 
 func samplePayload() Payload {
 	return Payload{Nonce: [16]byte{1}, Build: buildinfo.Info{Version: "v0.0.0", Commit: "example", Modified: new(false)},

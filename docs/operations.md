@@ -87,8 +87,9 @@ by children. A FIFO configuration only needs one writer; `serve` does not reopen
 
 The database URL and HTTP bearers no longer go to unrelated children. A `--db-env` name cannot be
 a reserved process, GitHub, App or Metronome setting, or a configured HTTP or Notion token name.
-`METRONOME_DB` is valid. An invalid name is a usage error. If the handoff cannot start or the new
-image rejects it, startup fails before listening with a fixed, value-free error. If the handoff exceeds
+`METRONOME_DB` is valid. An invalid name is a usage error (exit 2). If the handoff cannot start or the new
+image rejects it, startup fails before listening (exit 1) with `startup secret handoff failed` or
+`invalid startup secret handoff`, respectively. Neither message includes secret values. If the handoff exceeds
 64 KiB, startup reports only its byte size and the limit. This is a combined limit for the config,
 captured values and protocol fields, not a config file size limit when no handoff is needed. Reduce
 the configuration or credential sizes, or use supported file-backed credentials such as

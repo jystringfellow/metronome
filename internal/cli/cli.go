@@ -233,6 +233,8 @@ type app struct {
 	secretHandoff      func(secretenv.Snapshot) error
 	received           *secretenv.Snapshot
 	notifyRulesTimeout time.Duration
+
+	intakeStderrSecrets []string
 }
 
 type Deps struct {
@@ -554,6 +556,10 @@ func (a *app) serve(ctx context.Context) error {
 		return err
 	}
 	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
+	if len(connectorSecrets) != 0 {
+		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
+		sortSecrets(a.intakeStderrSecrets)
+	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)

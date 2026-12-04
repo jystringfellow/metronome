@@ -40,7 +40,7 @@ func Names(dbEnv string, config []byte) []string {
 	github := GitHubNames()
 	names = append(names, github[:]...)
 	names = append(names, instance.TokenEnvNames(config)...)
-	if dbEnv != "" {
+	if instance.ValidDBEnv(dbEnv) {
 		names = append(names, dbEnv)
 	}
 	slices.Sort(names)

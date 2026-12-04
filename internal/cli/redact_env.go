@@ -36,7 +36,7 @@ func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecret
 			*connectorSecrets = append(*connectorSecrets, value)
 		}
 	}
-	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	sortSecrets(a.envSecrets)
 	return tokens
 }
 
@@ -54,8 +54,12 @@ func environmentSecrets(environ []string) []string {
 			}
 		}
 	}
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	sortSecrets(secrets)
 	return secrets
+}
+
+func sortSecrets(secrets []string) {
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 }
 
 func redactSecrets(value string, secrets []string) string {

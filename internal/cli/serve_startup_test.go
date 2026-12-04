@@ -40,11 +40,13 @@ func TestServeHandoffSeam(t *testing.T) {
 		name, token string
 		flags       []string
 		code, calls int
+		diagnostic  string
 	}{
-		{name: "no secret", flags: []string{"--addr=invalid"}, code: 1},
-		{name: "secret", token: "example-failure-value", code: 1, calls: 1},
+		{name: "no secret", flags: []string{"--db=:memory:", "--addr=invalid"}, code: 1},
+		{name: "secret", token: "example-failure-value", flags: []string{"--db=:memory:"}, code: 1, calls: 1},
 		{name: "bad flag", token: "example-failure-value", flags: []string{"--unknown"}, code: 2},
-		{name: "veto", token: "example-failure-value", flags: []string{"--db-env=GH_TOKEN"}, code: 2},
+		{name: "veto", token: "example-failure-value", flags: []string{"--db-env=GH_TOKEN"}, code: 2, diagnostic: "invalid or reserved --db-env name"},
+		{name: "conflicting DB flags", token: "example-failure-value", flags: []string{"--db=:memory:", "--db-env=METRONOME_TEST_DB"}, code: 2, diagnostic: "--db and --db-env are mutually exclusive"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cleanStartupEnv(t)
@@ -58,7 +60,7 @@ func TestServeHandoffSeam(t *testing.T) {
 				}
 				return errors.New(test.token)
 			}}
-			args := append([]string{"serve", "--db=:memory:"}, test.flags...)
+			args := append([]string{"serve"}, test.flags...)
 			var sentinel string
 			if test.calls != 0 {
 				sentinel = filepath.Join(t.TempDir(), "intake-started")
@@ -68,6 +70,9 @@ func TestServeHandoffSeam(t *testing.T) {
 			}
 			if code := RunWithDeps(t.Context(), args, &output, &notes, deps); code != test.code || calls != test.calls {
 				t.Fatalf("exit %d, %d handoffs, stderr %q", code, calls, notes.String())
+			}
+			if !strings.Contains(notes.String(), test.diagnostic) {
+				t.Fatalf("missing expected diagnostic %q in %s", test.diagnostic, &notes)
 			}
 			if test.calls != 0 {
 				if output.Len() != 0 || notes.String() != "metronome serve: startup secret handoff failed\n" {

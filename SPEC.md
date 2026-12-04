@@ -203,10 +203,11 @@ Legacy hosted media queries still follow the browser's preference. Hosted themes
   fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
   the combined handoff, not to configs that need no handoff; reduce the config or use supported file-backed secrets.
   Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
-  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels; Notion requires a
-  nonblank value of at least eight bytes. Global name-based masking still requires a nonblank value of at least
-  eight bytes. Ambient GitHub tokens are restored only for eligible GitHub consumers, registered commands and
-  runners, not notify. This does not protect from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
+  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
+  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
+  restored only for eligible GitHub consumers, registered commands and runners, not notify. This does not protect
+  from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
   a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
   secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
   and publish are not covered. See [startup secret handling](docs/operations.md#startup-secret-handling).
