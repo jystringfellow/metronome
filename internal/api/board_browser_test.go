@@ -42,6 +42,8 @@ func boardPageFixture(t *testing.T) (*flow.Engine, *store.Memory, func() time.Ti
 	}
 	readyLimit := 35
 	ok(eng.CreateWorkstream(ctx, "pat", "", "example", flow.PartialLimits{Ready: &readyLimit}))
+	ok(eng.AddOwner(ctx, "pat", "", "example", "pat@example.com"))
+	ok(eng.AddOwner(ctx, "pat", "", "example", "sam@example.com"))
 	ok(eng.CreateWorkstream(ctx, "pat", "", "team", flow.PartialLimits{}))
 	longLabel := strings.Repeat("a", 40)
 	items := []flow.BacklogItem{

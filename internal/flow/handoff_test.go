@@ -301,7 +301,7 @@ func TestHandoffMixedRunnersAndOwnerFence(t *testing.T) {
 	for _, id := range []string{"I5", "I6", "I7", "I8"} {
 		h.ok(h.eng.SetOwner(ctx(), "pat", "", id, "lee"))
 	}
-	h.ok(h.eng.Assign(ctx(), "pat", "", "I5", "laptop"))
+	h.ok(h.eng.Assign(ctx(), "lee", "", "I5", "laptop"))
 	other := handoffPlan(h, "pat", "laptop", "I6")
 	for _, claim := range []flow.PlanClaim{third, other} {
 		runs = append(runs, handoffRun(h, claim.RunID))

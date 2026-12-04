@@ -46,6 +46,7 @@ func TestDispatchUsage(t *testing.T) {
 
 func TestDispatchAssignmentRouting(t *testing.T) {
 	e := newEnv(t)
+	e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 	e.ok("pat", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Assigned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Assigned slice", Repo: "acme/app"}}},
 		{Ref: "ACME-2", Title: "Unassigned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Unassigned slice", Repo: "acme/app"}}},
