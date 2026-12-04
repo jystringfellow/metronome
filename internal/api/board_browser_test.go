@@ -190,7 +190,8 @@ func planGateFixture(t *testing.T) *flow.Engine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}}))
+	ok(eng.ProposeRunPlan(flow.WithRunGrant(ctx, grant), "planner", "", "R1", "I1", []flow.SliceSpec{{Title: "Export CSV", Repo: "acme/app"}},
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}))
 	return eng
 }
 

@@ -42,7 +42,7 @@ func TestRemoteTaskRevisionFenceAndRelease(t *testing.T) {
 				t.Fatal("record request did not replay")
 			}
 			noop := h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", flow.DispatcherPatch{Runner: &spec.Runner}))
-			if len(noop.Events) != 0 || len(h.reload().RecoverableRuns(ref, "runner", h.clock.now)) != 1 {
+			if len(noop.Events) != 0 || len(h.reload().RecoverableRuns(ref, "runner", "execute", h.clock.now)) != 1 {
 				t.Fatal("unchanged definition did not preserve the run")
 			}
 			var change flow.Result
@@ -62,7 +62,7 @@ func TestRemoteTaskRevisionFenceAndRelease(t *testing.T) {
 				t.Fatal("obsolete dispatcher appended a recovery record")
 			}
 			restarted := h.reload()
-			if len(restarted.RecoverableRuns(ref, "runner", h.clock.now)) != 0 {
+			if len(restarted.RecoverableRuns(ref, "runner", "execute", h.clock.now)) != 0 {
 				t.Fatal("obsolete revision is recoverable")
 			}
 			restarted.View(func(s *flow.State) {
@@ -108,7 +108,7 @@ func TestRemoteTaskAdoptionPredicateAndExpiry(t *testing.T) {
 	wantCode(t, err, flow.CodeInvalid)
 	h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", claim.RunID, "T1", []string{"status"}))
 	h.eng = h.reload()
-	if got := h.eng.RecoverableRuns(ref, "runner", h.clock.now); len(got) != 1 || got[0].RunID != claim.RunID || got[0].Status[0] != "status" {
+	if got := h.eng.RecoverableRuns(ref, "runner", "execute", h.clock.now); len(got) != 1 || got[0].RunID != claim.RunID || got[0].Stage != "" || got[0].Status[0] != "status" {
 		t.Fatalf("recoverable = %+v", got)
 	}
 	otherOrigin, otherRevision := ref, ref
@@ -123,7 +123,7 @@ func TestRemoteTaskAdoptionPredicateAndExpiry(t *testing.T) {
 		{otherRevision, "runner", h.clock.now},
 		{ref, "runner", claim.LeaseUntil},
 	} {
-		if got := h.eng.RecoverableRuns(test.ref, test.actor, test.now); len(got) != 0 {
+		if got := h.eng.RecoverableRuns(test.ref, test.actor, "execute", test.now); len(got) != 0 {
 			t.Fatalf("invalid adoption %+v = %+v", test, got)
 		}
 	}
@@ -159,11 +159,21 @@ func TestRemoteTaskStageAttribution(t *testing.T) {
 	plan := h.ok(h.eng.ClaimPlan(hosted, "planner", "", "planner", "default", "I2"))
 	assertDispatcherEvent(t, plan, flow.EvPlanClaimed, &ref)
 	planned, _ := flow.PlanClaimFrom(plan)
-	_, err := h.eng.RecordRemoteTask(hosted, "planner", "", planned.RunID, "T1", []string{"status"})
-	wantCode(t, err, flow.CodeConflict)
+	h.ok(h.eng.RecordRemoteTask(hosted, "planner", "", planned.RunID, "T1", []string{"status"}))
+	replayed := h.reload()
+	if got := replayed.RecoverableRuns(ref, "planner", "plan", h.clock.now); len(got) != 1 || got[0].RunID != planned.RunID || got[0].Stage != "plan" {
+		t.Fatalf("recoverable plans = %+v", got)
+	}
+	if got := replayed.RecoverableRuns(ref, "planner", "execute", h.clock.now); len(got) != 0 {
+		t.Fatalf("plan exposed to execute dispatcher: %+v", got)
+	}
+	h.ok(h.eng.DropPlan(ctx(), "pat", "", "I2"))
+	if got := h.reload().RecoverableRuns(ref, "planner", "plan", h.clock.now); len(got) != 0 {
+		t.Fatalf("superseded plan is recoverable: %+v", got)
+	}
 	release := h.ok(h.eng.ClaimRelease(hosted, "releaser", "", flow.ReleaseClaimRequest{Runner: "releaser", Workstream: "default"}))
 	assertDispatcherEvent(t, release, flow.EvReleaseClaimed, &ref)
 	released, _ := flow.ReleaseClaimFrom(release)
-	_, err = h.eng.RecordRemoteTask(hosted, "releaser", "", released.RunID, "T1", []string{"status"})
+	_, err := h.eng.RecordRemoteTask(hosted, "releaser", "", released.RunID, "T1", []string{"status"})
 	wantCode(t, err, flow.CodeConflict)
 }

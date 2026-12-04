@@ -201,6 +201,9 @@ func writeConfirmPreview(w io.Writer, p flow.Proposal, ask *flow.Flag, item *flo
 			fmt.Fprintln(w, "  after:", spec.After)
 			fmt.Fprintln(w, "  after items:", sourceMetadata(strings.Join(spec.AfterItems, ", ")))
 		}
+		for index, decision := range item.ProposalDecisions {
+			fmt.Fprintf(w, "decision %d: %s\n  assumed answer: %s\n", index+1, sourceMetadata(decision.Question), sourceMetadata(decision.Assumed))
+		}
 	}
 }
 

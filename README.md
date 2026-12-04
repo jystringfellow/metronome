@@ -48,7 +48,8 @@ lists open asks for the current actor, and `get_item` shows one item, its slices
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
 planning a specified ready item without claiming it, drop planning items, sign off releases, and merge ready PRs.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
-An owner can also send back an auto-approved plan before any slice is claimed or has a PR.
+An owner can also send back an auto-approved plan that was not authored in the backlog, before any slice is
+claimed or has a PR.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
 With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
 them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client

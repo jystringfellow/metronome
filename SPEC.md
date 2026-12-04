@@ -35,13 +35,20 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: turn intent into executable pieces.
 - Skills: /refine asks open questions and proposes a risk tier. /slice splits the item into one-session tasks. /spec writes acceptance criteria and a release hypothesis (what should change, measured how).
 - Context: intent.md, AGENTS.md and architecture notes, dependency map.
-- Exit gate: a human approves the plan and confirms the predicted tier. Slices are independent where possible.
+- Exit gate: a human approves the plan and confirms the predicted tier, or the workstream's plan gate approves
+  a qualifying run-token proposal automatically. Slices are independent where possible.
+- A proposal can carry up to 10 open decisions alongside its slices. Each has a question, an assumed answer,
+  optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
+  on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
+  Ask and stop when there is no sensible default; otherwise include the assumption in the proposal.
 
 ### 2.3 Execute
 
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.
 - Context: approved plan, AGENTS.md and repo skills, tool access and sandbox, work claimed through the claim protocol.
+- The execution brief has a top-level `decisions` list, empty when there are none, with approved answers
+  snapshotted at slice claim. Follow them like answered asks, subject to authored guidance and higher-priority rules.
 - Exit gate: runner self-checks pass. A draft PR links back to the work item and plan.
 
 ### 2.4 Test
@@ -238,6 +245,22 @@ The board turns off transitions and animations when the browser prefers reduced 
   - Parked: an ask or a stall timed out. Frees every slot it holds and returns to the front of its stage's queue with handoff notes.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
+
+Plan approval records each assumed answer with the approver's identity and the approval time. The approval
+ask, MCP `my_inbox` and the board show the assumptions. Action-proposal confirmation accepts the assumptions
+and records the confirmer; it does not take overrides. An automatic approval records them as the plan gate
+actor and lists the questions and answers in its verify notice.
+
+For an override, use `metronome plan approve ITEM --revision N --decide K=TEXT` (repeat `--decide` as needed),
+or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revision to the approval API.
+MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
+assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
+an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
+duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
+conflicts. Approvals originally made without a revision still support revisionless retries.
+
+In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
+Send the plan back with the reason instead; automatic amendment is not part of this slice.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -505,10 +528,14 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
-- Hosted remote Execute dispatchers can record a resumable task and its private status command. On restart,
-  a matching dispatcher adopts live leases before claiming, without resubmitting work or issuing a new run
-  token. Unmatched runs expire normally. Replacing or removing a stored dispatcher releases its recorded
-  runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
+- Hosted remote Execute and Plan dispatchers can record a resumable task and its private status command. On restart,
+  a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
+  issuing a new run token. A resumed planning result is proposed on the original run with claimant provenance,
+  without automatic approval or an extra plan revision. The host status command has no run token and cannot ask
+  on the run; the remote agent can still ask with the original token. A superseded run cannot record a late result,
+  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
+  a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
+  close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
 - Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing
@@ -589,8 +616,8 @@ Behavior:
   writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
   inbox actions, not grant them new privileges.
 
-`get_item` reads one item by ID with its slices and their open asks. It and `my_inbox` are available on
-every local stdio MCP session. `my_inbox` lists human review asks without an action
+`get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
+It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release` and
 `merge_pr`. A session with a runner, a run token, or a held run cannot use these writes. The MCP client
@@ -598,11 +625,14 @@ must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
 and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
-if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
+for the item owner, unless the plan was authored in the backlog or a slice has been claimed or has a PR.
+The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
-plan was authored in the backlog. The tool does not withdraw human-approved plans. `start_plan` names a ready
-item explicitly and never claims a run; omitted, empty and whitespace-only IDs are refused, not treated as the
-next ready item. `drop_plan` drops a planning item. Both re-read the shown details before
+plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
+The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
+requested overrides at the pinned revision. `start_plan` names a ready item explicitly and never claims a run;
+omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. `drop_plan` drops a
+planning item. Both re-read the shown details, including any backlog-authored scope for `start_plan`, before
 sending the write to the tracker. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
@@ -618,6 +648,7 @@ cannot use these tools. Confirmation in the person's own MCP client grants no ne
 the client submit the request. For [proposed actions](docs/proposals.md), the tracker separately decides
 whether the signed-in actor may apply the pinned action. An agent acting from another channel signs in as
 itself to propose, and the addressee signs in separately to confirm. Read visibility is not close authority.
+Confirming a plan approval proposal displays and records the pinned plan's assumed decision answers, without overrides.
 For [personal rules](docs/notify.md#personal-rules), the tracker still enforces ownership and copy eligibility.
 
 Adapter anatomy:

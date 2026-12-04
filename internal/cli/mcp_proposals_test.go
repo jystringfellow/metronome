@@ -120,10 +120,10 @@ func (f *verifiedMCP) seedProposals() {
 	}))
 	check(engine.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
 	check(engine.StartPlan(ctx, "planner", "", "", "I1"))
-	check(engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{
+	check(engine.ProposePlanWithDecisions(ctx, "planner", "", "I1", []flow.SliceSpec{
 		{Title: "Export JSON", Repo: "acme/app", Criteria: []string{"Save records"}, Notes: "Preserve keys", Approvers: []string{"team", "pat"}},
 		{Title: "Document export", Repo: "acme/docs", Criteria: []string{"Show examples"}, Notes: "Public docs", Approvers: []string{"pat"}, After: []int{1}, AfterItems: []string{"ACME-2"}},
-	}, "pat"))
+	}, []flow.PlanDecision{{Question: "Which keys are public?", Assumed: "Keep existing keys", Affects: []int{1}}}, "pat"))
 }
 
 func (f *verifiedMCP) draftAnswer(actor, answer, note string) string {
@@ -270,6 +270,10 @@ func TestMCPProposalReadsAndCloseAuthorization(t *testing.T) {
 		t.Fatalf("non-party detail record: %+v", redacted)
 	}
 	before, posts := fixture.engine.LastSeq(), fixture.posts.Load()
+	verifiedToolFailure(t, outsider, "get_proposal", id, "not_found", 404, "unknown proposal "+partyID)
+	if fixture.posts.Load() != posts {
+		t.Fatal("lookup sent a write")
+	}
 	verifiedToolFailure(t, outsider, "decline_proposal", id, "forbidden", 403, "cannot decline proposal "+partyID)
 	verifiedToolFailure(t, bot, "decline_proposal", id, "forbidden", 403, "cannot decline proposal "+partyID)
 	verifiedToolFailure(t, bot, "withdraw_proposal", id, "conflict", 409, "proposal "+partyID+" is declined")
@@ -280,7 +284,16 @@ func TestMCPProposalReadsAndCloseAuthorization(t *testing.T) {
 	}
 	operator.ok("withdraw_proposal", map[string]any{"proposal_id": operatorID}, nil)
 	thirdID := fixture.draftAnswer("bot", "Third answer", "Third note")
+	operator.ok("get_proposal", map[string]any{"proposal_id": thirdID}, &redacted)
+	if !redacted.Redacted {
+		t.Fatalf("operator saw non-party details: %+v", redacted)
+	}
 	operator.ok("withdraw_proposal", map[string]any{"proposal_id": thirdID, "reason": "Operator close"}, nil)
+	fixture.engine.View(func(state *flow.State) {
+		if proposal := state.Proposal(thirdID); proposal.Status != "withdrawn" || proposal.Reason != "Operator close" {
+			t.Errorf("operator did not close the redacted proposal: %+v", proposal)
+		}
+	})
 }
 
 func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
@@ -288,8 +301,10 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 		name, version, kind, flag string
 		tier                      *int
 		wantArgs                  string
+		sliceTarget               bool
 	}{
 		{name: "answer", version: "2025-11-25", kind: "answer", flag: "F1", wantArgs: `{"answer":"Use JSON"}`},
+		{name: "slice answer", kind: "answer", wantArgs: `{"answer":"Use JSON"}`, sliceTarget: true},
 		{name: "predicted tier", kind: "plan_approve", flag: "F2", wantArgs: `{"tier":2}`},
 		{name: "explicit zero", kind: "plan_approve", flag: "F2", tier: intp(0), wantArgs: `{"tier":0}`},
 	} {
@@ -297,12 +312,37 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 			fixture := newVerifiedMCP(t)
 			fixture.seedProposals()
 			engine := fixture.engine
+			itemID, flagID := "I1", test.flag
+			if test.sliceTarget {
+				check := func(result flow.Result, err error) { mustWrite(t, result, err) }
+				itemID = "I2"
+				check(engine.StartPlan(t.Context(), "planner", "", "", itemID))
+				check(engine.ProposePlan(t.Context(), "planner", "", itemID, []flow.SliceSpec{
+					{Title: "Prepare data", Repo: "acme/app", Criteria: []string{"Validate inputs"}},
+				}, "pat"))
+				check(engine.ApprovePlan(t.Context(), "pat", "", itemID, nil))
+				check(engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectSlice, ID: "I2.1"}, flow.AskAnswer, "Which format?", "pat"))
+				engine.View(func(state *flow.State) {
+					for _, flag := range state.Flags {
+						if flag.Subject == (flow.Subject{Kind: flow.SubjectSlice, ID: "I2.1"}) && flag.Question == "Which format?" {
+							flagID = flag.ID
+						}
+					}
+				})
+				if flagID == "" {
+					t.Fatal("missing slice ask")
+				}
+			}
 			var revision int64
 			if test.kind == "plan_approve" {
 				extra, err := engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskApprove, "Unrelated approval", "unrelated")
 				mustWrite(t, extra, err)
 			}
-			engine.View(func(state *flow.State) { revision = state.Items["I1"].ProposalRevision })
+			var initialStatus flow.ItemStatus
+			engine.View(func(state *flow.State) {
+				revision = state.Items[itemID].ProposalRevision
+				initialStatus = state.Items[itemID].Status
+			})
 			preview := func(want ...string) mcpClientOptions {
 				return mcpClientOptions{version: test.version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 					for _, text := range want {
@@ -314,13 +354,16 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 				}}
 			}
 			args := map[string]any{"kind": test.kind, "note": "Draft note"}
-			creationText := []string{test.kind, test.flag, "I1", "Addressee: pat", "Draft note"}
+			creationText := []string{test.kind, "Ask: " + flagID, "Item: " + itemID, "Addressee: pat", "Draft note"}
 			confirmText := []string{test.kind, "proposer: bot", "Draft note"}
 			var planSeq int64
 			wantTier := 2
 			if test.kind == "answer" {
-				args["flag_id"], args["answer"] = test.flag, "Use JSON"
+				args["flag_id"], args["answer"] = flagID, "Use JSON"
 				creationText = append(creationText, "Which format?", "Use JSON")
+				if test.sliceTarget {
+					creationText = append(creationText, "(slice I2.1)")
+				}
 				confirmText = append(confirmText, "question: Which format?", "answer: Use JSON")
 			} else {
 				args["item_id"], planSeq = "I1", revision
@@ -329,7 +372,8 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 				}
 				creationText = append(creationText, "Export records", fmt.Sprintf("Revision: %d", revision), fmt.Sprintf("Tier: %d", wantTier))
 				confirmText = append(confirmText, "Export records (I1)", fmt.Sprintf("revision: %d", revision), fmt.Sprintf("tier: %d", wantTier),
-					"Export JSON", "acme/app", "Save records", "Preserve keys", "team, pat", "Document export", "acme/docs", "Show examples", "Public docs", "after: [1]", "after items: ACME-2")
+					"Export JSON", "acme/app", "Save records", "Preserve keys", "team, pat", "Document export", "acme/docs", "Show examples", "Public docs", "after: [1]", "after items: ACME-2",
+					"decision 1: Which keys are public?", "assumed answer: Keep existing keys")
 			}
 			bot := fixture.peer("bot", preview(creationText...))
 			before := engine.LastSeq()
@@ -342,7 +386,7 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 			}
 			request := fixture.draft.Load()
 			if request == nil || request.Kind != test.kind || request.Note != "Draft note" || string(request.Args) != wantRequestArgs ||
-				(test.kind == "answer" && (request.FlagID != test.flag || request.ItemID != "")) ||
+				(test.kind == "answer" && (request.FlagID != flagID || request.ItemID != "")) ||
 				(test.kind == "plan_approve" && (request.ItemID != "I1" || request.FlagID != "")) {
 				t.Fatalf("outgoing draft: %+v", request)
 			}
@@ -352,12 +396,12 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 				ProposalID string `json:"proposal_id"`
 			}
 			if len(events) != 1 || events[0].Type != flow.EvActionProposed || json.Unmarshal(events[0].Data, &resolved) != nil ||
-				id == "" || resolved.ProposalID != id || resolved.Kind != test.kind || resolved.ItemID != "I1" || resolved.FlagID != test.flag ||
+				id == "" || resolved.ProposalID != id || resolved.Kind != test.kind || resolved.ItemID != itemID || resolved.FlagID != flagID ||
 				resolved.Addressee != "pat" || resolved.PlanSeq != planSeq || string(resolved.Args) != test.wantArgs || resolved.Note != "Draft note" {
 				t.Fatalf("resolved draft: %+v, result: %+v, events: %+v", resolved, created, events)
 			}
 			engine.View(func(state *flow.State) {
-				if state.Flags[test.flag].Closed || state.Items["I1"].Status != flow.ItemPlanning {
+				if state.Flags[flagID].Closed || state.Items[itemID].Status != initialStatus || state.Items[itemID].ProposalRevision != revision {
 					t.Error("draft changed its target")
 				}
 			})
@@ -368,15 +412,21 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 				t.Fatalf("confirmation: %+v, POSTs %d", confirmed, fixture.posts.Load())
 			}
 			engine.View(func(state *flow.State) {
-				if !state.Flags[test.flag].Closed || state.Proposal(id).Status != "confirmed" {
+				if !state.Flags[flagID].Closed || state.Proposal(id).Status != "confirmed" {
 					t.Error("confirmation did not apply")
 				}
-				if test.kind == "answer" && state.Flags[test.flag].Answer != "Use JSON" {
-					t.Errorf("flag answer: %+v", state.Flags[test.flag])
+				if test.kind == "answer" && state.Flags[flagID].Answer != "Use JSON" {
+					t.Errorf("flag answer: %+v", state.Flags[flagID])
 				}
-				item := state.Items["I1"]
-				if test.kind == "plan_approve" && (item.Status != flow.ItemExecuting || item.ConfirmedTier != wantTier || item.ApprovedRevision != revision) {
-					t.Errorf("approved item: %+v", item)
+				if test.kind == "plan_approve" {
+					item := state.Items[itemID]
+					if item.Status != flow.ItemExecuting || item.ConfirmedTier != wantTier || item.ApprovedRevision != revision {
+						t.Errorf("approved item: %+v", item)
+					}
+					if len(item.Decisions) != 1 || item.Decisions[0].Question != "Which keys are public?" ||
+						item.Decisions[0].Answer != "Keep existing keys" || item.Decisions[0].AnsweredBy != "pat" {
+						t.Errorf("recorded decisions: %+v", item.Decisions)
+					}
 				}
 			})
 		})
@@ -452,13 +502,19 @@ func TestMCPProposalConfirmationFreshReads(t *testing.T) {
 		{"new ask owner", "2025-11-25", "bot", "propose_action", map[string]any{"kind": "answer", "flag_id": "F1", "answer": "JSON"}},
 		{"new plan revision", "", "bot", "propose_action", map[string]any{"kind": "plan_approve", "item_id": "I1"}},
 		{"stale draft", "", "pat", "confirm_proposal", map[string]any{"proposal_id": "P1"}},
+		{"stale plan draft", "", "pat", "confirm_proposal", map[string]any{"proposal_id": "P1"}},
 		{"withdrawn draft", "2025-11-25", "pat", "confirm_proposal", map[string]any{"proposal_id": "P1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newVerifiedMCP(t)
 			fixture.seedProposals()
 			engine := fixture.engine
-			if test.tool == "confirm_proposal" {
+			if test.name == "stale plan draft" {
+				result, err := engine.ProposeAction(fixture.actor("bot"), "bot", "", flow.ProposalRequest{
+					Kind: flow.ProposalPlanApprove, ItemID: "I1", Args: json.RawMessage(`{}`),
+				})
+				mustWrite(t, result, err)
+			} else if test.tool == "confirm_proposal" {
 				fixture.draftAnswer("bot", "JSON", "Draft")
 			}
 			var checkpoint atomic.Int64
@@ -467,7 +523,7 @@ func TestMCPProposalConfirmationFreshReads(t *testing.T) {
 				switch test.name {
 				case "new ask owner", "stale draft":
 					_, err = engine.SetOwner(t.Context(), "pat", "", "I1", "new-owner")
-				case "new plan revision":
+				case "new plan revision", "stale plan draft":
 					_, err = engine.ProposePlan(t.Context(), "planner", "", "I1", writeSpec, "pat")
 				case "withdrawn draft":
 					_, err = engine.WithdrawAction(fixture.actor("bot"), "bot", "", "P1", "Changed my mind")

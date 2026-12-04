@@ -15,32 +15,70 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func readPlan(path string) ([]flow.SliceSpec, error) {
+type planFile struct {
+	Slices    []flow.SliceSpec    `json:"slices"`
+	Decisions []flow.PlanDecision `json:"decisions"`
+}
+
+func decodePlanObject(data []byte) (planFile, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var plan planFile
+	if err := dec.Decode(&plan); err != nil {
+		return planFile{}, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return planFile{}, fmt.Errorf("plan must contain one JSON object")
+	}
+	if len(plan.Slices) == 0 {
+		return planFile{}, fmt.Errorf("plan needs at least one slice")
+	}
+	return plan, nil
+}
+
+func readHandPlan(path string) (planFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return planFile{}, err
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return decodePlanObject(data)
+	}
+	var plan planFile
+	err = decodeJSON(path, data, &plan.Slices)
+	return plan, err
+}
+
+func readPlan(path string) (planFile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return planFile{}, err
 	}
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 {
-		return nil, nil
+		return planFile{}, nil
+	}
+	if data[0] == '{' {
+		return decodePlanObject(data)
 	}
 	if data[0] != '[' {
-		return nil, fmt.Errorf("plan must be a JSON array")
+		return planFile{}, fmt.Errorf("plan must be a JSON array or object")
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var specs []flow.SliceSpec
 	if err := dec.Decode(&specs); err != nil {
-		return nil, err
+		return planFile{}, err
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, fmt.Errorf("plan must contain one JSON array")
+		return planFile{}, fmt.Errorf("plan must contain one JSON array")
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("plan needs at least one slice")
+		return planFile{}, fmt.Errorf("plan needs at least one slice")
 	}
-	return specs, nil
+	return planFile{Slices: specs}, nil
 }
 
 func (a *app) reportPlanFailure(ctx context.Context, runID string, err error) {

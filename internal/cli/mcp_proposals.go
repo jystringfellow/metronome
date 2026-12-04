@@ -40,6 +40,7 @@ type actionTarget struct {
 	Revision      int64
 	Tier          int
 	Slices        []flow.SliceSpec
+	Decisions     []flow.PlanDecision
 }
 
 type proposeActionPin struct {
@@ -233,7 +234,7 @@ func prepareConfirmProposal(ctx context.Context, client api.Client, _ string, in
 		if len(item.Proposal) == 0 || item.ProposalRevision != proposal.PlanSeq {
 			return preview, proposalConflict("item %s does not show pinned plan revision %d (board revision %d)", sourceMetadata(proposal.ItemID), proposal.PlanSeq, item.ProposalRevision)
 		}
-		target = actionTarget{ItemID: item.ID, Title: item.Title, Revision: item.ProposalRevision, Slices: item.Proposal}
+		target = actionTarget{ItemID: item.ID, Title: item.Title, Revision: item.ProposalRevision, Slices: item.Proposal, Decisions: item.ProposalDecisions}
 	default:
 		return preview, fmt.Errorf("cannot preview proposal kind %q", sourceMetadata(proposal.Kind))
 	}

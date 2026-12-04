@@ -65,6 +65,9 @@ successful detail lookup: close authorization is separate from read visibility a
   including in redacted views. Stored statuses such as confirmed, declined and withdrawn do not carry
   `stale_reason`. These GETs do not run housekeeping or append events.
 - `POST /v1/proposals/{id}/confirm` takes no body. `/decline` and `/withdraw` accept `{reason?}`.
+  The confirmation preview shows the plan's assumed decision answers. Confirming accepts them and records
+  the confirmer as the answerer.
+  Decision overrides are not action-proposal arguments; use direct plan approval at the proposal revision.
   Once a proposal is confirmed, declined, withdrawn or stale (recorded or computed), new confirm, decline
   and withdraw requests from an authorized caller return 409.
 

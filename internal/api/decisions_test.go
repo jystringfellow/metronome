@@ -1,0 +1,119 @@
+package api_test
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
+)
+
+var proposalDecisions = []flow.PlanDecision{
+	{Question: "Which label?", Assumed: "Export"},
+	{Question: "Which format?", Assumed: "CSV", Affects: []int{1}},
+}
+
+func decisionAPIPlan(t *testing.T, decisions []flow.PlanDecision) (api.Client, api.Board) {
+	t.Helper()
+	server := testServer(t, store.NewMemory())
+	owner := api.Client{BaseURL: server.URL, Actor: "pat", HTTP: server.Client()}
+	planner := owner
+	planner.Actor = "planner"
+	post := func(client api.Client, path string, body any) {
+		t.Helper()
+		if err := client.Post(t.Context(), path, "", body, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	post(owner, "/v1/backlog/intake", api.IntakeRequest{Workstream: "default", Items: &items})
+	post(planner, "/v1/plan/start", api.PlanStartRequest{ItemID: "I1"})
+	post(planner, "/v1/items/I1/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, Decisions: decisions})
+	var board api.Board
+	if err := owner.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Items) != 1 {
+		t.Fatal(board, err)
+	}
+	return owner, board
+}
+
+func TestApprovalAskDecisions(t *testing.T) {
+	owner, board := decisionAPIPlan(t, proposalDecisions)
+	if len(board.Flags) != 1 || board.Flags[0].Ask != flow.AskApprove || !reflect.DeepEqual(board.Items[0].ProposalDecisions, proposalDecisions) {
+		t.Fatal(board)
+	}
+	for _, decision := range proposalDecisions {
+		if !strings.Contains(board.Flags[0].Question, decision.Question+"\n   Assumed: "+decision.Assumed) {
+			t.Fatal(board.Flags[0].Question)
+		}
+	}
+	request := api.ApproveRequest{Revision: &board.Items[0].ProposalRevision, Decisions: []flow.DecisionOverride{{Decision: 1, Answer: "Download"}}}
+	if err := owner.Post(t.Context(), "/v1/items/I1/plan/approve", "approve", request, nil); err != nil {
+		t.Fatal(err)
+	}
+	var approved api.Board
+	if err := owner.Get(t.Context(), "/v1/board", &approved); err != nil {
+		t.Fatal(err)
+	}
+	if got := approved.Items[0].Decisions; len(got) != 2 || got[0].Answer != "Download" || got[0].AnsweredBy != "pat" || got[1].Answer != "CSV" {
+		t.Fatal(got)
+	}
+}
+
+func TestExecutionBriefDecisions(t *testing.T) {
+	for _, withDecisions := range []bool{false, true} {
+		name := "empty"
+		if withDecisions {
+			name = "recorded"
+		}
+		t.Run(name, func(t *testing.T) {
+			var decisions []flow.PlanDecision
+			var overrides []flow.DecisionOverride
+			if withDecisions {
+				decisions, overrides = proposalDecisions, []flow.DecisionOverride{{Decision: 1, Answer: "Download\nrecords"}}
+			}
+			owner, board := decisionAPIPlan(t, decisions)
+			if err := owner.Post(t.Context(), "/v1/items/I1/plan/approve", "approve", api.ApproveRequest{Revision: &board.Items[0].ProposalRevision, Decisions: overrides}, nil); err != nil {
+				t.Fatal(err)
+			}
+			var result flow.Result
+			if err := owner.Post(t.Context(), "/v1/claims", "claim", api.ClaimRequest{RunnerID: "laptop", SliceID: "I1.1"}, &result); err != nil {
+				t.Fatal(err)
+			}
+			claim, ok := flow.ClaimFrom(result)
+			if !ok {
+				t.Fatal(result)
+			}
+			var brief api.Brief
+			if err := owner.Get(t.Context(), "/v1/runs/"+claim.RunID+"/brief", &brief); err != nil {
+				t.Fatal(err)
+			}
+			if brief.Decisions == nil || len(brief.Decisions) != len(decisions) {
+				t.Fatalf("unexpected decisions: %#v", brief.Decisions)
+			}
+			var text strings.Builder
+			api.WriteDecisionsText(&text, brief.Decisions)
+			if !withDecisions {
+				data, err := json.Marshal(brief)
+				if err != nil || !strings.Contains(string(data), `"decisions":[]`) || text.Len() != 0 {
+					t.Fatal(string(data), text.String(), err)
+				}
+				return
+			}
+			if first := brief.Decisions[0]; first.Answer != overrides[0].Answer || first.AnsweredBy != "pat" || first.Assumed != "Export" || first.AnsweredAt.IsZero() || brief.Decisions[1].Answer != "CSV" ||
+				!strings.Contains(text.String(), "answer: Download\n     records (by pat; assumed Export)") {
+				t.Fatal(brief.Decisions, text.String())
+			}
+			var snapshot flow.SliceHistory
+			if err := owner.Get(t.Context(), "/v1/runs/"+claim.RunID+"/history", &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			changed := flow.Item{ID: "I1", Decisions: []flow.DecisionAnswer{{Answer: "a later item value"}}}
+			if projected := api.ExecutionBrief(claim, flow.Slice{}, nil, changed, snapshot); !reflect.DeepEqual(projected.Decisions, brief.Decisions) {
+				t.Fatal(projected.Decisions, brief.Decisions)
+			}
+		})
+	}
+}
