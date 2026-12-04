@@ -61,7 +61,7 @@ Sign-in:
 
 Looking:
   version [--json]                show this CLI and the server's /healthz build without sending credentials
-  board [--workstream NAME | --group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
+  board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
   inbox OWNER                     open asks for one person, oldest first
   events [--after SEQ]            the event log
 

@@ -72,14 +72,23 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
       '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)', fontWeight: 600 },
     }}
     selection={{ ...selection, item: undefined, label }} aria-current={selection.label === label ? 'page' : undefined}>{label} · {count}</BoardLink>;
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  function toggleGroup(sectionKey: string) {
+    setCollapsedGroups(current => {
+      const next = new Set(current);
+      if (next.has(sectionKey)) next.delete(sectionKey);
+      else next.add(sectionKey);
+      return next;
+    });
+  }
   const hasGroups = board.workstreams.some(ws => (ws.groups?.length ?? 0) > 0);
   const grouped = hasGroups ? groupStreams(streams) : [];
-  const renderStreamRow = ({ ws, activeCount, mineCount }: StreamCount, groupPrefix?: string) => {
+  const renderStreamRow = ({ ws, activeCount, mineCount }: StreamCount, sectionKey?: string) => {
     const loops = workstreamLoops(board, ws.name);
-    const healthId = groupPrefix ? `finder-health-${groupPrefix}-${ws.name}` : `finder-health-${ws.name}`;
-    return <Box key={groupPrefix ? `${groupPrefix}:${ws.name}` : ws.name}>
+    const healthId = sectionKey ? `finder-health:${sectionKey}:${ws.name}` : `finder-health-${ws.name}`;
+    return <Box key={sectionKey ? `${sectionKey}:${ws.name}` : ws.name}>
       <Stack direction="row" alignItems="center" gap={0.75}>
-        <BoardLink data-key={groupPrefix ? `ws:${groupPrefix}:${ws.name}` : `ws:${ws.name}`} className="finder-link mono" underline="none"
+        <BoardLink data-key={sectionKey ? `ws:${sectionKey}:${ws.name}` : `ws:${ws.name}`} className="finder-link mono" underline="none"
           selection={{ ...selection, workstream: ws.name, group: undefined, item: undefined }}
           sx={{
             flex: 1, minWidth: 0, px: 1, py: 0.5, borderRadius: '8px', fontSize: '0.875rem', fontWeight: 600,
@@ -126,15 +135,15 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
             '&:hover': { bgcolor: 'var(--surface-2)', color: 'var(--text)' },
             '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' },
           }}
-          aria-current={!selection.workstream && !selection.group ? 'page' : undefined}>All workstreams</BoardLink>}
+          aria-current={!selection.workstream && selection.group === undefined ? 'page' : undefined}>All workstreams</BoardLink>}
         {hasGroups ? grouped.map(group => {
-          const toggleKey = group.name || 'ungrouped';
-          const expanded = Boolean(query.trim()) || !preferences.collapsedGroups.has(toggleKey);
-          return <Box key={toggleKey} className="rail-group" data-group={group.name}>
+          const sectionKey = group.name ? `group:${group.name}` : 'ungrouped';
+          const expanded = Boolean(query.trim()) || !collapsedGroups.has(sectionKey);
+          return <Box key={sectionKey} className="rail-group" data-group={group.name}>
             <Stack direction="row" alignItems="center" gap={0.25}>
-              <IconButton size="small" data-group-toggle={toggleKey} aria-expanded={expanded}
+              <IconButton size="small" data-group-toggle={sectionKey} aria-expanded={expanded}
                 aria-label={`${expanded ? 'Collapse' : 'Expand'} group ${group.label}`}
-                onClick={() => preferences.toggleGroup(toggleKey)}
+                onClick={() => toggleGroup(sectionKey)}
                 sx={{ width: 24, height: 24, fontSize: '0.75rem', color: 'var(--muted)' }}>
                 <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
               </IconButton>
@@ -156,7 +165,7 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
               </Typography>
             </Stack>
             {expanded && <Stack spacing={0.75} sx={{ pl: 1.5, pt: 0.5 }}>
-              {group.streams.map(entry => renderStreamRow(entry, toggleKey))}
+              {group.streams.map(entry => renderStreamRow(entry, sectionKey))}
             </Stack>}
           </Box>;
         }) : streams.map(entry => renderStreamRow(entry))}

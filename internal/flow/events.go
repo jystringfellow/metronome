@@ -925,7 +925,11 @@ func (s *State) apply(e Event) error {
 		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
-		ws.Groups = p.Groups
+		normal, err := NormaliseGroups(p.Groups)
+		if err != nil {
+			return err
+		}
+		ws.Groups = normal
 	case EvPlanClaimed, EvReleaseClaimed:
 		var p itemClaimed
 		if err := json.Unmarshal(e.Data, &p); err != nil {

@@ -1105,7 +1105,19 @@ func TestMCPListWorkGroups(t *testing.T) {
 		t.Fatalf("unexpected platform group list_work: %+v", platformGroup)
 	}
 
-	p.fails("list_work", map[string]any{"workstream": "billing", "group": "platform"}, "workstream and group cannot be combined")
+	var matchingIntersection workResult
+	p.ok("list_work", map[string]any{"workstream": "billing", "group": "platform"}, &matchingIntersection)
+	if len(matchingIntersection.Workstreams) != 1 || matchingIntersection.Workstreams[0].Name != "billing" || len(matchingIntersection.Items) != 1 || matchingIntersection.Items[0].Ref != "ACME-1" {
+		t.Fatalf("unexpected matching intersection list_work: %+v", matchingIntersection)
+	}
+
+	var disjointIntersection workResult
+	p.ok("list_work", map[string]any{"workstream": "search", "group": "pat"}, &disjointIntersection)
+	if len(disjointIntersection.Workstreams) != 0 || len(disjointIntersection.Items) != 0 {
+		t.Fatalf("unexpected disjoint intersection list_work: %+v", disjointIntersection)
+	}
+
+	p.fails("list_work", map[string]any{"workstream": "unknown", "group": "platform"}, "unknown workstream")
 	p.fails("list_work", map[string]any{"group": "bad/group"}, "invalid group")
 
 	if code := p.close(); code != 0 {

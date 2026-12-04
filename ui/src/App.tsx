@@ -140,7 +140,7 @@ export function App() {
   const lookup = board && lookupBoard(board, snapshot.events);
   const candidate = lookup?.items.get(route.item);
   const item = !route.workstream || route.workstream === candidate?.workstream ? candidate : undefined;
-  const workstream = route.workstream ?? (route.group ? undefined : item?.workstream);
+  const workstream = route.workstream ?? (route.group !== undefined ? undefined : item?.workstream);
   const activeGroup = workstream ? undefined : route.group;
   const selection = { ...route, workstream, group: activeGroup };
   const selected = board?.workstreams.find(stream => stream.name === workstream);
@@ -178,7 +178,7 @@ export function App() {
     if (route.item) previousItem.current = { id: route.item, card: route.fromCard };
     document.title = route.item ? `${item ? `${item.ref} ${item.title}` : route.item} · ${instanceName}` :
       selected ? `${selected.name} · ${instanceName}` :
-      activeGroup ? `${activeGroup} · ${instanceName}` : instanceName;
+      activeGroup !== undefined ? `${activeGroup || 'Unknown group'} · ${instanceName}` : instanceName;
   }, [route.item, route.fromCard, item?.ref, item?.title, selected?.name, activeGroup]);
 
   function focusRail(selector: string) {
@@ -220,7 +220,8 @@ export function App() {
           finder[0].focus();
         } else if (event.key === 'Enter') {
           const workstreams = visible(document, '#workstreams [data-key^="ws:"].finder-link');
-          if (workstreams.length === 1) workstreams[0].click();
+          const unique = new Set(workstreams.map(link => link.getAttribute('href')));
+          if (unique.size === 1) workstreams[0].click();
         }
         return;
       }
@@ -310,10 +311,10 @@ export function App() {
   const streams = [...counts.values()].filter(stream => visibleStream(stream) &&
     (stream.ws.name.toLowerCase().includes(normalized) || (stream.ws.groups ?? []).some(group => group.includes(normalized))));
   const hasGroups = !!board?.workstreams.some(ws => (ws.groups?.length ?? 0) > 0);
-  const groupStreamsSet = activeGroup && board ? groupWorkstreams(board.workstreams, activeGroup) : undefined;
-  const overviewStreams = activeGroup ? streams.filter(stream => stream.ws.groups?.includes(activeGroup)) : streams;
-  const groupTotalWorkstreams = activeGroup && board ? board.workstreams.filter(ws => ws.groups?.includes(activeGroup)).length : board?.workstreams.length ?? 0;
-  const groupedOverview = hasGroups && !activeGroup ? groupStreams(overviewStreams) : [];
+  const groupStreamsSet = activeGroup !== undefined && board ? groupWorkstreams(board.workstreams, activeGroup) : undefined;
+  const overviewStreams = activeGroup !== undefined ? streams.filter(stream => activeGroup !== '' && stream.ws.groups?.includes(activeGroup)) : streams;
+  const groupTotalWorkstreams = activeGroup !== undefined && board ? board.workstreams.filter(ws => activeGroup !== '' && ws.groups?.includes(activeGroup)).length : board?.workstreams.length ?? 0;
+  const groupedOverview = hasGroups && activeGroup === undefined ? groupStreams(overviewStreams) : [];
   const matches = normalized ? board?.items.filter(entry => active(entry) && visibleStream(counts.get(entry.workstream)) &&
     (route.filter !== 'mine' || mine.has(entry.id)) && matchesItem(entry)).slice(0, 8) ?? [] : [];
   const full = board && lookup && scopedBoard(board, { workstream, group: activeGroup }, lookup, mine, preferences.favorites);
@@ -333,7 +334,8 @@ export function App() {
   const totalReady = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
   const totalReview = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.review, 0);
   const approverCap = board?.limits?.per_approver ?? 0;
-  const approverEntries = Object.entries(board?.usage?.per_approver ?? {}).sort();
+  const approverUsage = activeGroup !== undefined ? scoped?.usage?.per_approver : board?.usage?.per_approver;
+  const approverEntries = Object.entries(approverUsage ?? {}).sort();
   const anyOverCap = approverEntries.some(([, used]) => used > approverCap);
   const approverLine = approverEntries.map(([name, used]) => `${name} ${used}/${approverCap}${used > approverCap ? ' over cap' : ''}`).join(' · ');
 
@@ -387,7 +389,7 @@ export function App() {
           <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
             <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
               <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected || activeGroup ? 'mono' : undefined}>
-                {selected?.name ?? activeGroup ?? 'Workstream overview'}
+                {selected?.name ?? (activeGroup !== undefined ? activeGroup || 'Unknown group' : 'Workstream overview')}
               </Typography>
               {selected && <Star name={selected.name} preferences={preferences} />}
               {selected && !!selected.groups?.length && <Stack direction="row" gap={0.5} flexWrap="wrap" aria-label="Workstream groups">
@@ -400,7 +402,7 @@ export function App() {
                   }}
                   className="mono">{group}</BoardLink>)}
               </Stack>}
-              {!selected && activeGroup && <>
+              {!selected && activeGroup !== undefined && <>
                 <Chip size="small" data-tone="info" label="Group" />
                 <BoardLink underline="hover" data-key="clear-group" selection={{ ...selection, group: undefined, item: undefined }}
                   sx={{ fontSize: '0.875rem' }}>All workstreams</BoardLink>
@@ -419,7 +421,7 @@ export function App() {
           {board && full && scoped && lookup && <>
             {!selected && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
               <SummaryTile label="Workstreams" value={overviewStreams.length}
-                note={activeGroup ? `in ${activeGroup} (${groupTotalWorkstreams} total)` : `of ${board.workstreams.length} total`} />
+                note={activeGroup !== undefined ? `of ${groupTotalWorkstreams} in group` : `of ${board.workstreams.length} total`} />
               <SummaryTile label="Needs attention" value={attention.length} highlight={attention.length > 0}
                 note={attentionSummary(attention)} />
               <SummaryTile label="Running" value={totalRuns}
@@ -442,13 +444,13 @@ export function App() {
                   <Typography component="h2" variant="h6" mb={1}>My work</Typography>
                   <Stack spacing={1}>{myWork.map(entry => <ItemCard key={entry.id} item={entry} {...{ lookup, selection, changes }} />)}</Stack>
                 </Box>}
-                {activeGroup && groupTotalWorkstreams === 0 ? <Alert severity="warning">No workstreams in group {activeGroup}. <BoardLink
+                {activeGroup !== undefined && groupTotalWorkstreams === 0 ? <Alert severity="warning">{activeGroup ? `No workstreams in group ${activeGroup}.` : 'No group specified.'} <BoardLink
                   data-key="empty-group" selection={{ ...selection, group: undefined, item: undefined }}>Show all workstreams</BoardLink></Alert> :
-                overviewStreams.length ? hasGroups && !activeGroup ? <Stack spacing={2.5} className="overview-groups">
+                overviewStreams.length ? hasGroups && activeGroup === undefined ? <Stack spacing={2.5} className="overview-groups">
                   {groupedOverview.map(group => {
                     const groupRuns = group.streams.reduce((sum, entry) => sum + entry.runs, 0);
                     const groupAsks = group.streams.reduce((sum, entry) => sum + entry.asks, 0);
-                    const groupKey = group.name || 'ungrouped';
+                    const groupKey = group.name ? `group:${group.name}` : 'ungrouped';
                     return <Stack key={groupKey} component="section" className="overview-group" data-group={group.name} spacing={1.25}>
                       <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
                         <Typography component="h2" variant="h6" className={group.name ? 'mono' : undefined} sx={{ fontWeight: 700 }}>

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func (h *harness) workstream(name string, limits flow.PartialLimits) {
@@ -411,4 +412,14 @@ func TestWorkstreamGroups(t *testing.T) {
 			t.Fatalf("expected cleared groups, got %v", s.Workstreams["example"].Groups)
 		}
 	})
+
+	badStore := store.NewMemory()
+	if _, err := badStore.Append(ctx(), []flow.Event{
+		{ID: "bad-groups", Type: flow.EvWorkstreamGroupsSet, Data: []byte(`{"workstream":"default","groups":["bad/group"]}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.NewEngine(ctx(), flow.DefaultConfig(), badStore, nil); flow.CodeOf(err) != flow.CodeInvalid {
+		t.Fatalf("expected invalid error replaying malformed groups, got %v", err)
+	}
 }

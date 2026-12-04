@@ -138,7 +138,8 @@ deduplicated, sorted, up to 50 per workstream), configured in the instance file 
 workstream owner or operator via `workstream set NAME --groups ...` or `POST /v1/workstreams/{name}/groups`
 (recorded as `workstream_groups_set`). `GET /v1/workstreams?group=NAME`, `GET /v1/board?group=NAME`,
 `workstream list --group NAME`, `board --group NAME`, and MCP `list_work` (`group`) scope results to that
-group (`workstream` and `group` cannot be combined on `/v1/board`). When any workstream has groups, the web board organizes the
+group; repeated `group` query parameters are rejected with 400, and combining `workstream` with `group` on
+`/v1/board` returns their intersection with 200 (or 404 if `workstream` is unknown). When any workstream has groups, the web board organizes the
 finder rail into collapsible group sections (plus Ungrouped when needed), groups overview cards by section,
 and supports shareable `/?group=NAME` scoped views. When no workstream has groups, the board keeps its flat
 finder and overview layout.

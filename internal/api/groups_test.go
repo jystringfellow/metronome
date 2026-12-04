@@ -47,6 +47,18 @@ func TestWorkstreamGroupsAPI(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec
 	}
+	assertEmptyBoardJSON := func(t *testing.T, body []byte) {
+		t.Helper()
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("decode raw board JSON: %v\n%s", err, body)
+		}
+		for _, field := range []string{"workstreams", "items", "slices", "runs", "flags", "loops"} {
+			if string(raw[field]) != "[]" {
+				t.Fatalf("raw JSON field %q = %s, want [] (full: %s)", field, raw[field], body)
+			}
+		}
+	}
 
 	if rec := do("POST", "/v1/workstreams/billing/groups", "pat", `{"groups":["Platform","pat"]}`); rec.Code != http.StatusOK {
 		t.Fatalf("set billing groups: %d %s", rec.Code, rec.Body.String())
@@ -88,17 +100,44 @@ func TestWorkstreamGroupsAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("board empty group: %d %s", rec.Code, rec.Body.String())
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &board); err != nil || len(board.Workstreams) != 0 || len(board.Items) != 0 {
-		t.Fatalf("expected empty grouped board: %+v %v", board, err)
+	assertEmptyBoardJSON(t, rec.Body.Bytes())
+
+	rec = do("GET", "/v1/board?workstream=billing&group=platform", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("matching intersection: %d %s", rec.Code, rec.Body.String())
+	}
+	var rawMatch map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawMatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &board); err != nil {
+		t.Fatal(err)
+	}
+	if len(board.Workstreams) != 1 || board.Workstreams[0].Name != "billing" || len(board.Items) != 1 || board.Items[0].Ref != "ACME-1" ||
+		string(rawMatch["slices"]) != "[]" || string(rawMatch["runs"]) != "[]" || string(rawMatch["flags"]) != "[]" || string(rawMatch["loops"]) != "[]" {
+		t.Fatalf("unexpected matching intersection: %+v raw=%s", board, rec.Body.String())
 	}
 
-	if rec := do("GET", "/v1/workstreams?group=bad/group", "", ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid workstreams group: %d %s", rec.Code, rec.Body.String())
+	rec = do("GET", "/v1/board?workstream=search&group=pat", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disjoint intersection: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := do("GET", "/v1/board?group=bad/group", "", ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid board group: %d %s", rec.Code, rec.Body.String())
+	assertEmptyBoardJSON(t, rec.Body.Bytes())
+
+	if rec := do("GET", "/v1/board?workstream=unknown&group=platform", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown workstream with group: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := do("GET", "/v1/board?workstream=billing&group=platform", "", ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("combined workstream and group: %d %s", rec.Code, rec.Body.String())
+
+	for _, target := range []string{
+		"/v1/workstreams?group=",
+		"/v1/workstreams?group=bad/group",
+		"/v1/workstreams?group=pat&group=platform",
+		"/v1/board?group=",
+		"/v1/board?group=bad/group",
+		"/v1/board?group=pat&group=platform",
+	} {
+		if rec := do("GET", target, "", ""); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d (%s), want 400", target, rec.Code, rec.Body.String())
+		}
 	}
 }

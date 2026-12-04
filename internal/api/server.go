@@ -330,14 +330,10 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("GET /v1/runs/{id}/plan-history", s.planHistory)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
-		var group string
-		if r.URL.Query().Has("group") {
-			var err error
-			group, err = flow.NormaliseGroup(r.URL.Query().Get("group"))
-			if err != nil {
-				writeError(w, err)
-				return
-			}
+		group, err := parseGroupQuery(r)
+		if err != nil {
+			writeError(w, err)
+			return
 		}
 		eng.View(func(st *flow.State) {
 			views := st.WorkstreamViews()
@@ -730,19 +726,22 @@ func (s *server) takeBackPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, preview)
 }
 
+func parseGroupQuery(r *http.Request) (string, error) {
+	values, ok := r.URL.Query()["group"]
+	if !ok {
+		return "", nil
+	}
+	if len(values) > 1 {
+		return "", &flow.Error{Code: flow.CodeInvalid, Message: "group may only be given once"}
+	}
+	return flow.NormaliseGroup(values[0])
+}
+
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("workstream")
-	var group string
-	if r.URL.Query().Has("group") {
-		var err error
-		group, err = flow.NormaliseGroup(r.URL.Query().Get("group"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-	}
-	if ws != "" && group != "" {
-		writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "workstream and group cannot be combined"})
+	group, err := parseGroupQuery(r)
+	if err != nil {
+		writeError(w, err)
 		return
 	}
 	var label string
