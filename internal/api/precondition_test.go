@@ -117,7 +117,11 @@ func TestPlanRevisionPreconditions(t *testing.T) {
 			if !replay.Duplicate || len(first.Events) == 0 || !reflect.DeepEqual(first.Events, replay.Events) || item().ProposalRevision != revision {
 				t.Fatal(first, replay, item())
 			}
+			beforeConflict := engine.LastSeq()
 			refuse("confirmed", revision+1)
+			if events := engine.EventsAfter(beforeConflict, 0); len(events) != 0 {
+				t.Fatalf("different-revision replay appended events: %+v", events)
+			}
 			client.Actor = "sam"
 			refuse("confirmed", revision)
 		})
