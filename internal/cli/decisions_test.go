@@ -78,20 +78,20 @@ func TestApprovePlanDecisionsCLI(t *testing.T) {
 	}
 }
 
-func TestApprovePlanDecisionsCLISendBack(t *testing.T) {
+func TestApprovePlanDecisionsCLIAmend(t *testing.T) {
 	env := mcpDecisionPlan(t)
 	revision := strconv.FormatInt(env.board().Items[0].ProposalRevision, 10)
-	if out, code := env.run("pat", "plan", "approve", "I1", "--revision", revision, "--decide", "2=JSON"); code == 0 || !strings.Contains(out, "affects slices") {
-		t.Fatal(code, out)
+	env.ok("pat", "plan", "approve", "I1", "--revision", revision, "--decide", "2=JSON")
+	if board := env.board(); board.Items[0].Amend == nil || !board.Slices[0].AmendHold {
+		t.Fatal(board)
 	}
-	env.ok("pat", "plan", "send-back", "I1", "--reason", "Use JSON")
 	brief := decodeBrief(t, env.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1", "--json"))
-	if brief["history"]["send_back_reason"] != "Use JSON" {
+	if brief["history"]["reason"] != "amend" || len(brief["history"]["baseline"].([]any)) != 1 {
 		t.Fatal(brief)
 	}
-	corrected := strings.ReplaceAll(decisionPlan, `"CSV"`, `"JSON"`)
-	env.ok("planner", "plan", "propose", "I1", "--run", brief["claim"]["run_id"].(string), "--slices", env.file("replacement.json", json.RawMessage(corrected)))
-	env.ok("pat", "plan", "approve", "I1")
+	patch := []flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "acme/app"}}
+	env.ok("planner", "plan", "propose", "I1", "--run", brief["claim"]["run_id"].(string), "--slices", env.file("replacement.json", patch))
+	env.ok("pat", "plan", "approve", "I1", "--revision", strconv.FormatInt(env.board().Items[0].Amend.Revision, 10))
 	if answers := env.board().Items[0].Decisions; len(answers) != 2 || answers[1].Answer != "JSON" {
 		t.Fatal(answers)
 	}
@@ -142,8 +142,23 @@ func TestStaleDecisions(t *testing.T) {
 		}
 		return out.Item
 	}
+	if item := read(flow.ItemPlanning); len(item.ProposalDecisions) != 2 || item.ProposalDecisions[1].Assumed != "CSV" || len(item.Decisions) != 0 {
+		t.Fatal(item)
+	}
 	env.ok("pat", "plan", "approve", "I1")
-	if item := read(flow.ItemExecuting); len(item.Decisions) != 2 {
+	approved := read(flow.ItemExecuting)
+	if len(approved.Decisions) != 2 {
+		t.Fatal(approved)
+	}
+	if out, code := env.run("planner", "plan", "decide", "I1", "--revision", strconv.FormatInt(approved.DecisionRevision, 10), "--decide", "1=Download"); code == 0 || !strings.Contains(out, "only the item owner") {
+		t.Fatal(out, code)
+	}
+	oldPin := strconv.FormatInt(approved.DecisionRevision, 10)
+	env.ok("pat", "plan", "decide", "I1", "--revision", oldPin, "--decide", "1=Download")
+	if out, code := env.run("pat", "plan", "decide", "I1", "--revision", oldPin, "--decide", "1=Convert"); code == 0 || !strings.Contains(out, "changed or are not editable") {
+		t.Fatal(out, code)
+	}
+	if item := read(flow.ItemExecuting); item.Decisions[0].Answer != "Download" || item.Amend != nil || item.ProposalRevision != approved.ProposalRevision {
 		t.Fatal(item)
 	}
 	env.ok("pat", "plan", "send-back", "I1", "--reason", "More detail")
@@ -213,16 +228,15 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
 			},
 		}, mcpArgs("pat", "--write")...)
-		peer.fails("approve_plan", map[string]any{"item_id": "I1", "decisions": []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}}}, "affects slices")
-		if len(forms) != 0 || posted.Revision != nil || env.board().Items[0].ProposalRevision != revision {
-			t.Fatal(forms, posted)
-		}
-		overrides := []flow.DecisionOverride{{Decision: 2, Answer: "CSV"}, {Decision: 1, Answer: "Download"}}
+		overrides := []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}, {Decision: 1, Answer: "Download"}}
 		peer.ok("approve_plan", map[string]any{"item_id": "I1", "decisions": overrides}, nil)
 		want := []flow.DecisionOverride{overrides[1], overrides[0]}
 		if len(forms) != 1 || !strings.Contains(forms[0], "Decision 1: \"Which label?\"\nAssumed: \"Export\"\nAnswer: \"Download\"") ||
-			!strings.Contains(forms[0], "Decision 2: \"Which format?\"\nAssumed: \"CSV\"\nAnswer: \"CSV\"") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, want) {
+			!strings.Contains(forms[0], "Decision 2: \"Which format?\"\nAssumed: \"CSV\"\nAnswer: \"JSON\"") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, want) {
 			t.Fatal(forms, posted)
+		}
+		if board := env.board(); board.Items[0].Amend == nil || !board.Slices[0].AmendHold {
+			t.Fatal(board)
 		}
 	})
 	t.Run("quote multiline questions", func(t *testing.T) {

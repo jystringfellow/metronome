@@ -40,7 +40,8 @@ Metronome is a design and an early proof of concept.
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
 [automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,
-slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
+slice notes, dependencies and recorded decisions in their briefs. Owners can record changed answers with
+`plan decide`; changes to unclaimed affected slices queue a targeted amend. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
 steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
@@ -57,7 +58,8 @@ respectively, so the tracker can reject a stale confirmation. Assignment and ask
 rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
 An owner can also send back an auto-approved plan that was not authored in the backlog, before any slice is
-claimed or has a PR.
+claimed or has a PR and while no amend proposal is pending. A pending amend is approved or declined at its own
+revision without withdrawing the baseline.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
 With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
 them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client

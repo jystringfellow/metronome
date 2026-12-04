@@ -82,6 +82,9 @@ func prepareChangeOwner(ctx context.Context, client api.Client, _ string, input 
 	}
 	var asks []string
 	for _, flag := range board.Flags {
+		if item.IsHandAmendApprovalAsk(flag.Subject, flag.Ask) {
+			continue
+		}
 		if !flag.Closed && flag.Owner == item.Owner && subjects[flag.Subject] {
 			asks = append(asks, fmt.Sprintf("- %s on %s %s (%s): %q", flag.ID, flag.Subject.Kind, flag.Subject.ID, flag.Ask, flag.Question))
 		}

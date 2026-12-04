@@ -51,6 +51,9 @@ func (d *decider) changeOwner(it *Item, owner string, source, driver bool) {
 	if owner != it.Owner {
 		p.Approver = it.Approver != "" && it.Approver == it.Owner
 		for _, f := range d.s.Flags {
+			if it.IsHandAmendApprovalAsk(f.Subject, f.Ask) {
+				continue
+			}
 			if !f.Closed && !d.closedFlags[f.ID] && f.Owner == it.Owner && d.s.subjectOnItem(f.Subject, it.ID) {
 				p.Flags = append(p.Flags, f.ID)
 			}
@@ -107,6 +110,9 @@ func (s *State) applyOwnerChange(p itemOwnerChanged, seq int64) error {
 	it.OwnerDriven = it.OwnerDriven || p.Driver
 	if p.Approver {
 		it.Approver = p.Owner
+	}
+	if amend := it.Amend; amend != nil && amend.Source != proposalHand && amend.Approver == p.Previous {
+		amend.Approver = p.Owner
 	}
 	for _, id := range p.Flags {
 		if p.Owner != p.Previous {

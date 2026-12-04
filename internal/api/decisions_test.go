@@ -2,9 +2,13 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -16,9 +20,17 @@ var proposalDecisions = []flow.PlanDecision{
 	{Question: "Which format?", Assumed: "CSV", Affects: []int{1}},
 }
 
-func decisionAPIPlan(t *testing.T, decisions []flow.PlanDecision) (api.Client, api.Board) {
+func decisionAPIPlan(t *testing.T, decisions []flow.PlanDecision, siblings ...flow.SliceSpec) (api.Client, api.Board) {
 	t.Helper()
-	server := testServer(t, store.NewMemory())
+	storage := store.NewMemory()
+	engine, err := flow.NewEngine(t.Context(), operatedConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := api.NewService()
+	service.Ready(engine, storage)
+	server := httptest.NewServer(service)
+	t.Cleanup(server.Close)
 	owner := api.Client{BaseURL: server.URL, Actor: "pat", HTTP: server.Client()}
 	planner := owner
 	planner.Actor = "planner"
@@ -31,7 +43,7 @@ func decisionAPIPlan(t *testing.T, decisions []flow.PlanDecision) (api.Client, a
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
 	post(owner, "/v1/backlog/intake", api.IntakeRequest{Workstream: "default", Items: &items})
 	post(planner, "/v1/plan/start", api.PlanStartRequest{ItemID: "I1"})
-	post(planner, "/v1/items/I1/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, Decisions: decisions})
+	post(planner, "/v1/items/I1/plan/propose", api.ProposeRequest{Slices: append([]flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, siblings...), Decisions: decisions})
 	var board api.Board
 	if err := owner.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Items) != 1 {
 		t.Fatal(board, err)
@@ -60,6 +72,84 @@ func TestApprovalAskDecisions(t *testing.T) {
 	if got := approved.Items[0].Decisions; len(got) != 2 || got[0].Answer != "Download" || got[0].AnsweredBy != "pat" || got[1].Answer != "CSV" {
 		t.Fatal(got)
 	}
+}
+
+func TestApproveDecisionsBoardSession(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(fixture.eng.AddOwner(ctx, "operator", "", "default", "pat"))
+	ok(fixture.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Export", Owner: "pat"}}))
+	ok(fixture.eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(fixture.eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "example/app"}}, proposalDecisions, "pat"))
+	var revision int64
+	fixture.eng.View(func(state *flow.State) { revision = state.Items["I1"].ProposalRevision })
+	request := fixture.marked(boardApprove, fixture.signIn("pat", "pat-sub", time.Minute))
+	request.key = "approve-decisions"
+	body := func(pin int64, answer string) string {
+		return fmt.Sprintf(`{"proposal_revision":%d,"decisions":[{"decision":2,"answer":%q}]}`, pin, answer)
+	}
+	before := fixture.eng.LastSeq()
+	request.body = body(revision-1, "JSON")
+	fixture.request(request).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("stale approval wrote events")
+	}
+	request.body = body(revision, "JSON")
+	fixture.request(request).check(t, http.StatusOK)
+	fixture.eng.View(func(state *flow.State) {
+		item := state.Items["I1"]
+		if len(item.Decisions) != 2 || item.Decisions[1].Answer != "JSON" || item.Decisions[1].AnsweredBy != "pat" ||
+			item.Amend == nil || !state.Slices["I1.1"].AmendHold {
+			t.Fatalf("signed-in override did not queue an amend: %+v", item)
+		}
+	})
+	before = fixture.eng.LastSeq()
+	replay := fixture.request(request)
+	replay.check(t, http.StatusOK)
+	if !boardDecode[flow.Result](t, replay).Duplicate {
+		t.Fatal("exact approval retry was not a duplicate")
+	}
+	request.body = body(revision, "XML")
+	fixture.request(request).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("approval retries wrote events")
+	}
+
+	proposeAmend := func(title string) int64 {
+		t.Helper()
+		claim, err := fixture.eng.ClaimPlan(flow.WithAuth(ctx, fixture.issuer.URL, "planner-sub"), "planner", "", "laptop", "default", "I1")
+		ok(claim, err)
+		grant, err := fixture.eng.RunGrant(claim.RunToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", grant.RunID, "I1", []flow.SliceSpec{{Replaces: 1, Title: title, Repo: "example/app"}}))
+		var pin int64
+		fixture.eng.View(func(state *flow.State) { pin = state.Items["I1"].Amend.Revision })
+		return pin
+	}
+	first := proposeAmend("First JSON patch")
+	decline := fixture.marked(boardSendBack, request.cookies...)
+	decline.key, decline.body = "decline-amend", fmt.Sprintf(`{"revision":%d,"reason":"Revise"}`, first)
+	fixture.request(decline).check(t, http.StatusOK)
+	current := proposeAmend("Revised JSON patch")
+	before = fixture.eng.LastSeq()
+	for _, stale := range []int64{revision, first} {
+		request.key, request.body = fmt.Sprintf("stale-approve-%d", stale), fmt.Sprintf(`{"proposal_revision":%d}`, stale)
+		fixture.request(request).check(t, http.StatusConflict)
+		decline.key, decline.body = fmt.Sprintf("stale-decline-%d", stale), fmt.Sprintf(`{"revision":%d,"reason":"Revise"}`, stale)
+		fixture.request(decline).check(t, http.StatusConflict)
+	}
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("stale amend actions wrote events")
+	}
+	request.key, request.body = "approve-amend", fmt.Sprintf(`{"proposal_revision":%d}`, current)
+	fixture.request(request).check(t, http.StatusOK)
+	fixture.eng.View(func(state *flow.State) {
+		if item, slice := state.Items["I1"], state.Slices["I1.1"]; item.Amend != nil || item.ApprovedRevision != revision || slice.AmendHold || slice.Title != "Revised JSON patch" {
+			t.Fatal(item, slice)
+		}
+	})
 }
 
 func TestStaleDecisions(t *testing.T) {
@@ -111,7 +201,7 @@ func TestExecutionBriefDecisions(t *testing.T) {
 			if withDecisions {
 				decisions, overrides = proposalDecisions, []flow.DecisionOverride{{Decision: 1, Answer: "Download\nrecords"}}
 			}
-			owner, board := decisionAPIPlan(t, decisions)
+			owner, board := decisionAPIPlan(t, decisions, flow.SliceSpec{Title: "Document", Repo: "acme/docs"})
 			if err := owner.Post(t.Context(), "/v1/items/I1/plan/approve", "approve", api.ApproveRequest{Revision: &board.Items[0].ProposalRevision, Decisions: overrides}, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -143,13 +233,27 @@ func TestExecutionBriefDecisions(t *testing.T) {
 				!strings.Contains(text.String(), "answer: Download\n     records (by pat; assumed Export)") {
 				t.Fatal(brief.Decisions, text.String())
 			}
-			var snapshot flow.SliceHistory
-			if err := owner.Get(t.Context(), "/v1/runs/"+claim.RunID+"/history", &snapshot); err != nil {
-				t.Fatal(err)
+			post := func(path, key string, request, result any) {
+				t.Helper()
+				if err := owner.Post(t.Context(), path, key, request, result); err != nil {
+					t.Fatal(err)
+				}
 			}
-			changed := flow.Item{ID: "I1", Decisions: []flow.DecisionAnswer{{Answer: "a later item value"}}}
-			if projected := api.ExecutionBrief(claim, flow.Slice{}, nil, changed, snapshot); !reflect.DeepEqual(projected.Decisions, brief.Decisions) {
-				t.Fatal(projected.Decisions, brief.Decisions)
+			post("/v1/items/I1/plan/decide", "edit", api.DecideRequest{Revision: &board.Items[0].ProposalRevision,
+				Decisions: []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}}}, nil)
+			post("/v1/claims", "claim-next", api.ClaimRequest{RunnerID: "other", SliceID: "I1.2"}, &result)
+			next, ok := flow.ClaimFrom(result)
+			if !ok || next.SliceID != "I1.2" {
+				t.Fatal(result)
+			}
+			var oldBrief, nextBrief api.Brief
+			for runID, into := range map[string]*api.Brief{claim.RunID: &oldBrief, next.RunID: &nextBrief} {
+				if err := owner.Get(t.Context(), "/v1/runs/"+runID+"/brief", into); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(oldBrief.Decisions, brief.Decisions) || len(nextBrief.Decisions) != 2 || nextBrief.Decisions[1].Answer != "JSON" {
+				t.Fatal(oldBrief.Decisions, nextBrief.Decisions)
 			}
 		})
 	}
