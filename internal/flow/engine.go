@@ -271,6 +271,9 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			}
 			prior = append(prior, ev)
 		}
+		if check, ok := ctx.Value(handoffReplayKey{}).(handoffReplayCheck); ok && !check(prior) {
+			return Result{}, fail(CodeConflict, "request ID was already used with different handoff arguments or candidates")
+		}
 		return Result{Events: prior, Duplicate: true, ProposalID: proposalID}, nil
 	}
 	if lifetimeErr != nil {

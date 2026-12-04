@@ -252,6 +252,28 @@ closed items. It does not close destination claims or reclaim work for the sourc
 command accepts run tokens. Requests through the engine's execute path cannot reuse a handoff's
 request ID for another operation or use another operation's request ID for a handoff.
 
+To preview without writing, use the signed-in endpoints `GET /v1/handoffs/preview` (query parameters
+`from`, `to`, optional `workstream` and boolean `release_running`) and
+`GET /v1/handoffs/{id}/take-back/preview`. The first returns moves with current assignments, runs to
+release and skips; the second returns restore targets (including unassigned) and skips. Preview takes
+no note, does not run lease housekeeping or consume a request ID, and is not available to run tokens.
+Take-back preview requires the same permission as take-back itself.
+
+Send `expected: {"items":[...],"runs":[...]}` to `POST /v1/handoffs`, or `expected: {"items":[...]}` to
+`POST /v1/handoffs/{id}/take-back`, to require exactly the previewed IDs (in any order). The tracker
+compares them after housekeeping and returns 409 without handoff changes on a mismatch. Housekeeping
+can still record an expired lease. Omitting `expected` keeps the unconditioned behavior, including
+empty-body take-back.
+
+An `item_handed_off` payload identifies the item and new handoff, source and destination runners,
+workstream filter, note and previous assignment. A handoff `run_closed` payload identifies the run and
+item with `reason: released`, `via: handoff` and the associated handoff ID if any. A release-only batch
+can reference an existing handoff but does not create one. On conditioned handoffs, both payloads
+include `request` with `from`, `to`, `workstream`, `note`, `release_running` and the sorted `expected`
+IDs. This binds a retry to the original arguments and full committed set, not the current state.
+An unconditioned handoff or take-back stores no `request` object; a conditioned take-back retry checks
+the handoff ID and restored item IDs from its events.
+
 ## Plan gate
 
 By default, a person approves each plan. Workstream owners and instance operators can change the gate at
@@ -910,14 +932,18 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices at the shown revision and tier. |
 | `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. Only the owner can send back an automatically approved plan, and only before any slice is claimed or has a PR. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Does not claim a run. |
+| `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. The tracker checks the confirmed authored scope at write time, including when there is no proposal. Does not claim a run or select the next item. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
+| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
+| `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
+The handoff tools re-read the [handoff previews](#hand-off-to-another-runner) and send the confirmed
+sets as `expected`, so a change between the final read and the write also requires a new confirmation.
 
 Confirmation protects against an agent acting through someone else's MCP client. It does not protect
 against a client the agent controls: an agent that can drive the client's form can confirm its own actions.

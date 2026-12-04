@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,188 @@ func handoffRun(h *harness, id string) flow.Run {
 	var out flow.Run
 	h.eng.View(func(s *flow.State) { out = *s.Runs[id] })
 	return out
+}
+
+func TestHandoffConditionedReplay(t *testing.T) {
+	for _, releaseOnly := range []bool{false, true} {
+		t.Run(fmt.Sprint(releaseOnly), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(2)
+			run := handoffPlan(h, "pat", "laptop", "I1")
+			h.ok(h.eng.Assign(ctx(), "pat", "", "I2", "laptop"))
+			items, note := []string{"I2", "I1"}, "pushed branch"
+			if releaseOnly {
+				original := h.ok(h.eng.HandOff(ctx(), "pat", "legacy", "laptop", "cloud", "", "", false))
+				for _, ev := range original.Events {
+					if strings.Contains(string(ev.Data), `"request"`) {
+						t.Fatal(ev)
+					}
+				}
+				_, err := h.eng.HandOffExpected(ctx(), "pat", "legacy", "laptop", "cloud", "", "", false, &flow.HandoffExpected{Items: items})
+				wantCode(t, err, flow.CodeConflict)
+				items, note = nil, ""
+			}
+			before := h.eng.LastSeq()
+			preview, err := h.eng.PreviewHandoff(ctx(), "pat", "laptop", "cloud", "", true)
+			if err != nil || len(preview.Items) != len(items) || len(preview.Runs) != 1 || preview.Runs[0].ID != run.RunID || h.eng.LastSeq() != before ||
+				(!releaseOnly && (preview.Items[0].Assignment != nil || preview.Items[1].Assignment.Runner != "laptop")) {
+				t.Fatalf("preview: %+v, %v", preview, err)
+			}
+			expected := &flow.HandoffExpected{Items: items, Runs: []string{run.RunID}}
+			first := h.ok(h.eng.HandOffExpected(ctx(), "pat", "move", "laptop", "cloud", "", note, true, expected))
+			if first.Duplicate || len(first.Events) != len(items)+1 || !handoffRun(h, run.RunID).Closed {
+				t.Fatal(first)
+			}
+			for _, ev := range first.Events {
+				var payload struct {
+					HandoffID string `json:"handoff_id"`
+					Request   struct {
+						From, To, Workstream, Note string
+						ReleaseRunning             bool `json:"release_running"`
+						Expected                   flow.HandoffExpected
+					}
+				}
+				if err := json.Unmarshal(ev.Data, &payload); err != nil || payload.HandoffID != "H1" || payload.Request.From != "laptop" ||
+					payload.Request.To != "cloud" || payload.Request.Note != note || payload.Request.Workstream != "" || !payload.Request.ReleaseRunning ||
+					!slices.Equal(payload.Request.Expected.Items, slices.Sorted(slices.Values(items))) || !slices.Equal(payload.Request.Expected.Runs, expected.Runs) {
+					t.Fatalf("binding: %s (%v)", ev.Data, err)
+				}
+			}
+			for _, engine := range []*flow.Engine{h.eng, h.reload()} {
+				retry := h.ok(engine.HandOffExpected(ctx(), "pat", "move", "laptop", "cloud", "", note, true,
+					&flow.HandoffExpected{Items: slices.Sorted(slices.Values(items)), Runs: expected.Runs}))
+				if !retry.Duplicate || !reflect.DeepEqual(retry.Events, first.Events) {
+					t.Fatal(retry)
+				}
+				for _, test := range []struct {
+					from, to, stream, note string
+					release                bool
+					set                    *flow.HandoffExpected
+				}{
+					{"desk", "cloud", "", note, true, expected}, {"laptop", "desk", "", note, true, expected},
+					{"laptop", "cloud", "default", note, true, expected}, {"laptop", "cloud", "", "different", true, expected},
+					{"laptop", "cloud", "", note, false, expected},
+					{"laptop", "cloud", "", note, true, &flow.HandoffExpected{Items: items}},
+					{"laptop", "cloud", "", note, true, &flow.HandoffExpected{Items: append(slices.Clone(items), "I99"), Runs: expected.Runs}},
+				} {
+					_, err := engine.HandOffExpected(ctx(), "pat", "move", test.from, test.to, test.stream, test.note, test.release, test.set)
+					wantCode(t, err, flow.CodeConflict)
+				}
+				if legacy := h.ok(engine.HandOff(ctx(), "pat", "move", "other", "desk", "", "", false)); !legacy.Duplicate {
+					t.Fatal(legacy)
+				}
+				_, err := engine.TakeBackExpected(ctx(), "pat", "move", "H1", &flow.TakeBackExpected{})
+				wantCode(t, err, flow.CodeConflict)
+				engine.View(func(state *flow.State) {
+					if len(state.Handoffs) != 1 {
+						t.Fatal(state.Handoffs)
+					}
+				})
+			}
+			previewBack, err := h.eng.PreviewTakeBack(ctx(), "pat", "H1")
+			if err != nil || len(previewBack.Items) != 2 || previewBack.Items[0].Restored != nil || previewBack.Items[1].Restored.Runner != "laptop" {
+				t.Fatalf("take-back preview: %+v (%v)", previewBack, err)
+			}
+			takeSet := &flow.TakeBackExpected{Items: []string{"I2", "I1"}}
+			take := h.ok(h.eng.TakeBackExpected(ctx(), "pat", "take", "H1", takeSet))
+			for _, ev := range take.Events {
+				if strings.Contains(string(ev.Data), `"request"`) {
+					t.Fatal(ev)
+				}
+			}
+			for _, engine := range []*flow.Engine{h.eng, h.reload()} {
+				retry := h.ok(engine.TakeBackExpected(ctx(), "pat", "take", "H1", takeSet))
+				if !retry.Duplicate || !reflect.DeepEqual(take.Events, retry.Events) {
+					t.Fatal(retry)
+				}
+				_, err := engine.TakeBackExpected(ctx(), "pat", "take", "H2", takeSet)
+				wantCode(t, err, flow.CodeConflict)
+				_, err = engine.TakeBackExpected(ctx(), "pat", "take", "H1", &flow.TakeBackExpected{Items: []string{"I2"}})
+				wantCode(t, err, flow.CodeConflict)
+				_, err = engine.HandOffExpected(ctx(), "pat", "take", "laptop", "cloud", "", note, true, expected)
+				wantCode(t, err, flow.CodeConflict)
+			}
+		})
+	}
+}
+
+func TestHandoffLeaseBoundary(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	claim := handoffPlan(h, "pat", "laptop", "I1")
+	before := h.eng.LastSeq()
+	preview, err := h.eng.PreviewHandoff(ctx(), "pat", "laptop", "cloud", "", true)
+	if err != nil || len(preview.Items) != 1 || len(preview.Runs) != 1 || h.eng.LastSeq() != before {
+		t.Fatalf("preview ticked or missed candidates: %+v (%v)", preview, err)
+	}
+	h.clock.advance(handoffRun(h, claim.RunID).LeaseUntil.Sub(h.clock.Now()) + time.Second)
+	stillOpen, err := h.eng.PreviewHandoff(ctx(), "pat", "laptop", "cloud", "", true)
+	if err != nil || !reflect.DeepEqual(stillOpen, preview) || h.eng.LastSeq() != before {
+		t.Fatalf("preview ran lease housekeeping: %+v (%v)", stillOpen, err)
+	}
+	_, err = h.eng.HandOffExpected(ctx(), "pat", "move", "laptop", "cloud", "", "", true,
+		&flow.HandoffExpected{Items: []string{"I1"}, Runs: []string{claim.RunID}})
+	wantCode(t, err, flow.CodeConflict)
+	events := h.eng.EventsAfter(before, 0)
+	if len(events) != 1 || events[0].Type != flow.EvRunClosed || !strings.Contains(string(events[0].Data), `"reason":"lease_expired"`) ||
+		strings.Contains(string(events[0].Data), `"via"`) || h.item("I1").Assignment != nil || !handoffRun(h, claim.RunID).Closed {
+		t.Fatalf("expected independent lease expiry only: %+v", events)
+	}
+	move := h.ok(h.eng.HandOffExpected(ctx(), "pat", "move", "laptop", "cloud", "", "", true, &flow.HandoffExpected{Items: []string{"I1"}}))
+	if move.Duplicate || h.item("I1").HandoffID != "H1" {
+		t.Fatal(move)
+	}
+}
+
+func TestHandoffConditionedSetChanges(t *testing.T) {
+	for _, change := range []string{"reassigned item", "new item", "opened run", "closed run", "changed restore"} {
+		t.Run(change, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			if change == "changed restore" {
+				h.ok(h.eng.HandOff(ctx(), "pat", "", "laptop", "cloud", "", "", false))
+				preview, err := h.eng.PreviewTakeBack(ctx(), "pat", "H1")
+				if err != nil || len(preview.Items) != 1 {
+					t.Fatal(preview, err)
+				}
+				h.ok(h.eng.Assign(ctx(), "pat", "", "I1", "desk"))
+				before := h.eng.LastSeq()
+				_, err = h.eng.TakeBackExpected(ctx(), "pat", "stale", "H1", &flow.TakeBackExpected{Items: []string{preview.Items[0].ID}})
+				wantCode(t, err, flow.CodeConflict)
+				if h.eng.LastSeq() != before || h.item("I1").Assignment.Runner != "desk" {
+					t.Fatal(h.eng.EventsAfter(before, 0))
+				}
+				return
+			}
+			if change == "closed run" {
+				handoffPlan(h, "pat", "laptop", "I1")
+			}
+			preview, err := h.eng.PreviewHandoff(ctx(), "pat", "laptop", "cloud", "", true)
+			if err != nil || len(preview.Items) != 1 {
+				t.Fatal(preview, err)
+			}
+			switch change {
+			case "reassigned item":
+				h.ok(h.eng.Assign(ctx(), "pat", "", "I1", "desk"))
+			case "new item":
+				h.backlog(2)
+			case "opened run":
+				handoffPlan(h, "pat", "laptop", "I1")
+			case "closed run":
+				h.ok(h.eng.ReleaseRun(ctx(), "pat", "", preview.Runs[0].ID))
+			}
+			before := h.eng.LastSeq()
+			expected := &flow.HandoffExpected{Items: []string{preview.Items[0].ID}}
+			for _, run := range preview.Runs {
+				expected.Runs = append(expected.Runs, run.ID)
+			}
+			_, err = h.eng.HandOffExpected(ctx(), "pat", "stale", "laptop", "cloud", "", "", true, expected)
+			wantCode(t, err, flow.CodeConflict)
+			if h.eng.LastSeq() != before || h.item("I1").HandoffID != "" {
+				t.Fatal(h.eng.EventsAfter(before, 0))
+			}
+		})
+	}
 }
 
 func TestHandoffMovesOwnedItems(t *testing.T) {
@@ -269,6 +452,11 @@ func TestHandoffOwnerChangeAndTakeBackPermission(t *testing.T) {
 		if item := h.item(id); item.Owner != "lee" || item.HandoffID != "" || !reflect.DeepEqual(item.Assignment, before) {
 			t.Fatalf("owner change: %+v", item)
 		}
+	}
+	seq := h.eng.LastSeq()
+	preview, err := h.eng.PreviewTakeBack(ctx(), "lee", "H1")
+	if err != nil || len(preview.Items) != 1 || preview.Items[0].ID != "I3" || !strings.Contains(strings.Join(preview.Notes, " "), "(I4): not_permitted") || h.eng.LastSeq() != seq {
+		t.Fatalf("workstream owner preview: %+v (%v)", preview, err)
 	}
 	partial := h.ok(h.eng.TakeBack(ctx(), "lee", "", "H1"))
 	if len(partial.Events) != 1 || h.item("I3").HandoffID != "" || !strings.Contains(strings.Join(partial.Notes, " "), "(I4): not_permitted") {

@@ -47,6 +47,9 @@ lists open asks for the current actor, and `get_item` shows one item, its slices
 
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
 planning a specified ready item without claiming it, drop planning items, sign off releases, and merge ready PRs.
+`hand_off` and `take_back_handoff` use the signed-in `GET /v1/handoffs/preview` and
+`GET /v1/handoffs/{id}/take-back/preview` routes. They send the confirmed IDs as `expected`; the tracker
+rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
 An owner can also send back an auto-approved plan before any slice is claimed or has a PR.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.

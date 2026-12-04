@@ -40,6 +40,8 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	check(confirmedTool(session, "approve_plan", prepareApproval, commitApproval)(ctx, request, planInput{}))
 	check(confirmedTool(session, "send_back_plan", prepareSendBack, commitSendBack)(ctx, request, sendBackInput{ItemID: "I1"}))
 	check(session.startPlan(ctx, request, itemInput{ItemID: "I1"}))
+	check(session.handOff(ctx, request, handOffInput{From: "laptop", To: "cloud"}))
+	check(session.takeBackHandoff(ctx, request, takeBackInput{HandoffID: "H1"}))
 	check(confirmedTool(session, "drop_plan", prepareDropPlan, commitDropPlan)(ctx, request, itemInput{ItemID: "I1"}))
 	check(confirmedTool(session, "sign_off_release", prepareSignoff, commitSignoff)(ctx, request, inboxAskInput{}))
 	check(confirmedTool(session, "merge_pr", session.prepareMerge, session.commitMerge)(ctx, request, mergeInput{}))

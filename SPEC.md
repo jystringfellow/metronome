@@ -585,8 +585,9 @@ Behavior:
 `get_item` reads one item by ID with its slices and their open asks. It and `my_inbox` are available on
 every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
-expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release` and
-`merge_pr`. A session with a runner, a run token, or a held run cannot use these writes. The MCP client
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
+`merge_pr`, `hand_off` and `take_back_handoff`. A session with a runner, a run token, or a held run cannot
+use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
@@ -594,9 +595,16 @@ and flag ID. For an automatic approval, the inbox offers send-back and the tool 
 if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The tool does not withdraw human-approved plans. `start_plan` names a ready
-item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
-sending the write to the tracker. Changed details require a new confirmation.
+item explicitly (there is no fallback to the next ready item) and never claims a run; `drop_plan` drops a
+planning item. Both re-read the shown details before sending the write to the tracker. The tracker also
+checks whether start would propose a backlog-authored plan and its full ordered slice scope, even when no
+proposal was shown. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+
+`hand_off` requires an explicit source and destination. It validates the note before requesting a preview
+and shows every move and run release plus any skips; releasing a claim does not stop its local process.
+`take_back_handoff` shows every restore target, including unassigned. Both re-read the signed-in preview
+before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
@@ -644,6 +652,17 @@ Rules:
   Ready, Planning and Executing items by changing assignments, and take-back restores the earlier assignments.
   With `--release-running`, the person's source claims go through the normal release path: released execution
   slices stall and, if not reclaimed, park while keeping their branches.
+- Signed-in people can preview either decision without writing or running housekeeping: use
+  `GET /v1/handoffs/preview?from=&to=&workstream=&release_running=` (no note) or
+  `GET /v1/handoffs/{id}/take-back/preview`. The previews list candidates and skips, apply the same
+  selection and permissions as the writes, and reject run tokens.
+- On `POST /v1/handoffs`, optional `expected` pins the item and run ID sets; on
+  `POST /v1/handoffs/{id}/take-back` it pins the item set. After housekeeping the tracker returns 409
+  if the set differs, without committing any handoff changes. Housekeeping events are independent.
+  A conditioned handoff stores its normalized arguments and expected IDs on each handoff event,
+  including run releases. A conditioned retry must match the recorded request and full event set;
+  a conditioned take-back retry must match the original handoff ID and restored set. Release-only
+  handoffs create no handoff ID. Omitting `expected` keeps the CLI write behavior.
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items

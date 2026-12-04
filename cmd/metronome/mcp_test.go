@@ -192,7 +192,7 @@ func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
 				args = append(args, "--runner", "example")
 			case "write":
 				args = append(args, "--write")
-				want = append(want, "answer_ask", "approve_plan", "drop_plan", "merge_pr", "send_back_plan", "sign_off_release", "start_plan")
+				want = append(want, "answer_ask", "approve_plan", "drop_plan", "hand_off", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff")
 			}
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)
 			cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "METRONOME_") })
