@@ -38,9 +38,6 @@ func newPathFixture(t *testing.T, batch int) *pathFixture {
 func (fixture *pathFixture) PRChangedFiles(_ context.Context, repo string, number, changed int) ([]string, bool, error) {
 	key := github.FormatPRRef(repo, number)
 	fixture.files = append(fixture.files, key)
-	if changed != 0 && changed != 1 {
-		fixture.t.Fatalf("unexpected changedFiles: %d", changed)
-	}
 	if fixture.onRead != nil {
 		if err := fixture.onRead(key); err != nil {
 			return nil, false, err
@@ -101,11 +98,15 @@ func (fixture *pathFixture) round(loop supervise.Loop, wantErr error, want ...st
 			fixture.t.Fatal(err)
 		}
 		for _, notice := range delivery.Notices {
-			key := notice.PR + "|" + notice.Team + "|" + notice.Stage + "|"
-			if notice.ID != flow.TeamNoticeID(key) || strings.Contains(string(delivery.Payload), testRoutePath) {
+			tuple := notice.PR + "|" + notice.Team + "|" + notice.Stage
+			keyHead := ""
+			if fixture.cfg.TeamNotify.PerHead && notice.Stage == flow.TeamStageChecksGreen {
+				keyHead = notice.HeadSHA
+			}
+			if notice.ID != flow.TeamNoticeID(tuple+"|"+keyHead) || strings.Contains(string(delivery.Payload), testRoutePath) {
 				fixture.t.Fatalf("unexpected receipt identity or leaked path: %+v", notice)
 			}
-			got = append(got, strings.TrimSuffix(key, "|"))
+			got = append(got, tuple)
 		}
 	} else if !os.IsNotExist(err) {
 		fixture.t.Fatal(err)
@@ -309,6 +310,37 @@ func TestTeamNotifyPathsChangedOrFailedSnapshotIsSkipped(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathsFailedRecheckDropsCarry(t *testing.T) {
+	fixture := newPathFixture(t, 2)
+	const carried, fresh = "acme/app#1", "acme/app#2"
+	pr := fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.cfg.TeamNotify.Stages = []string{"ready", "closed"}
+	fixture.report("", pathEntry(carried, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie")))
+	loop := fixture.loop()
+	fixture.round(loop, nil, carried+"|alpha|ready", carried+"|bravo|ready")
+	fixture.add("acme/app", 2, github.ChecksNone)
+	pr.State = github.PRClosed
+	fixture.onRead = func(key string) error {
+		if key == carried {
+			updated := *pr
+			updated.BaseSHA = strings.Repeat("c", 40)
+			fixture.source.prs[key] = &updated
+			fixture.onRead = nil
+		}
+		return nil
+	}
+	fixture.routeReport("ok")
+	lookup := fixture.round(loop, nil, fresh+"|example|ready")
+	if !slices.Equal(fixture.requests[1].Carry, []string{carried}) || len(lookup.PRs) != 1 || lookup.PRs[0].PR != fresh || fixture.registered(carried).EndState != "" || len(fixture.markers()) != 2 {
+		t.Fatal("failed carry recheck affected routing, fallback, or tracker state")
+	}
+	fixture.source.fails[carried] = true
+	fixture.round(loop, nil)
+	if len(fixture.requests[2].Carry) != 0 {
+		t.Fatalf("failed recheck remained in carry: %v", fixture.requests[2].Carry)
+	}
+}
+
 func TestTeamNotifyPathsConfirmsEmptyOrTruncatedFiles(t *testing.T) {
 	for _, test := range []struct {
 		name         string
@@ -320,6 +352,7 @@ func TestTeamNotifyPathsConfirmsEmptyOrTruncatedFiles(t *testing.T) {
 		{name: "empty with final stage evidence", want: "merged"},
 		{name: "empty with final shortfall", finalCount: 1},
 		{name: "nonempty with final shortfall", initialCount: 1, finalCount: 2},
+		{name: "nonempty with initial shortfall", initialCount: 2, finalCount: 1},
 		{name: "truncated with final stage evidence", initialCount: 1, truncated: true, finalCount: 2, want: "merged"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -362,6 +395,7 @@ func TestTeamNotifyPathsConfirmsEmptyOrTruncatedFiles(t *testing.T) {
 
 func TestTeamNotifyPathsFanoutReceiptFailureAndRestart(t *testing.T) {
 	fixture := newPathFixture(t, 2)
+	fixture.mode("deduplicate")
 	const key = "acme/app#1"
 	for number := 1; number <= 3; number++ {
 		fixture.add("acme/app", number, github.ChecksSuccess)
@@ -372,7 +406,7 @@ func TestTeamNotifyPathsFanoutReceiptFailureAndRestart(t *testing.T) {
 	fixture.round(loop, errTeamNotifyRecord, key+"|alpha|ready", key+"|bravo|ready")
 	before := len(fixture.wire)
 	fixture.round(loop, nil)
-	if len(fixture.wire) != before+1 || !strings.HasPrefix(fixture.wire[before], "/record ") {
+	if len(fixture.wire) != before+1 || !strings.HasPrefix(fixture.wire[before], "/record ") || fixture.wire[before] != fixture.wire[before-1] {
 		t.Fatalf("receipt retry was not isolated: %v", fixture.wire[before:])
 	}
 	fixture.restart()
@@ -381,6 +415,7 @@ func TestTeamNotifyPathsFanoutReceiptFailureAndRestart(t *testing.T) {
 	fixture.routeReport("ok")
 	fixture.round(loop, nil, "acme/app#3|example|ready")
 	fixture.round(loop, nil)
+	assertPathDeliveries(t, fixture, key+"|alpha|ready", key+"|bravo|ready", key+"|charlie|ready", "acme/app#2|example|ready", "acme/app#3|example|ready")
 }
 
 func TestTeamNotifyPathsRestartBeforeReceiptRecovery(t *testing.T) {
@@ -401,6 +436,11 @@ func TestTeamNotifyPathsRestartBeforeReceiptRecovery(t *testing.T) {
 	fixture.routeReport("ok")
 	fixture.round(loop, nil, third+"|example|ready")
 	fixture.round(loop, nil)
+	assertPathDeliveries(t, fixture, alpha, bravo, charlie, second+"|example|ready", third+"|example|ready")
+}
+
+func assertPathDeliveries(t *testing.T, fixture *pathFixture, tuples ...string) {
+	t.Helper()
 	var delivered, want []string
 	data, err := os.ReadFile(filepath.Join(fixture.dir, "delivered"))
 	if err != nil {
@@ -409,7 +449,7 @@ func TestTeamNotifyPathsRestartBeforeReceiptRecovery(t *testing.T) {
 	if err := json.Unmarshal(data, &delivered); err != nil {
 		t.Fatal(err)
 	}
-	for _, tuple := range []string{alpha, bravo, charlie, second + "|example|ready", third + "|example|ready"} {
+	for _, tuple := range tuples {
 		want = append(want, flow.TeamNoticeID(tuple+"|"))
 	}
 	if !slices.Equal(delivered, want) {
@@ -420,37 +460,45 @@ func TestTeamNotifyPathsRestartBeforeReceiptRecovery(t *testing.T) {
 func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 	fixture := newPathFixture(t, 3)
 	fixture.cfg.TeamNotify.Stages = []string{"ready", "closed", "merged"}
-	const key = "acme/app#1"
+	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "merge-only", Stages: []string{"merged"}})
+	const key, closingKey, reopeningKey = "acme/app#1", "acme/app#4", "acme/app#5"
 	fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.add("acme/app", 2, github.ChecksNone).Draft = true
+	fixture.add("acme/app", 3, github.ChecksNone).Draft = true
+	closing := fixture.add("acme/app", 4, github.ChecksNone)
+	reopening := fixture.add("acme/app", 5, github.ChecksNone)
+	fixture.add("acme/app", 6, github.ChecksNone)
 	fixture.report("", pathEntry(key, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie"), pathTeam("delta")))
 	loop := fixture.loop()
 	fixture.round(loop, nil, key+"|alpha|ready", key+"|bravo|ready", key+"|charlie|ready")
-	closing := fixture.add("acme/app", 2, github.ChecksNone)
-	fixture.add("acme/app", 3, github.ChecksNone)
-	fixture.add("acme/app", 4, github.ChecksNone)
 	closing.State = github.PRClosed
-	if _, err := fixture.engine.RecordPREnded(fixture.t.Context(), "instance", "acme/app#3", "closed", true, false, time.Time{}); err != nil {
+	marker := &flow.PRRouted{PR: reopeningKey, Head: reopening.HeadSHA, Base: reopening.BaseSHA, Teams: []string{"merge-only"}}
+	if _, err := fixture.engine.ObservePRRoutes(t.Context(), "instance", []flow.PRRouteObservation{{PR: reopeningKey, Head: marker.Head, Base: marker.Base, State: "closed", Routed: marker}}); err != nil {
 		t.Fatal(err)
 	}
 	good := pathEntry(key, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie"), pathTeam("delta"))
-	fixture.report("", good, pathEntry("acme/app#2", `{"team":"wrong","channel":"room","mention":"team","stages":["closed"]}`))
+	fixture.report("", good, pathEntry(closingKey, `{"team":"wrong","channel":"room","mention":"team","stages":["closed"]}`))
 	before := len(fixture.wire)
-	fixture.round(loop, teamRouteErrors.report)
-	if len(fixture.wire) != before+2 || len(fixture.markers()) != 1 || fixture.registered("acme/app#2").EndState != "" || fixture.registered("acme/app#3").EndState != "closed" {
+	markers := len(fixture.markers())
+	lookup := fixture.round(loop, teamRouteErrors.report)
+	if len(lookup.PRs) != 2 || lookup.PRs[0].PR != key || lookup.PRs[1].PR != closingKey {
+		t.Fatalf("unexpected lookup rows, including an already routed reopen: %+v", lookup.PRs)
+	}
+	if len(fixture.wire) != before+2 || len(fixture.markers()) != markers || fixture.registered(closingKey).EndState != "" || fixture.registered(reopeningKey).EndState != "closed" {
 		t.Fatalf("invalid report changed state: %v", fixture.wire[before:])
 	}
-	if !slices.Equal(fixture.requests[1].Carry, []string{key}) {
-		t.Fatalf("expected spill to be carried into the invalid round: %+v", fixture.requests[1])
+	if query := fixture.requests[1]; query.After == nil || query.After.Number != 3 || !slices.Equal(query.Carry, []string{key}) {
+		t.Fatalf("expected an advanced cursor and spill in the invalid round: %+v", query)
 	}
 	failedQuery := fixture.wire[before:]
 	before = len(fixture.wire)
 	fixture.report("", good)
-	fixture.round(loop, nil, key+"|delta|ready", "acme/app#2|example|closed", "acme/app#3|example|ready")
-	if !slices.Equal(fixture.wire[before:before+2], failedQuery) || fixture.registered("acme/app#3").EndState != "" {
+	fixture.round(loop, nil, key+"|delta|ready", closingKey+"|example|closed")
+	if !slices.Equal(fixture.wire[before:before+2], failedQuery) || fixture.registered(reopeningKey).EndState != "" {
 		t.Fatalf("valid retry did not get same candidate page or clear end: %v", fixture.wire[before:])
 	}
 	fixture.routeReport("ok")
-	fixture.round(loop, nil, "acme/app#4|example|ready")
+	fixture.round(loop, nil, "acme/app#6|example|ready")
 }
 
 func TestTeamNotifyPathsClosedWatchAndFinalMergeStop(t *testing.T) {
@@ -491,6 +539,46 @@ func TestTeamNotifyPathsClosedWatchAndFinalMergeStop(t *testing.T) {
 	}
 	if markers := fixture.markers(); len(markers) != 1 {
 		t.Fatalf("unchanged route repeatedly recorded: %+v", markers)
+	}
+}
+
+func TestTeamNotifyPathsClosedWatchUsesMarkedTeamFloor(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		stages  []string
+		perHead bool
+		watch   bool
+	}{
+		{name: "only unrelated team can resume", stages: []string{"closed"}},
+		{name: "marked team already told ready", stages: []string{"ready", "closed"}},
+		{name: "marked team already told checks", stages: []string{"checks_green", "closed"}},
+		{name: "marked team can repeat checks on a new head", stages: []string{"checks_green", "closed"}, perHead: true, watch: true},
+		{name: "marked team can still merge", stages: []string{"ready", "closed", "merged"}, watch: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newPathFixture(t, 5)
+			const key = "acme/app#1"
+			fixture.cfg.TeamNotify.Stages = []string{"ready", "approved", "merged"}
+			fixture.cfg.TeamNotify.PerHead = test.perHead
+			fixture.cfg.Teams[0].Stages = test.stages
+			pr := fixture.add("acme/app", 1, github.ChecksSuccess)
+			fixture.report("", pathEntry(key, pathTeam("example")))
+			loop := fixture.loop()
+			if test.stages[0] == "closed" {
+				fixture.round(loop, nil)
+			} else {
+				fixture.round(loop, nil, key+"|example|"+test.stages[0])
+			}
+			pr.State, pr.ClosedAt = github.PRClosed, fixture.now
+			fixture.round(loop, nil, key+"|example|closed")
+			fixture.restart()
+			pr.State = github.PROpen
+			before := len(fixture.source.reads)
+			lookup := fixture.round(fixture.loop(), nil)
+			if len(lookup.PRs) != 0 || (len(fixture.source.reads) > before) != test.watch || (fixture.registered(key).EndState == "") != test.watch {
+				t.Fatalf("unexpected reopen watch (want %v): reads=%v end=%q", test.watch, fixture.source.reads[before:], fixture.registered(key).EndState)
+			}
+		})
 	}
 }
 
@@ -564,6 +652,27 @@ func TestTeamNotifyPathsSpillDoesNotUseRetries(t *testing.T) {
 		}
 	}
 	fixture.round(loop, nil)
+}
+
+func TestTeamNotifyPathsOnlyIssuedFailuresUseRetries(t *testing.T) {
+	fixture := newPathFixture(t, 1)
+	const key = "acme/app#1"
+	fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.report("", pathEntry(key, pathTeam("alpha"), pathTeam("bravo"), pathTeam("charlie")))
+	loop := fixture.loop()
+	fixture.mode("fail")
+	for round := 0; round <= maxTeamCarryRounds; round++ {
+		fixture.round(loop, teamDeliveryErrors.command, key+"|alpha|ready")
+		if round > 0 && !slices.Equal(fixture.requests[round].Carry, []string{key}) {
+			t.Fatalf("failed issue was not retried from carry: %+v", fixture.requests[round])
+		}
+	}
+	fixture.mode("ok")
+	fixture.round(loop, nil, key+"|bravo|ready")
+	fixture.round(loop, nil, key+"|charlie|ready")
+	if !slices.Equal(fixture.requests[maxTeamCarryRounds+2].Carry, []string{key}) {
+		t.Fatal("spill disappeared when an issued tuple used up its retries")
+	}
 }
 
 func TestTeamNotifyPathsWorkstreamScope(t *testing.T) {

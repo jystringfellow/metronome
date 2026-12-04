@@ -196,9 +196,11 @@ cutoff applies to both. Open PRs remain candidates, even after notices are compl
 An ended PR needs a live read until its end revision has been routed and each marked team's
 matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
 falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
-satisfy `merged`. A current closed PR can remain under a cheap live-state watch if it can still
-reopen and resume notices; this is not outstanding terminal delivery. A final settled merge leaves
-the scan, including after restart.
+satisfy `merged`. After `closed` is settled, the loop watches a current PR only if a team in the
+marker can still receive a later stage on reopen, repeat `checks_green` on a new head with
+`per_head`, or receive `merged`. An unrelated team's configuration does not keep the PR in the
+scan. A same-revision reopen with no stage owed needs only the normal PR read. A final settled
+merge leaves the scan, including after restart.
 
 A round issues at most `min(batch, 100)` `(PR, team, stage)` tuples: carry first, then fresh PRs,
 ordered within each group by repo, PR number and team name. Unissued tuples spill into carry without

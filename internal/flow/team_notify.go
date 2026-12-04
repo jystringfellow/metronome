@@ -285,6 +285,17 @@ func (s *State) teamStageEvidence(pr RegisteredPR) TeamCandidate {
 	return evidence
 }
 
+func (pr RegisteredPR) teamStageFloor(team string) int {
+	floor := 0
+	if team != "" && pr.LegacyTeam == team {
+		floor = TeamStageRank(TeamStageReady)
+	}
+	for key := range pr.acks[team] {
+		floor = max(floor, TeamStageRank(key.Stage))
+	}
+	return floor
+}
+
 func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesPolicy) bool {
 	if pr.FirstSeenAt.Before(route.Since) {
 		return false
@@ -297,17 +308,7 @@ func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesP
 		return s.pathTeamCandidate(pr, policy)
 	}
 	evidence := s.teamStageEvidence(pr)
-	var floor int
-	var acks map[stageKey]stageAck
-	if route.Team != "" {
-		acks = pr.acks[route.Team]
-		if pr.LegacyTeam == route.Team {
-			floor = TeamStageRank(TeamStageReady)
-		}
-		for key := range acks {
-			floor = max(floor, TeamStageRank(key.Stage))
-		}
-	}
+	floor, acks := pr.teamStageFloor(route.Team), pr.acks[route.Team]
 	for _, stage := range route.Stages {
 		var reach time.Time
 		switch pr.EndState {
@@ -363,11 +364,40 @@ func (s *State) watchClosedTeamPR(pr RegisteredPR, stages []string) bool {
 		slices.ContainsFunc(stages, func(stage string) bool { return stage != TeamStageClosed })
 }
 
+func (s *State) watchClosedPathPR(pr RegisteredPR, policy TeamStagesPolicy) bool {
+	evidence := s.teamStageEvidence(pr)
+	if !evidence.Current || evidence.SliceMerged || evidence.ItemDropped {
+		return false
+	}
+	for _, team := range pr.routed.Teams {
+		floor := pr.teamStageFloor(team)
+		for _, stage := range policy.stagesFor(team) {
+			switch stage {
+			case TeamStageMerged:
+				if _, told := pr.acks[team][stageKey{Stage: stage}]; !told {
+					return true
+				}
+			case TeamStageClosed:
+				continue
+			default:
+				if stage == TeamStageReady && TeamStagePassed(pr.FirstSeenAt, time.Time{}, policy.StagesSince) {
+					continue
+				}
+				rank := TeamStageRank(stage)
+				if rank > floor || stage == TeamStageChecksGreen && rank == floor && policy.PerHead {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (s *State) pathTeamCandidate(pr RegisteredPR, policy TeamStagesPolicy) bool {
 	if pr.EndState == "" || pr.routed == nil || !pr.routed.Matches(pr.endHead, pr.endBase) {
 		return true
 	}
-	if pr.EndState == TeamStageClosed && s.watchClosedTeamPR(pr, policy.union()) {
+	if pr.EndState == TeamStageClosed && s.watchClosedPathPR(pr, policy) {
 		return true
 	}
 	if pr.EndDraft || TeamStagePassed(pr.FirstSeenAt, pr.EndReachAt, policy.StagesSince) {

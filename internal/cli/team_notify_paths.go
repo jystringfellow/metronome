@@ -242,8 +242,8 @@ func readTeamPathVisit(ctx context.Context, local *app, files github.ChangedFile
 	}) {
 		return visit, teamRoutePR{}, true
 	}
-	head, base := pr.HeadSHA, pr.BaseSHA
-	paths, truncated, err := files.PRChangedFiles(ctx, candidate.Repo, candidate.Number, *pr.ChangedFiles)
+	head, base, changed := pr.HeadSHA, pr.BaseSHA, *pr.ChangedFiles
+	paths, truncated, err := files.PRChangedFiles(ctx, candidate.Repo, candidate.Number, changed)
 	if err != nil {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
@@ -251,7 +251,7 @@ func readTeamPathVisit(ctx context.Context, local *app, files github.ChangedFile
 	if err != nil || !validPathPR(candidate, final) || final.HeadSHA != head || final.BaseSHA != base {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
-	if !truncated && len(paths) < *final.ChangedFiles {
+	if !truncated && len(paths) < max(changed, *final.ChangedFiles) {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
 	if paths == nil {
