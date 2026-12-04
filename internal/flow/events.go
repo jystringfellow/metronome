@@ -47,6 +47,7 @@ const (
 	EvPlanStarted             = "plan_started"
 	EvPlanClaimed             = "plan_claimed"
 	EvWorkstreamReposSet      = "workstream_repos_set"
+	EvWorkstreamGroupsSet     = "workstream_groups_set"
 	EvPlanProposed            = "plan_proposed"
 	EvPlanApproved            = "plan_approved"
 	EvPlanDropped             = "plan_dropped"
@@ -85,6 +86,7 @@ const (
 	EvPRNoticesRecorded       = "pr_notices_recorded"
 	EvPRStageNoticesRecorded  = "pr_stage_notices_recorded"
 	EvPRReopened              = "pr_reopened"
+	EvPRRouted                = "pr_routed"
 	EvItemAwaitsRelease       = "item_awaits_release"
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
@@ -925,6 +927,20 @@ func (s *State) apply(e Event) error {
 			return errUnknown("workstream", p.Workstream)
 		}
 		ws.Repos = p.Repos
+	case EvWorkstreamGroupsSet:
+		var p workstreamGroups
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		normal, err := NormaliseGroups(p.Groups)
+		if err != nil {
+			return err
+		}
+		ws.Groups = normal
 	case EvPlanClaimed, EvReleaseClaimed:
 		var p itemClaimed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1463,6 +1479,8 @@ func (s *State) apply(e Event) error {
 		return s.applyPRStageNoticesRecorded(e)
 	case EvPRReopened:
 		return s.applyPRReopened(e)
+	case EvPRRouted:
+		return s.applyPRRouted(e)
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)
 	}

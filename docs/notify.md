@@ -65,9 +65,11 @@ Metronome parses stdout only as the report and never forwards it. It discards al
 service logs expose counts or fixed failure text, not child arguments, environment, or output.
 The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOME_RUN_TOKEN`,
 `METRONOME_SLACK_BOT_TOKEN`, `METRONOME_SLACK_APP_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, or GitHub App and
-enterprise token settings. Other environment variables
-are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
+enterprise token settings.
+It also does not inherit the captured `--db-env` URL or any configured HTTP or Notion bearer from
+`serve`. Other environment variables are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
 including any credentials that account can load from disk. Configure only commands you trust.
+See [startup secret handling](operations.md#startup-secret-handling) for same-UID and container PID 1 limits.
 
 [Slack notices](slack.md) are separate from notification commands. The authenticated board is always
 available for proposal decisions; with Socket Mode enabled, eligible new proposal DMs also allow the

@@ -9,7 +9,7 @@ Global flags go before the command. Use `--request-id ID` to make a command safe
 for a new operation.
 
 Changing workstream settings with `metronome workstream set` (limits, plan gate, merge, review and release
-policies, footers, run identity, planning repositories and adopt label) requires one of the workstream's
+policies, footers, run identity, planning repositories, groups and adopt label) requires one of the workstream's
 owners or an instance operator, and never accepts a run token. A workstream's creator is its first owner.
 With sign-in off and no operators, a workstream without owners, such as `default`, refuses these changes;
 add an `operators` entry to the [instance configuration](configuration.md) to allow them.
@@ -774,8 +774,11 @@ The default is five minutes. The global `--request-id` applies only to the claim
 
 The wrapper claims as `next` does, prints the text brief to stderr and starts the command. The command keeps
 stdin, stdout and stderr. With a run token, output is streamed through a redaction filter. Metronome's
-own messages go to stderr. The command inherits the environment with these
-overrides:
+own messages go to stderr. The command inherits the environment with these overrides. For a dispatcher
+hosted by `serve`, that environment contains none of the captured DB URL, HTTP or Notion bearer values,
+or GitHub App settings. Ambient `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise variants still reach
+runners; minted App tokens do not. This is an inheritance rule, not same-UID sandboxing. See
+[startup secret handling](operations.md#startup-secret-handling) for the guarantee and its limits.
 
 | Variable | Value |
 | --- | --- |
@@ -915,7 +918,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 
 | Tool | Does |
 | --- | --- |
-| `list_work` | Workstreams with limits and usage, open items and slices, and open asks. Read-only. |
+| `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
 | `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review asks have no tool; review the PR on GitHub. Read-only. |

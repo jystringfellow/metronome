@@ -88,6 +88,7 @@ type Workstream struct {
 	Owners       []string                   `json:"owners"`
 	Release      *flow.ReleaseSettings      `json:"release"`
 	Repos        *[]string                  `json:"repos"`
+	Groups       *[]string                  `json:"groups"`
 	Merge        *flow.PartialMergeSettings `json:"merge"`
 	Review       *ReviewConfig              `json:"review"`
 	PlanGate     *flow.PlanGate             `json:"plan_gate"`
@@ -298,23 +299,31 @@ func (poll Poll) Budget() int {
 }
 
 func Load(path string, override ...func(*Config)) (Config, error) {
-	file, err := os.Open(path)
+	data, err := ReadConfig(path)
 	if err != nil {
 		return Config{}, err
 	}
+	return ParseWith(data, override...)
+}
+
+func ReadConfig(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
 	defer file.Close()
-	return parse(file, override)
+	return io.ReadAll(file)
 }
 
 func Parse(reader io.Reader) (Config, error) {
-	return parse(reader, nil)
-}
-
-func parse(reader io.Reader, override []func(*Config)) (Config, error) {
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return Config{}, err
 	}
+	return ParseWith(data)
+}
+
+func ParseWith(data []byte, override ...func(*Config)) (Config, error) {
 	var cfg Config
 	wire := struct {
 		*Config
@@ -458,6 +467,11 @@ func (cfg Config) validate() error {
 		}
 		if ws.Repos != nil {
 			if _, err := flow.NormaliseRepos(*ws.Repos); err != nil {
+				return fmt.Errorf("workstream %s: %w", ws.Name, err)
+			}
+		}
+		if ws.Groups != nil {
+			if _, err := flow.NormaliseGroups(*ws.Groups); err != nil {
 				return fmt.Errorf("workstream %s: %w", ws.Name, err)
 			}
 		}

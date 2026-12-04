@@ -20,6 +20,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/notion"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type Connector struct {
@@ -109,6 +110,66 @@ func ReservedProcessEnv(name string) bool {
 		}
 	}
 	return false
+}
+
+func configuredTokenEnv(name string) bool {
+	return len(name) <= 256 && ValidHTTPTokenEnv(name) && !ReservedProcessEnv(name)
+}
+
+func ValidDBEnv(name string) bool {
+	if name == "" || strings.ContainsAny(name, "=\x00") {
+		return false
+	}
+	name = strings.ToUpper(name)
+	if !strings.HasPrefix(name, "METRONOME_") {
+		return !ReservedProcessEnv(name)
+	}
+	for _, prefix := range []string{"METRONOME_GITHUB_APP_", "METRONOME_PARAM_"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	switch name {
+	case "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
+		"METRONOME_CREDENTIALS", "METRONOME_GITHUB_API_URL", "METRONOME_INTAKE_PROVIDER", "METRONOME_ITEMS",
+		"METRONOME_ITEM_ID", "METRONOME_NOTIFY_PHASE", "METRONOME_PLAN_FILE", "METRONOME_PUBLISHER",
+		"METRONOME_PUBLISHER_REPO", "METRONOME_PUBLISHER_STATE", "METRONOME_RELEASE_FILE", "METRONOME_REPLIES_FILE",
+		"METRONOME_REPOS", "METRONOME_RUNNER", "METRONOME_RUN_AS", "METRONOME_RUN_ID", "METRONOME_RUN_TOKEN",
+		"METRONOME_SECRET_HANDOFF", processenv.SlackBotToken, processenv.SlackAppToken, "METRONOME_SLICE_ID", "METRONOME_STAGE", "METRONOME_STYLE_NONCE",
+		"METRONOME_SUMMARY_FILE", "METRONOME_TASK", "METRONOME_TEAM_NOTICES", "METRONOME_TOKEN", "METRONOME_URL",
+		"METRONOME_WAITS", "METRONOME_WORKSTREAM":
+		return false
+	}
+	return true
+}
+
+func TokenEnvNames(data []byte) []string {
+	var wire struct {
+		Connectors []struct {
+			Kind      string   `json:"kind"`
+			TokenEnv  string   `json:"token_env"`
+			TokenEnvs []string `json:"token_envs"`
+		} `json:"connectors"`
+	}
+	if json.Unmarshal(data, &wire) != nil {
+		return nil
+	}
+	names := map[string]struct{}{}
+	for _, profile := range wire.Connectors {
+		var candidates []string
+		switch profile.Kind {
+		case "http":
+			candidates = profile.TokenEnvs
+		case "notion":
+			candidates = []string{profile.TokenEnv}
+		}
+		for _, name := range candidates {
+			if configuredTokenEnv(name) {
+				names[name] = struct{}{}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 func parseHTTP(raw string, prefix bool) (*url.URL, error) {
@@ -242,7 +303,7 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 			}
 		}
 		for _, name := range c.TokenEnvs {
-			if !ValidHTTPTokenEnv(name) || !p.connectorValue(name) {
+			if !configuredTokenEnv(name) || !p.connectorValue(name) {
 				return fmt.Errorf("invalid HTTP token environment name")
 			}
 		}
@@ -262,7 +323,7 @@ func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
 			databases = append(databases, id)
 		}
 		c.Databases = databases
-		if !ValidHTTPTokenEnv(c.TokenEnv) || ReservedProcessEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
+		if !configuredTokenEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
 			return fmt.Errorf("invalid Notion token environment name")
 		}
 		if c.StatusMap != nil && !c.Publish {

@@ -329,6 +329,7 @@ func newChange(id string, res flow.Result) mcpChange {
 
 type listWorkInput struct {
 	Workstream string `json:"workstream,omitempty" jsonschema:"only this workstream"`
+	Group      string `json:"group,omitempty" jsonschema:"only workstreams in this group"`
 	Label      string `json:"label,omitempty" jsonschema:"only items with this label"`
 }
 
@@ -410,7 +411,7 @@ func (s *mcpSession) register(server *mcp.Server) {
 		s.registerRuleTools(server, readOnly)
 	}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_work", Annotations: readOnly,
-		Description: "List workstreams with their limits and usage, open items and slices, and open asks. The tracker decides eligibility when you claim."}, s.listWork)
+		Description: "List workstreams with their groups, limits and usage, open items and slices, and open asks. The tracker decides eligibility when you claim."}, s.listWork)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_item", Annotations: readOnly,
 		Description: "Read one item, its slices, and their open asks by item ID."}, s.getItem)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_brief", Annotations: readOnly,
@@ -442,6 +443,7 @@ type workView struct {
 
 type workstreamWork struct {
 	Name   string           `json:"name"`
+	Groups []string         `json:"groups,omitempty"`
 	Limits flow.StageLimits `json:"limits"`
 	Usage  flow.StageUsage  `json:"usage"`
 }
@@ -543,6 +545,9 @@ func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in ite
 
 func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in listWorkInput) (*mcp.CallToolResult, any, error) {
 	query := url.Values{"workstream": {in.Workstream}}
+	if in.Group != "" {
+		query.Set("group", in.Group)
+	}
 	if in.Label != "" {
 		query.Set("label", in.Label)
 	}
@@ -553,7 +558,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 	view := workView{Notice: api.ItemNotice, Eligibility: "The tracker decides at claim time which work is eligible; next_work claims it.",
 		Workstreams: []workstreamWork{}, Items: []itemWork{}, Slices: []sliceWork{}, Asks: []askWork{}}
 	for _, ws := range board.Workstreams {
-		view.Workstreams = append(view.Workstreams, workstreamWork{Name: ws.Name, Limits: ws.Limits, Usage: ws.Usage})
+		view.Workstreams = append(view.Workstreams, workstreamWork{Name: ws.Name, Groups: ws.Groups, Limits: ws.Limits, Usage: ws.Usage})
 	}
 	for _, it := range board.Items {
 		if it.Status == flow.ItemDone || it.Status == flow.ItemDropped || it.Status == flow.ItemShelved {

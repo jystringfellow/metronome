@@ -44,7 +44,7 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	defer server.Close()
 	const path = "/v1/team-notify"
 	client := &api.Client{BaseURL: server.URL, HTTP: api.LocalHTTP(service), Actor: "instance"}
-	for _, suffix := range []string{"/repos", "/candidates", "/ended", "/record"} {
+	for _, suffix := range []string{"/repos", "/candidates", "/ended", "/record", "/observe"} {
 		response, err := server.Client().Post(server.URL+path+suffix, "application/json", strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)
@@ -150,6 +150,108 @@ func TestTeamNotifyRoutes(t *testing.T) {
 	page = flow.TeamCandidates{}
 	if err := client.Post(ctx, path+"/candidates", "", request, &page); err != nil || len(page.Candidates) != 0 || !page.Exhausted {
 		t.Fatalf("after recording: %+v (%v)", page, err)
+	}
+}
+
+func TestTeamNotifyPathObservation(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key, head, base = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, err := eng.AdoptPR(ctx, "instance", "", flow.Adoption{Workstream: "default", Repo: "acme/app", HeadRepo: "acme/app", Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	service := api.NewService()
+	service.Ready(eng, storage)
+	client := &api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(service), Actor: "instance"}
+	obs := flow.PRRouteObservation{PR: key, Head: head, Base: base, State: "open", Routed: &flow.PRRouted{PR: key, Head: head, Base: base, Teams: []string{"other", "example"}}}
+	closing := obs
+	closing.State = "closed"
+	bad := obs
+	bad.PR = "acme/app#2"
+	const observe = "/v1/team-notify/observe"
+	for _, invalid := range []any{
+		api.TeamNotifyObserveRequest{Observations: []flow.PRRouteObservation{closing, bad}},
+		api.TeamNotifyObserveRequest{Observations: []flow.PRRouteObservation{obs, obs}},
+		api.TeamNotifyObserveRequest{Observations: make([]flow.PRRouteObservation, 101)},
+		json.RawMessage(`{"observations":[{"pr_routed":{"paths":["private"]}}]}`),
+	} {
+		if err := client.Post(ctx, observe, "", invalid, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatalf("invalid observation accepted: %v", err)
+		}
+	}
+	for range 2 {
+		if err := client.Post(ctx, observe, "", api.TeamNotifyObserveRequest{Observations: []flow.PRRouteObservation{obs}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := storage.Load(ctx)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("events: %v (%v)", events, err)
+	}
+	count := 0
+	for _, event := range events {
+		if event.Type == flow.EvPREnded {
+			t.Fatal("valid close from an invalid batch was committed")
+		}
+		if event.Type == flow.EvPRRouted {
+			count++
+			want := fmt.Sprintf(`{"pr":%q,"head":%q,"base":%q,"teams":["example","other"]}`, key, head, base)
+			if string(event.Data) != want {
+				t.Fatalf("unexpected marker: %s", event.Data)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("want one marker despite invalid/repeated records, got %d", count)
+	}
+	repos := []string{"acme/app"}
+	var page flow.TeamCandidates
+	policy := flow.TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}}
+	request := api.TeamNotifyCandidatesRequest{Repos: &repos, Since: now, TeamStagesPolicy: policy, Limit: 1}
+	const candidates = "/v1/team-notify/candidates"
+	if err := client.Post(ctx, candidates, "", request, &page); err != nil || len(page.Candidates) != 1 || !page.Candidates[0].Routed.Matches(head, base) {
+		t.Fatalf("asked repo without a route: %+v (%v)", page, err)
+	}
+	fresh := request
+	fresh.Since = now.Add(time.Nanosecond)
+	if err := client.Post(ctx, candidates, "", fresh, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("fresh candidates ignored the discovery floor: %+v (%v)", page, err)
+	}
+	noRepos := []string{}
+	carry := request
+	carry.Repos, carry.Carry = &noRepos, []string{key}
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("unasked carry became a candidate: %+v (%v)", page, err)
+	}
+	carry.CarryRepos = repos
+	page = flow.TeamCandidates{}
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 1 || page.Next != nil {
+		t.Fatalf("asked carry did not stay separate from fresh pagination: %+v (%v)", page, err)
+	}
+	carry.Since = now.Add(time.Nanosecond)
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("carry ignored the discovery floor: %+v (%v)", page, err)
+	}
+	carry.Since, carry.Carry = now, nil
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("carry-only repo supplied fresh work: %+v (%v)", page, err)
+	}
+	request.Routes = []flow.TeamRoute{{Repo: "acme/app", Since: now}}
+	if err := client.Post(ctx, candidates, "", request, nil); flow.CodeOf(err) != flow.CodeInvalid {
+		t.Fatalf("accepted both route and allowlist: %v", err)
+	}
+	for _, request := range []json.RawMessage{
+		json.RawMessage(fmt.Sprintf(`{"repos":["acme/app"],"routes":null,"since":%q,"route_paths":true,"stages":["ready"]}`, now.Format(time.RFC3339Nano))),
+		json.RawMessage(fmt.Sprintf(`{"repos":null,"routes":[{"repo":"acme/app","since":%q}]}`, now.Format(time.RFC3339Nano))),
+	} {
+		if err := client.Post(ctx, candidates, "", request, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatalf("accepted mixed route and allowlist with an explicit null: %v", err)
+		}
 	}
 }
 

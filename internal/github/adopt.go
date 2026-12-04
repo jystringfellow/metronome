@@ -85,7 +85,7 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 }
 
 func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, error) {
-	const fields = prFields + ",title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
+	const fields = prFields + ",baseRefOid,changedFiles,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
 	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", fields)
 	var gap Gap
 	if err != nil {

@@ -21,8 +21,10 @@ Check the app's granted scopes before running the test:
 | [`apps.connections.open`](https://docs.slack.dev/reference/methods/apps.connections.open/) | App-level token with `connections:write` |
 
 Put the bot token in `METRONOME_SLACK_BOT_TOKEN` and the app token in `METRONOME_SLACK_APP_TOKEN` through
-the operator's secret store, not in JSON or the command line. `slack check` and `serve` capture and unset
-both; logging and health redaction retain the exact secrets. The runner, manager, intake, publisher,
+the operator's secret store, not in JSON or the command line. `slack check` captures and unsets both;
+`serve` captures both and removes them from its initial environment through the
+[startup handoff](operations.md#startup-secret-handling). Logging and health redaction retain the exact
+secrets. The runner, manager, intake, publisher,
 notify, browser, `az`, and `gh` launchers strip both independently. With only the bot token, `serve`
 still sends link-only proposal notices and buttonless ask DMs. Slack does not support `--secret-file`
 delivery for its tokens; `--secret-files-only` rejects either direct token, so do not use that mode

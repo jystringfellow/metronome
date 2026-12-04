@@ -136,6 +136,17 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
+Workstreams may belong to zero or more named `groups` (many-to-many, lowercase workstream-name format,
+deduplicated, sorted, up to 50 per workstream), configured in the instance file or changed at runtime by a
+workstream owner or operator via `workstream set NAME --groups ...` or `POST /v1/workstreams/{name}/groups`
+(recorded as `workstream_groups_set`). `GET /v1/workstreams?group=NAME`, `GET /v1/board?group=NAME`,
+`workstream list --group NAME`, `board --group NAME`, and MCP `list_work` (`group`) scope results to that
+group; repeated `group` query parameters are rejected with 400, and combining `workstream` with `group` on
+`/v1/board` returns their intersection with 200 (or 404 if `workstream` is unknown). When any workstream has groups, the web board organizes the
+finder rail into collapsible group sections (plus Ungrouped when needed), groups overview cards by section,
+and supports shareable `/?group=NAME` scoped views. When no workstream has groups, the board keeps its flat
+finder and overview layout.
+
 The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
@@ -209,12 +220,29 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets a directly supplied token before starting loops;
-  a file-delivered token never enters its environment. Both go only to the matching stored Notion children.
+  environment name at the operator level. The server removes the directly supplied token from its initial
+  environment; a file-delivered token never enters it. Both go only to matching stored Notion children.
   Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
+- Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
+  value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, both Slack tokens,
+  and configured HTTP and Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
+  rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
+  fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
+  the combined handoff, including declared file values at a mixed start, not to starts that need no handoff;
+  reduce the payload or use supported file-backed credentials without direct captured values.
+  Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
+  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
+  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
+  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
+  from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
+  a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
+  secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
+  and publish are not covered. See [startup secret handling](docs/operations.md#startup-secret-handling).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
@@ -425,16 +453,41 @@ Humans are a flag and an inbox, not a stage.
   This setting neither enables staged mode nor delays terminal notices.
   A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
   Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
-  A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
-  the PR closed. The staged loop revisits PRs while a receipt can be owed and retries undurable receipts
-  before issuing new ones.
+  Outside path mode, a recorded merge without a reach timestamp can be skipped if it was already
+  known to be merged before the cutoff. A later merge observation can prompt a live read, but does
+  not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
+  can be owed and retries undurable receipts before issuing new ones.
+  `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
+  even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
+  page (including a duplicated filename), or a change to either head or base on the recheck skips
+  the PR without carry.
+  A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
+  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
+  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
+  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
+  invocation per round that needs a lookup.
+  Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
+  scoped and uses the same discovery cutoff without advancing the fresh cursor. Open PRs stay candidates. Ended PRs
+  need a live observation of their routed revision plus a told,
+  passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
+  time or first registration, not observation time. A current closed PR is watched when a marked
+  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
+  Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
+  counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries
+  once it advances past them. Paths, route stdout and destinations are never logged or stored.
   Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
-  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
+  when an undurable receipt causes the same ID to be reissued after restart.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
-  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
+  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
   and copy live shared rules in a workstream. Rules start private; only their owner may share,
@@ -697,7 +750,9 @@ Assembly rules:
 scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
 can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
-`github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
+`github_permissions: read` overrides that default for a configured publisher. In discovery mode, a stored
+registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
+mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
@@ -714,6 +769,7 @@ and optional app token are direct environment values; Slack cannot be configured
 Generated paths cannot double as connector credential names. This keeps the values out of initial
 container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+Both the direct-definition check and files-only guard use the original environment before any replacement.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-func TestServeRedactsSlackTokensAfterUnsetAlongsideFileSecret(t *testing.T) {
+func TestServeRedactsSlackTokensAlongsideFileSecretWithoutChangingEnvironment(t *testing.T) {
 	const token = "slack-token-sentinel"
 	const appToken = "slack"
 	const fileToken = "example-file-secret"
@@ -23,15 +24,15 @@ func TestServeRedactsSlackTokensAfterUnsetAlongsideFileSecret(t *testing.T) {
 	t.Setenv("METRONOME_SLACK_APP_TOKEN", appToken)
 	writeSecretTestFile(t, "GH_TOKEN", fileToken)
 	var logs bytes.Buffer
-	app := &app{errOut: &logs, now: time.Now}
-	if err := app.serve(t.Context(), []string{"--secret-file", "GH_TOKEN", "--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil {
+	app := &app{errOut: &logs, now: time.Now, auth: &appAuth{getenv: func(string) string { return "" }}}
+	if err := app.dispatch(t.Context(), "serve", []string{"--secret-file", "GH_TOKEN", "--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil || !strings.Contains(err.Error(), "missing.json") {
 		t.Fatal("serve unexpectedly accepted a missing configuration file")
 	}
-	if _, found := os.LookupEnv("METRONOME_SLACK_BOT_TOKEN"); found {
-		t.Fatal("serve did not remove its Slack token before loading configuration")
+	if os.Getenv("METRONOME_SLACK_BOT_TOKEN") != token || slices.Contains(app.inheritedEnviron(), "METRONOME_SLACK_BOT_TOKEN="+token) {
+		t.Fatal("serve changed its host environment or exposed the Slack token to children")
 	}
-	if _, found := os.LookupEnv("METRONOME_SLACK_APP_TOKEN"); found {
-		t.Fatal("serve did not remove its app token before loading configuration")
+	if os.Getenv("METRONOME_SLACK_APP_TOKEN") != appToken || slices.Contains(app.inheritedEnviron(), "METRONOME_SLACK_APP_TOKEN="+appToken) {
+		t.Fatal("serve changed its host environment or exposed the Slack app token to children")
 	}
 	health := supervise.NewHealth(time.Now, app.redact)
 	supervise.Run(t.Context(), []supervise.Loop{{
@@ -52,6 +53,12 @@ func TestServeRedactsSlackTokensAfterUnsetAlongsideFileSecret(t *testing.T) {
 			!strings.Contains(result, "diagnostic: [redacted]/[redacted]/[redacted]") {
 			t.Fatal("supervised health or log did not redact the Slack and file tokens")
 		}
+	}
+}
+
+func TestRedactSecretsDoesNotRewriteItsOwnMarker(t *testing.T) {
+	if got := redactSecrets("example-bot-token and redact", []string{"example-bot-token", "redact"}); got != "[redacted] and [redacted]" {
+		t.Fatalf("redaction rewrote its marker: %q", got)
 	}
 }
 
