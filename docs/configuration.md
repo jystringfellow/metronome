@@ -338,6 +338,10 @@ is instance-wide; it appears with every workstream on the web board. Standalone 
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
 
+The `github_poll` loop includes a short `held:` summary of review-entry holds, even when no new hold
+event was needed. On a failing round it reports the holds, including the fixed reason for `unknown`,
+before the first error. Holds do not change failure counts or retry timing.
+
 For dispatched runs, loop health can show the last non-blank stderr line of a real nonzero exit or the
 remote `failed`/`cancelled` reason. Redaction checks the whole line before shortening it: if it contains a
 secret, the line is omitted, not masked. The diagnostic is at most 160 runes, including any remote state

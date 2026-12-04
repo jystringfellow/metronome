@@ -58,6 +58,8 @@ type PollResult struct {
 	mergeSettings             map[string]flow.MergeSettings
 	baseHeads                 map[string]string
 	Recorded                  []Action
+	Holds                     []flow.Event
+	Held                      map[string]HeldReview
 	Notes                     []string
 	Errors                    []string
 	Coverage                  []Coverage
@@ -151,7 +153,7 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 }
 
 func (p Poller) newPollResult() PollResult {
-	res := PollResult{missing: map[string]bool{}}
+	res := PollResult{missing: map[string]bool{}, Held: map[string]HeldReview{}}
 	if p.PollID != nil {
 		res.pollID = p.PollID()
 	} else {
@@ -169,6 +171,7 @@ func discovers(sl flow.Slice) bool {
 }
 
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
+	res.reviewHeld(sl)
 	var coverage reviewCoverage
 	read := ActivityRead{coverage: &coverage}
 	target := api.GitHubRequest{SliceID: sl.ID, TargetHead: sl.ReviewAskHead, PollID: res.pollID}
@@ -274,10 +277,15 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			return false
 		}
 		sl = current
+		res.reviewHeld(sl)
 		return true
 	}
+	observed := sl
 	capture(readFirst)
 	merged, ok := p.recordActions(ctx, actions, res)
+	if ok && observed.ReviewHold != nil && !p.endReviewHold(ctx, observed, snap, res) {
+		return
+	}
 	admitted := false
 	if held != nil {
 		if ok {
@@ -312,6 +320,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	if ok && open {
+		if held == nil && len(actions) == 0 && !snap.Draft && snap.HeadChecks == ChecksNone && matchesReviewHoldPR(sl, snap) && sl.PR.ChecksRecorded && sl.PR.ChecksGreen {
+			p.observeReviewHold(ctx, sl, snap, review, &read, res)
+		}
 		sameHead := sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
 		inReview := (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
 		recovering := sameHead && sameHeadRecovery(sl, snap)
@@ -377,11 +388,10 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 			return false
 		}
 		sl = current
+		res.reviewHeld(sl)
 		return true
 	}
-	matches := func() bool {
-		return sl.Status == flow.SlicePROpen && sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
-	}
+	matches := func() bool { return matchesReviewHoldPR(sl, snap) }
 	if !refresh() {
 		return sl, false
 	}
@@ -413,12 +423,13 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 			return sl, false
 		}
 	}
-	if p.Reviews == nil {
-		note("no review source")
-		return sl, false
-	}
 	if !matches() {
 		note("slice PR or state changed")
+		return sl, false
+	}
+	if p.Reviews == nil {
+		note("no review source")
+		p.writeReviewHold(ctx, sl, sl.ReviewHoldGen, "", flow.ReviewHoldUnknown, "no review source", nil, res)
 		return sl, false
 	}
 	sl = p.captureCommands(ctx, sl, snap, settings, read, readFull, true, res)
@@ -443,14 +454,13 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		return sl, false
 	}
 	settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
-	if err != nil && read.Err == nil && !read.reported {
-		res.repoError(snap.Repo, sl.ID, err)
-		read.reported = true
-	}
+	p.reportHoldScanError(sl, snap, read, err, res)
 	if settled.Readiness != ReadinessReady {
 		note(settled.Reason)
+		p.recordReviewBlocker(ctx, sl, snap, settings, read, settled, res)
 		return sl, false
 	}
+	held.Request.ReviewHoldGen = &read.holdGen
 	if _, ok := p.recordActions(ctx, []Action{held}, res); !ok {
 		note("could not record review entry")
 		return sl, false
@@ -505,18 +515,22 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 			id += fmt.Sprintf(":%d", sl.CommandTrackGen)
 		}
 		if !p.postCaptureAction(ctx, Action{Event: "review-commands-tracked", RequestID: id, Request: base}, res) {
+			read.captureWriteFailed = true
 			return sl
 		}
 		current, err := p.currentSlice(ctx, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
+			read.captureWriteFailed = true
 			return sl
 		}
 		sl = current
 		if !sl.TracksReviewCommands(snap.Repo, snap.Number) || sl.CommandTracking == nil || sl.CommandTracking.Since.IsZero() {
+			read.captureWriteFailed = true
 			return sl
 		}
 	}
+	read.pinHold(sl)
 	p.readActivity(ctx, snap, read, stage)
 	read.capturedStage = read.stage
 	if read.Activity == nil || (read.Err != nil && !read.Activity.Truncated) {
@@ -535,6 +549,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 		req.Command = &cmd
 		id := fmt.Sprintf("github:%s:pr:command-seen:%s", sl.ID, cmd.CommandID)
 		if !p.postCaptureAction(ctx, Action{Event: "review-command", RequestID: id, Request: req}, res) {
+			read.captureWriteFailed = true
 			return sl
 		}
 	}
@@ -542,6 +557,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 		current, err := p.currentSlice(ctx, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
+			read.captureWriteFailed = true
 			return sl
 		}
 		sl = current
@@ -632,6 +648,12 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 		var out flow.Result
 		if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
 			var status *api.StatusError
+			var conflict *flow.Error
+			if action.Event == "ready-for-review" && action.Request.ReviewHoldGen != nil && errors.As(err, &conflict) &&
+				conflict.Code == flow.CodeConflict && conflict.Message == flow.ReviewHoldGenerationConflict {
+				res.Notes = append(res.Notes, action.String()+": "+err.Error())
+				return merged, false
+			}
 			if action.Event == "human-review" && errors.As(err, &status) && status.Code == http.StatusConflict {
 				res.Notes = append(res.Notes, action.String()+": "+err.Error())
 				continue

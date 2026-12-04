@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -880,6 +881,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if incomplete {
 				reviewNotes = append(reviewNotes, reviewReadLine(sl.ID, note))
 			}
+			if hold := sl.ReviewHold; hold != nil {
+				reviewNotes = append(reviewNotes, fmt.Sprintf("%s: review held: %s (%d threads)", sl.ID, hold.Reason, len(hold.Threads)))
+			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl, incomplete), slots(sl), dash(sl.RunID), pr, sl.Title)
 		}
 		if err := tw.Flush(); err != nil {
@@ -1749,16 +1753,43 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 		if len(res.RequiredChecksUnavailable) > 0 {
 			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
 		}
+		held := heldReviewSummary(res.Held)
 		if err != nil {
-			return fmt.Errorf("%w%s; first: %s", err, notice, res.Errors[0])
+			return fmt.Errorf("%w%s%s; first: %s", err, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
 		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary + notice)
+		reporter.Summarize(summary + held + notice)
 	}
 	return err
+}
+
+func heldReviewSummary(held map[string]github.HeldReview) string {
+	if len(held) == 0 {
+		return ""
+	}
+	byKind := map[string][]string{}
+	for _, id := range slices.Sorted(maps.Keys(held)) {
+		observation := held[id]
+		detail := id
+		if observation.Kind == flow.ReviewHoldUnknown {
+			detail += ": " + observation.Reason
+		}
+		byKind[observation.Kind] = append(byKind[observation.Kind], detail)
+	}
+	var groups []string
+	for _, kind := range []string{flow.ReviewHoldUnknown, flow.ReviewHoldThreads, flow.ReviewHoldPending} {
+		if details := byKind[kind]; len(details) > 0 {
+			groups = append(groups, fmt.Sprintf("%d on %s (%s)", len(details), kind, strings.Join(details, ", ")))
+		}
+	}
+	segment := []rune("; held: " + strings.Join(groups, ", "))
+	if len(segment) > 120 {
+		return string(segment[:119]) + "…"
+	}
+	return string(segment)
 }
 
 func (a *app) printPoll(res github.PollResult) error {

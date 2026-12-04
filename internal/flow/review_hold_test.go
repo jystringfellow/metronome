@@ -1,11 +1,162 @@
 package flow_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func recordedHoldFixture(t *testing.T) (*harness, flow.RecordReviewHoldRequest) {
+	t.Helper()
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("example")
+	h.ok(h.eng.Submit(ctx(), "example", "", claim.RunID, "metronome/I1.1"))
+	h.ok(h.eng.PROpened(ctx(), "github", "", claim.SliceID, "acme/app", 7, "head-a"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", claim.SliceID, "head-a", true))
+	h.ok(h.eng.HoldReviewCommands(ctx(), "github", "", claim.SliceID, "acme/app", 7))
+	return h, flow.RecordReviewHoldRequest{
+		ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: claim.SliceID, Repo: "acme/app", Number: 7, Head: "head-a"},
+		ActivityHead:     "head-a", Kind: "threads", Reason: flow.ReviewThreadsReason,
+		Threads: []flow.HeldThread{{ID: "T2", Path: "app.go", Line: 13}, {ID: "T1", Path: "app.go", Line: 12}},
+	}
+}
+
+func TestRecordedReviewHoldReplayClockAndFences(t *testing.T) {
+	h, req := recordedHoldFixture(t)
+	id := req.SliceID
+	marshalSlice := func() []byte {
+		t.Helper()
+		data, err := json.Marshal(h.slice(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	replay := func() []byte {
+		t.Helper()
+		live := marshalSlice()
+		h.eng = h.reload()
+		if got := marshalSlice(); !bytes.Equal(live, got) {
+			t.Fatalf("live: %s\nreplay: %s", live, got)
+		}
+		return live
+	}
+	legacy := replay()
+	if bytes.Contains(legacy, []byte(`"review_hold"`)) || bytes.Contains(legacy, []byte(`"review_hold_gen"`)) || !h.slice(id).CommandTracking.Held {
+		t.Fatalf("legacy slice: %s", legacy)
+	}
+	version := h.slice(id).Version
+	for _, field := range []string{"head", "repo", "number", "gen", "activity"} {
+		bad := req
+		switch field {
+		case "head":
+			bad.Head = "old"
+		case "repo":
+			bad.Repo = "acme/other"
+		case "number":
+			bad.Number++
+		case "gen":
+			bad.Gen++
+		case "activity":
+			bad.ActivityHead = ""
+		}
+		_, err := h.eng.RecordReviewHold(ctx(), "github", "", bad)
+		wantCode(t, err, flow.CodeConflict)
+	}
+	start := h.clock.Now()
+	h.ok(h.eng.RecordReviewHold(ctx(), "github", req.RequestID(), req))
+	reordered := req
+	reordered.Threads = slices.Clone(req.Threads)
+	slices.Reverse(reordered.Threads)
+	if req.RequestID() != reordered.RequestID() || !h.ok(h.eng.RecordReviewHold(ctx(), "github", reordered.RequestID(), reordered)).Duplicate {
+		t.Fatal("reordered retry is not idempotent")
+	}
+	if first := h.slice(id); first.ReviewHoldGen != 1 || first.Version != version || !first.ReviewHold.Since.Equal(start) ||
+		!first.ReviewHold.ThreadsSince.Equal(start) || first.ReviewHold.Threads[0].ID != "T1" {
+		t.Fatal(first, first.ReviewHold)
+	}
+	zero := 0
+	_, err := h.eng.ReadyForReviewFenced(ctx(), "github", "", id, req.Repo, req.Number, req.Head, &zero)
+	wantCode(t, err, flow.CodeConflict)
+	_, err = h.eng.RecordReviewHold(ctx(), "github", "", req)
+	wantCode(t, err, flow.CodeConflict)
+	req.Gen = 1
+	if out := h.ok(h.eng.RecordReviewHold(ctx(), "github", "", req)); len(out.Events) != 0 {
+		t.Fatal(out)
+	}
+	h.clock.advance(time.Minute)
+	req.Threads = []flow.HeldThread{{ID: "T3"}}
+	h.ok(h.eng.RecordReviewHold(ctx(), "github", "", req))
+	if updated := h.slice(id).ReviewHold; !updated.Since.Equal(start) || !updated.ThreadsSince.Equal(h.clock.Now()) {
+		t.Fatal(updated)
+	}
+	replay()
+	clear := flow.ClearReviewHoldRequest{ReviewHoldTarget: req.ReviewHoldTarget, ObservedState: "closed", Reason: "PR closed"}
+	_, err = h.eng.ClearReviewHold(ctx(), "github", "", clear)
+	wantCode(t, err, flow.CodeConflict)
+	clear.Gen = 2
+	h.ok(h.eng.ClearReviewHold(ctx(), "github", "", clear))
+	if out := h.ok(h.eng.ClearReviewHold(ctx(), "github", "", clear)); len(out.Events) != 0 {
+		t.Fatal(out)
+	}
+	replay()
+	if sl := h.slice(id); sl.ReviewHold != nil || sl.ReviewHoldGen != 3 || sl.Version != version || sl.Status != flow.SlicePROpen || !sl.HoldsExecute {
+		t.Fatal(sl)
+	}
+}
+
+func TestRecordedReviewHoldEndsOnLifecycle(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		end  func(*harness, string)
+	}{
+		{"new head", func(h *harness, id string) { h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 7, "head-b")) }},
+		{"new PR", func(h *harness, id string) { h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 8, "head-a")) }},
+		{"failed checks", func(h *harness, id string) { h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "head-a", false)) }},
+		{"manual entry", func(h *harness, id string) {
+			out := h.ok(h.eng.ReadyForReview(ctx(), "operator", "", id))
+			if len(out.Events) != 1 || out.Events[0].Type != flow.EvPRReadyForReview {
+				h.t.Fatal(out)
+			}
+		}},
+		{"rework", func(h *harness, id string) {
+			h.ok(h.eng.PRRework(ctx(), "github", "", id, "head-a", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+		}},
+		{"merge", func(h *harness, id string) { h.ok(h.eng.PRMerged(ctx(), "github", "", id, "merger")) }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			h, req := recordedHoldFixture(t)
+			h.ok(h.eng.RecordReviewHold(ctx(), "github", "", req))
+			scenario.end(h, req.SliceID)
+			for round := 0; round < 2; round++ {
+				if sl := h.slice(req.SliceID); sl.ReviewHold != nil || sl.ReviewHoldGen != 2 {
+					t.Fatal(sl, sl.ReviewHold)
+				}
+				h.eng = h.reload()
+			}
+		})
+	}
+}
+
+func TestRecordedReviewHoldEndsOnSliceParked(t *testing.T) {
+	state := flow.NewState()
+	sl := &flow.Slice{ID: "I1.1", Status: flow.SlicePROpen, HoldsExecute: true, Version: 3,
+		PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "head-a"}, ReviewHoldGen: 4,
+		ReviewHold: &flow.ReviewHold{Repo: "acme/app", Number: 7, Head: "head-a"}}
+	state.Slices[sl.ID] = sl
+	if err := state.Apply(flow.Event{Type: flow.EvSliceParked, Data: json.RawMessage(`{"slice_id":"I1.1"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if sl.ReviewHold != nil || sl.ReviewHoldGen != 5 || sl.Status != flow.SliceQueued || sl.HoldsExecute || sl.Version != 4 {
+		t.Fatal(sl)
+	}
+}
 
 func TestReadyForReviewAtBindsPRAndHead(t *testing.T) {
 	h := newHarness(t, nil)

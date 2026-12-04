@@ -99,6 +99,8 @@ settled activity. Incomplete review data holds verdicts, same-head approval reco
 asks; definite blockers still withdraw existing asks.
 The board shows one note per slice with incomplete review data; it raises no ask and is lost on server restart
 until the next poll reports it again.
+Separately, a recorded review-entry hold survives restart and shows why a slice remains in `pr_open`.
+It keeps the Execute slot and does not raise an ask.
 It also returns a slice waiting for rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.

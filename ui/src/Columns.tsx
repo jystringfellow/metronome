@@ -1,6 +1,6 @@
 import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useContext } from 'react';
-import { stages, type Ask, type Board, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
+import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
@@ -72,14 +72,23 @@ export function reviewReadLine(note: ReviewRead) {
   return `review data incomplete: ${note.repo}#${note.number} · ${parts.join(' · ')}`;
 }
 
-export function SliceState({ slice, lookup, claimed }: { slice: Slice; lookup: Lookup; claimed?: boolean }) {
+export function threadLocation(thread: HeldThread) {
+  return thread.path ? `${thread.path}${thread.line ? `:${thread.line}` : ''}` : thread.id;
+}
+
+export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; lookup: Lookup; claimed?: boolean; dialog?: boolean }) {
   const reviewRead = lookup.reviewReads.get(slice.id);
+  const hold = slice.review_hold;
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   return <>
     {(!claimed || slots.length > 0) && <Typography variant="body2" color="text.secondary">
       {claimed ? `Holds ${slots.join(' + ')}` : `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`}
     </Typography>}
     {reviewRead && <Typography variant="body2" color="text.secondary" data-review-read>{reviewReadLine(reviewRead)}</Typography>}
+    {hold && <Typography variant="body2" color="text.secondary" data-review-hold>
+      review held: {hold.reason}{!dialog && !!hold.threads?.length &&
+        ` · ${hold.threads_current ? '' : 'stale: '}${hold.threads.map(threadLocation).join(', ')}`}
+    </Typography>}
     {slice.amend_hold && <Typography variant="body2" color="text.secondary">Held for a plan amend</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
       waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}

@@ -1479,15 +1479,23 @@ func (e *Engine) ReadyForReview(ctx context.Context, actor, requestID, sliceID s
 }
 
 func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string) (Result, error) {
+	return e.ReadyForReviewFenced(ctx, actor, requestID, sliceID, repo, number, head, nil)
+}
+
+func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
 		}
+		if gen != nil && *gen != sl.ReviewHoldGen {
+			return fail(CodeConflict, "%s", ReviewHoldGenerationConflict)
+		}
 		if sl.Status != SlicePROpen {
 			return fail(CodeConflict, "slice %s is %s; it moves into review from pr_open", sl.ID, sl.Status)
 		}
-		if (repo != "" && repo != sl.PR.Repo) || (number != 0 && number != sl.PR.Number) || (head != "" && head != sl.PR.HeadSHA) {
+		if (repo != "" && repo != sl.PR.Repo) || (number != 0 && number != sl.PR.Number) || (head != "" && head != sl.PR.HeadSHA) ||
+			(gen != nil && !sl.onReviewHoldHead(repo, number, head)) {
 			return fail(CodeConflict, "ready for review is for a different PR or head than %s#%d at %s", sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA)
 		}
 		if !sl.PR.ChecksGreen {

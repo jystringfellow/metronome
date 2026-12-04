@@ -509,6 +509,16 @@ Missing review access, incomplete or wrong-head activity, and failed reads or ca
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
 
+The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
+slice in `pr_open` with its Execute slot and does not open an ask. `threads` lists unanswered trusted threads;
+`pending` keeps the current list (possibly empty) while replies are queued. `unknown` shows why the poll
+could not decide and marks any previous thread evidence stale. A no-checks snapshot can expose a blocker
+only if green checks are already recorded for that head, and never admits the slice.
+
+Leaving `pr_open` or changing the recorded PR or head removes the hold, including on manual review entry.
+The poller also clears it when the held PR becomes a draft, closes, merges, or is confirmed missing by PR
+number. A branch snapshot for another PR or a failed fetch does not establish that the held PR ended.
+
 On the slice's recorded, open PR, Metronome captures trusted commands during the hold, in review, or back in
 rework, including while queued, running, submitted, or waiting for checks on the rework head. The held window
 starts at `ReadySince`, the recorded time checks are green on a non-draft PR; if checks were already green
