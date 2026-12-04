@@ -361,6 +361,47 @@ func TestTeamNotifyPathsSkipsFailedReadInMixedPage(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathsRejectsRouteForUnconfirmedPR(t *testing.T) {
+	fixture := newPathFixture(t, 2)
+	const changed, good = "acme/app#1", "acme/app#2"
+	closing := fixture.add("acme/app", 1, github.ChecksNone)
+	closing.State, closing.ClosedAt = github.PRClosed, fixture.now
+	neighbor := fixture.add("acme/app", 2, github.ChecksNone)
+	fixture.onRead = func(key string) error {
+		if key == changed {
+			updated := *fixture.source.prs[key]
+			if updated.BaseSHA == testTeamNextHead {
+				updated.BaseSHA = testTeamHead
+			} else {
+				updated.BaseSHA = testTeamNextHead
+			}
+			fixture.source.prs[key] = &updated
+		}
+		return nil
+	}
+	goodRoute := pathEntry(good, pathTeam("example"))
+	fixture.report("", goodRoute, pathEntry(changed, pathTeam(testRouteStdout)))
+	loop := fixture.loop()
+	before := len(fixture.wire)
+	lookup := fixture.round(loop, teamRouteErrors.report)
+	if len(lookup.PRs) != 1 || lookup.PRs[0].PR != good || lookup.PRs[0].Base != neighbor.BaseSHA || !slices.Equal(lookup.PRs[0].Paths, []string{testRoutePath}) {
+		t.Fatalf("expected only the confirmed neighbor in the router input, got %d rows", len(lookup.PRs))
+	}
+	if len(fixture.wire) != before+2 || len(fixture.markers()) != 0 || fixture.registered(changed).EndState != "" {
+		t.Fatal("report for an unconfirmed PR caused a mutation")
+	}
+	failedQuery := slices.Clone(fixture.wire[before:])
+	before = len(fixture.wire)
+	fixture.report("", goodRoute)
+	fixture.round(loop, nil, good+"|example|ready")
+	if !slices.Equal(fixture.wire[before:before+2], failedQuery) {
+		t.Fatal("invalid report changed the next query")
+	}
+	if markers := fixture.markers(); len(markers) != 1 || markers[0].PR != good || !slices.Equal(markers[0].Teams, []string{"example"}) {
+		t.Fatal("valid retry did not record only the confirmed PR and its team")
+	}
+}
+
 func TestTeamNotifyPathsChangedOrFailedSnapshotIsSkipped(t *testing.T) {
 	for _, cause := range []string{"head", "base", "page error"} {
 		t.Run(cause, func(t *testing.T) {
@@ -795,6 +836,33 @@ func TestTeamNotifyPathsOldMergeSettlesAfterLastTeamAndStaysSettled(t *testing.T
 	}
 	if len(fixture.markers()) != 1 {
 		t.Fatal("terminal delivery rewrote the unchanged route marker")
+	}
+}
+
+func TestTeamNotifyPathsPreCutoffMergeSettlesWithoutNotice(t *testing.T) {
+	fixture := newPathFixture(t, 2)
+	fixture.cfg.TeamNotify.Stages = []string{"merged"}
+	const key = "acme/app#1"
+	pr := fixture.add("acme/app", 1, github.ChecksNone)
+	pr.State, pr.MergedAt = github.PRMerged, fixture.now.Add(time.Hour)
+	fixture.cfg.TeamNotify.StagesSince = pr.MergedAt.Add(time.Hour)
+	fixture.now = fixture.cfg.TeamNotify.StagesSince.Add(time.Hour)
+	if _, err := fixture.engine.RecordPREnded(t.Context(), "instance", key, "merged", true, false, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.report("", pathEntry(key, pathTeam("example")))
+	lookup := fixture.round(fixture.loop(), nil)
+	if len(lookup.PRs) != 1 || lookup.PRs[0].PR != key || len(fixture.source.reads) != 2 || !slices.Equal(fixture.files, []string{key}) {
+		t.Fatal("ended PR without a marker did not receive one confirmed lookup")
+	}
+	registered := fixture.registered(key)
+	if !registered.EndReachAt.Equal(pr.MergedAt) || !registered.EndedAt.After(fixture.cfg.TeamNotify.StagesSince) {
+		t.Fatal("merge reach and observation must be on opposite sides of the cutoff")
+	}
+	fixture.restart()
+	lookup = fixture.round(fixture.loop(), nil)
+	if len(lookup.PRs) != 0 || len(fixture.source.reads) != 2 || len(fixture.files) != 1 || len(fixture.markers()) != 1 {
+		t.Fatal("pre-cutoff merge did not stay settled after replay")
 	}
 }
 

@@ -401,8 +401,9 @@ Humans are a flag and an inbox, not a stage.
   marked truncated only when filenames remain. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
-  A valid `pr_routes` entry replaces the repo/file fallback with up to ten distinct teams, each with
-  its own identity cutoff and configured stages. Invalid reports do not mutate end, reopen, receipt,
+  A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
+  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
+  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
   marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
   team names; a matching marker without an owed reached stage avoids the files read and lookup.
   Routing adds at most three file pages and one confirmation PR read per PR, with one shared router

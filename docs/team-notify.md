@@ -178,8 +178,10 @@ router returns one complete report, for example:
 }
 ```
 
-`routes` remains required. `pr_routes` may be omitted or empty, but not null. Each canonical asked
-PR can appear once, with 1–10 unique team names. Each team entry uses the repo route's destination,
+`routes` remains required. `pr_routes` may be omitted or empty, but not null. Each canonical PR in
+the input's `prs` list can appear once, with 1–10 unique team names. A route for a PR whose read
+failed confirmation invalidates the whole report, even if the PR's repo is in `repos`.
+Each team entry uses the repo route's destination,
 name and optional cutoff rules, without a `repo` field. Neither stages nor workstreams belong in
 the report. An explicit PR entry replaces the whole fallback list; an omitted PR uses the reported
 repo route, then the file team if no repo route was reported. The later of `route_since` and each
