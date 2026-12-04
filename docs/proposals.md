@@ -93,6 +93,13 @@ workstream management or handoff route returns 409 before the legacy replay chec
 403 check. Legacy keys on those routes behave as before. A tick using an existing proposal key still
 runs housekeeping and leaves the proposal key bound to the proposal.
 
+HTTP request keys beginning with `slack:` are reserved. Metronome rejects them before authentication;
+the reservation does not enable Slack confirmations. See [Slack proposal notices](slack.md). A board
+session can open an individual proposal via `?proposal=P1`; only its addressee sees decision controls
+while it is pending. The pinned plan preview shows the assumed decision answers that confirming will
+accept, with no overrides. A superseded proposal does not show the replacement plan's assumptions.
+Normal proposal permissions still govern bearer-authenticated API calls.
+
 ## Audit events
 
 `action_proposed` records `proposal_id`, `kind`, `item_id`, `flag_id`, `addressee`, optional `plan_seq`,

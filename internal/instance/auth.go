@@ -10,15 +10,16 @@ import (
 )
 
 type Auth struct {
-	Issuer         string   `json:"issuer"`
-	Audience       string   `json:"audience"`
-	ActorClaim     string   `json:"actor_claim"`
-	ActorDomain    string   `json:"actor_domain"`
-	ClientID       string   `json:"client_id"`
-	CLIToken       string   `json:"cli_token"`
-	Scopes         []string `json:"scopes"`
-	AnonymousReads bool     `json:"anonymous_reads"`
-	BoardOrigin    string   `json:"board_origin,omitempty"`
+	Issuer               string   `json:"issuer"`
+	Audience             string   `json:"audience"`
+	ActorClaim           string   `json:"actor_claim"`
+	ActorDomain          string   `json:"actor_domain"`
+	ClientID             string   `json:"client_id"`
+	CLIToken             string   `json:"cli_token"`
+	Scopes               []string `json:"scopes"`
+	AnonymousReads       bool     `json:"anonymous_reads"`
+	BoardOrigin          string   `json:"board_origin,omitempty"`
+	RequireEmailVerified bool     `json:"require_email_verified,omitempty"`
 }
 
 func (a *Auth) Validate() error {

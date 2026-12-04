@@ -14,7 +14,7 @@ func TestProfileStagesAndDefaults(t *testing.T) {
 		"concurrency":2,"idle":"15s","max_idle":"1m","max_failures":4,"every":"1m","remote":true,
 		"poll":"5s","open_pr":true,"pr_base":"main","draft":true}`
 	const plan = `"plan":{"command":["./plan-item"]}`
-	const release = `"release":{"command":["./watch-deploy"]}`
+	const release = `"release":{"command":["./watch-deploy"],"remote":true}`
 	wantExecute := instance.Dispatcher{
 		Schedule: instance.Schedule{Every: "1m"}, Runner: "laptop", Stage: "execute",
 		Command: []string{"./run-agent", "--flag"}, Assigned: true, Concurrency: 2,
@@ -24,6 +24,7 @@ func TestProfileStagesAndDefaults(t *testing.T) {
 	wantPlan.Stage, wantPlan.Runner, wantPlan.Command = "plan", "laptop", []string{"./plan-item"}
 	wantRelease := instance.DefaultDispatcher()
 	wantRelease.Stage, wantRelease.Runner, wantRelease.Command = "release", "laptop", []string{"./watch-deploy"}
+	wantRelease.Remote = true
 	for _, tc := range []struct {
 		stages string
 		want   []instance.Dispatcher
@@ -73,7 +74,6 @@ func TestProfileValidation(t *testing.T) {
 		{"poll without remote", file(`"execute":{"command":["true"],"poll":"2s"}`), "stage execute: poll"},
 		{"reversed idle bounds", file(`"execute":{"command":["true"],"idle":"2m","max_idle":"1m"}`), "stage execute: idle"},
 		{"trailing value", file(plan) + ` {}`, "expected exactly one JSON value"},
-		{"remote on release", file(`"release":{"command":["true"],"remote":true}`), "stage release: remote is not supported for stage release"},
 		{"open PR on release", file(`"release":{"command":["true"],"open_pr":true}`), "stage release: open-pr requires stage execute"},
 		{"invalid release", file(`"release":{"command":["true"],"concurrency":0}`), "stage release: concurrency"},
 	} {

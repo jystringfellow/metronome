@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 var (
@@ -18,6 +19,20 @@ const minSecretLength = 8
 
 func globalEnvSecret(value string) bool {
 	return len(value) >= minSecretLength && strings.TrimSpace(value) != ""
+}
+
+func (a *app) takeSlackToken() (string, error) {
+	token := os.Getenv(processenv.SlackBotToken)
+	if strings.TrimSpace(token) == "" {
+		token = ""
+	} else {
+		a.envSecrets = append(a.environmentSecrets(), token)
+		sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	}
+	if err := os.Unsetenv(processenv.SlackBotToken); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {

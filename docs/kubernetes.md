@@ -170,6 +170,7 @@ environment injected outside the chart, or `authProxy` settings. Neither chart n
 every credential under a neutral, unconfigured name. File delivery keeps values out of the initial
 container environment (including `tini` at PID 1); it does not prevent children from reading files they
 can access or from reading credentials intentionally passed to them.
+File mode cannot be used with `config.slack`, which still requires a direct `METRONOME_SLACK_BOT_TOKEN`.
 
 ## Authenticating proxy and ingress
 

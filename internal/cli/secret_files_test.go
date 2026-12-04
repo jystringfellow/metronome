@@ -13,6 +13,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 func unsetSecretTestEnv(t *testing.T, name string) {
@@ -137,6 +138,11 @@ func TestServeSecretFilesOnlyRefusals(t *testing.T) {
 	t.Run("GitHub", func(t *testing.T) {
 		t.Setenv("GH_TOKEN", "abc")
 		assertSecretStartupRefused(t, "GH_TOKEN", "--secret-files-only", []string{"--secret-files-only"}, "abc")
+	})
+	t.Run("Slack", func(t *testing.T) {
+		const token = "example-slack-token"
+		t.Setenv(processenv.SlackBotToken, token)
+		assertSecretStartupRefused(t, processenv.SlackBotToken, "--secret-files-only", []string{"--secret-files-only"}, token)
 	})
 	config := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"operator","connectors":[{"name":"feed","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_BEARER","EXAMPLE_BEARER_FILE","EXAMPLE_SECOND"]}]}`), 0600); err != nil {

@@ -79,10 +79,13 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   item ID. This applies to scheduled, explicit, and pre-command ticks, and to items already waiting even
   if the current policy is `none`. Lowering a limit never revokes a slot. At runtime, an explicit increase,
   including one from clearing an override, fills in the settings command's commit.
-  Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
+  Once all PRs merge, a local or remote runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
-  leases leave the item holding its slot. A person can still record completion with `release-done`.
+  leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
+  reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
+  as a dispatch failure. A person can still record completion with `release-done`, which supersedes an
+  open release claim and prevents a late report or ask.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
@@ -171,6 +174,8 @@ Legacy hosted media queries still follow the browser's preference. Hosted themes
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
+  their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -451,6 +456,19 @@ before confirming and requires `y` or `yes` on a terminal, or `--yes` to skip th
 records and pending proposals whose pins are not on the board. See [proposed actions](docs/proposals.md)
 for permissions and audit visibility.
 
+An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
+already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
+even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
+configured and authentication enabled, a single supervised sender posts generic link-only DMs opening the
+pinned proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation
+will accept. The sender records a workspace, channel, message timestamp and rendered
+source revision in the event log, then edits that message from the recorded decision and any linked result.
+It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
+Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
+with `slack:` are reserved and rejected at the HTTP boundary before authentication.
+
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). The server checks startup readiness, run-token and trusted local requests first,
 then disabled board mode and public reads. Enabled session routes and marked POSTs require the
@@ -459,7 +477,9 @@ credentials. Unmarked bearers keep their usual behavior; a cookie without a bear
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
 Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
 and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
-the existing command rules. Plan approval requires the displayed proposal revision. Event-writing
+the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
+only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
+displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
@@ -542,11 +562,14 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
-- Hosted remote Execute and Plan dispatchers can record a resumable task and its private status command. On restart,
+- Hosted remote Execute, Plan, and Release dispatchers can record a task and its private status command when
+  submit opts in with the JSON boolean `"resumable":true`. On restart,
   a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
   issuing a new run token. A resumed planning result is proposed on the original run with claimant provenance,
-  without automatic approval or an extra plan revision. The host status command has no run token and cannot ask
-  on the run; the remote agent can still ask with the original token. A superseded run cannot record a late result,
+  without automatic approval or an extra plan revision. A resumed release result uses the original run and
+  claimant provenance; a sign-off owner must be distinct from the claimant and reporter. The host status
+  command has no run token and cannot ask on the run; the remote agent can still ask with the original token.
+  A superseded run cannot record a late result,
   and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
   a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
   close note; it does not cancel the task.
@@ -626,7 +649,8 @@ setup. Restart to rotate credentials. The overlay respects existing child creden
 App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
 go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
 environment values under known credential names, the `--db-env` name, configured connector credential names
-and secret-pattern names, except declared paths and the native App key path. Generated paths cannot double as
+and secret-pattern names, except declared paths and the native App key path. Slack requires a direct
+`METRONOME_SLACK_BOT_TOKEN` and cannot be configured in file-only mode. Generated paths cannot double as
 connector credential names. This keeps the values out of initial container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses

@@ -28,7 +28,28 @@ import (
 )
 
 var notifySentinels = []string{"private-body-sentinel", "private-target-sentinel", "private-credential-sentinel"}
-var notifyCredentialKeys = []string{"METRONOME_TOKEN", "METRONOME_CREDENTIALS", "METRONOME_RUN_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
+var notifyCredentialKeys = []string{"METRONOME_TOKEN", "METRONOME_CREDENTIALS", "METRONOME_RUN_TOKEN", "METRONOME_SLACK_BOT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
+
+func TestNotifyReportWithSecretFileEnv(t *testing.T) {
+	writeSecretTestFile(t, "EXAMPLE_NOTIFY_PRIVATE", "example-notify-value")
+	writeSecretTestFile(t, "GH_TOKEN", "example-github-token")
+	files, err := resolveSecretFiles([]string{"EXAMPLE_NOTIFY_PRIVATE", "GH_TOKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := &app{fileSecrets: files}
+	base := local.secretFileEnv(os.Environ())
+	args := []string{"sh", "-ec", `
+		test "$EXAMPLE_NOTIFY_PRIVATE" = example-notify-value
+		test -z "${EXAMPLE_NOTIFY_PRIVATE_FILE+x}${GH_TOKEN+x}${GH_TOKEN_FILE+x}"
+		printf 'ready'
+	`}
+	if err := runReportCommand(t.Context(), base, args, "METRONOME_WAITS", "waits.json", nil, nil,
+		deliveryErrors{errNotifyInput, errNotifyCommand, errNotifyReport},
+		func(body []byte) bool { return string(body) == "ready" }); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type notifyAttempt struct {
 	Waits     []flow.WaitPair

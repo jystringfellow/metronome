@@ -307,6 +307,82 @@ func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *htt
 	return response.cookies[1]
 }
 
+func TestBoardSessionProposalDecisionAndSlackReceiptReplay(t *testing.T) {
+	for _, action := range []string{"confirm", "decline"} {
+		t.Run(action, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			ctx := t.Context()
+			ok := boardRequireResult(t)
+			ok(f.eng.AddOwner(ctx, "operator", "", "default", "pat"))
+			ok(f.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Export", Owner: "pat"}}))
+			ok(f.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+			proposed, err := f.eng.ProposeAction(flow.WithAuth(ctx, f.issuer.URL, "bot-sub"), "bot", "propose", flow.ProposalRequest{
+				Kind: flow.ProposalAnswer, FlagID: "F1", Args: json.RawMessage(`{"answer":"Draft answer"}`),
+			})
+			ok(proposed, err)
+			id := proposed.ProposalID
+			pending, _ := f.eng.SlackProposal(id)
+			receipt := flow.SlackReceipt{Team: "TSECRET", Channel: "DSECRET", TS: "123.001", Revision: pending.Revision}
+			ok(f.eng.RecordSlackDelivery(ctx, id, false, receipt))
+			path := "/v1/proposals/" + id
+			read := boardRequest{method: "GET", path: path}
+			f.request(read).check(t, 401)
+			other := f.signIn("operator", "operator-sub", time.Hour)
+			read.cookies = []*http.Cookie{other}
+			redacted := f.request(read)
+			redacted.check(t, 200)
+			if strings.Contains(string(redacted.data), "Draft answer") || strings.Contains(string(redacted.data), "Pinned question") {
+				t.Fatal("non-party read exposed a preview")
+			}
+			wrongActor := f.marked(path+"/"+action, other)
+			wrongActor.key, wrongActor.body = "wrong-actor", "{}"
+			f.request(wrongActor).check(t, 403)
+			signed := f.signIn("pat", "pat-sub", time.Hour)
+			read.cookies = []*http.Cookie{signed}
+			shown := f.request(read)
+			shown.check(t, 200)
+			if !strings.Contains(string(shown.data), "Draft answer") || !strings.Contains(string(shown.data), "Pinned question") {
+				t.Fatalf("missing pinned preview: %s", shown.data)
+			}
+			post := f.marked(path+"/"+action, signed)
+			post.key, post.body, post.origin = "board-decision", "{}", "https://other.example.com"
+			f.request(post).check(t, 403)
+			post.origin = f.origin
+			f.request(post).check(t, 200)
+			seq := f.eng.LastSeq()
+			replay := f.request(post)
+			replay.check(t, 200)
+			if !boardDecode[flow.Result](t, replay).Duplicate || f.eng.LastSeq() != seq {
+				t.Fatalf("ordinary HTTP key did not deduplicate: %s", replay.data)
+			}
+			events := f.request(boardRequest{method: "GET", path: "/v1/events", cookies: []*http.Cookie{signed}})
+			events.check(t, 200)
+			for _, secret := range []string{receipt.Team, receipt.Channel, receipt.TS, "slack:post:"} {
+				if strings.Contains(string(events.data), secret) {
+					t.Fatalf("event feed exposed Slack receipt: %s", events.data)
+				}
+			}
+			reopened, err := flow.NewEngine(ctx, f.cfg, f.storage, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decided, _ := reopened.SlackProposal(id)
+			if decided.Receipt != receipt || decided.Revision <= receipt.Revision || decided.Status != strings.TrimSuffix(action, "e")+"ed" || decided.Applied != (action == "confirm") {
+				t.Fatalf("replayed view: %+v", decided)
+			}
+			duplicate, err := reopened.RecordSlackDelivery(ctx, id, false, receipt)
+			ok(duplicate, err)
+			if !duplicate.Duplicate || reopened.LastSeq() != seq {
+				t.Fatal("internal Slack key did not deduplicate")
+			}
+			receipt.Channel = "DOTHER"
+			if _, err := reopened.RecordSlackDelivery(ctx, id, false, receipt); err == nil {
+				t.Fatal("mismatched receipt accepted as duplicate")
+			}
+		})
+	}
+}
+
 func TestOwnerOnClaimBoardSessionAssignment(t *testing.T) {
 	f := newBoardFixture(t, false)
 	f.cfg.SignIn = true
@@ -535,6 +611,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
 			}
 			allowed := map[string]bool{"GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
+				"GET /v1/proposals/{id}": true, "POST /v1/proposals/{id}/confirm": true, "POST /v1/proposals/{id}/decline": true,
 				"POST /v1/items/{id}/assign": true, "POST /v1/items/{id}/unassign": true, "POST /v1/items/{id}/plan/approve": true,
 				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true}
 			wildcard := regexp.MustCompile(`\{[^}]+\}`)
@@ -551,6 +628,8 @@ func TestBoardSessionRequestTable(t *testing.T) {
 						message = "only available in-process"
 					}
 					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: message})
+				case pattern == "GET /v1/proposals/{id}":
+					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 404})
 				case method == "GET":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 200})
 				}
