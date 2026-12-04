@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -79,8 +80,11 @@ func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
 		confirmedTool(s, "answer_ask", prepareAnswer, commitAnswer))
 	mcp.AddTool(server, &mcp.Tool{Name: "approve_plan", Description: "Approve a proposed plan at the displayed revision and tier after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "approve_plan", prepareApproval, commitApproval))
-	mcp.AddTool(server, &mcp.Tool{Name: "send_back_plan", Description: "Send back an automatically approved plan before any slice is claimed or has a PR, after the person confirms.", Annotations: annotations},
+	mcp.AddTool(server, &mcp.Tool{Name: "send_back_plan", Description: "Decline a pending plan or send back an automatically approved plan before any slice is claimed or has a PR, after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "send_back_plan", prepareSendBack, commitSendBack))
+	mcp.AddTool(server, &mcp.Tool{Name: "start_plan", Description: "Start planning an explicit ready item after the person confirms, without claiming a run.", Annotations: annotations}, s.startPlan)
+	mcp.AddTool(server, &mcp.Tool{Name: "drop_plan", Description: "Drop a planning item after the person confirms.", Annotations: annotations},
+		confirmedTool(s, "drop_plan", prepareDropPlan, commitDropPlan))
 	mcp.AddTool(server, &mcp.Tool{Name: "sign_off_release", Description: "Sign off the release named by an open ask after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "sign_off_release", prepareSignoff, commitSignoff))
 	mcp.AddTool(server, &mcp.Tool{Name: "merge_pr", Description: "Merge a ready PR named by an open ask after the person confirms and the GitHub checks pass again.", Annotations: annotations},
@@ -108,7 +112,7 @@ func boardAndPlan(ctx context.Context, client api.Client, id string, revision *i
 	if err := client.Get(ctx, "/v1/board", &board); err != nil {
 		return board, nil, err
 	}
-	item := inboxItem(board, id)
+	item := boardItem(board, id)
 	if item == nil {
 		return board, nil, fmt.Errorf("unknown item %s", id)
 	}
@@ -142,12 +146,19 @@ func materialisedSlices(board api.Board, item *flow.Item, forSendBack bool) (str
 	return message.String(), nil
 }
 
+func writeProposedSlices(message *strings.Builder, slices []flow.SliceSpec) {
+	for index, slice := range slices {
+		writeSlice(message, index, slice.Title, slice.Repo, slice.Criteria, slice.Notes, slice.Approvers,
+			fmt.Sprintf("After: %v\nAfter items: %q", slice.After, slice.AfterItems))
+	}
+}
+
 func prepareAnswer(ctx context.Context, client api.Client, actor string, input answerAskInput) (confirmation[askPin], error) {
 	board, flag, err := boardAndFlag(ctx, client, actor, input.AskID)
 	if err != nil {
 		return confirmation[askPin]{}, err
 	}
-	item := inboxItem(board, flag.Subject.ID)
+	item := boardItem(board, flag.Subject.ID)
 	tool, _, revision := inboxTools(board, flag, item)
 	switch tool {
 	case "":
@@ -178,10 +189,7 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input pla
 	}
 	var message strings.Builder
 	fmt.Fprintf(&message, "Approve plan for %q (%s)?\nRevision: %d\nTier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
-	for index, slice := range item.Proposal {
-		writeSlice(&message, index, slice.Title, slice.Repo, slice.Criteria, slice.Notes, slice.Approvers,
-			fmt.Sprintf("After: %v\nAfter items: %q", slice.After, slice.AfterItems))
-	}
+	writeProposedSlices(&message, item.Proposal)
 	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier}, message: message.String()}, nil
 }
 
@@ -191,7 +199,7 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 		return confirmation[planPin]{}, err
 	}
 	if item.Status == flow.ItemPlanning && len(item.Proposal) != 0 {
-		return confirmation[planPin]{}, errors.New("sending back a pending plan is not supported yet over MCP; use `metronome plan send-back` or the board")
+		return preparePendingSendBack(board.Proposals[item.ID], item, actor, input.Reason)
 	}
 	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
 		return confirmation[planPin]{}, errors.New("only the item owner can send back an executing, automatically approved plan")
@@ -204,12 +212,111 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision}, message: message, edit: "reason", value: input.Reason}, nil
 }
 
+func preparePendingSendBack(proposal api.BoardProposal, item *flow.Item, actor, reason string) (confirmation[planPin], error) {
+	if item.ProposalRevision <= 0 {
+		return confirmation[planPin]{}, fmt.Errorf("item %s has no pending plan revision", item.ID)
+	}
+	if len(item.PlannedSlices) > 0 && item.Started == "" || proposal.Source == "backlog" {
+		return confirmation[planPin]{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("the plan for %s is the slices authored in its backlog item, so it cannot be declined or withdrawn; to change the plan, edit the backlog item", item.ID)}
+	}
+	if proposal.Source == "hand" && proposal.HandProposer == actor || proposal.Source == "claimant" && item.ProposedBy == actor {
+		return confirmation[planPin]{}, &flow.Error{Code: flow.CodeForbidden, Message: fmt.Sprintf("%s proposed this plan and cannot decline it; ask another approver to decline it, or replace it with plan propose naming another approver", actor)}
+	}
+	if actor != item.Owner && (item.Approver == "" || actor != item.Approver) {
+		return confirmation[planPin]{}, &flow.Error{Code: flow.CodeForbidden, Message: "only the item owner or the plan's named approver can decline it"}
+	}
+	var message strings.Builder
+	fmt.Fprintf(&message, "Decline the pending plan for %q (%s)?\nRevision: %d\nPredicted tier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
+	writeProposedSlices(&message, item.Proposal)
+	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision}, message: message.String(), edit: "reason", value: reason}, nil
+}
+
+type startPlanPin struct {
+	Target        api.PlanStartRequest
+	Started       string
+	EarlierWork   bool
+	PlannedSlices []flow.SliceSpec
+}
+
+func (s *mcpSession) startPlan(ctx context.Context, req *mcp.CallToolRequest, input itemInput) (*mcp.CallToolResult, any, error) {
+	if strings.TrimSpace(input.ItemID) == "" {
+		return s.fail(errors.New("item_id is required"))
+	}
+	return confirmedTool(s, "start_plan", prepareStartPlan, commitStartPlan)(ctx, req, input)
+}
+
+func prepareStartPlan(ctx context.Context, client api.Client, _ string, input itemInput) (confirmation[startPlanPin], error) {
+	board, item, err := boardAndPlan(ctx, client, input.ItemID, nil)
+	if err != nil {
+		return confirmation[startPlanPin]{}, err
+	}
+	if item.Status != flow.ItemReady {
+		return confirmation[startPlanPin]{}, planStatusError(item, flow.ItemReady)
+	}
+	index := slices.IndexFunc(board.Workstreams, func(stream flow.WorkstreamView) bool { return stream.Name == item.Workstream })
+	if index < 0 {
+		return confirmation[startPlanPin]{}, fmt.Errorf("unknown workstream %s", item.Workstream)
+	}
+	stream := board.Workstreams[index]
+	var message strings.Builder
+	fmt.Fprintf(&message, "Start planning %q (%s)?\nRef: %s\nWorkstream: %s\nOwner: %s\nPredicted tier: %d\nPlan usage: %d/%d",
+		item.Title, item.ID, item.Ref, stream.Name, item.Owner, item.PredictedTier, stream.Usage.Plan, stream.Limits.Plan)
+	if len(item.PlannedSlices) > 0 && item.Started == "" && !item.EarlierWork {
+		message.WriteString("\nStarting this item also proposes its backlog-authored slices:")
+		writeProposedSlices(&message, item.PlannedSlices)
+	}
+	return confirmation[startPlanPin]{pin: startPlanPin{
+		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name}, Started: item.Started,
+		EarlierWork: item.EarlierWork, PlannedSlices: item.PlannedSlices,
+	}, message: message.String()}, nil
+}
+
+type dropPlanPin struct {
+	ItemID   string
+	Revision int64
+	Pending  bool
+	RunID    string
+	Asks     []askWork
+}
+
+func prepareDropPlan(ctx context.Context, client api.Client, _ string, input itemInput) (confirmation[dropPlanPin], error) {
+	board, item, err := boardAndPlan(ctx, client, input.ItemID, nil)
+	if err != nil {
+		return confirmation[dropPlanPin]{}, err
+	}
+	if item.Status != flow.ItemPlanning {
+		return confirmation[dropPlanPin]{}, planStatusError(item, flow.ItemPlanning)
+	}
+	pin := dropPlanPin{ItemID: item.ID, Revision: item.ProposalRevision, Pending: len(item.Proposal) > 0, RunID: item.PlanRunID}
+	var message strings.Builder
+	fmt.Fprintf(&message, "Drop the plan for %q (%s)?", item.Title, item.ID)
+	if pin.Pending {
+		fmt.Fprintf(&message, "\nPending proposal revision: %d", pin.Revision)
+	}
+	if pin.RunID != "" {
+		fmt.Fprintf(&message, "\nPlanning run to close: %s", pin.RunID)
+	}
+	for _, flag := range board.Flags {
+		if flag.Closed || !(flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: item.ID}) ||
+			flag.Subject.Kind == flow.SubjectSlice && flag.Ask == flow.AskMerge && slices.Contains(item.Slices, flag.Subject.ID)) {
+			continue
+		}
+		pin.Asks = append(pin.Asks, askWork{ID: flag.ID, Type: flag.Ask, Owner: flag.Owner, Subject: flag.Subject, Question: flag.Question})
+		fmt.Fprintf(&message, "\nAsk to close: %s (%s, %s/%s, owner %s): %q", flag.ID, flag.Ask, flag.Subject.Kind, flag.Subject.ID, flag.Owner, flag.Question)
+	}
+	return confirmation[dropPlanPin]{pin: pin, message: message.String()}, nil
+}
+
+func planStatusError(item *flow.Item, want flow.ItemStatus) error {
+	return &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("item %s is %s, not %s", item.ID, item.Status, want)}
+}
+
 func prepareSignoff(ctx context.Context, client api.Client, actor string, input inboxAskInput) (confirmation[askPin], error) {
 	board, flag, err := boardAndFlag(ctx, client, actor, input.AskID)
 	if err != nil {
 		return confirmation[askPin]{}, err
 	}
-	item := inboxItem(board, flag.Subject.ID)
+	item := boardItem(board, flag.Subject.ID)
 	if flag.Subject.Kind != flow.SubjectItem || item == nil || item.ReleaseSignoff != flag.ID || item.LastRelease == nil {
 		return confirmation[askPin]{}, fmt.Errorf("ask %s is not the current release sign-off", flag.ID)
 	}
@@ -223,7 +330,28 @@ func postInboxAction(ctx context.Context, client api.Client, path, nonce string,
 	if err := client.Post(ctx, path, "mcp-confirm:"+nonce, payload, &result); err != nil {
 		return nil, err
 	}
+	if status == "" {
+		return mcpCommitResult(result), nil
+	}
 	return map[string]any{"changed": true, "events": newChange("", result).Events, "status": status}, nil
+}
+
+func mcpCommitResult(result flow.Result) map[string]any {
+	primary := map[string]string{
+		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back",
+		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
+	}
+	output := map[string]any{"changed": true, "events": newChange("", result).Events}
+	for _, event := range result.Events {
+		if status, ok := primary[event.Type]; ok {
+			output["status"] = status
+			break
+		}
+	}
+	if result.Duplicate {
+		output["duplicate"] = true
+	}
+	return output
 }
 
 func commitAnswer(ctx context.Context, client api.Client, actor string, pin askPin, answer, nonce string) (any, error) {
@@ -239,5 +367,13 @@ func commitApproval(ctx context.Context, client api.Client, _ string, pin planPi
 }
 
 func commitSendBack(ctx context.Context, client api.Client, _ string, pin planPin, reason, nonce string) (any, error) {
-	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/send-back", nonce, api.SendBackRequest{Reason: reason, Revision: &pin.Revision}, "sent_back")
+	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/send-back", nonce, api.SendBackRequest{Reason: reason, Revision: &pin.Revision}, "")
+}
+
+func commitStartPlan(ctx context.Context, client api.Client, _ string, pin startPlanPin, _, nonce string) (any, error) {
+	return postInboxAction(ctx, client, "/v1/plan/start", nonce, pin.Target, "")
+}
+
+func commitDropPlan(ctx context.Context, client api.Client, _ string, pin dropPlanPin, _, nonce string) (any, error) {
+	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/drop", nonce, struct{}{}, "")
 }

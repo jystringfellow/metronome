@@ -2,7 +2,10 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -162,15 +165,74 @@ func TestGHMergeActions(t *testing.T) {
 		}
 		return nil, nil
 	}}
-	if err := gh.UpdateBranch(t.Context(), "acme/app", 7, "aaa"); err != nil {
-		t.Fatal(err)
+	head := strings.Repeat("a", 40)
+	if outcome, err := gh.UpdateBranch(t.Context(), "acme/app", 7, head); err != nil || outcome.Status != "accepted" {
+		t.Fatal(outcome, err)
 	}
 	if err := gh.RerunFailedChecks(t.Context(), "acme/app", "aaa", RerunScope{}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"api -X PUT repos/acme/app/pulls/7/update-branch -f expected_head_sha=aaa", "api -X GET repos/acme/app/actions/runs -f head_sha=aaa -f per_page=100", "api -X POST repos/acme/app/actions/runs/12/rerun-failed-jobs"}
+	want := []string{"api -X PUT repos/acme/app/pulls/7/update-branch -f expected_head_sha=" + head, "api -X GET repos/acme/app/actions/runs -f head_sha=aaa -f per_page=100", "api -X POST repos/acme/app/actions/runs/12/rerun-failed-jobs"}
 	if !slices.Equal(calls, want) {
 		t.Fatal(calls)
+	}
+}
+
+func TestGHUpdateBranchOutcomes(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nif [ -z \"$GH_FIXTURE_ERROR\" ]; then printf '{\"message\":\"Updating pull request branch.\"}'; exit 0; fi\nprintf '%s\\n' \"$GH_FIXTURE_ERROR\" >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ name, stderr, want string }{
+		{"202", "", "accepted"},
+		{"422", "gh: Head sha was modified (HTTP 422)", "refused"},
+		{"403 permission", "gh: Resource not accessible by integration (HTTP 403)", "forbidden"},
+		{"403 primary limit", "gh: API rate limit exceeded (HTTP 403)", "unknown"},
+		{"403 secondary limit", "gh: You have exceeded a secondary rate limit (HTTP 403)", "unknown"},
+		{"429", "gh: Too many requests (HTTP 429)", "unknown"},
+		{"503", "gh: Service unavailable (HTTP 503)", "unknown"},
+		{"transport", "connection reset by peer", "unknown"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("GH_FIXTURE_ERROR", test.stderr)
+			outcome, err := (GH{}).UpdateBranch(t.Context(), "acme/app", 7, strings.Repeat("a", 40))
+			if err != nil || outcome.Status != test.want || !strings.Contains(outcome.Message, test.stderr) {
+				t.Fatal(outcome, err)
+			}
+		})
+	}
+}
+
+func TestGHBaseWorkflowChanges(t *testing.T) {
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	type file struct {
+		Name     string `json:"filename"`
+		Previous string `json:"previous_filename,omitempty"`
+	}
+	for _, test := range []struct {
+		name              string
+		files             []file
+		changed, complete bool
+	}{
+		{"workflow", []file{{Name: ".github/workflows/checks.yml"}}, true, true},
+		{"renamed from workflows", []file{{Name: "checks.yml", Previous: ".github/workflows/checks.yml"}}, true, true},
+		{"no workflow", []file{{Name: ".github/config.yml"}}, false, true},
+		{"capped", slices.Repeat([]file{{Name: "README.md"}}, 300), false, false},
+		{"missing files", nil, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				if !slices.Equal(args, []string{"api", "repos/acme/app/compare/" + head + "..." + base}) {
+					t.Fatal(args)
+				}
+				return json.Marshal(map[string]any{"files": test.files})
+			}}
+			changed, complete, err := gh.BaseWorkflowChanges(t.Context(), "acme/app", head, base)
+			if err != nil || changed != test.changed || complete != test.complete {
+				t.Fatal(changed, complete, err)
+			}
+		})
 	}
 }
 
@@ -204,57 +266,58 @@ func TestGHRerunFailedChecksErrors(t *testing.T) {
 
 func TestMergeStepGraceAndPrecedence(t *testing.T) {
 	settings := flow.DefaultMergeSettings()
+	resolveBase := func() string { return "" }
 	sl := inReview("aaa")
 	sl.Status, sl.PR.ApprovedSHA = flow.SliceApproved, "aaa"
 	snap := open("aaa", ChecksSuccess)
 	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "update" {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "update" {
 		t.Fatal(step)
 	}
 	sl.BranchUpdate = &flow.HeadAttempt{HeadSHA: "aaa", At: t0}
-	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace-time.Second)); step.Kind != "wait" {
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace-time.Second), resolveBase); step.Kind != "wait" {
 		t.Fatal(step)
 	}
-	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace)); step.Reason != flow.ResumeBranchUpdateFailed {
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace), resolveBase); step.Reason != flow.ResumeBranchUpdateFailed {
 		t.Fatal(step)
 	}
 	snap.HeadChecks, snap.FailedAt = ChecksFailure, t0
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rerun" {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "rerun" {
 		t.Fatal(step)
 	}
 	snap.Unrerunnable = []string{"policy"}
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rework" || !step.RecordRerun {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "rework" || !step.RecordRerun {
 		t.Fatal(step)
 	}
 	snap.Unrerunnable = nil
 	sl.ChecksRerun = &flow.HeadAttempt{HeadSHA: "aaa", At: t0, FailedAt: t0}
-	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace-time.Second)); step.Kind != "wait" {
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace-time.Second), resolveBase); step.Kind != "wait" {
 		t.Fatal(step)
 	}
-	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace)); step.Reason != flow.ResumeChecksFailedAfterApproval || step.RecordRerun {
+	if step := MergeStep(sl, snap, settings, t0.Add(AttemptGrace), resolveBase); step.Reason != flow.ResumeChecksFailedAfterApproval || step.RecordRerun {
 		t.Fatal(step)
 	}
 	snap.FailedAt = t0.Add(time.Second)
-	if step := MergeStep(sl, snap, settings, t0.Add(time.Second)); step.Reason != flow.ResumeChecksFailedAfterApproval {
+	if step := MergeStep(sl, snap, settings, t0.Add(time.Second), resolveBase); step.Reason != flow.ResumeChecksFailedAfterApproval {
 		t.Fatal(step)
 	}
 	snap.Mergeable = "CONFLICTING"
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "" {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "" {
 		t.Fatal(step)
 	}
 	settings.OnConflict = "ignore"
 	sl.ChecksRerun = nil
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rerun" {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "rerun" {
 		t.Fatal(step)
 	}
 	settings.OnConflict = "rework"
 	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
 	snap.HeadSHA, sl.PR.HeadSHA, sl.PR.ApprovedSHA = "bbb", "bbb", "bbb"
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "rerun" {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "rerun" {
 		t.Fatal(step)
 	}
 	snap.HeadChecks = ChecksSuccess
-	if step := MergeStep(sl, snap, settings, t0); step.Kind != "update" {
+	if step := MergeStep(sl, snap, settings, t0, resolveBase); step.Kind != "update" {
 		t.Fatal(step)
 	}
 }

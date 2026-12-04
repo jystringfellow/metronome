@@ -250,6 +250,62 @@ func TestTeamNotifyPathObservation(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyThreadPrivacy(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, head, thread = "acme/app", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "example-private-thread"
+	if _, err := eng.AdoptPR(ctx, "instance", "", flow.Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	server := api.NewService()
+	server.Ready(eng, storage)
+	client := &api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(server), Actor: "instance"}
+	const path = "/v1/team-notify"
+	record := func(threadToken string, out any) error {
+		payload := fmt.Sprintf(`{"stage_notices":[{"pr":"acme/app#1","team":"example","stage":"ready","key_head":"","head":%q,"thread":%s}]}`, head, threadToken)
+		return client.Post(ctx, path+"/record", "", json.RawMessage(payload), out)
+	}
+	for _, token := range []string{`""`, `null`, `"\n"`, `"\ud800"`} {
+		var status *api.StatusError
+		if err := record(token, nil); !errors.As(err, &status) || status.Code != http.StatusBadRequest {
+			t.Fatalf("invalid thread token %s returned %v", token, err)
+		}
+	}
+	assertPrivate := func(surface string, body json.RawMessage, redacted bool) {
+		t.Helper()
+		text := string(body)
+		if strings.Contains(text, thread) || strings.Contains(text, `"thread"`) || (redacted && !strings.Contains(text, `"redacted":true`)) {
+			t.Fatalf("%s did not redact the thread", surface)
+		}
+	}
+	var body json.RawMessage
+	if err := record(fmt.Sprintf("%q", thread), &body); err != nil {
+		t.Fatal(err)
+	}
+	assertPrivate("record", body, true)
+	for _, endpoint := range []string{"/v1/events", "/healthz"} {
+		if err := client.Get(ctx, endpoint, &body); err != nil {
+			t.Fatal(err)
+		}
+		assertPrivate(endpoint, body, endpoint == "/v1/events")
+	}
+	stages := []string{"ready", "checks_green"}
+	request := api.TeamNotifyCandidatesRequest{Routes: []flow.TeamRoute{{Repo: repo, Since: now, Team: "example", Stages: stages}}, Limit: 1, TeamStagesPolicy: flow.TeamStagesPolicy{Stages: stages}}
+	if err := client.Post(ctx, path+"/candidates", "", request, &body); err != nil || !strings.Contains(string(body), `"thread":"`+thread+`"`) {
+		t.Fatalf("routed candidate lacked the recorded thread: %v", err)
+	}
+	request.Routes[0].Team = "team"
+	if err := client.Post(ctx, path+"/candidates", "", request, &body); err != nil {
+		t.Fatal(err)
+	}
+	assertPrivate("another team's candidates", body, false)
+}
+
 func TestTeamNotifyStageRoutes(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()

@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type RegisteredPR struct {
@@ -33,6 +36,7 @@ type RegisteredPR struct {
 	endHead, endBase     string
 	routed               *PRRouted
 	acks                 map[string]map[stageKey]stageAck
+	threads              map[string]string
 	recordedMergeAt      time.Time
 	recordedMergeReachAt time.Time
 }
@@ -235,6 +239,8 @@ type TeamCandidate struct {
 	Routed      *PRRouted                 `json:"pr_routed,omitempty"`
 	TeamAcks    map[string][]TeamStageAck `json:"team_acks,omitempty"`
 	LegacyTeam  string                    `json:"legacy_team,omitempty"`
+	Thread      string                    `json:"thread,omitempty"`
+	TeamThreads map[string]string         `json:"team_threads,omitempty"`
 }
 
 type TeamMergeAsk struct {
@@ -546,12 +552,14 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 					candidate.Routed = &marker
 				}
 				candidate.LegacyTeam = pr.LegacyTeam
+				candidate.TeamThreads = maps.Clone(pr.threads)
 				candidate.TeamAcks = make(map[string][]TeamStageAck, len(pr.acks))
 				for team, acks := range pr.acks {
 					candidate.TeamAcks[team] = teamStageAcks(acks)
 				}
 			} else {
 				team := routes[pr.Repo].Team
+				candidate.Thread = pr.threads[team]
 				candidate.LegacyReady = pr.LegacyTeam == team
 				candidate.Acks = teamStageAcks(pr.acks[team])
 			}
@@ -656,13 +664,15 @@ type prNoticesRecorded struct {
 type TeamStageNotice struct {
 	TeamNotice
 	TeamStageAck
+	Thread string `json:"thread,omitempty"`
 }
 
 func (notice *TeamStageNotice) UnmarshalJSON(data []byte) error {
 	type wire TeamStageNotice
 	value := struct {
 		*wire
-		KeyHead *string `json:"key_head"`
+		KeyHead *string         `json:"key_head"`
+		Thread  json.RawMessage `json:"thread"`
 	}{wire: (*wire)(notice)}
 	if err := decodeTeamEvent(data, &value); err != nil {
 		return err
@@ -671,7 +681,40 @@ func (notice *TeamStageNotice) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("stage receipt requires key_head")
 	}
 	notice.KeyHead = *value.KeyHead
+	notice.Thread = ""
+	if value.Thread != nil {
+		var ok bool
+		if notice.Thread, ok = DecodeTeamThread(value.Thread); !ok {
+			return fmt.Errorf("invalid team thread")
+		}
+	}
 	return nil
+}
+
+func ValidTeamThread(thread string) bool {
+	return len(thread) > 0 && len(thread) <= 512 && utf8.ValidString(thread) && strings.IndexFunc(thread, unicode.IsControl) < 0
+}
+
+func DecodeTeamThread(raw json.RawMessage) (string, bool) {
+	var thread string
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &thread) != nil || !ValidTeamThread(thread) {
+		return "", false
+	}
+	if replacements := strings.Count(thread, "\uFFFD"); replacements > 0 {
+		explicit := bytes.Count(raw, []byte("\uFFFD"))
+		for offset := 0; offset < len(raw); offset++ {
+			if raw[offset] == '\\' {
+				offset++
+				if offset+5 <= len(raw) && bytes.EqualFold(raw[offset:offset+5], []byte("ufffd")) {
+					explicit++
+				}
+			}
+		}
+		if replacements != explicit {
+			return "", false
+		}
+	}
+	return thread, true
 }
 
 type stageKey struct{ Stage, Head string }
@@ -750,7 +793,8 @@ func (end prEnded) changes(pr RegisteredPR) bool {
 func (s *State) validStageNotice(notice TeamStageNotice) bool {
 	_, exists := s.prRegistry[notice.PR]
 	return exists && validTeamPRKey(notice.PR) && ValidWorkstreamName(notice.Team) && TeamStageRank(notice.Stage) >= 0 &&
-		ValidTeamNoticeHead(notice.Head) && (notice.KeyHead == "" || notice.Stage == TeamStageChecksGreen && notice.KeyHead == notice.Head)
+		ValidTeamNoticeHead(notice.Head) && (notice.KeyHead == "" || notice.Stage == TeamStageChecksGreen && notice.KeyHead == notice.Head) &&
+		(notice.Thread == "" || ValidTeamThread(notice.Thread))
 }
 
 func ValidTeamNoticeHead(head string) bool { return mergeCommitSHA.MatchString(head) }
@@ -762,14 +806,24 @@ func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices [
 		}
 		event := prStageNoticesRecorded{}
 		seen := map[[4]string]bool{}
+		threaded := map[[2]string]bool{}
 		for _, notice := range notices {
 			if !d.s.validStageNotice(notice) {
 				return fail(CodeInvalid, "invalid PR stage notice")
 			}
 			key := [4]string{notice.PR, notice.Team, notice.Stage, notice.KeyHead}
-			_, recorded := d.s.prRegistry[notice.PR].acks[notice.Team][stageKey{notice.Stage, notice.KeyHead}]
+			pr := d.s.prRegistry[notice.PR]
+			_, recorded := pr.acks[notice.Team][stageKey{notice.Stage, notice.KeyHead}]
 			if !recorded && !seen[key] {
 				seen[key] = true
+				if notice.Thread != "" {
+					pair := [2]string{notice.PR, notice.Team}
+					if pr.threads[notice.Team] != "" || threaded[pair] {
+						notice.Thread = ""
+					} else {
+						threaded[pair] = true
+					}
+				}
 				event.Notices = append(event.Notices, notice)
 			}
 		}
@@ -868,6 +922,12 @@ func (s *State) applyPRStageNoticesRecorded(event Event) error {
 		key := stageKey{notice.Stage, notice.KeyHead}
 		if _, exists := pr.acks[notice.Team][key]; !exists {
 			pr.acks[notice.Team][key] = stageAck{Head: notice.Head, At: event.At}
+			if notice.Thread != "" && pr.threads[notice.Team] == "" {
+				if pr.threads == nil {
+					pr.threads = make(map[string]string)
+				}
+				pr.threads[notice.Team] = notice.Thread
+			}
 		}
 		if pr.NoticedAt.IsZero() && TeamStageRank(notice.Stage) > 0 {
 			pr.NoticedAt = event.At

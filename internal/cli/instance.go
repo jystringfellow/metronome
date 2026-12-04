@@ -69,6 +69,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			labelChanged = len(result.Events) > 0
 		}
 		identityChanged := false
+		ownerOnClaimChanged := false
 		reposChanged := false
 		reviewChanged := false
 		mergeChanged := false
@@ -109,6 +110,13 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			}
 			identityChanged = len(result.Events) > 0
 		}
+		if ws.OwnerOnClaim != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/owner-on-claim", "", api.OwnerOnClaimRequest{OwnerOnClaim: *ws.OwnerOnClaim}, &result); err != nil {
+				return err
+			}
+			ownerOnClaimChanged = len(result.Events) > 0
+		}
 		if ws.Repos != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/repos", "", api.ReposRequest{Repos: *ws.Repos}, &result); err != nil {
@@ -123,11 +131,14 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged && !planGateChanged:
+		case !identityChanged && !ownerOnClaimChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged && !planGateChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
 			fmt.Fprintf(a.out, "config: workstream %s run identity set\n", ws.Name)
+		}
+		if ownerOnClaimChanged {
+			fmt.Fprintf(a.out, "config: workstream %s owner_on_claim set\n", ws.Name)
 		}
 		if reposChanged {
 			fmt.Fprintf(a.out, "config: workstream %s planning repos set\n", ws.Name)

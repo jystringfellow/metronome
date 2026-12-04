@@ -134,6 +134,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 						continue
 					}
 					notice, receipt := visit.notice(local, team, stage, notify.PerHead)
+					notice.Thread = visit.candidate.TeamThreads[team.Name]
 					if prior.failed[notice.ID] > maxTeamCarryRounds {
 						continue
 					}
@@ -170,7 +171,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
 			return nil
 		}
-		if err := runDeliveryCommand(ctx, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
+		if err := deliverTeamNotices(ctx, notify, batch, issued, receipts); err != nil {
 			updated := map[string]bool{}
 			for _, notice := range batch.Notices {
 				retry := carry[notice.PR]
@@ -308,10 +309,10 @@ func (visit teamPathVisit) notice(local *app, team instance.Team, stage string, 
 	}
 	id := flow.TeamNoticeID(strings.Join([]string{candidate.PR, team.Name, stage, keyHead}, "|"))
 	return teamNoticeInput{
-		ID: id, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
-		Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
-		Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
-		SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: pr.HeadSHA,
-	}, flow.TeamStageNotice{TeamNotice: flow.TeamNotice{PR: candidate.PR, Team: team.Name},
-		TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: pr.HeadSHA}}
+			ID: id, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
+			Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
+			Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
+			SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: pr.HeadSHA,
+		}, flow.TeamStageNotice{TeamNotice: flow.TeamNotice{PR: candidate.PR, Team: team.Name},
+			TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: pr.HeadSHA}}
 }

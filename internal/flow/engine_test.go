@@ -1603,7 +1603,7 @@ func TestMergeAskIsAutomaticAndNotReworkHistory(t *testing.T) {
 			}
 		}
 	})
-	h.ok(h.eng.PRRework(ctx(), "github", "", first, "new-head", flow.ResumeConflictsWithBase, ""))
+	h.ok(h.eng.PRRework(ctx(), "github", "", first, "new-head", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 	if claim := h.claim("runner"); claim.SliceID != first || len(h.history(claim.RunID).Asks) != 0 {
 		t.Fatalf("rework claim = %+v, history = %+v", claim, h.history(claim.RunID))
 	}

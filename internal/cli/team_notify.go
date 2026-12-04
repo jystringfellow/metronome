@@ -56,6 +56,7 @@ type teamNoticeInput struct {
 	SliceTitle string    `json:"slice_title"`
 	Stage      string    `json:"stage,omitempty"`
 	HeadSHA    string    `json:"head_sha,omitempty"`
+	Thread     string    `json:"thread,omitempty"`
 }
 
 type teamNoticeBatch struct {
@@ -268,7 +269,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 			failedReads++
 			continue
 		}
-		var stage, head, keyHead string
+		var stage, head, keyHead, thread string
 		team := teams[candidate.Repo]
 		switch pr.State {
 		case github.PRClosed, github.PRMerged:
@@ -323,6 +324,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 				keyHead = head
 			}
 			id = flow.TeamNoticeID(strings.Join([]string{candidate.PR, team.Name, stage, keyHead}, "|"))
+			thread = candidate.Thread
 			record.StageNotices = append(record.StageNotices, flow.TeamStageNotice{TeamNotice: receipt,
 				TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: head}})
 		} else {
@@ -332,7 +334,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 			ID: id, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
 			Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
 			Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
-			SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: head,
+			SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: head, Thread: thread,
 		})
 		issued[id] = true
 		carry = append(carry, candidate.PR)
@@ -344,7 +346,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
 		return nil, endErr
 	}
-	if err := runDeliveryCommand(ctx, cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
+	if err := deliverTeamNotices(ctx, cfg.TeamNotify, batch, issued, record.StageNotices); err != nil {
 		return carry, err
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -358,6 +360,22 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 	}
 	supervise.ReporterFrom(ctx).Summarize(fmt.Sprintf("told %d PR(s)", len(batch.Notices)))
 	return nil, endErr
+}
+
+func deliverTeamNotices(ctx context.Context, notify *instance.TeamNotify, batch teamNoticeBatch, issued map[string]bool, receipts []flow.TeamStageNotice) error {
+	if !notify.ThreadReports() {
+		return runDeliveryCommand(ctx, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors)
+	}
+	threads, err := runThreadDeliveryCommand(ctx, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+	if err != nil {
+		return err
+	}
+	for index, notice := range batch.Notices {
+		if notice.Thread == "" {
+			receipts[index].Thread = threads[notice.ID]
+		}
+	}
+	return nil
 }
 
 func selectTeamStage(candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {

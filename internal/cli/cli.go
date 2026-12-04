@@ -65,6 +65,7 @@ Workstreams:
   workstream set NAME --LIMIT N    change one or more stage limits
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
+  workstream set NAME --owner-on-claim keep|driver  choose whether the driver takes ownership
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
   workstream set NAME --inherit FIELD,...  clear workstream overrides
@@ -73,7 +74,7 @@ Workstreams:
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
-  workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework
+  workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream list [--json]        limits and usage per workstream
   workstream owners list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
@@ -582,6 +583,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}()
 	engineConfig := flow.DefaultConfig()
 	engineConfig.WorkstreamDefaults = defaults
+	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
@@ -1718,7 +1720,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval}, ","), ws.PlanGate)
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval, ws.Merge.UpdateBehind}, ","), ws.PlanGate)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -1746,11 +1748,11 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return usagef("usage: workstream create|set|list")
 	}
 	var p flow.PartialLimits
-	var adoptLabel, runAs, repos *string
+	var adoptLabel, runAs, repos, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
-	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval}
+	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind}
 	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval, inherit *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
@@ -1764,6 +1766,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		}
 		adoptLabel = fs.String("adopt-label", "", "")
 		runAs = fs.String("run-as", "", "")
+		ownerOnClaim = fs.String("owner-on-claim", "", "")
 		repos = fs.String("repos", "", "")
 		changes = fs.String("changes-requested", "", "")
 		command = fs.String("fix-command", "", "")
@@ -1784,13 +1787,20 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, releaseSet, planGateSet, inheritSet := false, false, false, false
+		reposSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			releaseSet = releaseSet || f.Name == "release-claim-tiers"
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
+			ownerOnClaimSet = ownerOnClaimSet || f.Name == "owner-on-claim"
 		})
+		if ownerOnClaimSet {
+			if fs.NFlag() != 1 {
+				return usagef("--owner-on-claim cannot be combined with other settings")
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/owner-on-claim", api.OwnerOnClaimRequest{OwnerOnClaim: *ownerOnClaim})
+		}
 		if inheritSet {
 			if fs.NFlag() != 1 {
 				return usagef("--inherit cannot be combined with other settings")

@@ -108,7 +108,7 @@ configured publisher. Paired-source GitHub intake remains read-only.
 | Feature | Repository permissions | Organisation permissions |
 | --- | --- | --- |
 | PR poll and adoption | Pull requests, Checks, Commit statuses, Contents, Metadata: read | None |
-| Branch updates (Unverified) | Pull requests, Contents: read/write; Workflows: write when the base changes workflow files | None |
+| Branch updates (Unverified) | Contents: read/write (documented); Workflows: write when the base changes workflow files | None |
 | Check reruns (Unverified) | Actions: read/write | None |
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |

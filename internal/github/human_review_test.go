@@ -2,6 +2,7 @@ package github
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestHumanReviewReadiness(t *testing.T) {
 		{"draft with error", func(snap *Snapshot, read *ActivityRead) { snap.Draft, read.Err = true, errors.New("unavailable") }, ReadinessNotReady},
 		{"conflicting", func(snap *Snapshot, _ *ActivityRead) { snap.Mergeable = "CONFLICTING" }, ReadinessNotReady},
 		{"dirty", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState = "DIRTY" }, ReadinessNotReady},
-		{"behind", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState = "BEHIND" }, ReadinessNotReady},
+		{"behind", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState = "BEHIND" }, ReadinessReady},
 		{"behind unknown", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState, snap.Mergeable = "BEHIND", "UNKNOWN" }, ReadinessNotReady},
 		{"blocked approved", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState, snap.ReviewDecision = "BLOCKED", "APPROVED" }, ReadinessNotReady},
 		{"blocked changes", func(snap *Snapshot, _ *ActivityRead) {
@@ -75,10 +76,27 @@ func TestHumanReviewReadiness(t *testing.T) {
 			snap := Snapshot{State: PROpen, HeadSHA: "head", HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN"}
 			read := ActivityRead{Activity: &Activity{HeadSHA: "head", ReviewBodies: []ReviewBody{{Comment: bot, State: ReviewApproved, CommitSHA: "head"}}}}
 			test.edit(&snap, &read)
-			result := HumanReviewReadiness(flow.ReviewSettings{RequiredAIReviewers: []string{"ai"}}, &snap, &read)
+			result := HumanReviewReadiness(flow.ReviewSettings{RequiredAIReviewers: []string{"ai"}}, flow.DefaultMergeSettings(), &snap, &read)
 			if result.Readiness != test.want || (test.want == ReadinessNotReady && result.Reason == "") {
 				t.Fatalf("got %+v, want readiness %v", result, test.want)
 			}
 		})
+	}
+}
+
+func TestBehindHumanReviewRequiresUpdatesAfterApproval(t *testing.T) {
+	snap := open("aaa", ChecksSuccess)
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	for _, policy := range []flow.MergeSettings{
+		{OnBehind: "rework", UpdateBehind: "approved"},
+		{OnBehind: "update", UpdateBehind: "always"},
+	} {
+		result := HumanReviewReadiness(flow.DefaultReviewSettings(), policy, snap, &ActivityRead{Activity: &Activity{HeadSHA: "aaa"}})
+		if result.Readiness != ReadinessNotReady || result.Reason != "PR is behind its base" {
+			t.Fatal(result)
+		}
+	}
+	if result := snap.mergeReadiness(nil); result.Readiness != ReadinessNotReady || !strings.Contains(result.Reason, "behind its base") {
+		t.Fatal(result)
 	}
 }

@@ -179,6 +179,24 @@ func TestHumanReviewPollRequiredOnlyUnstable(t *testing.T) {
 	}
 }
 
+func TestHumanReviewPollBehindWhileWaitingForApproval(t *testing.T) {
+	for _, startBehind := range []bool{false, true} {
+		fixture := newReviewPollFixture(t, []string{"ai"}, nil)
+		if startBehind {
+			fixture.state = "BEHIND"
+		}
+		res, actions, initial := fixture.poll()
+		if len(initial.ReviewAsks) != 1 || len(actions) != 1 || actions[0].Event != "human-review" || initial.MergeAsk != nil {
+			t.Fatal(res, actions, initial.ReviewAsks)
+		}
+		fixture.state = "BEHIND"
+		res, actions, after := fixture.poll()
+		if len(actions) != 0 || !reflect.DeepEqual(after.ReviewAsks, initial.ReviewAsks) || after.MergeAsk != nil {
+			t.Fatal(res, actions, after.ReviewAsks)
+		}
+	}
+}
+
 func (fixture *reviewPollFixture) poll() (github.PollResult, []github.Action, flow.Slice) {
 	fixture.t.Helper()
 	before := len(fixture.transport.requests)

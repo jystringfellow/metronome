@@ -44,6 +44,7 @@ type teamNotifyAttempt struct {
 
 type teamRouteAttempt struct {
 	teamRouteInput
+	Payload       json.RawMessage
 	File          string
 	FileMode      os.FileMode
 	DirectoryMode os.FileMode
@@ -65,6 +66,7 @@ func TestTeamRouteHelperProcess(t *testing.T) {
 	check(err)
 	var attempt teamRouteAttempt
 	check(json.Unmarshal(data, &attempt))
+	attempt.Payload = data
 	fileInfo, err := os.Stat(file)
 	check(err)
 	dirInfo, err := os.Stat(filepath.Dir(file))
@@ -159,6 +161,27 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 		data, err = json.Marshal(delivered)
 		check(err)
 		check(os.WriteFile(ledger, data, 0600))
+	case "v2", "v2-invalid", "v2-by-team":
+		thread, err := os.ReadFile(filepath.Join(dir, "thread"))
+		if !os.IsNotExist(err) {
+			check(err)
+		}
+		delivered := make([]map[string]string, 0, len(ids))
+		for index, id := range ids {
+			entry := map[string]string{"id": id}
+			if len(thread) > 0 {
+				entry["thread"] = string(thread)
+			}
+			if string(mode) == "v2-by-team" {
+				entry["thread"] = "example-private-" + attempt.Notices[index].Team
+			}
+			if string(mode) == "v2-invalid" {
+				entry["unexpected"] = "example"
+			}
+			delivered = append(delivered, entry)
+		}
+		check(json.NewEncoder(os.Stdout).Encode(map[string]any{"delivered": delivered}))
+		os.Exit(0)
 	case "duplicate":
 		ids = append(ids, ids[0])
 	case "oversized":
@@ -305,6 +328,13 @@ func (fixture *teamNotifyFixture) restart() {
 func (fixture *teamNotifyFixture) mode(mode string) {
 	fixture.t.Helper()
 	if err := os.WriteFile(filepath.Join(fixture.dir, "mode"), []byte(mode), 0600); err != nil {
+		fixture.t.Fatal(err)
+	}
+}
+
+func (fixture *teamNotifyFixture) thread(thread string) {
+	fixture.t.Helper()
+	if err := os.WriteFile(filepath.Join(fixture.dir, "thread"), []byte(thread), 0600); err != nil {
 		fixture.t.Fatal(err)
 	}
 }
@@ -833,6 +863,108 @@ func TestTeamNotifyStagePendingReceipt(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyThreadFollowUp(t *testing.T) {
+	const key, thread = "acme/app#1", "example-private-thread"
+	for _, test := range []struct {
+		name                        string
+		report, failRecord, restart bool
+	}{
+		{name: "normal", report: true},
+		{name: "no handle"},
+		{name: "replay", report: true, restart: true},
+		{name: "pending", report: true, failRecord: true},
+		{name: "pending lost on restart", report: true, failRecord: true, restart: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 1)
+			fixture.cfg.TeamNotify.ReportVersion = 2
+			fixture.cfg.TeamNotify.Stages = []string{"ready", "checks_green"}
+			fixture.mode("v2")
+			if test.report {
+				fixture.thread(thread)
+			}
+			pr := fixture.add("acme/app", 1, false, github.ChecksNone)
+			loop := fixture.loop()
+			var wantErr error
+			if test.failRecord {
+				fixture.failRecord, wantErr = true, errTeamNotifyRecord
+			}
+			assertInput := func(wantThread string) {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+				var attempt teamNotifyAttempt
+				if err != nil || json.Unmarshal(data, &attempt) != nil {
+					t.Fatalf("could not read adapter input: %v", err)
+				}
+				containsThread := bytes.Contains(attempt.Payload, []byte(`"thread"`))
+				if containsThread != (wantThread != "") || attempt.Notices[0].Thread != wantThread {
+					t.Fatal("adapter input has the wrong thread")
+				}
+			}
+			if first := fixture.round(loop, wantErr, key)[0]; first.Stage != "ready" {
+				t.Fatalf("first stage = %q", first.Stage)
+			}
+			assertInput("")
+			if test.restart {
+				fixture.restart()
+				loop = fixture.loop()
+			}
+			fixture.thread("")
+			pr.HeadChecks = github.ChecksSuccess
+			before := len(fixture.wire)
+			fixture.stage(loop, key, "checks_green")
+			var wantThread string
+			if test.report && !(test.restart && test.failRecord) {
+				wantThread = thread
+			}
+			assertInput(wantThread)
+			wire := fixture.wire[before:]
+			if test.failRecord && !test.restart {
+				if len(wire) != 3 || !strings.HasPrefix(wire[0], "/record ") || !strings.Contains(wire[0], `"stage":"ready"`) ||
+					!strings.Contains(wire[0], `"thread":"`+thread+`"`) {
+					t.Fatal("the pending ready receipt was not retried with its thread before selection")
+				}
+				wire = wire[1:]
+			}
+			if len(wire) != 2 || !strings.HasPrefix(wire[0], "/candidates ") || !strings.HasPrefix(wire[1], "/record ") ||
+				!strings.Contains(wire[1], `"stage":"checks_green"`) || strings.Contains(wire[1], `"thread"`) {
+				t.Fatal("the follow-up did not record exactly one checks_green receipt without a new thread")
+			}
+		})
+	}
+}
+
+func TestTeamNotifyThreadReportFailureKeepsCarry(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 1)
+	fixture.cfg.TeamNotify.ReportVersion = 2
+	fixture.add("acme/app", 1, false, github.ChecksSuccess)
+	const key = "acme/app#1"
+	loop := fixture.loop()
+	fixture.mode("v2-invalid")
+	first := fixture.round(loop, teamDeliveryErrors.report, key)[0]
+	if first.Stage != "ready" || fixture.recordCalls != 0 {
+		t.Fatal("v2 alone did not issue ready, or recorded an invalid report")
+	}
+	fixture.mode("v2")
+	second := fixture.stage(loop, key, "ready")
+	if second.ID != first.ID || !slices.Equal(fixture.requests[1].Carry, []string{key}) {
+		t.Fatal("invalid report lost its carried PR or changed its ID")
+	}
+}
+
+func TestTeamNotifyV1RejectsThreadReport(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 1)
+	fixture.cfg.TeamNotify.ReportVersion = 1
+	fixture.cfg.TeamNotify.Stages = []string{"ready"}
+	fixture.add("acme/app", 1, false, github.ChecksNone)
+	fixture.thread("example-private-thread")
+	fixture.mode("v2")
+	fixture.round(fixture.loop(), teamDeliveryErrors.report, "acme/app#1")
+	if fixture.recordCalls != 0 {
+		t.Fatal("v1 recorded an object report")
+	}
+}
+
 func TestTeamNotifyStageModeSwitches(t *testing.T) {
 	const key = "acme/app#1"
 	t.Run("legacy and staged ready", func(t *testing.T) {
@@ -991,6 +1123,28 @@ func TestTeamNotifyDoesNotExposePrivateDiagnostics(t *testing.T) {
 		if strings.Contains(fixture.out.String(), private) {
 			t.Fatal("diagnostics contain private command output")
 		}
+	}
+}
+
+func TestTeamNotifyThreadDoesNotReachDiagnostics(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 1)
+	fixture.cfg.TeamNotify.ReportVersion = 2
+	fixture.add("acme/app", 1, false, github.ChecksNone)
+	const thread = "example-private-thread"
+	fixture.thread(thread)
+	fixture.mode("v2")
+	health := supervise.NewHealth(time.Now, nil)
+	supervise.Run(t.Context(), []supervise.Loop{fixture.loop()}, supervise.Options{
+		Health: health, Out: &fixture.out, Err: &fixture.out,
+		Wait: func(context.Context, time.Duration) error { return errors.New("test complete") },
+	})
+	status := health.Snapshot()
+	if status.Loops[0].LastError != "" || fixture.recordCalls != 1 || status.Loops[0].Summary != "told 1 PR(s)" {
+		t.Fatalf("did not exercise successful delivery: %+v", status)
+	}
+	data, err := json.Marshal(status)
+	if err != nil || bytes.Contains(data, []byte(thread)) || strings.Contains(fixture.out.String(), thread) {
+		t.Fatal("thread exposed in health or output")
 	}
 }
 

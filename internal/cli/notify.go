@@ -275,3 +275,77 @@ func validDeliveredReport(body []byte, issued map[string]bool) bool {
 	_, err := dec.Token()
 	return err == io.EOF
 }
+
+func runThreadDeliveryCommand(ctx context.Context, args []string, envName, fileName string, payload any, issued map[string]bool, errs deliveryErrors) (map[string]string, error) {
+	var threads map[string]string
+	err := runReportCommand(ctx, args, envName, fileName, payload, nil, errs, func(body []byte) bool {
+		var ok bool
+		threads, ok = parseThreadReport(body, issued)
+		return ok
+	})
+	return threads, err
+}
+
+func parseThreadReport(body []byte, issued map[string]bool) (map[string]string, bool) {
+	if !utf8.Valid(body) {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	match := func(want json.Token) bool {
+		token, err := dec.Token()
+		return err == nil && token == want
+	}
+	if !match(json.Delim('{')) || !match("delivered") || !match(json.Delim('[')) {
+		return nil, false
+	}
+	seen := make(map[string]bool, len(issued))
+	threads := make(map[string]string)
+	for dec.More() {
+		if !match(json.Delim('{')) {
+			return nil, false
+		}
+		var id *string
+		var thread string
+		for dec.More() {
+			field, err := dec.Token()
+			if err != nil {
+				return nil, false
+			}
+			switch field {
+			case "id":
+				if id != nil || dec.Decode(&id) != nil || id == nil {
+					return nil, false
+				}
+			case "thread":
+				var raw json.RawMessage
+				if thread != "" || dec.Decode(&raw) != nil {
+					return nil, false
+				}
+				var ok bool
+				if thread, ok = flow.DecodeTeamThread(raw); !ok {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		if !match(json.Delim('}')) || id == nil || seen[*id] {
+			return nil, false
+		}
+		if _, ok := issued[*id]; !ok {
+			return nil, false
+		}
+		seen[*id] = true
+		if thread != "" {
+			threads[*id] = thread
+		}
+	}
+	if len(seen) != len(issued) || !match(json.Delim(']')) || !match(json.Delim('}')) {
+		return nil, false
+	}
+	_, err := dec.Token()
+	if err != io.EOF {
+		return nil, false
+	}
+	return threads, true
+}

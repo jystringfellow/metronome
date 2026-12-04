@@ -198,6 +198,49 @@ func TestTeamNotifyPathsMultiTeamFallbackAndMarkerReplay(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathsThreadsFollowEachTeamAfterRestart(t *testing.T) {
+	fixture := newPathFixture(t, 10)
+	const key = "acme/app#1"
+	fixture.cfg.TeamNotify.ReportVersion = 2
+	fixture.cfg.TeamNotify.Stages = []string{"ready", "checks_green"}
+	pr := fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.report("", pathEntry(key, pathTeam("frontend"), pathTeam("services")))
+	fixture.mode("v2-invalid")
+	fixture.thread("example-private-invalid")
+	loop := fixture.loop()
+	fixture.round(loop, teamDeliveryErrors.report, key+"|frontend|ready", key+"|services|ready")
+	if fixture.recordCalls != 0 {
+		t.Fatal("invalid report recorded a receipt")
+	}
+	fixture.mode("v2-by-team")
+	fixture.round(loop, nil, key+"|frontend|ready", key+"|services|ready")
+	fixture.restart()
+	pr.HeadChecks = github.ChecksSuccess
+	lookup := fixture.round(fixture.loop(), nil, key+"|frontend|checks_green", key+"|services|checks_green")
+	data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+	var followup teamNotifyAttempt
+	if err != nil || json.Unmarshal(data, &followup) != nil {
+		t.Fatal("could not read follow-up input")
+	}
+	for _, notice := range followup.Notices {
+		if notice.Thread != "example-private-"+notice.Team {
+			t.Fatalf("follow-up for %s lost its own thread", notice.Team)
+		}
+	}
+	for _, endpoint := range []string{"/v1/events", "/healthz"} {
+		var body json.RawMessage
+		if err := fixture.app.client.Get(t.Context(), endpoint, &body); err != nil || strings.Contains(string(body), "example-private-") {
+			t.Fatalf("public %s failed or exposed a thread: %v", endpoint, err)
+		}
+	}
+	for _, text := range []string{string(lookup.Payload), fixture.out.String()} {
+		if strings.Contains(text, "example-private-") {
+			t.Fatal("router input or diagnostics exposed a thread")
+		}
+	}
+	fixture.markers()
+}
+
 func TestTeamNotifyPathsSkipsFailedReadInMixedPage(t *testing.T) {
 	fixture := newPathFixture(t, 2)
 	const failed, good = "acme/app#1", "acme/app#2"

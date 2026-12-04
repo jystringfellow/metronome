@@ -329,10 +329,10 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					case !d.cfg.mayApplySourceOwner(d.actor):
 						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
 					case it.SourceOwner == "":
-						d.changeOwner(it, bi.Owner, true)
+						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)
 					default:
-						d.changeOwner(it, bi.Owner, true)
+						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source changed owner from %s to %s", it.Ref, it.ID, it.SourceOwner, bi.Owner)
 					}
 				}
@@ -521,8 +521,13 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			}
 		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+		approver := it.Owner
+		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
+			d.changeOwner(it, driver, false, true)
+			approver = driver
+		}
 		if it.backlogAuthored() && !it.hasEarlierWork() {
-			d.proposePlan(it, it.PlannedSlices, it.Owner, proposalBacklog, "")
+			d.proposePlan(it, it.PlannedSlices, approver, proposalBacklog, "")
 		}
 		return nil
 	})

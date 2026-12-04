@@ -211,6 +211,10 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
+	BaseSHA       string               `json:"base_sha,omitempty"`
+	Attempt       int                  `json:"attempt,omitempty"`
+	Permission    bool                 `json:"permission,omitempty"`
+	TimedOut      bool                 `json:"timed_out,omitempty"`
 	Reviewers     []string             `json:"reviewers,omitempty"`
 	AfterAskID    string               `json:"after_ask_id,omitempty"`
 	AskIDs        []string             `json:"ask_ids,omitempty"`
@@ -258,6 +262,10 @@ type AdoptLabelRequest struct {
 
 type RunAsRequest struct {
 	RunAs string `json:"run_as"`
+}
+
+type OwnerOnClaimRequest struct {
+	OwnerOnClaim string `json:"owner_on_claim"`
 }
 
 type server struct {
@@ -362,6 +370,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/run-as", command(func(r *http.Request, c call, req RunAsRequest) (flow.Result, error) {
 		return eng.SetRunAs(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.RunAs)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/owner-on-claim", command(func(r *http.Request, c call, req OwnerOnClaimRequest) (flow.Result, error) {
+		return eng.SetOwnerOnClaim(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.OwnerOnClaim)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/merge", command(func(r *http.Request, c call, req flow.PartialMergeSettings) (flow.Result, error) {
 		return eng.SetMergeSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
@@ -501,11 +512,13 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "merge-ready":
 			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.URL, req.Success, req.Reason)
 		case "branch-update":
-			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA)
+			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.BaseSHA, req.Attempt)
 		case "checks-rerun":
 			return eng.ChecksRerunRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.FailedAt)
 		case "pr-rework":
-			return eng.PRRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Reason, req.Detail)
+			return eng.PRRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Reason, req.Detail, flow.ReworkOutcome{
+				BaseSHA: req.BaseSHA, Attempt: req.Attempt, Permission: req.Permission, TimedOut: req.TimedOut,
+			})
 		case "pr-opened":
 			return eng.PROpened(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
 		case "checks":
@@ -967,10 +980,10 @@ func (s *server) tick(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	switch value := v.(type) {
 	case flow.Result:
-		value.Events = redactRemoteEvents(value.Events)
+		value.Events = redactTeamThreads(redactRemoteEvents(value.Events))
 		v = value
 	case []flow.Event:
-		v = redactRemoteEvents(value)
+		v = redactTeamThreads(redactRemoteEvents(value))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

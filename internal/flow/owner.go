@@ -24,7 +24,7 @@ func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner s
 			return fail(CodeForbidden, "only the item's owner (%s) or an instance operator can change its owner", it.Owner)
 		}
 		if owner != it.Owner {
-			d.changeOwner(it, owner, false)
+			d.changeOwner(it, owner, false, false)
 			if it.SourceOwner != "" && it.SourceOwner != owner {
 				d.note("%s (%s): owner %s set in Metronome; the source still names %s; intake keeps %s until the source changes owner", it.Ref, it.ID, owner, it.SourceOwner, owner)
 			}
@@ -33,8 +33,8 @@ func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner s
 	})
 }
 
-func (d *decider) changeOwner(it *Item, owner string, source bool) {
-	p := itemOwnerChanged{ItemID: it.ID, Owner: owner, Previous: it.Owner, Source: source}
+func (d *decider) changeOwner(it *Item, owner string, source, driver bool) {
+	p := itemOwnerChanged{ItemID: it.ID, Owner: owner, Previous: it.Owner, Source: source, Driver: driver}
 	if owner != it.Owner {
 		p.Approver = it.Approver != "" && it.Approver == it.Owner
 		for _, f := range d.s.Flags {
@@ -90,6 +90,8 @@ func (s *State) applyOwnerChange(p itemOwnerChanged) error {
 	if p.Source {
 		it.SourceOwner = p.Owner
 	}
+	it.OwnerFromSource = p.Source
+	it.OwnerDriven = it.OwnerDriven || p.Driver
 	if p.Approver {
 		it.Approver = p.Owner
 	}

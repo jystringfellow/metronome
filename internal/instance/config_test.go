@@ -180,6 +180,29 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyReportVersion(t *testing.T) {
+	for _, version := range []string{"", "1", "2", "0", "3", "null", `"2"`, "2.0", "1.5"} {
+		t.Run("version="+version, func(t *testing.T) {
+			var field string
+			if version != "" {
+				field = `,"report_version":` + version
+			}
+			cfg, err := Parse(strings.NewReader(`{"version":1,"team_notify":{"every":"1m","command":["notice"],"route_command":["route"],"route_since":"2026-12-03T08:00:00Z"` + field + `}}`))
+			switch version {
+			case "", "1", "2":
+				if err != nil || cfg.TeamStaged() != (version == "2") || cfg.TeamNotify.ThreadReports() != (version == "2") ||
+					!slices.Equal(cfg.TeamStages("example"), []string{flow.TeamStageReady}) {
+					t.Fatalf("bad report configuration: %+v (%v)", cfg.TeamNotify, err)
+				}
+			default:
+				if err == nil || !strings.Contains(err.Error(), "team_notify: report_version must be 1 or 2") {
+					t.Fatalf("invalid version returned %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestTeamNotifyWorkstreamsConfig(t *testing.T) {
 	for _, test := range []struct {
 		value string
@@ -254,6 +277,8 @@ func TestTeamNotifyRoutePaths(t *testing.T) {
 		{}, {fields: `,"route_paths":false`}, {fields: `,"route_paths":true`, invalid: true},
 		{fields: `,"route_paths":null`, invalid: true}, {fields: `,"route_paths":"true"`, invalid: true},
 		{fields: `,"route_paths":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
+		{fields: `,"route_paths":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z","report_version":2`, staged: true},
+		{fields: `,"route_paths":false,"report_version":2`, staged: true},
 		{fields: `,"route_paths":true,"per_head":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
 	} {
 		var cfg Config
@@ -410,6 +435,7 @@ func TestWorkstreamDefaultsUnknownFields(t *testing.T) {
 func TestWorkstreamDefaultsInvalid(t *testing.T) {
 	for _, test := range []struct{ name, fields string }{
 		{"conflict", `"merge":{"on_conflict":"bad"}`},
+		{"update behind", `"merge":{"update_behind":"bogus"}`},
 		{"claim tiers", `"release":{"claim_tiers":"bad"}`},
 		{"plan tier", `"plan_gate":{"approval":"human_from_tier","human_from_tier":4}`},
 		{"missing tier", `"plan_gate":{"approval":"human_from_tier"}`},
@@ -443,6 +469,22 @@ func TestParseEmptyWorkstreamDefaults(t *testing.T) {
 		if got, err := cfg.WorkstreamDefaults.Flow(); err != nil || !reflect.DeepEqual(got, flow.WorkstreamDefaults{}) {
 			t.Fatal(got, err)
 		}
+	}
+}
+
+func TestParseOwnerOnClaim(t *testing.T) {
+	for _, value := range []string{"keep", "driver", "", "other"} {
+		cfg, err := Parse(strings.NewReader(fmt.Sprintf(`{"version":1,"workstreams":[{"name":"team","owner_on_claim":%q}]}`, value)))
+		if value == "keep" || value == "driver" {
+			if err != nil || cfg.Workstreams[0].OwnerOnClaim == nil || *cfg.Workstreams[0].OwnerOnClaim != value {
+				t.Fatal(cfg, err)
+			}
+		} else if flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatal(value, err)
+		}
+	}
+	if _, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"owner_on_claim":"driver"}}`)); err == nil {
+		t.Fatal("owner_on_claim accepted in defaults")
 	}
 }
 

@@ -19,7 +19,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
-      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework"},
+      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -78,7 +78,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated checks notices
   on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
-  opts into staged mode; omitting them all keeps legacy behavior. See [team notices](team-notify.md#stages).
+  opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or
+  `2` (also opts into staged mode, array of receipt objects with optional thread handles).
+  With `route_paths` and `report_version: 2`, thread handles are tracked independently per PR and team.
+  Without any staged setting, delivery keeps legacy behavior. See [team notices](team-notify.md#stages).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
   an owner or operator for later changes.
@@ -119,8 +122,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
-  `adopt_label` and `repos` are not allowed. Each field resolves from the workstream's own value, then
-  the instance default, then the built-in value. This applies to file-declared and runtime-created
+  `adopt_label`, `owner_on_claim` and `repos` are not allowed. Each field resolves from the workstream's own
+  value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
   sorts and deduplicates bot logins and strips their `[bot]` suffix). For example:
 
@@ -139,6 +142,12 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
   surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
+- `owner_on_claim`: `keep` (default) or `driver`. Omit it to keep the stored setting; specify `keep` to turn
+  off a stored `driver`. Set it at runtime with `metronome workstream set NAME --owner-on-claim driver|keep`
+  or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,
+  so `--inherit` does not apply. `workstream list --json`, `/v1/workstreams` and `/v1/board` show the effective
+  value. Only a workstream owner or an operator can set it at runtime, never a run token. See
+  [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
@@ -164,7 +173,11 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
-  (default) or `rework`. Omitted fields leave existing settings unmanaged. See [merge readiness](runners.md#merge-readiness).
+  (default) or `rework`. `update_behind` is `approved` (default, wait for approval before updating) or `always`
+  (can update before approval). With `on_behind: update` and `update_behind: approved`, a mergeable BEHIND PR
+  can be ready for human review but not for merge. Omitted fields leave existing settings unmanaged. A permission
+  403 queues rework at most once per observed base head, and a timeout respects that cap.
+  See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not

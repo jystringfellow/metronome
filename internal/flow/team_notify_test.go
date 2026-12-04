@@ -199,6 +199,66 @@ func TestTeamNotifyPathEvidencePaging(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyFirstThreadWins(t *testing.T) {
+	ctx := t.Context()
+	first := time.Now().UTC()
+	storage := &holdTestStore{}
+	eng, err := NewEngine(ctx, DefaultConfig(), storage, func() time.Time { return first })
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, key, head = "acme/app", "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := eng.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	notice := func(team, stage, thread string) TeamStageNotice {
+		return TeamStageNotice{TeamNotice: TeamNotice{PR: key, Team: team}, TeamStageAck: TeamStageAck{Stage: stage, Head: head}, Thread: thread}
+	}
+	record := func(notices ...TeamStageNotice) []TeamStageNotice {
+		t.Helper()
+		result, err := eng.RecordStageNotices(ctx, "instance", notices)
+		var event prStageNoticesRecorded
+		if err != nil || len(result.Events) != 1 || json.Unmarshal(result.Events[0].Data, &event) != nil {
+			t.Fatalf("bad stage record: %+v (%v)", result, err)
+		}
+		return event.Notices
+	}
+	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}); CodeOf(err) != CodeInvalid {
+		t.Fatalf("invalid thread returned %v", err)
+	}
+	if got := record(notice("example", "ready", "first")); got[0].Thread != "first" {
+		t.Fatal("first thread was not recorded")
+	}
+	if got := record(notice("example", "checks_green", "later")); got[0].Thread != "" {
+		t.Fatal("later thread was written")
+	}
+	got := record(notice("team", "ready", "other first"), notice("team", "checks_green", "other later"))
+	if len(got) != 2 || got[0].Thread != "other first" || got[1].Thread != "" {
+		t.Fatal("first thread in the same request did not win")
+	}
+	if _, err := eng.RecordPREnded(ctx, "instance", key, "closed", true, false, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.RecordPRReopened(ctx, "instance", key); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := NewEngine(ctx, DefaultConfig(), storage, func() time.Time { return first })
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages := []string{"approved"}
+	for team, want := range map[string]string{"example": "first", "team": "other first", "acme": ""} {
+		page, err := replay.TeamNotifyCandidates([]TeamRoute{{Repo: repo, Since: first, Team: team, Stages: stages}}, nil, nil, nil, 1, TeamStagesPolicy{Stages: stages})
+		if err != nil || len(page.Candidates) != 1 || page.Candidates[0].Thread != want {
+			t.Fatalf("wrong thread after replay for %s: %+v (%v)", team, page, err)
+		}
+	}
+	page, err := replay.TeamNotifyCandidates([]TeamRoute{{Repo: repo, Since: first}}, nil, nil, nil, 1, TeamStagesPolicy{})
+	if err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("legacy mode reissued a staged PR: %+v (%v)", page, err)
+	}
+}
+
 func TestTeamNotifyStageCandidacy(t *testing.T) {
 	state := NewState()
 	const key = "acme/app#1"
@@ -303,6 +363,17 @@ func TestTeamNotifyEndCutoffCandidacy(t *testing.T) {
 		check(t, state, "merged", true)
 		applyNotifyEvent(t, state, EvPREnded, later, prEnded{PR: key, State: "merged", Staged: true})
 		check(t, state, "merged", false)
+	})
+	t.Run("merge observed before cutoff does not need a live read", func(t *testing.T) {
+		state := seed(t)
+		applyNotifyEvent(t, state, EvPREnded, first, prEnded{PR: key, State: "merged"})
+		check(t, state, "merged", false)
+	})
+	t.Run("merge recorded after cutoff needs a live read despite earlier close", func(t *testing.T) {
+		state := seed(t)
+		applyNotifyEvent(t, state, EvPREnded, first, prEnded{PR: key, State: "closed"})
+		applyNotifyEvent(t, state, EvPRMerged, later, prMerged{SliceID: "I1.1"})
+		check(t, state, "merged", true)
 	})
 }
 
