@@ -286,9 +286,9 @@ or prevent adoption, and loop health reports the open run count even at capacity
 Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
-the database. Recorded [resumable remote execute runs](runners.md#run-on-a-remote-execution-platform) stay
-open and are adopted by a matching dispatcher on restart if their leases are still live. File changes take
-effect on restart; file loops do not live-reload. Removing a file loop stops it
+the database. Recorded [resumable remote execute and planning runs](runners.md#run-on-a-remote-execution-platform)
+stay open and are adopted by a matching dispatcher of the same stage on restart if their leases are still live.
+File changes take effect on restart; file loops do not live-reload. Removing a file loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.
 
 ## Built-in source profiles

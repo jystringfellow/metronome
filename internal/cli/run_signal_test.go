@@ -56,7 +56,7 @@ func TestRunCloseIgnoresBufferedCommandSignal(t *testing.T) {
 						now = now.Add(delay)
 						return ctx.Err()
 					}}
-				err := app.closeAfterExit(context.Background(), b, "laptop", "", "command interrupted", lease, signals, &runResult{})
+				err := app.closeAfterExit(context.Background(), b, "laptop", "", "command interrupted", lease, signals, &runResult{}, "")
 				if err != nil || attempts != 2 || !strings.Contains(stderr.String(), "dropped R1") {
 					t.Fatalf("close returned %v after %d attempts: %s", err, attempts, &stderr)
 				}

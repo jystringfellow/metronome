@@ -181,7 +181,7 @@ func TestDispatcherPauseLifecycleAndStatus(t *testing.T) {
 	h.ok(h.eng.RecordRemoteTask(flow.WithDispatcher(ctx(), ref), "runner", "", adopted, "T1", []string{"status"}))
 	h.ok(h.eng.PauseDispatcher(ctx(), "operator", "", ws, name))
 	h.eng = h.reload()
-	if runs := h.eng.RecoverableRuns(ref, "runner", h.clock.now); len(runs) != 1 || runs[0].RunID != adopted {
+	if runs := h.eng.RecoverableRuns(ref, "runner", "execute", h.clock.now); len(runs) != 1 || runs[0].RunID != adopted {
 		t.Fatalf("paused dispatcher cannot adopt: %+v", runs)
 	}
 	h.ok(h.eng.Claim(ctx(), "runner", "", "runner", ws, "I1.3"))

@@ -950,6 +950,8 @@ or `next` output. Do not copy it into logs or work artifacts. The wrapper only p
 or loopback service URLs; unauthenticated runners do not need it. `GET /v1/runs/{id}/brief` returns the same
 JSON as `next --json` for an execution, planning or release run, read with that run's token while the run is open or
 with the wrapper's credentials.
+After hosted remote recovery, the host status command gets no run token. The remote agent can still
+use the original token it received at submit to ask on the same open run.
 
 Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` and get
 `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and publish get no run token.
@@ -991,7 +993,7 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
-It leaves recorded resumable remote execute runs open for the next service to adopt.
+It leaves recorded resumable remote execute and planning runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
@@ -1199,16 +1201,17 @@ to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference i
 directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
 send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
 
-Hosted remote execute dispatchers can opt in to restart recovery with the JSON literal
+Hosted remote execute and planning dispatchers can opt in to restart recovery with the JSON literal
 `"resumable":true`. Omitting it or using any other value, including `"true"`, keeps the usual drop
-on shutdown. Planning runs and standalone wrappers do not record recovery information. The service
-stores the task reference and status arguments before polling. The status command must be able to
-run from a fresh run directory with the rebuilt brief and current dispatcher environment. Use the
-new `$METRONOME_BRANCH_FILE` to hand back the branch; do not embed temporary run paths in the task
-reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
+on shutdown. Standalone wrappers do not record recovery information, and release dispatchers are local only.
+The service stores the task reference and status arguments before polling. The status command must be able to
+run from a fresh run directory with the rebuilt stage-specific brief and current dispatcher environment. Use
+the new `$METRONOME_BRANCH_FILE` for a shipped branch or `$METRONOME_PLAN_FILE` for a plan. Do not embed temporary
+run paths in the task reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
 event log and backups contain the private arguments, but API event views and command results omit them.
 If recovery is refused because the task reference contains a credential or run directory, wrapper
-diagnostics hide the reference instead of printing it.
+diagnostics hide the reference instead of printing it. A valid submit that cannot be recorded still polls normally
+but drops the run on shutdown; an invalid or failed submit never starts polling.
 
 Every `--poll` interval (default `30s`) the wrapper starts the status command in the same directory and
 environment, with `METRONOME_TASK` set and stdin closed to input. Both submit and status receive
@@ -1217,17 +1220,20 @@ as a secret; never put it in a task reference, command arguments or status outpu
 with the lease or when the run closes.
 
 After service restart, matching dispatchers adopt recorded, open runs with a live lease before
-claiming more work. The actor, workstream, dispatcher name and origin (file or stored) must match,
+claiming more work. The stage, actor, workstream, dispatcher name and origin (file or stored) must match,
 as must the revision for a stored dispatcher. The service renews the lease and polls the same task
-without another submit or a `METRONOME_RUN_TOKEN` in the polling environment. Unmatched runs are
-left for normal lease expiry; if the task was recorded, the close note names it.
+without another claim, submit or token issuance. The resumed status command cannot raise a run-scoped ask
+itself: it receives no `METRONOME_RUN_TOKEN`. An ask from the remote agent with its original token still flags
+the original run and stops polling. Unmatched runs are left for normal lease expiry; if the task was recorded,
+the close note names it.
 
 For each status call, exit zero and write one line:
 
 | Status | Action | Wrapper exit |
 | --- | --- | --- |
 | `running` | Keep polling; any reason is ignored. | — |
-| `succeeded` | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
+| `succeeded` (execute) | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
+| `succeeded` (plan) | Propose the plan from the host plan file; drop if empty or invalid. After restart, propose as the original claimant without automatic approval. | 0 on successful close; 1 for an invalid plan |
 | `failed REASON` | Record the failure and drop. | 1 |
 | `cancelled REASON` | Record the cancellation and drop. | 1 |
 
@@ -1236,6 +1242,7 @@ For each status call, exit zero and write one line:
 | Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output, even if the run closed meanwhile |
 | Status exits nonzero, times out or prints invalid output | Retry after the next interval. After five consecutive errors, report and drop. A valid poll resets the count. | 1 on giving up |
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
+| Run superseded | Leave the run alone and name the uncollected remote task. Dispatch counts it as a failure. | 1 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
@@ -1349,9 +1356,11 @@ or a failing command drops the run; invalid plans report an error and drop it. A
 left alone. On a proposal 401 the wrapper checks the run state without retrying the proposal. Only a
 previous proposal or ask under that run counts as success. If the run was dropped or superseded, or the
 outcome is otherwise unconfirmed, it exits nonzero and preserves the nonempty plan in a private temporary
-file, as it does on expiry or when close retries stop. If a credential-safe claim returns no token, it
+file, as it does on expiry or when close retries stop. If a fresh credential-safe claim returns no token, it
 preserves the plan, drops the run and exits nonzero without proposing. Follow the recovery commands to
-propose under a valid planning claim.
+propose under a valid planning claim. An adopted hosted remote planning run is different: its wrapper
+proposes without a token as the original claimant, under the same run ID. This proposal waits for human
+approval even if the workstream would automatically approve a run-token proposal.
 
 ## Release work
 
