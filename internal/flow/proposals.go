@@ -239,7 +239,7 @@ func (e *Engine) executeProposal(ctx context.Context, actor, requestID string, o
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.executeScoped(ctx, actor, requestID, "", false, op, fn)
+	return e.executeScoped(ctx, actor, requestID, "", false, op, nil, fn)
 }
 
 type answerArgs struct {

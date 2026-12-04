@@ -2,10 +2,13 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -68,6 +71,48 @@ func TestApprovalAskDecisions(t *testing.T) {
 	}
 	if got := approved.Items[0].Decisions; len(got) != 2 || got[0].Answer != "Download" || got[0].AnsweredBy != "pat" || got[1].Answer != "CSV" {
 		t.Fatal(got)
+	}
+}
+
+func TestApproveDecisionsBoardSession(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(fixture.eng.AddOwner(ctx, "operator", "", "default", "pat"))
+	ok(fixture.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Export", Owner: "pat"}}))
+	ok(fixture.eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(fixture.eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "example/app"}}, proposalDecisions, "pat"))
+	var revision int64
+	fixture.eng.View(func(state *flow.State) { revision = state.Items["I1"].ProposalRevision })
+	request := fixture.marked(boardApprove, fixture.signIn("pat", "pat-sub", time.Minute))
+	request.key = "approve-decisions"
+	body := func(pin int64, answer string) string {
+		return fmt.Sprintf(`{"proposal_revision":%d,"decisions":[{"decision":2,"answer":%q}]}`, pin, answer)
+	}
+	before := fixture.eng.LastSeq()
+	request.body = body(revision-1, "JSON")
+	fixture.request(request).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("stale approval wrote events")
+	}
+	request.body = body(revision, "JSON")
+	fixture.request(request).check(t, http.StatusOK)
+	fixture.eng.View(func(state *flow.State) {
+		item := state.Items["I1"]
+		if len(item.Decisions) != 2 || item.Decisions[1].Answer != "JSON" || item.Decisions[1].AnsweredBy != "pat" ||
+			item.Amend == nil || !state.Slices["I1.1"].AmendHold {
+			t.Fatalf("signed-in override did not queue an amend: %+v", item)
+		}
+	})
+	before = fixture.eng.LastSeq()
+	replay := fixture.request(request)
+	replay.check(t, http.StatusOK)
+	if !boardDecode[flow.Result](t, replay).Duplicate {
+		t.Fatal("exact approval retry was not a duplicate")
+	}
+	request.body = body(revision, "XML")
+	fixture.request(request).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("approval retries wrote events")
 	}
 }
 

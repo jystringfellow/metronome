@@ -84,8 +84,11 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
   reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
-  as a dispatch failure. A person can still record completion with `release-done`, which supersedes an
-  open release claim and prevents a late report or ask.
+  as a dispatch failure. Manual `release-done` is allowed only for the owner of the open ask linked by
+  `Item.ReleaseSignoff` or an instance operator. Without an open linked sign-off, the item owner, named
+  approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
+  supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
+  block permission to finish by hand. Run tokens cannot finish a release by hand.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
@@ -133,7 +136,7 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
-The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
@@ -145,6 +148,11 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
+Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
+Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
+column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
+failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
+shows removable chips backed by its comma-separated `metronome.me` value.
 
 ## 4. Work model and backward transitions
 
@@ -511,8 +519,10 @@ Posting is at least once: Slack can accept a post before the receipt is committe
 with `slack:` are reserved and rejected at the HTTP boundary before authentication.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
-(no serve flag). The server checks startup readiness, run-token and trusted local requests first,
-then disabled board mode and public reads. Enabled session routes and marked POSTs require the
+(no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
+path, query, fragment or user info. Omit default ports; other ports must be decimal from 1 to 65535
+without leading zeros. An empty port is invalid. The server checks startup readiness, run-token and
+trusted local requests first, then disabled board mode and public reads. Enabled session routes and marked POSTs require the
 configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
@@ -524,6 +534,22 @@ displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
+before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
+
+Pending device flows are capped at 4 per client IP and 64 per replica, including discovery and
+uncollected completions. IPv6 keys use the full address, IPv4-mapped addresses use the equivalent IPv4
+address, and missing or invalid peers share one bucket. Pending flows expire at the earliest of
+`auth.board_sign_in_timeout` from registration (15m by default; 1m–1h in whole seconds), issuer expiry,
+and idle time of the greater of 60 seconds or three times the current issuer polling interval, including
+`slow_down`. Only a live unfinished browser poll renews idle time. Expiry removes the slot and cancels
+issuer work without waiting for another browser request.
+
+`auth.trusted_proxies` opts in to `X-Forwarded-For` from listed direct peers solely for rate-limit keying.
+Walk the ordered chain from right to left, skip trusted CIDRs and use the first untrusted IP. A malformed
+hop encountered during the walk or a chain with no untrusted IP falls back to the peer. Forwarded
+headers are untrusted everywhere else, including for identity, authorization and origin checks.
+Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -742,13 +768,17 @@ and shows every move and run release plus any skips; releasing a claim does not 
 before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
 `change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
 on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
-when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
-open release run. It is distinct from the ask owner's `sign_off_release`. The release-done POST checks optional
+when the caller used to own the item. `finish_release` is direct by-hand completion under the rules in §2.6,
+not the ask owner's `sign_off_release`. On a fresh release-done POST the tracker checks authority before any
+implicit tick and before release-state or wait conflicts; an unauthorized actor gets 403 with no appended events.
+MCP can return 409 before posting if the target is stale or is not ready to finish. The POST checks optional
 `expected_wait` against the current wait: `run` with `run_id`, `verify` with `flag_id`, or `unclaimed` with neither
-ID. A mismatch returns conflict without applying the action. A conditioned `release_done` event records the wait
-for replay matching. Omitting either precondition from its API command preserves the legacy behavior.
+ID. A mismatch returns 409 without finishing the release. A conditioned `release_done` event records the wait
+for exact same-actor replay. Omitting either precondition from its API command skips that condition, not authorization.
 
 `assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
+The tracker allows the item owner, workstream owners, and instance operators to assign open items and unassign
+items of any status. Workstream members will be eligible once #233 lands. Run tokens are refused.
 `ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
 recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.

@@ -37,7 +37,10 @@ func NewService(options ...AuthOptions) *Service {
 	s := &Service{reviewReads: newReviewReadStore()}
 	if len(options) != 0 {
 		s.auth = options[0]
-		s.auth.Config.BrowserSessions = s.auth.BoardOrigin != ""
+		s.auth.Config.BrowserSessions = s.auth.Authenticator != nil && s.auth.BoardOrigin != ""
+		if s.auth.BoardSignInTimeout <= 0 {
+			s.auth.BoardSignInTimeout = 15 * time.Minute
+		}
 	}
 	return s
 }

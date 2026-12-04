@@ -372,6 +372,8 @@ func (fixture *boardSessionBrowser) noEventsSince(before int64) {
 func (fixture *boardSessionBrowser) checkPolling() {
 	t, page := fixture.t, fixture.page
 	boardSetView(page, "/?workstream=default")
+	page.waitFor(`document.querySelector('[data-key="events:toggle"]')`)
+	page.click(`[data-key="events:toggle"]`)
 	question := fmt.Sprintf("Resumed activity at event %d", fixture.eng.LastSeq())
 	boardRequireResult(t)(fixture.eng.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, question, "pat"))
 	page.waitFor(`document.querySelector('#events')?.textContent.includes(` + strconv.Quote(question) + `)`)
@@ -533,7 +535,7 @@ func TestBoardPageSessionMine(t *testing.T) {
 	ok := boardRequireResult(t)
 	ok(fixture.eng.Assign(ctx, "lee", "", "I2", "pat"))
 	ok(fixture.eng.Assign(ctx, "pat", "", "I3", "lee"))
-	ok(fixture.eng.Assign(ctx, "lee", "", "I4", "PAT"))
+	ok(fixture.eng.Assign(ctx, "PAT", "", "I4", "PAT"))
 	ok(fixture.eng.Assign(ctx, "lee", "", "I5", "pat,lee"))
 	ok(fixture.eng.StartPlan(ctx, "lee", "", "default", "I6"))
 	ok(fixture.eng.ProposePlan(ctx, "planner", "", "I6", []flow.SliceSpec{{Title: "A slice", Repo: "example/app"}}, "pat"))
@@ -557,6 +559,8 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 	fixture := newBoardSessionBrowser(t, true, false)
 	boardRequireResult(t)(fixture.eng.ProposePlanWithDecisions(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "example/app"}},
 		[]flow.PlanDecision{{Question: "Which format?", Options: []string{"CSV", "JSON"}, Assumed: "CSV", Affects: []int{1}}}, "pat"))
+	var proposalRevision int64
+	fixture.eng.View(func(state *flow.State) { proposalRevision = state.Items["I1"].ProposalRevision })
 	page := fixture.page
 	page.open("/")
 	fixture.signIn()
@@ -568,6 +572,15 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 	page.click(actionSelector("approve"))
 	recorded := boardDialogSection("Decisions")
 	page.waitFor(recorded + `?.textContent.includes('Answer: CSV') && ` + recorded + `?.textContent.includes('Answered by pat') && !` + pending)
+	posts := fixture.requests.apiPosts()
+	if len(posts) == 0 {
+		t.Fatal("missing board approval request")
+	}
+	var approval map[string]int64
+	last := posts[len(posts)-1]
+	if err := json.Unmarshal([]byte(last.Body), &approval); err != nil || last.Path != boardApprove || !reflect.DeepEqual(approval, map[string]int64{"proposal_revision": proposalRevision}) {
+		t.Fatalf("approval of assumed answers did not send the displayed revision alone: %v (%v)", approval, err)
+	}
 	var decisionRevision int64
 	fixture.eng.View(func(state *flow.State) { decisionRevision = state.Items["I1"].DecisionRevision })
 	boardRequireResult(t)(fixture.eng.DecidePlan(t.Context(), "pat", "", "I1", &decisionRevision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
@@ -633,6 +646,7 @@ func TestBoardPageSessionAmend(t *testing.T) {
 			fixture.signIn()
 			fixture.item("I2", action)
 			page.check(boardDialogSection("Plan amend") + `?.textContent.includes('Replace position 1: Export JSON') && ` +
+				boardDialogSection("Slices") + `?.textContent.includes('Held for a plan amend') && ` +
 				`!` + boardDialogSection("Plan approval") + `?.querySelector('[data-action="send-back"]') && ` +
 				boardDialogSection("Asks") + `?.textContent.includes('Answer to acknowledge.') && !` + boardDialogSection("Asks") + `?.textContent.includes('plan send-back I2')`)
 			wantField, wantEvent := "proposal_revision", flow.EvAmendApproved
