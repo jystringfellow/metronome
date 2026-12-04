@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,6 +15,270 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestPlanWriteHTTPPreconditions(t *testing.T) {
+	const startPath, dropPath = "/v1/plan/start", "/v1/items/I1/plan/drop"
+	for _, path := range []string{startPath, dropPath} {
+		t.Run(path, func(t *testing.T) {
+			engine, _ := boardEngine(t)
+			ctx := t.Context()
+			must := boardRequireResult(t)
+			server := httptest.NewServer(api.Handler(engine))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+			must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+				{Ref: "ACME-1", Title: "Export", Owner: "pat"}, {Ref: "ACME-2", Title: "Import", Owner: "pat"},
+			}))
+			must(engine.Assign(ctx, "pat", "assign", "I2", "desk"))
+			must(engine.StartPlan(ctx, "pat", "legacy-start", "", "I2"))
+			must(engine.DropPlan(ctx, "pat", "legacy-drop", "I2"))
+			must(engine.CreateWorkstream(ctx, "operator", "management", "team", flow.PartialLimits{}))
+			must(engine.AddRule(flow.WithAuth(ctx, "https://example.com", "pat-subject"), "pat", "rule", "default", flow.RuleSpec{Trigger: flow.EvItemDone}))
+			must(engine.TickRequest(ctx, "tick"))
+			body := map[string]any{"expected_status": flow.ItemReady, "expected_revision": 0, "expected_plan_run": ""}
+			if path == startPath {
+				body["item_id"] = "I1"
+				body["expected_authored"] = &flow.PlanStartAuthored{}
+			} else {
+				must(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+				engine.View(func(state *flow.State) {
+					body["expected_status"] = state.Items["I1"].Status
+					body["expected_plan_run"] = state.Items["I1"].PlanRunID
+				})
+			}
+			refuse := func(code int, route, actor, key string, payload any) {
+				t.Helper()
+				seq := engine.LastSeq()
+				caller := client
+				caller.Actor = actor
+				err := caller.Post(ctx, route, key, payload, nil)
+				var status *api.StatusError
+				if !errors.As(err, &status) || status.Code != code || engine.LastSeq() != seq {
+					t.Fatalf("POST %s (%s, %v): want %d and no append, got %v and %v", route, key, payload, code, err, engine.EventsAfter(seq, 0))
+				}
+			}
+			wrong := map[string]any{"expected_status": flow.ItemDropped, "expected_revision": 42, "expected_plan_run": "R99"}
+			for field, value := range wrong {
+				changed := maps.Clone(body)
+				changed[field] = value
+				refuse(409, path, "pat", "stale", changed)
+			}
+			refuse(400, path, "pat", "unknown", map[string]any{"expected_run": "R1"})
+			if path == startPath {
+				for _, field := range []string{"expected_status", "expected_revision", "expected_plan_run", "expected_authored"} {
+					refuse(400, path, "pat", "missing", map[string]any{field: body[field]})
+					for _, id := range []string{"", " \t"} {
+						refuse(400, path, "pat", "empty", map[string]any{"item_id": id, field: body[field]})
+					}
+				}
+			}
+			for _, key := range []string{"legacy-start", "legacy-drop", "assign", "management"} {
+				refuse(409, path, "pat", key, body)
+			}
+			for _, key := range []string{"tick", "rule"} {
+				refuse(403, path, "pat", key, body)
+			}
+			var first, retry flow.Result
+			if err := client.Post(ctx, path, "confirmed", body, &first); err != nil {
+				t.Fatal(err)
+			}
+			seq := engine.LastSeq()
+			if err := client.Post(ctx, path, "confirmed", body, &retry); err != nil || !retry.Duplicate || !reflect.DeepEqual(first.Events, retry.Events) || engine.LastSeq() != seq {
+				t.Fatal(first, retry, err)
+			}
+			refuse(409, path, "sam", "confirmed", body)
+			for field, value := range wrong {
+				changed := maps.Clone(body)
+				changed[field] = value
+				refuse(409, path, "pat", "confirmed", changed)
+				delete(changed, field)
+				refuse(409, path, "pat", "confirmed", changed)
+			}
+			if path == startPath {
+				for field, value := range map[string]any{"item_id": "I2", "workstream": "default", "expected_authored": &flow.PlanStartAuthored{Propose: true}} {
+					changed := maps.Clone(body)
+					changed[field] = value
+					refuse(409, path, "pat", "confirmed", changed)
+				}
+				refuse(409, dropPath, "pat", "confirmed", map[string]any{"expected_status": flow.ItemPlanning})
+			} else {
+				refuse(409, "/v1/items/I2/plan/drop", "pat", "confirmed", body)
+				refuse(409, startPath, "pat", "confirmed", map[string]any{"item_id": "I1", "expected_status": flow.ItemReady})
+			}
+		})
+	}
+}
+
+func TestPlanWriteHTTPLegacyCompatibility(t *testing.T) {
+	for _, mode := range []string{"bodyless", "empty object", "omitted", "authored-only"} {
+		t.Run(mode, func(t *testing.T) {
+			engine, _ := boardEngine(t)
+			ctx := t.Context()
+			server := httptest.NewServer(api.Handler(engine))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+			boardRequireResult(t)(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+			var start, drop any
+			switch mode {
+			case "empty object":
+				start, drop = struct{}{}, struct{}{}
+			case "omitted":
+				start = api.PlanStartRequest{ItemID: "I1"}
+			case "authored-only":
+				start = api.PlanStartRequest{ItemID: "I1", ExpectedAuthored: &flow.PlanStartAuthored{}}
+			}
+			post := func(path, key, kind string, body any) flow.Result {
+				t.Helper()
+				var result flow.Result
+				err := client.Post(ctx, path, key, body, &result)
+				if err != nil || len(result.Events) != 1 || result.Events[0].Type != kind || string(result.Events[0].Data) != `{"item_id":"I1"}` {
+					t.Fatal(result, err)
+				}
+				return result
+			}
+			first := post("/v1/plan/start", "start", flow.EvPlanStarted, start)
+			seq := engine.LastSeq()
+			retry := post("/v1/plan/start", "start", flow.EvPlanStarted, api.PlanStartRequest{ItemID: "I1", ExpectedAuthored: &flow.PlanStartAuthored{}})
+			if !retry.Duplicate || !reflect.DeepEqual(first.Events, retry.Events) || engine.LastSeq() != seq {
+				t.Fatal(first, retry)
+			}
+			post("/v1/items/I1/plan/drop", "drop", flow.EvPlanDropped, drop)
+		})
+	}
+}
+
+func TestPlanDropHTTPPreconditionsAfterLeaseExpiry(t *testing.T) {
+	cfg := operatedConfig()
+	for _, test := range []struct {
+		name   string
+		delay  time.Duration
+		status flow.ItemStatus
+		events []string
+	}{
+		{"close only", cfg.Lease, flow.ItemPlanning, []string{flow.EvRunClosed}},
+		{"close and park", cfg.Lease + cfg.StallTimeout, flow.ItemReady, []string{flow.EvRunClosed, flow.EvItemParked}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+			engine, err := flow.NewEngine(ctx, cfg, store.NewMemory(), func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			must := boardRequireResult(t)
+			must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+			must(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+			var item flow.Item
+			engine.View(func(state *flow.State) { item = state.ItemView("I1") })
+			if item.Status != flow.ItemPlanning || item.PlanRunID == "" {
+				t.Fatalf("want an open planning claim, got %s with run %q", item.Status, item.PlanRunID)
+			}
+			now = now.Add(test.delay)
+			server := httptest.NewServer(api.Handler(engine))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+			seq := engine.LastSeq()
+			wantPreconditionConflict(t, client.Post(ctx, "/v1/items/I1/plan/drop", "stale", api.PlanDropRequest{
+				PlanPreconditions: flow.PlanPreconditions{ExpectedPlanRun: &item.PlanRunID, ExpectedStatus: &item.Status},
+			}, nil))
+			events := engine.EventsAfter(seq, 0)
+			var types []string
+			for _, event := range events {
+				types = append(types, event.Type)
+			}
+			if !reflect.DeepEqual(types, test.events) {
+				t.Fatalf("want only housekeeping events %v, got %v", test.events, types)
+			}
+			var closed struct {
+				RunID  string `json:"run_id"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(events[0].Data, &closed); err != nil || closed.RunID != item.PlanRunID || closed.Reason != flow.CloseLeaseExpired {
+				t.Fatalf("want expiry of %s, got %s (%v)", item.PlanRunID, events[0].Data, err)
+			}
+			if test.status == flow.ItemReady {
+				var parked struct {
+					ItemID string `json:"item_id"`
+				}
+				if err := json.Unmarshal(events[1].Data, &parked); err != nil || parked.ItemID != item.ID {
+					t.Fatalf("want park of %s, got %s (%v)", item.ID, events[1].Data, err)
+				}
+			}
+			engine.View(func(state *flow.State) {
+				current := state.ItemView(item.ID)
+				if current.Status != test.status || current.PlanRunID != "" {
+					t.Errorf("want %s with no open planning run, got %s with run %q", test.status, current.Status, current.PlanRunID)
+				}
+			})
+		})
+	}
+}
+
+func TestPlanDropHTTPPreconditionUsesDeclinedProposalRevision(t *testing.T) {
+	engine, _ := boardEngine(t)
+	ctx := t.Context()
+	must := boardRequireResult(t)
+	must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+	must(engine.StartPlan(ctx, "pat", "", "", "I1"))
+	must(engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
+	var revision int64
+	engine.View(func(state *flow.State) { revision = state.Items["I1"].ProposalRevision })
+	must(engine.SendBackPlanAtRevision(ctx, "pat", "", "I1", "Needs detail", &revision))
+	server := httptest.NewServer(api.Handler(engine))
+	defer server.Close()
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	const path = "/v1/items/I1/plan/drop"
+	seq := engine.LastSeq()
+	wantPreconditionConflict(t, client.Post(ctx, path, "stale", json.RawMessage(`{"expected_revision":0}`), nil))
+	if engine.LastSeq() != seq {
+		t.Fatal(engine.EventsAfter(seq, 0))
+	}
+	if err := client.Post(ctx, path, "drop", api.PlanDropRequest{PlanPreconditions: flow.PlanPreconditions{ExpectedRevision: &revision}}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlanStartHTTPPreconditionUsesParkedProposalRevision(t *testing.T) {
+	ctx := t.Context()
+	cfg := operatedConfig()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	engine, err := flow.NewEngine(ctx, cfg, store.NewMemory(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := boardRequireResult(t)
+	must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+	must(engine.StartPlan(ctx, "pat", "", "", "I1"))
+	must(engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
+	var revision int64
+	engine.View(func(state *flow.State) { revision = state.Items["I1"].ProposalRevision })
+	must(engine.SendBackPlanAtRevision(ctx, "pat", "", "I1", "Needs detail", &revision))
+	must(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+	now = now.Add(cfg.Lease + cfg.StallTimeout)
+	must(engine.Tick(ctx))
+	var parked flow.Item
+	engine.View(func(state *flow.State) { parked = state.ItemView("I1") })
+	if parked.Status != flow.ItemReady || parked.PlanRunID != "" || len(parked.Proposal) != 0 || revision == 0 || parked.ProposalRevision != revision {
+		t.Fatal(parked)
+	}
+	server := httptest.NewServer(api.Handler(engine))
+	defer server.Close()
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	var expectedRevision int64
+	request := api.PlanStartRequest{ItemID: "I1", PlanPreconditions: flow.PlanPreconditions{
+		ExpectedStatus: &parked.Status, ExpectedRevision: &expectedRevision, ExpectedPlanRun: &parked.PlanRunID,
+	}}
+	seq := engine.LastSeq()
+	wantPreconditionConflict(t, client.Post(ctx, "/v1/plan/start", "stale", request, nil))
+	if engine.LastSeq() != seq {
+		t.Fatal(engine.EventsAfter(seq, 0))
+	}
+	expectedRevision = revision
+	var result flow.Result
+	if err := client.Post(ctx, "/v1/plan/start", "current", request, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPlanStarted {
+		t.Fatal(result, err)
+	}
+}
 
 func TestItemWriteHTTPPreconditions(t *testing.T) {
 	for _, mode := range []string{"owner", "conditioned release", "bodyless release", "empty release"} {

@@ -49,7 +49,14 @@ lists open asks for the current actor, and `get_item` shows one item, its slices
 
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
 planning a specified ready item without claiming it, drop planning items, sign off releases, or merge ready PRs.
-Plan start checks the confirmed backlog-authored proposal scope at write time, including when no proposal was shown.
+`start_plan` refuses before confirmation if Plan is full (including 0/0) or the item names PRs without earlier work.
+After the confirmation re-read, MCP sends `expected_status`, `expected_revision` (last proposal revision, or 0),
+and `expected_plan_run` (empty for no open run) to `POST /v1/plan/start` and `POST /v1/items/{id}/plan/drop`.
+Start also sends `expected_authored` for the shown proposal scope or lack of one. The tracker checks current state after
+housekeeping, not history: an expired intervening claim can restore the same tuple. The tuple does not fence
+declines without re-proposal, newly raised independent asks, or metadata-only Ready edits. Supplying any of the
+three fields binds retries to the original actor, item and arguments; omission (even with `expected_authored`
+alone) keeps legacy replay.
 You can also change an item's owner, assign or unassign a runner, ask a question on an item or slice, or finish
 a release directly by hand. Owner changes and direct release completion send `expected_owner` and `expected_wait`,
 respectively, so the tracker can reject a stale confirmation. Assignment and ask tools re-read before writing.

@@ -132,6 +132,18 @@ type itemRef struct {
 	ItemID string `json:"item_id"`
 }
 
+type planStarted struct {
+	ItemID     string `json:"item_id"`
+	Workstream string `json:"workstream"`
+	PlanPreconditions
+	ExpectedAuthored *PlanStartAuthored `json:"expected_authored,omitempty"`
+}
+
+type planDropped struct {
+	ItemID string `json:"item_id"`
+	PlanPreconditions
+}
+
 type itemAssigned struct {
 	ItemID string `json:"item_id"`
 	Runner string `json:"runner"`

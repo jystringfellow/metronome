@@ -715,9 +715,111 @@ func TestMCPStartPlanRequiresItemBeforeRequests(t *testing.T) {
 	}
 }
 
+func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
+	for _, variant := range []string{"start claim", "drop claim", "drop proposal", "drop re-proposal", "drop closed run", "drop replaced run"} {
+		t.Run(variant, func(t *testing.T) {
+			env, engine := newWriteEnv(t)
+			ctx := t.Context()
+			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+			check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+			tool, path := "drop_plan", "/v1/items/I1/plan/drop"
+			spec := []flow.SliceSpec{{Title: "Original scope", Repo: "acme/app"}}
+			switch variant {
+			case "start claim":
+				tool, path = "start_plan", "/v1/plan/start"
+			case "drop closed run", "drop replaced run":
+				check(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+			default:
+				check(engine.StartPlan(ctx, "pat", "", "", "I1"))
+				if variant == "drop re-proposal" {
+					check(engine.ProposePlan(ctx, "planner", "", "I1", spec, ""))
+				}
+			}
+			item := env.board().Items[0]
+			want := flow.PlanPreconditions{ExpectedStatus: &item.Status, ExpectedRevision: &item.ProposalRevision, ExpectedPlanRun: &item.PlanRunID}
+			var posts, status atomic.Int32
+			var racedSeq atomic.Int64
+			var racedBoard atomic.Pointer[api.Board]
+			transport := env.http.Transport
+			env.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				if request.Method != http.MethodPost || request.URL.Path != path {
+					return transport.RoundTrip(request)
+				}
+				posts.Add(1)
+				body, err := request.GetBody()
+				if err != nil {
+					return nil, err
+				}
+				defer body.Close()
+				var payload api.PlanStartRequest
+				if err := json.NewDecoder(body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				if !reflect.DeepEqual(payload.PlanPreconditions, want) ||
+					(tool == "start_plan" && (payload.ItemID != "I1" || !reflect.DeepEqual(payload.ExpectedAuthored, &flow.PlanStartAuthored{}))) {
+					return nil, fmt.Errorf("unexpected plan write payload: %+v", payload)
+				}
+				switch variant {
+				case "start claim", "drop claim":
+					_, err = engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1")
+				case "drop proposal", "drop re-proposal":
+					_, err = engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "New scope", Repo: "acme/app"}}, "")
+				case "drop closed run", "drop replaced run":
+					_, err = engine.ReleaseRun(ctx, "planner", "", item.PlanRunID)
+					if err == nil && variant == "drop replaced run" {
+						_, err = engine.ClaimPlan(ctx, "planner", "", "desk", "", "I1")
+					}
+				}
+				if err != nil {
+					return nil, err
+				}
+				racedSeq.Store(engine.LastSeq())
+				board := env.board()
+				racedBoard.Store(&board)
+				response, err := transport.RoundTrip(request)
+				if response != nil {
+					status.Store(int32(response.StatusCode))
+				}
+				return response, err
+			})
+			peer := startMCPWith(t, env.deps(), mcpClientOptions{elicit: acceptMCP}, mcpArgs("pat", "--write")...)
+			result, err := peer.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"item_id": "I1"}})
+			assertToolError(t, result, err, "conflict", 409)
+			if posts.Load() != 1 || status.Load() != 409 || engine.LastSeq() != racedSeq.Load() {
+				t.Fatal(posts.Load(), status.Load(), engine.EventsAfter(racedSeq.Load(), 0))
+			}
+			before, after := racedBoard.Load(), env.board()
+			if variant == "drop replaced run" {
+				replaced := before.Items[0]
+				if item.PlanRunID == "" || replaced.PlanRunID == "" || replaced.PlanRunID == item.PlanRunID ||
+					replaced.Status != item.Status || replaced.ProposalRevision != item.ProposalRevision {
+					t.Fatalf("race should change only the run in the pinned tuple: before %s/%d/%q, after %s/%d/%q",
+						item.Status, item.ProposalRevision, item.PlanRunID, replaced.Status, replaced.ProposalRevision, replaced.PlanRunID)
+				}
+				if len(before.PlanRuns) != 1 || before.PlanRuns[0].ID != replaced.PlanRunID || before.PlanRuns[0].RunnerID != "desk" || before.PlanRuns[0].Closed {
+					t.Fatal("race did not leave the replacement claim open", before.PlanRuns)
+				}
+			}
+			if variant == "drop proposal" || variant == "drop re-proposal" {
+				hasApproval := slices.ContainsFunc(before.Flags, func(flag flow.Flag) bool {
+					return flag.Ask == flow.AskApprove && !flag.Closed && flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: "I1"})
+				})
+				if !hasApproval || len(before.Items[0].Proposal) == 0 || before.Items[0].ProposalRevision <= item.ProposalRevision {
+					t.Fatal("racing proposal did not leave a pending proposal and approval ask")
+				}
+			}
+			if after.Items[0].Status != flow.ItemPlanning || !reflect.DeepEqual(before.Items, after.Items) ||
+				!reflect.DeepEqual(before.Proposals, after.Proposals) || !reflect.DeepEqual(before.PlanRuns, after.PlanRuns) ||
+				!reflect.DeepEqual(before.Flags, after.Flags) {
+				t.Fatal("refusal changed the racing plan, run or asks")
+			}
+		})
+	}
+}
+
 func TestMCPPlanStartAndDropVariants(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"backlog", "not ready", "capacity", "PR-backed", "drop not planning", "drop pending", "drop run"} {
+		for _, variant := range []string{"backlog", "not ready", "capacity", "zero capacity", "PR-backed", "earlier work", "drop not planning", "drop pending", "drop run"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
@@ -726,8 +828,12 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 				if variant == "backlog" {
 					entry.Slices = []flow.SliceSpec{{Title: "Authored slice", Repo: "acme/app"}}
 				}
-				if variant == "PR-backed" {
+				if variant == "PR-backed" || variant == "earlier work" {
 					entry.PRs = []string{"acme/app#7"}
+				}
+				if variant == "earlier work" {
+					entry.PRsComplete = true
+					entry.Takeover = &flow.Takeover{Assignee: "pat@example.com", State: "Active"}
 				}
 				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry, {Ref: "ACME-2", Title: "Other", Owner: "pat"}}))
 				tool, diagnostic := "start_plan", ""
@@ -742,8 +848,16 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 					check(engine.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Plan: intp(1)}))
 					check(engine.StartPlan(ctx, "pat", "", "", "I2"))
 					diagnostic = "Plan in workstream default is at its limit of 1"
+				case "zero capacity":
+					check(engine.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Plan: intp(0)}))
+					diagnostic = "Plan in workstream default is at its limit of 0"
 				case "PR-backed":
 					diagnostic = "names PR acme/app#7; github poll adopts it"
+				case "earlier work":
+					check(engine.ObservePRs(ctx, "github", "", flow.PRObservationRequest{ItemID: "I1", Check: 1,
+						Observations: []flow.PRObservation{{Ref: entry.PRs[0], State: "MERGED", UpdatedAt: time.Now()}},
+					}))
+					formText = []string{"Start planning"}
 				case "drop not planning":
 					tool, diagnostic = "drop_plan", "item I1 is ready, not planning"
 				case "drop pending", "drop run":
@@ -759,8 +873,17 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 					}
 				}
 				before := engine.LastSeq()
+				var forms, posts atomic.Int32
+				transport := env.http.Transport
+				env.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					if request.Method == http.MethodPost {
+						posts.Add(1)
+					}
+					return transport.RoundTrip(request)
+				})
 				peer := startMCPWith(t, env.deps(), mcpClientOptions{version: version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-					if variant == "not ready" || variant == "PR-backed" || variant == "drop not planning" {
+					forms.Add(1)
+					if diagnostic != "" {
 						t.Error("ineligible item opened a form")
 					}
 					for _, text := range formText {
@@ -772,9 +895,10 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 				}}, mcpArgs("pat", "--write")...)
 				args := map[string]any{"item_id": "I1"}
 				if diagnostic != "" {
-					peer.fails(tool, args, diagnostic)
-					if engine.LastSeq() != before {
-						t.Fatal("refusal appended events", engine.EventsAfter(before, 0))
+					result, err := peer.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+					assertToolError(t, result, err, "conflict", 409)
+					if !strings.Contains(fmt.Sprint(result.StructuredContent), diagnostic) || forms.Load() != 0 || posts.Load() != 0 || engine.LastSeq() != before {
+						t.Fatal(result, forms.Load(), posts.Load(), engine.EventsAfter(before, 0))
 					}
 					return
 				}
@@ -786,6 +910,11 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 					assertPlanToolEvents(t, engine, before, output, "planning_started", flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised)
 					if item := board.Items[0]; item.Status != flow.ItemPlanning || len(item.Proposal) != 1 || len(board.Slices) != 0 || len(board.Flags) != 1 || board.Flags[0].Ask != flow.AskApprove {
 						t.Fatal(item, board.Flags, board.Slices)
+					}
+				case "earlier work":
+					assertPlanToolEvents(t, engine, before, output, "planning_started", flow.EvPlanStarted)
+					if item := board.Items[0]; !item.EarlierWork || item.Status != flow.ItemPlanning || item.PlanRunID != "" || forms.Load() != 1 || posts.Load() != 1 {
+						t.Fatal(item, forms.Load(), posts.Load())
 					}
 				case "drop pending":
 					assertPlanToolEvents(t, engine, before, output, "dropped", flow.EvFlagResolved, flow.EvPlanDropped)
