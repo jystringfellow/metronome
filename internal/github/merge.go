@@ -131,11 +131,41 @@ func (g GH) BaseHead(ctx context.Context, repo string, number int) (string, erro
 	if !ValidRepo(repo) || number <= 0 {
 		return "", errors.New("invalid GitHub repository or PR number")
 	}
-	data, err := g.call(ctx, repo, "api", fmt.Sprintf("repos/%s/pulls/%d", repo, number), "--jq", ".base.sha")
+	data, err := g.call(ctx, repo, "api", fmt.Sprintf("repos/%s/pulls/%d", repo, number))
 	if err != nil {
 		return "", err
 	}
-	head := strings.TrimSpace(string(data))
+	var pr struct {
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := json.Unmarshal(data, &pr); err != nil {
+		return "", fmt.Errorf("decode GitHub PR base ref: %w", err)
+	}
+	if strings.ContainsFunc(pr.Base.Ref, func(char rune) bool {
+		return unicode.IsSpace(char) || unicode.IsControl(char)
+	}) {
+		return "", errors.New("invalid GitHub PR base ref")
+	}
+	for segment := range strings.SplitSeq(pr.Base.Ref, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return "", errors.New("invalid GitHub PR base ref")
+		}
+	}
+	data, err = g.call(ctx, repo, "api", fmt.Sprintf("repos/%s/git/ref/heads/%s", repo, escapePath(pr.Base.Ref)))
+	if err != nil {
+		return "", err
+	}
+	var ref struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := json.Unmarshal(data, &ref); err != nil {
+		return "", fmt.Errorf("decode GitHub base ref: %w", err)
+	}
+	head := strings.TrimSpace(ref.Object.SHA)
 	if !mergeHeadSHA.MatchString(head) {
 		return "", errors.New("invalid GitHub base head SHA")
 	}
@@ -253,6 +283,9 @@ func MergeStep(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, now t
 		}
 		if attempt.Refused {
 			return Step{Kind: "wait", Detail: updateRefusal(attempt.HeadSHA, attempt.BaseSHA, attempt.Detail)}
+		}
+		if attempt.Resolved {
+			return Step{Kind: "wait", Detail: "branch update already failed at this head; waiting for a new head or base"}
 		}
 		if now.Sub(attempt.At) >= AttemptGrace {
 			return Step{Kind: "rework", Reason: flow.ResumeBranchUpdateFailed, Base: attempt.BaseSHA, Attempt: attempt.Seq, Detail: "the head did not move within 15m of the branch-update request"}

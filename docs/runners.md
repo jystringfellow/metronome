@@ -359,10 +359,13 @@ or records approval only if checks are green on the current snapshot head, even 
 
 Drafts are skipped by these policies, and unknown mergeability is retried next round. Red checks after approval
 are handled before reading the base for a branch update. The poller records a rerun attempt at most once per
-head and records each update attempt before calling GitHub. A different PR head or known base head allows a new
-update attempt, with a new ordinal even when a base returns to an earlier SHA. If the base cannot be read, the
-poller notes the failure, records checks as usual, and checks for an earlier attempt by PR head alone. The base
-is the one Metronome observed; the update itself only guards against the PR head changing.
+head and records each update attempt before calling GitHub. The poller reads the PR's base branch name and
+then its live tip via `git/ref/heads/{base}`. If either read fails, it notes the failure, records checks as
+usual, and matches earlier attempts by PR head alone rather than using the PR's reported base SHA. A new PR
+head or a different known base normally allows a new attempt, with a new ordinal even when a base returns to
+an earlier SHA. An in-flight, unrefused attempt recorded without a base matches any base at the same PR head
+until rework or refusal resolves the wait, or the PR head moves. The update itself only guards against the PR
+head changing.
 
 - A successful update request (HTTP 202) waits for the head to move. HTTP 422 queues rework immediately.
 - A permission HTTP 403 records GitHub's message and names Contents write as the documented requirement to
@@ -371,8 +374,11 @@ is the one Metronome observed; the update itself only guards against the PR head
   the note says that Metronome could not check. It does not claim which grants are missing.
 - A 403 whose message says “rate limit,” HTTP 429, server errors, and transport failures have unknown outcomes.
   The poller notes the unknown outcome without recording acceptance or immediately queuing rework. If the PR
-  is still behind at the same attempt after 15 minutes, rework says the head did not move after the request,
-  not that GitHub accepted it. An unchanged rerun result also queues rework after 15 minutes. Pending checks wait.
+  is still behind at the same attempt after 15 minutes, the timeout uses the attempt's original base
+  (even if empty) and ordinal, and says the head did not move, not that GitHub accepted the request.
+  After timeout rework or a confirmed 422, same-head resubmission still suppresses retries and duplicate
+  timeouts while the base is unreadable or unchanged; a different known base permits a fresh attempt.
+  An unchanged rerun result also queues rework after 15 minutes. Pending checks wait.
 
 Permission refusals queue rework at most once per observed base head per slice, even after resubmission or a
 tracker restart. A slice resubmitted after permission rework can try again, even at the same head and base.
