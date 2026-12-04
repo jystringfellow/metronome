@@ -108,7 +108,8 @@ Backlog and plan:
   plan propose ITEM --slices FILE [--approver WHO]
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
   plan approve ITEM [--tier N] [--revision N] [--decide K=TEXT]…
-  plan send-back ITEM --reason TEXT
+  plan decide ITEM --revision N --decide K=TEXT [--decide K=TEXT]…
+  plan send-back ITEM --reason TEXT [--revision N]
                          decline a pending plan (owner or named approver; not whoever proposed it by hand or without a run token),
                          or withdraw an approved plan before any slice is claimed or has a PR
   plan drop ITEM
@@ -152,6 +153,7 @@ People:
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
+  settings show | slack off|each  manage your Slack ask notifications
   rule add --workstream W --trigger T [--approver-only]
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W
@@ -245,6 +247,7 @@ type app struct {
 	secretHandoff      func(secretenv.Snapshot) error
 	received           *secretenv.Snapshot
 	notifyRulesTimeout time.Duration
+	slackTransport     http.RoundTripper
 
 	intakeStderrSecrets []string
 }
@@ -269,8 +272,10 @@ type Deps struct {
 	Terminal      func() bool
 	Now           func() time.Time
 	Wait          func(context.Context, time.Duration) error
-	Handoff       func(secretenv.Snapshot) error
-	Received      *secretenv.Snapshot
+
+	SlackTransport http.RoundTripper
+	Handoff        func(secretenv.Snapshot) error
+	Received       *secretenv.Snapshot
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -354,6 +359,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		return a.credentials.token(ctx, *server)
 	}
 	a.adoPublisher = deps.ADOPublisher
+	a.slackTransport = deps.SlackTransport
 	a.notionBase = deps.NotionBaseURL
 	gh := github.GH{Environ: a.githubEnv, Redact: a.redact, Holds: a.holds}
 	a.gh = gh
@@ -494,6 +500,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.answer(ctx, args)
 	case "proposal":
 		return a.proposal(ctx, args)
+	case "settings":
+		return a.personSettings(ctx, args)
 	case "slack":
 		return a.slack(ctx, args)
 	case "rule":
@@ -1106,7 +1114,7 @@ func (a *app) backlog(ctx context.Context, args []string) error {
 
 func (a *app) plan(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: plan start|propose|approve|send-back|drop")
+		return usagef("usage: plan start|propose|approve|decide|send-back|drop")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -1154,9 +1162,12 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			return err
 		}
 		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/propose", api.ProposeRequest{Slices: plan.Slices, Decisions: plan.Decisions, Approver: *approver})
-	case "approve":
-		fs := newFlags("plan approve")
-		tier := fs.Int("tier", -1, "")
+	case "approve", "decide":
+		fs := newFlags("plan " + sub)
+		tier := -1
+		if sub == "approve" {
+			fs.IntVar(&tier, "tier", -1, "")
+		}
 		revision := fs.Int64("revision", 0, "")
 		var overrides []flow.DecisionOverride
 		fs.Func("decide", "", func(value string) error {
@@ -1183,24 +1194,40 @@ func (a *app) plan(ctx context.Context, args []string) error {
 		if len(overrides) > 0 && req.Revision == nil {
 			return usagef("--decide requires --revision")
 		}
-		if *tier >= 0 {
-			req.Tier = tier
+		if sub == "decide" {
+			if req.Revision == nil || len(overrides) == 0 {
+				return usagef("plan decide requires --revision and --decide K=TEXT")
+			}
+			return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/decide", api.DecideRequest{Revision: req.Revision, Decisions: overrides})
+		}
+		if tier >= 0 {
+			req.Tier = &tier
 		}
 		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/approve", req)
 	case "send-back":
 		fs := newFlags("plan send-back")
 		reason := fs.String("reason", "", "")
+		revision := fs.Int64("revision", 0, "")
 		if err := parse(fs, args, 1); err != nil {
 			return err
 		}
 		if strings.TrimSpace(*reason) == "" {
 			return usagef("--reason TEXT is required")
 		}
-		return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/send-back", api.SendBackRequest{Reason: *reason})
+		req := api.SendBackRequest{Reason: *reason}
+		fs.Visit(func(option *flag.Flag) {
+			if option.Name == "revision" {
+				req.Revision = revision
+			}
+		})
+		if req.Revision != nil && *revision <= 0 {
+			return usagef("--revision must be positive")
+		}
+		return a.post(ctx, "/v1/items/"+url.PathEscape(fs.Arg(0))+"/plan/send-back", req)
 	case "drop":
 		return a.itemOnly(ctx, args, "plan drop", "/plan/drop")
 	}
-	return usagef("usage: plan start|propose|approve|send-back|drop")
+	return usagef("usage: plan start|propose|approve|decide|send-back|drop")
 }
 
 func (a *app) owner(ctx context.Context, args []string) error {

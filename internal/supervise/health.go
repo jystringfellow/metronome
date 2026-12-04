@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,14 @@ type LoopStatus struct {
 	Summary       string    `json:"summary,omitempty"`
 	StoppedAt     time.Time `json:"stopped_at,omitzero"`
 	NextRunAt     time.Time `json:"next_run_at,omitzero"`
+
+	SlackAsks *SlackAskStatus `json:"slack_asks,omitempty"`
+}
+
+type SlackAskStatus struct {
+	Skipped map[string]int `json:"skipped"`
+	Failed  int            `json:"failed"`
+	Pending int            `json:"pending"`
 }
 
 type Report struct {
@@ -109,7 +118,15 @@ func (h *Health) Disable(loop Loop, reason string) {
 func (h *Health) Snapshot() Report {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return Report{Since: h.since, Loops: append(make([]LoopStatus, 0, len(h.loops)), h.loops...)}
+	loops := append(make([]LoopStatus, 0, len(h.loops)), h.loops...)
+	for index := range loops {
+		if status := loops[index].SlackAsks; status != nil {
+			copy := *status
+			copy.Skipped = maps.Clone(status.Skipped)
+			loops[index].SlackAsks = &copy
+		}
+	}
+	return Report{Since: h.since, Loops: loops}
 }
 
 func (h *Health) sanitize(value string) string {
@@ -206,6 +223,14 @@ func (r *Reporter) Summarize(text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.summary = r.sanitize(text)
+}
+
+func (r *Reporter) SlackAskCounts(status SlackAskStatus) {
+	if r == nil || r.health == nil {
+		return
+	}
+	status.Skipped = maps.Clone(status.Skipped)
+	r.update(func(loop *LoopStatus) { loop.SlackAsks = &status })
 }
 
 func (r *Reporter) Succeeded(summary string) {

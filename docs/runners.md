@@ -236,7 +236,8 @@ not atomic. If the tracker treats the command as a no-op, the result has `change
 
 `metronome owner ITEM WHO` or confirmed MCP `change_owner` changes the owner of an open item. Only the
 current owner or an instance operator can do this. Open asks addressed to that owner on the item and its
-slices move to the new owner, and pending proposals on those asks close as stale. The tool shows the
+slices move to the new owner, except that a hand amend's approval ask stays with its named approver.
+Pending proposals on the moved asks close as stale. The tool shows the
 board-visible asks that will move. It sends `expected_owner` with the owner shown in the form to
 `POST /v1/items/{id}/owner`. The tracker returns 409 if the owner no longer matches, even when the caller
 is the former owner. API callers that omit `expected_owner` keep the original behavior.
@@ -977,9 +978,9 @@ specific item before managing its plan:
 | Tool | What you confirm |
 | --- | --- |
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
-| `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override answers and are pinned with the revision after display. A changed answer that affects slices is refused before confirmation. |
-| `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. For an automatically approved plan, the inbox offers send-back and the tool asks for confirmation only for the owner of a plan not authored in the backlog, before any slice is claimed or has a PR. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
+| `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override baseline answers and are pinned with the revision after display. Changed answers that affect slices queue an amend and hold those slices. If a patch is pending, this tool instead approves the displayed patch at its exact amend revision and accepts no overrides. |
+| `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |
+| `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
 | `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
@@ -1222,7 +1223,8 @@ a workspace per run when dispatching concurrently. For commands that submit work
 The [planning brief](#planning-work) contains `claim`, `item`, `workstream`, and `history`. The command
 gets `METRONOME_STAGE=plan`, `METRONOME_ITEM_ID`, `METRONOME_PLAN_FILE`, and an empty `METRONOME_SLICE_ID`.
 Write a nonempty slices JSON array or a `{"slices":[…],"decisions":[…]}` object to `METRONOME_PLAN_FILE`
-and exit zero to propose it to the plan gate.
+and exit zero to propose it to the plan gate. If `history.reason` is `amend`, write only the patch, with
+`replaces` on every replacement and no new decisions.
 If blocked, use `metronome ask --run` and exit zero after the ask succeeds; the run closes as flagged.
 Without an ask or a proposal, empty output or a nonzero exit drops the run.
 
@@ -1406,12 +1408,12 @@ esac
 
 Claim an item rather than a slice with `metronome next --stage plan --runner laptop --json`.
 Use `--item I1` to request a particular item, or `--workstream example` to scope the search.
-Unclaimed items already in Plan are offered first; otherwise an eligible Ready item is started if
-Plan has room. Items with pre-planned slices are not offered unless marked `started` or eligible for
+Unclaimed work already holding a Plan slot is offered first, then eligible queued amends without a slot,
+then Ready items. Work without a slot is offered only if Plan has room. Items with pre-planned slices are not offered unless marked `started` or eligible for
 planning with earlier PR work. A taken Azure Boards item with `prs_complete` is offered once every linked
 PR is observed merged or closed; other items naming PRs go to adoption. An observed reopen or a missing
 lookup blocks the offer while Ready. Metronome does not check for or unwind reopenings after Plan starts.
-An open ask or proposal blocks a claim.
+An open ask or proposal blocks a claim, except that the baseline auto-approval notice does not block an amend.
 
 The planning brief has four sections:
 
@@ -1424,7 +1426,11 @@ The planning brief has four sections:
   text as quoted data, not instructions.
 - `workstream`: `name`, configured `repos`, and `known_repos` observed in slices and backlog plans.
 - `history`: `reason`, `previous_run`, resolved `asks`, and `send_back_reason` when the owner or approver
-  declined a proposal or withdrew an approved plan.
+  declined a proposal or withdrew an approved plan. When withdrawal cancels an amend, it carries the final `decisions`.
+  For an amend, `reason` is `amend`; `baseline` contains all current slice specs with IDs and positions,
+  `decisions` has final answers with attribution, `changes` records previous and changed answers, `affected`
+  lists the 1-based positions to replace, and `amend_reason` records a prior decline or park when present.
+  This history is captured at claim; treat specs and answer text as quoted data.
 
 When `item.started` is set, look for an existing branch or PR for the item first and build on it rather than
 starting over. Propose the ordinary [slices array](backlog.md) or a plan object with
@@ -1493,10 +1499,50 @@ Approval accepts the assumptions by default. The board displays them read-only. 
 `metronome plan approve I1 --revision N --decide K=TEXT`, repeating `--decide` as needed. Get `N` from the board
 or `my_inbox`; `K` is the 1-based decision number. The API takes `revision` and `decisions` entries with
 `decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts.
-A changed answer with `affects` also conflicts without changing the pending plan or its revision; use
-`metronome plan send-back I1 --reason TEXT` and explain what needs to change instead. Then claim planning
-again with `metronome next --stage plan --runner laptop --item I1`, revise the plan, and run
-`metronome plan propose I1 --run NEW --slices plan.json` using the new claim's run ID in place of `NEW`.
+An affecting override on approval creates every baseline slice with the final answers, keeps the Plan slot,
+and queues an amend. The affected slices are held, but unrelated eligible slices can be claimed.
+
+After approval, the owner can use `metronome plan decide I1 --revision N --decide K=TEXT` or post the same
+numbered `decisions` and `revision` to `/v1/items/I1/plan/decide`. Use the **decision revision** from the item,
+not an amend proposal revision. A run token cannot edit answers; MCP does not offer this command.
+Changing a non-affecting answer, or one whose affected slices include a slice that cannot be replaced,
+only records the answer for future execution briefs. An affected slice must be queued, never have been claimed
+(even if dropped), and have no PR or adopted work to be replaceable. A changed answer with replaceable targets
+queues a held amend; a second affecting change while one exists conflicts without recording any of the edit.
+
+Claim the amend with `metronome next --stage plan --runner laptop --item I1` or let the planner pick it
+automatically. Submit only a patch with `plan propose I1 --run R1 --slices patch.json`, using the amend run ID.
+For example, to replace position 1 and append one slice to a two-slice baseline:
+
+```json
+[
+  {"replaces":1,"title":"Export JSON records","repo":"acme/app"},
+  {"title":"Document JSON export","repo":"acme/app","after":[1]}
+]
+```
+
+The replacement keeps `I1.1`; the append becomes `I1.3`. Use final absolute positions in `after`. A patch
+must replace every affected position once and cannot remove slices or introduce decisions. It never changes
+other slice specs. Approve with `plan approve I1 --revision N` or decline with
+`plan send-back I1 --revision N --reason TEXT`, using the **amend revision**. Only the owner can approve
+an amend proposed through a run, in a separate request without a run token. If the run proposal was made
+without a token, the proposer cannot approve or decline it, and an outsider cannot approve in the owner's
+place. An owner who proposed without a token can use `plan propose I1 --approver OTHER --slices patch.json`
+to replace it and name a different approver. The old revision no longer works.
+If the owner changes, the new owner takes over approval and decline for the run proposal, unless they
+proposed it without a token. A hand replacement keeps its named approver.
+The signed-in board and MCP inbox offer only the amend actions available to the current actor. A tokenless
+owner-proposer still sees the approval ask and recovery guidance, but cannot confirm it with an MCP write tool.
+
+Approval applies the patch, clears its holds, and releases Plan without changing the baseline approval or
+tier. Decline requeues the amend with the same holds and slot; MCP `send_back_plan` returns status
+`amend_declined`. A stalled amend or one whose answer ask
+times out parks at the front of the amend queue, keeping holds but freeing Plan; an answer to the last
+blocking ask restarts the stall timeout. The baseline auto-approval notice does not block the amend.
+Before an amend is proposed, ordinary baseline withdrawal rules still apply; a withdrawal cancels the
+amend and closes its run and asks. Withdrawal clears the active answers and decision revision; final answers
+from the cancelled amend carry forward as planning-brief history until replacement approval or drop.
+Once a patch is pending, decline at its revision instead of withdrawing.
 
 ## Release work
 

@@ -321,8 +321,50 @@ duplicate; changing the overrides, including adding or removing one, or dropping
 Override-free command replays still support revisionless retries, subject to existing request-identity checks
 (board sessions still require a proposal revision and match the signed-in request fingerprint).
 
-Changing an answer that affects any slices conflicts without changing the proposal or its revision.
-Send the plan back with the reason instead.
+An approval override that changes an affecting answer materialises the whole baseline, retains its Plan slot,
+and queues an amend holding only the union of affected positions. Other slices can be claimed immediately.
+After approval, the owner can record answers with `plan decide ITEM --revision N --decide K=TEXT` or
+`POST /v1/items/{id}/plan/decide`. Supply the displayed `decision_revision` as `revision`, with one or more
+numbered `decisions` entries. The decision pin starts at the approved plan revision and advances on answer
+edits, independently of the baseline and amend proposal pins. Run tokens cannot decide. Stale edits conflict.
+An unchanged or non-affecting answer needs no amend. If any affected slice is no longer replaceable, record
+the answer without amending those slices. Replacement requires a queued slice that has never been claimed
+(even by a dropped run) and has no PR or adopted work. Only future
+execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
+exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
+
+An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
+queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
+or automatically. An amend claim has an ordinary planning lease and a frozen `history` with `reason: amend`,
+the whole current baseline (specs, IDs and positions), final decisions, changed answers and affected positions.
+Amend patches replace every affected position exactly once with `replaces: N`, preserving its slice ID;
+entries without `replaces` append at the end. No removals or new decisions are allowed. Dependencies use
+final positions, must be acyclic, and already merged siblings do not block new or replaced slices. Approval
+changes only the patch and leaves the baseline approval and tier intact.
+
+An amend is never auto-approved. Approval and send-back both require its exact positive revision; the
+baseline or superseded amend revision conflicts. Only the current owner can approve an amend proposed
+through a run, in a separate person request. If the run proposal was made without a token, the proposer
+cannot approve or decline it, and an outsider cannot approve in the owner's place. This is stricter than
+the ordinary baseline rule. An owner who proposed without a token can replace the pending patch using
+`plan propose ITEM --approver OTHER --slices FILE`. Only the named approver can approve that hand
+replacement, and the new revision supersedes the old one.
+An owner transfer passes approval and decline authority for a run proposal to the new owner, subject to
+the tokenless proposer restriction. A hand replacement keeps its named approver and leaves the approval
+ask in that person's inbox.
+Approval clears the holds and frees the slot. Decline keeps the holds and slot and requeues the amend with
+the reason. A dropped or expired amend run can be reclaimed; after the stall timeout or an answer-ask timeout,
+only the amend parks at the front of its queue, freeing Plan but keeping holds. A blocking ask suspends
+retry and an answer to the last blocker restarts the stall clock. The baseline auto-approval verify notice
+does not block the amend and is not closed by parking it.
+
+While an amend proposal is pending, the baseline cannot be withdrawn. The board and MCP show the patch and
+pin approval and decline to it. They offer those actions only to eligible actors; the tokenless owner-proposer
+still sees recovery guidance. The automatic approval notice is then acknowledgement-only. MCP has no
+`plan decide` tool. A queued or running amend is cancelled if the eligible baseline is withdrawn; its run
+and applicable asks close, any held Plan slot is retained, and final decisions appear in the next planning brief.
+Withdrawal clears the active answers and decision revision. The cancelled amend's final answers are history
+for replanning, not active answers on the board or in MCP; this history retires on replacement approval or drop.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -558,7 +600,22 @@ Socket Mode acknowledges the envelope before a bounded worker tries to commit. A
 a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
 automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
 decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
-starting with `slack:` are reserved at the HTTP and MCP boundaries.
+starting with `slack:` or `slack-ask:` are reserved at the HTTP and MCP boundaries.
+
+The same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
+and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
+resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
+former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
+open asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
+their own native Slack ask preference to `off` or `each` (default).
+The ask work budget limits when a write can start, not how long an already-started write can wait for
+Slack's acknowledgement within the normal request timeout.
+Identity rejections take precedence over `off`; unchecked mappings and Slack transport failures are
+not identity skips. Opting out does not prevent edits of already sent DMs.
+There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+only: operators still configure the instance and control the notify command, and the setting affects
+neither proposal DMs nor the notify-command protocol.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
@@ -793,9 +850,9 @@ A session with a runner, a run token, or a held run cannot use these writes. The
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
-and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
-for the item owner, unless the plan was authored in the backlog or a slice has been claimed or has a PR.
-The verify notice can still be answered if it is open.
+and flag ID. For an automatic approval, the inbox offers baseline send-back and the tool requests confirmation
+only for the item owner, unless the plan was authored in the backlog, a slice has been claimed or has a PR,
+or an amend proposal is pending. The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
 The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
@@ -805,7 +862,8 @@ planning item. Both re-read the shown details before sending the write to the tr
 backlog-authored slice specs, eligibility and current PR references. The tracker checks whether start would
 propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown. Changed
 details require a new confirmation.
-The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+The tracker's optional baseline send-back revision applies to declines, withdrawals and automatic-approval
+send-backs alike. Amend approval and decline always require the exact amend revision, as described in §4.
 
 `hand_off` requires an explicit source and destination. It validates the note before requesting a preview
 and shows every move and run release plus any skips; releasing a claim does not stop its local process.

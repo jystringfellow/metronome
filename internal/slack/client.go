@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -18,12 +19,20 @@ const maxResponse = 1 << 20
 type Client struct {
 	base, token string
 	http        http.Client
+	now         func() time.Time
+	mu          sync.Mutex
+	retryUntil  map[string]time.Time
 	buttons     atomic.Bool
 }
 
 func New(token string) *Client {
-	return &Client{base: "https://slack.com/api", token: token, http: http.Client{
-		Timeout: 10 * time.Second,
+	return NewWithTransport(token, nil)
+}
+
+func NewWithTransport(token string, transport http.RoundTripper) *Client {
+	return &Client{base: "https://slack.com/api", token: token, now: time.Now, retryUntil: make(map[string]time.Time), http: http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -35,11 +44,23 @@ type envelope struct {
 	Error string `json:"error"`
 }
 
-type rateLimitError struct{ message string }
+type rateLimitError struct {
+	method string
+	until  time.Time
+	delay  string
+}
 
-func (e rateLimitError) Error() string { return e.message }
+func (e rateLimitError) Error() string {
+	return fmt.Sprintf("Slack %s: rate limited%s", e.method, e.delay)
+}
 
 func (c *Client) call(ctx context.Context, method string, query url.Values, body any, result any) (envelope, error) {
+	c.mu.Lock()
+	until := c.retryUntil[method]
+	c.mu.Unlock()
+	if c.now().Before(until) {
+		return envelope{}, rateLimitError{method: method, until: until}
+	}
 	endpoint := c.base + "/" + method
 	verb := http.MethodPost
 	var requestBody io.Reader
@@ -67,10 +88,19 @@ func (c *Client) call(ctx context.Context, method string, query url.Values, body
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusTooManyRequests {
+		var delay string
 		if seconds, err := strconv.ParseUint(response.Header.Get("Retry-After"), 10, 32); err == nil {
-			return envelope{}, rateLimitError{fmt.Sprintf("Slack %s: rate limited (retry after %d seconds)", method, seconds)}
+			until = c.now().Add(time.Duration(seconds) * time.Second)
+			delay = fmt.Sprintf(" (retry after %d seconds)", seconds)
+		} else if deadline, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
+			until = deadline
 		}
-		return envelope{}, rateLimitError{fmt.Sprintf("Slack %s: rate limited", method)}
+		c.mu.Lock()
+		if until.After(c.retryUntil[method]) {
+			c.retryUntil[method] = until
+		}
+		c.mu.Unlock()
+		return envelope{}, rateLimitError{method: method, until: until, delay: delay}
 	}
 	if response.StatusCode != http.StatusOK {
 		return envelope{}, fmt.Errorf("Slack %s: HTTP %d", method, response.StatusCode)

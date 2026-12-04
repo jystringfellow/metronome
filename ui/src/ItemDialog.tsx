@@ -6,7 +6,7 @@ import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
 import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
-import { nextStep, proposalText, shellArg } from './nextStep';
+import { amendActions, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
@@ -58,18 +58,21 @@ function Details({ item, lookup, events, selection, actions }: {
   const slices = lookup.itemSlices.get(item.id) ?? [];
   const asks = lookup.itemFlags.get(item.id) ?? [];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
-  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now);
+  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now, actions?.actor);
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
   const sendBack = `metronome plan send-back ${shellArg(item.id)} --reason TEXT`;
   const authored = !!item.planned_slices?.length && !item.started;
   const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
   const noPR = slices.every(slice => !slice.pr && !slice.adopted);
-  const canWithdraw = untouched && noPR && !authored;
+  const canWithdraw = untouched && noPR && !authored && !item.amend?.revision;
   const canWithdrawAuto = canWithdraw && (!actions || actions.actor === item.owner);
   const proposal = actions?.proposal;
   const proposalRevision = proposal?.revision ?? item.proposal_revision;
   const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
+  const amend = item.amend;
+  const amendRevision = amend?.revision;
+  const amendAccess = amendActions(item, actions?.actor);
   const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
     args={proposal && { revision: proposal.revision }} />;
   return <DialogContent dividers sx={{
@@ -125,12 +128,33 @@ function Details({ item, lookup, events, selection, actions }: {
         <pre><code>{sendBack}</code></pre>
       </>}
     </Section>}
-    {!!item.decisions?.length && <Section title="Decisions"><ol>{item.decisions.map((decision, index) => <li key={index}>
+    {!!item.decisions?.length && <Section title="Decisions">
+      {!!item.decision_revision && <Typography>Decision revision {item.decision_revision}</Typography>}
+      <ol>{item.decisions.map((decision, index) => <li key={index}>
       <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
       <Typography sx={{ whiteSpace: 'pre-wrap' }}>Answer: {decision.answer}</Typography>
       {decision.answer !== decision.assumed && <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>}
       <Typography>Answered by {decision.answered_by} · <RelativeTime at={decision.answered_at} /></Typography>
     </li>)}</ol></Section>}
+    {amend && <Section title="Plan amend">
+      <Typography>{statusText(amend.phase)} · Affected positions: {amend.affected.join(', ')}</Typography>
+      {!!amendRevision && <Typography>Amend revision {amendRevision}</Typography>}
+      {!!amend.patch?.length && <ul>{amend.patch.map((slice, index) => <li key={index}>
+        <strong>{slice.replaces ? `Replace position ${slice.replaces}` : 'Append'}: {slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
+        {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}
+        {!!slice.criteria?.length && <ul>{slice.criteria.map((criterion, position) => <li key={position}>{criterion}</li>)}</ul>}
+        {!!slice.approvers?.length && <Typography>Approvers: {slice.approvers.join(', ')}</Typography>}
+        {!!slice.after?.length && <Typography>After slices: {slice.after.join(', ')}</Typography>}
+        {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
+      </li>)}</ul>}
+      {!!amendRevision && (actions ? <>
+        {amendAccess.approve && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: amendRevision }} label="Approve amend" />}
+        {amendAccess.decline && <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} args={{ revision: amendRevision }} field="reason" label="Decline amend" />}
+      </> : <>
+        <Typography>Only the eligible approver may approve. The owner or named approver may decline. A tokenless proposer may do neither.</Typography>
+        <pre><code>{`metronome plan approve ${shellArg(item.id)} --revision ${amendRevision}\n${sendBack} --revision ${amendRevision}`}</code></pre>
+      </>)}
+    </Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
       {canWithdrawAuto && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}

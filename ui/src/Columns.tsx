@@ -89,6 +89,7 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
       review held: {hold.reason}{!dialog && !!hold.threads?.length &&
         ` · ${hold.threads_current ? '' : 'stale: '}${hold.threads.map(threadLocation).join(', ')}`}
     </Typography>}
+    {slice.amend_hold && <Typography variant="body2" color="text.secondary">Held for a plan amend</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
       waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
     </Typography>}

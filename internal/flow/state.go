@@ -133,9 +133,12 @@ type Item struct {
 	ProposalRevision int64 `json:"proposal_revision,omitempty"`
 	ApprovedRevision int64 `json:"-"`
 
-	ProposalDecisions []PlanDecision     `json:"proposal_decisions,omitempty"`
-	Decisions         []DecisionAnswer   `json:"decisions,omitempty"`
-	ApprovalOverrides []DecisionOverride `json:"-"`
+	ProposalDecisions  []PlanDecision     `json:"proposal_decisions,omitempty"`
+	Decisions          []DecisionAnswer   `json:"decisions,omitempty"`
+	DecisionRevision   int64              `json:"decision_revision,omitempty"`
+	Amend              *PlanAmend         `json:"amend,omitempty"`
+	ApprovalOverrides  []DecisionOverride `json:"-"`
+	withdrawnDecisions []DecisionAnswer
 
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`
@@ -149,6 +152,7 @@ func (it *Item) needsRelease() bool {
 }
 
 type SliceSpec struct {
+	Replaces   int      `json:"replaces,omitempty"`
 	Notes      string   `json:"notes,omitempty"`
 	AfterItems []string `json:"after_items,omitempty"`
 	Title      string   `json:"title"`
@@ -183,6 +187,7 @@ type keptApproval struct {
 type Slice struct {
 	ReviewHold       *ReviewHold      `json:"review_hold,omitempty"`
 	ReviewHoldGen    int              `json:"review_hold_gen,omitempty"`
+	AmendHold        bool             `json:"amend_hold,omitempty"`
 	Notes            string           `json:"notes,omitempty"`
 	AfterItems       []string         `json:"after_items,omitempty"`
 	WaitsOnItems     []string         `json:"waits_on_items,omitempty"`
@@ -253,7 +258,7 @@ func (sl *Slice) clearKeptApproval() {
 }
 
 func (s *Slice) claimable() bool {
-	return (s.Status == SliceQueued || s.Status == SliceStalled) && len(s.WaitsOn) == 0
+	return !s.AmendHold && (s.Status == SliceQueued || s.Status == SliceStalled) && len(s.WaitsOn) == 0
 }
 
 type Dependency struct {
@@ -406,6 +411,8 @@ type State struct {
 	Handoffs    map[string]*Handoff        `json:"handoffs"`
 	Proposals   map[string]*Proposal       `json:"-"`
 
+	personSettings map[string]PersonSettings
+	slackAskOwners map[string][]slackAskOwner
 	proposalEvents map[string]string
 	inReviewSeq    map[string]int64
 	inReviewAt     map[string]time.Time
@@ -434,6 +441,8 @@ func NewState() *State {
 		Slices:         map[string]*Slice{},
 		Runs:           map[string]*Run{},
 		Flags:          map[string]*Flag{},
+		personSettings: map[string]PersonSettings{},
+		slackAskOwners: map[string][]slackAskOwner{},
 		Handoffs:       map[string]*Handoff{},
 		Proposals:      map[string]*Proposal{},
 		proposalEvents: map[string]string{},
