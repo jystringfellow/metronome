@@ -593,8 +593,8 @@ records and pending proposals whose pins are not on the board. See [proposed act
 for permissions and audit visibility.
 
 An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
-changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
-already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a Slack address
+that matches ignoring ASCII letter case, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
 configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned

@@ -38,7 +38,7 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 		{"workflow bot", address, `"is_bot":false`, `"is_bot":false,"is_workflow_bot":true`, "user.is_workflow_bot: received (denied)"},
 		{"app user", address, `"is_bot":false`, `"is_bot":false,"is_app_user":true`, "user.is_app_user: received (denied)"},
 		{"mismatched email", address, `"pat@example.com"`, `"other@example.com"`, "user.profile.email: received (denied)"},
-		{"mixed case response", address, `"pat@example.com"`, `"Pat@example.com"`, "user.profile.email: received (denied)"},
+		{"mixed case response", address, `"pat@example.com"`, `"Pat@Example.COM"`, "test DM: sent and updated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := make(chan string, 6)
@@ -95,7 +95,8 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 			client.base, client.http.Transport = server.URL, server.Client().Transport
 			var report []string
 			err := client.Check(t.Context(), tc.email, []string{"example.com"}, func(line string) { report = append(report, line) })
-			if (err == nil) != (tc.name == "eligible") {
+			delivered := tc.expected == "test DM: sent and updated"
+			if (err == nil) != delivered {
 				t.Fatalf("unexpected result: %v", err)
 			}
 			output := strings.Join(report, "\n") + fmt.Sprint(err)
@@ -106,7 +107,7 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 			if tc.expected != "exact lowercase email address" {
 				want = []string{"/auth.test", "/users.lookupByEmail"}
 			}
-			if tc.name == "eligible" {
+			if delivered {
 				want = append(want, "/users.info", "/conversations.open", "/chat.postMessage", "/chat.update")
 			}
 			close(calls)
@@ -116,6 +117,32 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 			}
 			if !slices.Equal(got, want) {
 				t.Fatalf("got Slack calls %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestCheckUserMatchesProfileEmailIgnoringASCIICase(t *testing.T) {
+	eligible := func(email string) *user {
+		confirmed, no := true, false
+		member := &user{ID: "U123", TeamID: "T123", EmailConfirmed: &confirmed, Deleted: &no, Bot: &no, Restricted: &no, UltraRestricted: &no}
+		member.Profile.Email = email
+		return member
+	}
+	for _, tc := range []struct {
+		name, profile, want string
+	}{
+		{"exact", "kris@example.com", ""},
+		{"mixed case", "Kris@Example.com", ""},
+		{"upper case", "KRIS@EXAMPLE.COM", ""},
+		{"kelvin sign", "\u212aris@example.com", "identity-denied"},
+		{"long s", "kri\u017f@example.com", "identity-denied"},
+		{"different local part", "Kristen@example.com", "identity-denied"},
+		{"different domain", "Kris@Example.net", "identity-denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkUser(func(string) {}, eligible(tc.profile), "kris@example.com", "T123"); got != tc.want {
+				t.Fatalf("checkUser = %q, want %q", got, tc.want)
 			}
 		})
 	}

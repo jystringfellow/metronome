@@ -218,7 +218,7 @@ func TestDeliveryRejectsUnverifiedRecipients(t *testing.T) {
 		{"missing membership flag", "pat", `"is_bot":false,`, "", "identity-denied", true},
 		{"wrong workspace", "pat", `T123`, `T456`, "identity-denied", true},
 		{"wrong email", "pat", `pat@example.com`, `other@example.com`, "identity-denied", true},
-		{"mixed case email", "pat", `pat@example.com`, `Pat@example.com`, "identity-denied", true},
+		{"lookalike email", "pat", `pat@example.com`, `p\u0430t@example.com`, "identity-denied", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeliveryFixture(t, test.actor)
@@ -242,6 +242,15 @@ func TestDeliveryRejectsUnverifiedRecipients(t *testing.T) {
 				t.Fatalf("pass %s, calls %v, error %v", counts, fake.calls, err)
 			}
 		})
+	}
+}
+
+func TestDeliveryAcceptsMixedCaseProfileEmail(t *testing.T) {
+	f := newDeliveryFixture(t, "pat")
+	fake := &deliverySlack{team: "T123", member: strings.Replace(eligibleMember, `pat@example.com`, `Pat@Example.COM`, 1)}
+	counts, err := fake.client(t, f.id).Deliver(t.Context(), f.engine, f.config)
+	if err != nil || counts.Posted != 1 || counts.Failed != 0 || len(counts.Skipped) != 0 {
+		t.Fatalf("pass %s: %v", counts, err)
 	}
 }
 
