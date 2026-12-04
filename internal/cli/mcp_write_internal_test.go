@@ -43,6 +43,11 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	check(confirmedTool(session, "drop_plan", prepareDropPlan, commitDropPlan)(ctx, request, itemInput{ItemID: "I1"}))
 	check(confirmedTool(session, "sign_off_release", prepareSignoff, commitSignoff)(ctx, request, inboxAskInput{}))
 	check(confirmedTool(session, "merge_pr", session.prepareMerge, session.commitMerge)(ctx, request, mergeInput{}))
+	check(confirmedTool(session, "change_owner", prepareChangeOwner, commitChangeOwner)(ctx, request, changeOwnerInput{}))
+	check(confirmedTool(session, "finish_release", prepareFinishRelease, commitFinishRelease)(ctx, request, itemInput{}))
+	check(confirmedTool(session, "assign_runner", prepareAssignRunner, commitAssignment)(ctx, request, assignRunnerInput{}))
+	check(confirmedTool(session, "unassign_runner", prepareUnassignRunner, commitAssignment)(ctx, request, itemInput{}))
+	check(confirmedTool(session, "ask_question", prepareAskQuestion, commitAskQuestion)(ctx, request, askQuestionInput{}))
 }
 
 func TestMCPCommitResult(t *testing.T) {
@@ -54,6 +59,10 @@ func TestMCPCommitResult(t *testing.T) {
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
 		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},
 		{"sent_back", []string{flow.EvPlanSentBack}},
+		{"owner_changed", []string{flow.EvActionClosed, flow.EvItemOwnerChanged}},
+		{"released", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvReleaseDone}},
+		{"assigned", []string{flow.EvItemAssigned}},
+		{"unassigned", []string{flow.EvItemUnassigned}},
 	} {
 		t.Run(test.status, func(t *testing.T) {
 			for _, duplicate := range []bool{false, true} {

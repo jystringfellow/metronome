@@ -224,6 +224,20 @@ the run was claimed without an assignment. Changing the item owner only moves op
 the old owner. The next claim uses the assignment in effect then. Closed items cannot be assigned, but
 an old assignment can still be cleared.
 
+In a person's MCP `--write` session, `assign_runner` and `unassign_runner` show the item's status, current
+runner and assigner, and new assignment. They re-read the item before posting; a change while the form is
+open needs a new confirmation. The tracker has no assignment precondition, so the re-read and write are
+not atomic. If the tracker treats the command as a no-op, the result has `changed: false` and no events.
+
+### Change an item's owner
+
+`metronome owner ITEM WHO` or confirmed MCP `change_owner` changes the owner of an open item. Only the
+current owner or an instance operator can do this. Open asks addressed to that owner on the item and its
+slices move to the new owner, and pending proposals on those asks close as stale. The tool shows the
+board-visible asks that will move. It sends `expected_owner` with the owner shown in the form to
+`POST /v1/items/{id}/owner`. The tracker returns 409 if the owner no longer matches, even when the caller
+is the former owner. API callers that omit `expected_owner` keep the original behavior.
+
 ## Hand off to another runner
 
 Push any in-progress branch to a remote the destination can access, then **stop the local processes**
@@ -925,10 +939,20 @@ specific item before managing its plan:
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
+| `change_owner` | The current and new owner, plus board-visible asks that move. Pending proposals on them close as stale. |
+| `finish_release` | Direct by-hand completion for the shown release wait, including the last report if present. Any open release run closes as superseded. |
+| `assign_runner` | The item, its status, current runner and assigner, and the new runner. |
+| `unassign_runner` | The item, its status, and the runner assignment to clear. |
+| `ask_question` | The item or slice, ask type (`decide`, `answer`, `approve` or `verify`), recipient (default: item owner), and editable question. |
 
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
+
+Owner and direct release completion also check `expected_owner` or `expected_wait` at the tracker. For
+assignment, asking a question and starting a plan, the confirmation re-read is not atomic with the write.
+Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
+or a running slice. Release reports and other fact-recording commands remain CLI-only.
 
 Confirmation protects against an agent acting through someone else's MCP client. It does not protect
 against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
@@ -1468,6 +1492,13 @@ prioritize retries after an answered failure ask or a first drop or lease expiry
 or lease expiries without a report, the item goes behind other eligible release work until its next
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
 merge to finish by hand and close any open release run and item asks.
+
+Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
+ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,
+`{"kind":"verify","flag_id":"F3"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
+the tracker returns 409 and does not finish the release. The `release_done` event records the condition
+when supplied so an exact retry can return the original result. Omitting `expected_wait`, including a
+bodyless request or `{}`, retains the original behavior.
 
 When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
 line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an

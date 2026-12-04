@@ -5,12 +5,112 @@ import (
 	"errors"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestItemWriteHTTPPreconditions(t *testing.T) {
+	for _, mode := range []string{"owner", "conditioned release", "bodyless release", "empty release"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			engine, err := flow.NewEngine(ctx, operatedConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(api.Handler(engine))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+			must := func(_ flow.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			post := func(path, id string, body any) flow.Result {
+				t.Helper()
+				var result flow.Result
+				if err := client.Post(ctx, path, id, body, &result); err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			tier := 2
+			must(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: &tier}}))
+			const path = "/v1/items/I1/"
+			if mode == "owner" {
+				for _, test := range []struct{ route, payload, unknown string }{
+					{"assign", `{"runner":"deploy","expected_owner":"pat"}`, "expected_owner"},
+					{"unassign", `{"expected_wait":{"kind":"unclaimed"}}`, "expected_wait"},
+					{"owner", `{"owner":"sam","expected_owne":"pat"}`, "expected_owne"},
+					{"release-done", `{"expected_wait":{"kind":"unclaimed","runner":"deploy"}}`, "runner"},
+				} {
+					before := engine.LastSeq()
+					err := client.Post(ctx, path+test.route, "", json.RawMessage(test.payload), nil)
+					var status *api.StatusError
+					if !errors.As(err, &status) || status.Code != 400 || !strings.Contains(err.Error(), `unknown field "`+test.unknown+`"`) || engine.LastSeq() != before {
+						t.Fatal(err)
+					}
+				}
+				body := json.RawMessage(`{"owner":"sam","expected_owner":"pat"}`)
+				first := post(path+"owner", "change", body)
+				duplicate := post(path+"owner", "change", body)
+				if !duplicate.Duplicate || !reflect.DeepEqual(first.Events, duplicate.Events) {
+					t.Fatal(first, duplicate)
+				}
+				wantPreconditionConflict(t, client.Post(ctx, path+"owner", "other", body, nil))
+				var status *api.StatusError
+				if err := client.Post(ctx, path+"owner", "legacy", api.ItemOwnerRequest{Owner: "lee"}, nil); !errors.As(err, &status) || status.Code != 403 {
+					t.Fatal(err)
+				}
+				return
+			}
+			must(engine.StartPlan(ctx, "pat", "", "", "I1"))
+			must(engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
+			must(engine.ApprovePlan(ctx, "pat", "", "I1", &tier))
+			must(engine.Claim(ctx, "builder", "", "builder", "", "I1.1"))
+			must(engine.Submit(ctx, "builder", "", "R1", "export"))
+			must(engine.PROpened(ctx, "github", "", "I1.1", "acme/app", 7, "head"))
+			must(engine.PRMerged(ctx, "github", "", "I1.1", "pat"))
+			wait := api.ReleaseDoneRequest{ExpectedWait: &flow.ReleaseWaitRef{Kind: "unclaimed"}}
+			var body any
+			if mode == "conditioned release" {
+				body = wait
+			} else if mode == "empty release" {
+				body = struct{}{}
+			}
+			first := post(path+"release-done", "finish", body)
+			for _, event := range first.Events {
+				if event.Type != flow.EvReleaseDone {
+					continue
+				}
+				var recorded api.ReleaseDoneRequest
+				if err := json.Unmarshal(event.Data, &recorded); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "conditioned release" {
+					if !reflect.DeepEqual(recorded, wait) {
+						t.Fatal(string(event.Data))
+					}
+					duplicate := post(path+"release-done", "finish", wait)
+					if !duplicate.Duplicate || !reflect.DeepEqual(first.Events, duplicate.Events) {
+						t.Fatal(first, duplicate)
+					}
+					wantPreconditionConflict(t, client.Post(ctx, "/v1/items/I2/release-done", "finish", wait, nil))
+					wait.ExpectedWait.RunID = "R2"
+				} else if strings.Contains(string(event.Data), `"expected_wait"`) {
+					t.Fatal(string(event.Data))
+				}
+				wantPreconditionConflict(t, client.Post(ctx, path+"release-done", "finish", wait, nil))
+				return
+			}
+			t.Fatal("missing release_done", first)
+		})
+	}
+}
 
 func TestPlanRevisionPreconditions(t *testing.T) {
 	for _, command := range []string{"approve", "send-back", "decline"} {
