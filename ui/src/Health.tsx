@@ -1,9 +1,16 @@
-import { Box, Stack, Typography } from '@mui/material';
+import { Box, Button, IconButton, Popover, Stack, Typography } from '@mui/material';
+import { useState } from 'react';
 import type { Board, Loop } from './api';
 import type { Stage } from './derive';
 import type { Tone } from './theme';
 
 export const workstreamLoops = (board: Board, name: string) => (board.loops ?? []).filter(loop => !loop.workstream || loop.workstream === name);
+
+export function stageLoops(loops: Loop[], stage: Stage): Loop[] {
+  return loops.filter(entry => stage === 'Ready' && entry.kind === 'intake' ||
+    (stage === 'Plan' || stage === 'Execute') && entry.kind === 'dispatch' && entry.stage === stage.toLowerCase() ||
+    stage === 'Review' && entry.kind === 'github_poll');
+}
 
 function loopDuration(value?: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(value ?? '')) / 1000));
@@ -27,13 +34,48 @@ function loopHealth(loop: Loop): { tone: Tone; label: string; sentence: string }
   }
 }
 
+function worstLoop(loops: Loop[]) {
+  return ['failing', 'stopped', 'never_run', 'healthy'].map(state => loops.find(loop => loop.state === state)).find(Boolean);
+}
+
 export function Dot({ tone }: { tone: Tone }) {
   return <Box component="span" aria-hidden="true" className="dot" data-tone={tone} sx={{ display: 'inline-block',
-    width: 8, height: 8, borderRadius: '50%', mr: 1, bgcolor: `var(--${tone})` }} />;
+    width: 8, height: 8, borderRadius: '50%', mr: 1, bgcolor: `var(--${tone})`, flex: 'none' }} />;
+}
+
+export function StageHealthDot({ stage, loops }: { stage: Stage; loops: Loop[] }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const matched = stageLoops(loops, stage);
+  const worst = worstLoop(matched);
+  if (!worst) return null;
+  const details = matched.map(loop => loopHealth(loop));
+  const summary = details.map(entry => `${entry.label}: ${entry.sentence}`).join(' · ');
+  const { tone } = loopHealth(worst);
+  return <>
+    <IconButton size="small" aria-label={`${stage} loop health`} title={summary}
+      onClick={event => setAnchor(event.currentTarget)}
+      sx={{ p: 0.5, borderRadius: '50%' }}>
+      <Box component="span" aria-hidden="true" className="dot" data-tone={tone} sx={{
+        display: 'block', width: 8, height: 8, borderRadius: '50%', bgcolor: `var(--${tone})`,
+      }} />
+    </IconButton>
+    <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)}
+      anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+      slotProps={{ paper: { sx: { p: 1.5, maxWidth: 360, border: '1px solid var(--border)', bgcolor: 'var(--surface)' } } }}>
+      <Typography variant="subtitle2" sx={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)', mb: 0.75 }}>
+        {stage} loop health
+      </Typography>
+      <Stack component="ul" spacing={0.75} sx={{ m: 0, p: 0, listStyle: 'none' }}>
+        {details.map((entry, index) => <Typography component="li" variant="body2" key={index} sx={{ display: 'flex', alignItems: 'baseline' }}>
+          <Dot tone={entry.tone} /><span><strong>{entry.label}</strong> · {entry.sentence}</span>
+        </Typography>)}
+      </Stack>
+    </Popover>
+  </>;
 }
 
 export function FinderHealth({ name, loops }: { name: string; loops: Loop[] }) {
-  const worst = ['failing', 'stopped', 'never_run', 'healthy'].map(state => loops.find(loop => loop.state === state)).find(Boolean);
+  const worst = worstLoop(loops);
   if (!worst) return null;
   const { tone, label } = loopHealth(worst);
   const kind = loopName({ ...worst, target: '' });
@@ -43,19 +85,39 @@ export function FinderHealth({ name, loops }: { name: string; loops: Loop[] }) {
 }
 
 export function WorkstreamHealth({ board, name }: { board: Board; name: string }) {
+  const [toggled, setToggled] = useState<boolean | null>(null);
   if (!board.loops?.length) return null;
   const loops = workstreamLoops(board, name);
-  if (!loops.length) return <Typography color="text.secondary">This service runs no loops for this workstream.</Typography>;
+  if (!loops.length) return <Typography variant="body2" color="text.secondary">This service runs no loops for this workstream.</Typography>;
+  const worst = worstLoop(loops)!;
+  const unhealthy = worst.state === 'failing' || worst.state === 'stopped';
+  const open = toggled ?? unhealthy;
+  const { tone, label } = loopHealth(worst);
+  const kind = loopName({ ...worst, target: '' });
+  const pillText = worst.state === 'healthy' ? `Loops healthy (${loops.length})` : worst.state === 'never_run' ? label :
+    `${kind[0].toUpperCase()}${kind.slice(1)} ${label.toLowerCase()}`;
   const since = board.loops_since && new Date(board.loops_since);
-  return <>
-    <Stack component="ul" className="loop-health" aria-label="Loop health" sx={{ listStyle: 'none', pl: 0 }}>
-      {loops.map((loop, index) => {
-        const { tone, label, sentence } = loopHealth(loop);
-        return <Typography component="li" key={index}><Dot tone={tone} /><strong>{label}</strong> · {sentence}</Typography>;
-      })}
-    </Stack>
-    {since && <Typography color="text.secondary">Loop health since {since.toLocaleString()}, when this service started.</Typography>}
-  </>;
+  return <Box>
+    <Button data-key="health:toggle" aria-expanded={open} onClick={() => setToggled(!open)}
+      sx={{
+        minHeight: 28, py: 0.25, px: 1.25, borderRadius: '999px', fontSize: '0.75rem',
+        borderColor: unhealthy ? `var(--${tone})` : 'var(--border)',
+        bgcolor: 'var(--surface)',
+      }}>
+      <Dot tone={tone} />{pillText} {open ? '▾' : '▸'}
+    </Button>
+    {open && <Box mt={1.25} p={1.5} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-m)', bgcolor: 'var(--surface)' }}>
+      <Stack component="ul" className="loop-health" aria-label="Loop health" spacing={0.5} sx={{ listStyle: 'none', m: 0, p: 0 }}>
+        {loops.map((loop, index) => {
+          const entry = loopHealth(loop);
+          return <Typography component="li" variant="body2" key={index}><Dot tone={entry.tone} /><strong>{entry.label}</strong> · {entry.sentence}</Typography>;
+        })}
+      </Stack>
+      {since && <Typography variant="caption" color="text.secondary" display="block" mt={0.75}>
+        Loop health since {since.toLocaleString()}, when this service started.
+      </Typography>}
+    </Box>}
+  </Box>;
 }
 
 const staticEmptyStage = {

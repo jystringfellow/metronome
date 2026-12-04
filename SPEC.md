@@ -133,7 +133,7 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
-The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
@@ -145,6 +145,11 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
+Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
+Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
+column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
+failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
+shows removable chips backed by its comma-separated `metronome.me` value.
 
 ## 4. Work model and backward transitions
 
