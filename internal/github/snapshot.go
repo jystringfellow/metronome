@@ -65,6 +65,8 @@ type Snapshot struct {
 	Number            int
 	WebURL            string
 	HeadSHA           string
+	BaseSHA           string
+	ChangedFiles      *int
 	HeadAuthor        string
 	Draft             bool
 	State             PRState
@@ -147,6 +149,8 @@ type ghPR struct {
 	Number         int                     `json:"number"`
 	URL            string                  `json:"url"`
 	HeadRefOid     string                  `json:"headRefOid"`
+	BaseRefOid     string                  `json:"baseRefOid"`
+	ChangedFiles   *int                    `json:"changedFiles"`
 	IsDraft        bool                    `json:"isDraft"`
 	State          PRState                 `json:"state"`
 	UpdatedAt      time.Time               `json:"updatedAt"`
@@ -201,6 +205,7 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
 	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, ReviewDecision: p.ReviewDecision, UpdatedAt: p.UpdatedAt}
+	snap.BaseSHA, snap.ChangedFiles = p.BaseRefOid, p.ChangedFiles
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}

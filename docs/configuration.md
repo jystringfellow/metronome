@@ -71,8 +71,10 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
-  without falling back to the file or moving the cursors. Optional `stages` is a nonempty ordered,
-  duplicate-free subset of `ready`, `checks_green`, `approved`, `merge_ready`, then `merged` and/or
+  without falling back to the file or moving the cursors. Optional `route_paths` (default false)
+  requires `route_command` when true, permits multiple teams per PR based on changed paths, and
+  opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `approved`, `merge_ready`, then `merged` and/or
   `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated checks notices
   on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting

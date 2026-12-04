@@ -71,6 +71,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 		for _, team := range cfg.Teams {
 			policy.TeamStages[team.Name] = cfg.TeamStages(team.Name)
 		}
+		policy.RoutePaths = cfg.TeamNotify.RoutePaths
 	}
 	teams := map[string]instance.Team{}
 	var routes []flow.TeamRoute
@@ -79,6 +80,9 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 			teams[repo] = team
 			routes = append(routes, flow.TeamRoute{Repo: repo, Since: team.Since})
 		}
+	}
+	if policy.RoutePaths {
+		return teamPathNotifyRound(cfg, teams, policy)
 	}
 	slices.SortFunc(routes, func(left, right flow.TeamRoute) int { return strings.Compare(left.Repo, right.Repo) })
 	var carry []string
@@ -188,22 +192,12 @@ func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams ma
 	if len(asked) == 0 {
 		return nil, nil, nil
 	}
-	payload := struct {
-		Repos []string `json:"repos"`
-	}{Repos: make([]string, 0, len(asked))}
+	payload := teamRouteInput{Repos: make([]string, 0, len(asked))}
 	for repo := range asked {
 		payload.Repos = append(payload.Repos, repo)
 	}
 	slices.Sort(payload.Repos)
-	var reported []instance.RoutedTeam
-	err := runReportCommand(ctx, notify.RouteCommand, "METRONOME_REPOS", "repos.json", payload, nil, teamRouteErrors, func(body []byte) bool {
-		if len(body) >= maxNotifyReport {
-			return false
-		}
-		var err error
-		reported, err = instance.ParseRouteReport(body, asked)
-		return err == nil
-	})
+	reported, _, err := runTeamRouteReport(ctx, notify, payload)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -227,6 +221,37 @@ func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams ma
 		}
 	}
 	return routes, destinations, nil
+}
+
+type teamRouteInput struct {
+	Repos []string      `json:"repos"`
+	PRs   []teamRoutePR `json:"prs,omitempty"`
+}
+
+func runTeamRouteReport(ctx context.Context, notify *instance.TeamNotify, input teamRouteInput) ([]instance.RoutedTeam, map[string][]instance.RoutedTeam, error) {
+	asked := make(map[string]bool, len(input.Repos))
+	for _, repo := range input.Repos {
+		asked[repo] = true
+	}
+	prs := make(map[string]bool, len(input.PRs))
+	for _, pr := range input.PRs {
+		prs[pr.PR] = true
+	}
+	var repoRoutes []instance.RoutedTeam
+	var prRoutes map[string][]instance.RoutedTeam
+	err := runReportCommand(ctx, notify.RouteCommand, "METRONOME_REPOS", "repos.json", input, nil, teamRouteErrors, func(body []byte) bool {
+		if len(body) >= maxNotifyReport {
+			return false
+		}
+		var err error
+		if notify.RoutePaths {
+			repoRoutes, prRoutes, err = instance.ParsePathRouteReport(body, asked, prs)
+		} else {
+			repoRoutes, err = instance.ParseRouteReport(body, asked)
+		}
+		return err == nil
+	})
+	return repoRoutes, prRoutes, err
 }
 
 func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, page flow.TeamCandidates, teams map[string]instance.Team, pending *[]flow.TeamStageNotice) ([]string, error) {

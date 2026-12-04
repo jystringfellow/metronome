@@ -43,7 +43,9 @@ type RuleRecordRequest struct {
 type RuleRecordResponse = flow.RuleRecordResult
 
 type TeamNotifyCandidatesRequest struct {
-	Routes      []flow.TeamRoute `json:"routes"`
+	Routes      []flow.TeamRoute `json:"routes,omitempty"`
+	Repos       *[]string        `json:"repos,omitempty"`
+	Since       time.Time        `json:"since,omitzero"`
 	After       *flow.PRCursor   `json:"after,omitempty"`
 	Carry       []string         `json:"carry"`
 	Limit       int              `json:"limit"`
@@ -97,6 +99,10 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 
 type TeamNotifyReopenedRequest struct {
 	PR string `json:"pr"`
+}
+
+type TeamNotifyObserveRequest struct {
+	Observations []flow.PRRouteObservation `json:"observations"`
 }
 
 func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) http.HandlerFunc {
@@ -156,7 +162,20 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 		return eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
+		if req.RoutePaths && req.Repos != nil && req.Routes == nil {
+			return eng.TeamNotifyPathCandidates(*req.Repos, req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+		}
+		if req.Repos != nil || !req.Since.IsZero() {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "invalid team candidate query"}
+		}
 		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+	}))
+	mux.HandleFunc("POST /v1/team-notify/observe", localNotify(TeamNotifyObserveRequest{}, func(r *http.Request, req TeamNotifyObserveRequest) (any, error) {
+		actor := r.Header.Get(HeaderActor)
+		if actor == "" {
+			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "missing " + HeaderActor + " header"}
+		}
+		return eng.ObservePRRoutes(r.Context(), actor, req.Observations)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/ended", localNotify(TeamNotifyEndedRequest{}, func(r *http.Request, req TeamNotifyEndedRequest) (any, error) {
 		actor := r.Header.Get(HeaderActor)

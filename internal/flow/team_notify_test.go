@@ -97,6 +97,80 @@ func TestTeamNotifyStagedRegistryReplay(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathTerminalEvidence(t *testing.T) {
+	const key, head, base = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	first := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	cutoff := first.Add(time.Hour)
+	for _, test := range []struct {
+		name  string
+		reach time.Time
+		want  bool
+	}{
+		{name: "pre-cutoff merge recorded after cutoff", reach: first},
+		{name: "unknown live reach falls back to registration"},
+		{name: "matching stage still owed", reach: cutoff, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := NewState()
+			applyNotifyEvent(t, state, EvPRAdopted, first, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+			observed := cutoff.Add(time.Minute)
+			applyNotifyEvent(t, state, EvPREnded, observed, prEnded{PR: key, State: "closed", Staged: true, Head: head, Base: base})
+			applyNotifyEvent(t, state, EvPRRouted, observed, PRRouted{PR: key, Head: head, Base: base, Teams: []string{"example"}})
+			applyNotifyEvent(t, state, EvPRMerged, observed, prMerged{SliceID: "I1.1", MergeDetails: MergeDetails{MergedAt: test.reach}})
+			policy := TeamStagesPolicy{RoutePaths: true, Stages: []string{"closed"}, TeamStages: map[string][]string{"example": {"merged", "closed"}}, StagesSince: cutoff}
+			routes := map[string]TeamRoute{"acme/app": {Since: first}}
+			assert := func(want bool) {
+				t.Helper()
+				page := state.teamNotifyCandidates(routes, nil, nil, nil, 5, policy, first)
+				repos := state.teamNotifyRepos(first, "", nil, nil, 200, policy)
+				if (len(page.Candidates) > 0) != want || (len(repos.Repos) > 0) != want {
+					t.Fatalf("want candidate=%v, got %+v %+v", want, page, repos)
+				}
+			}
+			assert(true)
+			applyNotifyEvent(t, state, EvPREnded, observed, prEnded{PR: key, State: "merged", Staged: true, ReachAt: test.reach, Head: head, Base: base})
+			for _, stage := range []string{"closed", "merged"} {
+				assert(test.want)
+				applyNotifyEvent(t, state, EvPRStageNoticesRecorded, observed, prStageNoticesRecorded{Notices: []TeamStageNotice{{
+					TeamNotice: TeamNotice{PR: key, Team: "example"}, TeamStageAck: TeamStageAck{Stage: stage, Head: head},
+				}}})
+			}
+			assert(false)
+		})
+	}
+}
+
+func TestTeamNotifyPathEvidencePaging(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	const head, base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for idx, repo := range []string{"acme/app", "acme/outside"} {
+		item := fmt.Sprintf("I%d", idx+1)
+		key := repo + "#1"
+		applyNotifyEvent(t, state, EvPRAdopted, now, prAdopted{ItemID: item, Workstream: "default", SliceID: item + ".1", Repo: repo, Number: 1, HeadSHA: head})
+		state.Items[item].Title = strings.Repeat("<", NotifyRecordBudget/10)
+		applyNotifyEvent(t, state, EvPRRouted, now, PRRouted{PR: key, Head: head, Base: base, Teams: []string{"example"}})
+		applyNotifyEvent(t, state, EvPRStageNoticesRecorded, now, prStageNoticesRecorded{Notices: []TeamStageNotice{{
+			TeamNotice: TeamNotice{PR: key, Team: "example"}, TeamStageAck: TeamStageAck{Stage: "checks_green", KeyHead: head, Head: head},
+		}}})
+	}
+	policy := TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}}
+	routes := map[string]TeamRoute{"acme/app": {Since: now}}
+	carry := []string{"acme/outside#1", "acme/outside#1"}
+	first := state.teamNotifyCandidates(routes, nil, carry, nil, 10, policy, now)
+	second := state.teamNotifyCandidates(routes, first.Next, nil, nil, 10, policy, now)
+	for idx, page := range []TeamCandidates{first, second} {
+		body, err := json.Marshal(page)
+		if err != nil || len(body) > NotifyRecordBudget || len(page.Candidates) != 1 || page.Exhausted != (idx == 1) {
+			t.Fatalf("page %d: size=%d candidates=%d exhausted=%v err=%v", idx, len(body), len(page.Candidates), page.Exhausted, err)
+		}
+		got := page.Candidates[0]
+		if got.PR != []string{"acme/outside#1", "acme/app#1"}[idx] || !got.Routed.Matches(head, base) || !slices.Equal(got.TeamAcks["example"], []TeamStageAck{{Stage: "checks_green", KeyHead: head, Head: head}}) {
+			t.Fatalf("route or receipt evidence lost on page %d", idx)
+		}
+	}
+}
+
 func TestTeamNotifyStageCandidacy(t *testing.T) {
 	state := NewState()
 	const key = "acme/app#1"

@@ -43,7 +43,7 @@ type teamNotifyAttempt struct {
 }
 
 type teamRouteAttempt struct {
-	Repos         []string `json:"repos"`
+	teamRouteInput
 	File          string
 	FileMode      os.FileMode
 	DirectoryMode os.FileMode

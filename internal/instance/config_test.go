@@ -246,6 +246,59 @@ func TestTeamNotifyRouteConfig(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyRoutePaths(t *testing.T) {
+	for _, test := range []struct {
+		fields          string
+		staged, invalid bool
+	}{
+		{}, {fields: `,"route_paths":false`}, {fields: `,"route_paths":true`, invalid: true},
+		{fields: `,"route_paths":null`, invalid: true}, {fields: `,"route_paths":"true"`, invalid: true},
+		{fields: `,"route_paths":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
+	} {
+		var cfg Config
+		body := `{"team_notify":{"every":"1m","command":["tell"]` + test.fields + `},"teams":[{"name":"example","repos":["acme/app"],"channel":"room","mention":"team","since":"2026-12-03T00:00:00Z"}]}`
+		err := json.Unmarshal([]byte(body), &cfg)
+		if err == nil {
+			err = cfg.validateTeams()
+		}
+		if (err != nil) != test.invalid || err == nil && (cfg.TeamStaged() != test.staged || !slices.Equal(cfg.TeamStages("example"), []string{"ready"})) {
+			t.Fatalf("%s: staged=%v err=%v", test.fields, cfg.TeamStaged(), err)
+		}
+	}
+}
+
+func TestParsePathRouteReport(t *testing.T) {
+	repos := map[string]bool{"acme/app": true}
+	prs := map[string]bool{"acme/app#1": true, "acme/app#2": true}
+	const team = `{"team":"example","channel":"room","mention":"team"}`
+	const other = `{"team":"other","channel":"room","mention":"team","since":"2026-12-03T00:00:00Z"}`
+	const route = `{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`
+	entry := func(pr, teams string) string { return `{"pr":` + pr + `,"teams":` + teams + `}` }
+	good := entry(`"acme/app#1"`, `[`+team+`,`+other+`]`)
+	for _, suffix := range []string{"", `,"pr_routes":[]`, `,"pr_routes":[` + good + `]`} {
+		routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`]`+suffix+`}`), repos, prs)
+		if err != nil || len(routes) != 1 || strings.Contains(suffix, good) && (len(byPR["acme/app#1"]) != 2 || byPR["acme/app#1"][1].Since.IsZero()) {
+			t.Fatalf("%s: %v %v %v", suffix, routes, byPR, err)
+		}
+	}
+	second := func(value string) string { return good + "," + entry(`"acme/app#2"`, value) }
+	for _, list := range []string{
+		`null`, `[null]`, `[` + good + `,` + good + `]`,
+		`[` + entry(`"Acme/app#1"`, `[`+team+`]`) + `]`, `[` + entry(`"acme/app#3"`, `[`+team+`]`) + `]`,
+		`[` + second(`[]`) + `]`, `[` + second(`null`) + `]`, `[` + second(`[`+team+`,`+team+`]`) + `]`,
+		`[` + second(`[`+strings.Repeat(team+`,`, 10)+team+`]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"stages":["ready"]}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"workstreams":["default"]}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"team":"dup"}]`) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"since":"yesterday"}]`) + `]`,
+		`[` + second(`[ {"team":"example","channel":null,"mention":"team"} ]`) + `]`,
+	} {
+		if routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`],"pr_routes":`+list+`}`), repos, prs); err == nil || routes != nil || byPR != nil {
+			t.Fatalf("accepted %s: %v %v %v", list, routes, byPR, err)
+		}
+	}
+}
+
 func TestParseRouteReport(t *testing.T) {
 	const entry = `{"repo":"Acme/App","team":"example","channel":"#example","mention":"@example"}`
 	report := func(entries string) string { return `{"routes":[` + entries + `]}` }

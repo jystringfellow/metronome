@@ -1,0 +1,89 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestPRChangedFiles(t *testing.T) {
+	for _, test := range []struct {
+		name                          string
+		changed, available, calls     int
+		failPage, want                int
+		truncated, malformed, invalid bool
+	}{
+		{name: "two pages", changed: 150, available: 150, calls: 2, want: 150},
+		{name: "exact cap", changed: 300, available: 300, calls: 3, want: 300},
+		{name: "beyond cap", changed: 301, available: 301, calls: 3, want: 300, truncated: true},
+		{name: "zero", calls: 1},
+		{name: "short", changed: 150, available: 149, calls: 2, invalid: true},
+		{name: "page error", changed: 150, available: 150, calls: 2, failPage: 2, invalid: true},
+		{name: "malformed filename", changed: 1, calls: 1, malformed: true, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			reader := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls++
+				want := []string{"api", "--method", "GET", fmt.Sprintf("repos/acme/app/pulls/7/files?per_page=100&page=%d", calls)}
+				if !slices.Equal(args, want) {
+					t.Fatalf("command: %v, want %v", args, want)
+				}
+				if calls == test.failPage {
+					return nil, errors.New("private failure")
+				}
+				if test.malformed {
+					return []byte(`[{"filename":null}]`), nil
+				}
+				files := []map[string]string{}
+				for idx := (calls - 1) * 100; idx < min(test.available, calls*100); idx++ {
+					files = append(files, map[string]string{"filename": fmt.Sprintf("src/%03d", idx), "patch": "ignored"})
+				}
+				return json.Marshal(files)
+			}}
+			paths, truncated, err := reader.PRChangedFiles(t.Context(), "acme/app", 7, test.changed)
+			if (err != nil) != test.invalid || err != nil && strings.Contains(err.Error(), "private") || calls != test.calls || len(paths) != test.want || truncated != test.truncated {
+				t.Fatalf("paths=%d truncated=%v calls=%d err=%v", len(paths), truncated, calls, err)
+			}
+			for idx, name := range paths {
+				if name != fmt.Sprintf("src/%03d", idx) {
+					t.Fatalf("out of order path: %s", name)
+				}
+			}
+		})
+	}
+}
+
+func TestPRChangedFilesEncodedByteCap(t *testing.T) {
+	name := strings.Repeat("é\"<", 6553) + "ab"
+	reader := GH{Run: func(context.Context, ...string) ([]byte, error) {
+		return json.Marshal([]map[string]string{{"filename": name}, {"filename": "next"}})
+	}}
+	paths, truncated, err := reader.PRChangedFiles(t.Context(), "acme/app", 7, 2)
+	encoded, _ := json.Marshal(paths)
+	if err != nil || !truncated || !slices.Equal(paths, []string{name}) || len(encoded) != 64<<10 {
+		t.Fatalf("paths=%d encoded=%d truncated=%v err=%v", len(paths), len(encoded), truncated, err)
+	}
+}
+
+func TestNumberedPRRouteMetadata(t *testing.T) {
+	reader := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		fields := strings.Split(args[len(args)-1], ",")
+		if !slices.Contains(fields, "baseRefOid") || !slices.Contains(fields, "changedFiles") {
+			t.Fatalf("missing route fields: %v", args)
+		}
+		return []byte(`{"number":7,"headRefOid":"head","baseRefOid":"base","changedFiles":0}`), nil
+	}}
+	pr, err := reader.PR(t.Context(), "acme/app", 7)
+	if err != nil || pr.HeadSHA != "head" || pr.BaseSHA != "base" || pr.ChangedFiles == nil || *pr.ChangedFiles != 0 {
+		t.Fatalf("numbered PR: %+v (%v)", pr, err)
+	}
+	missing, err := ParsePR("acme/app", []byte(`{"number":7}`))
+	if err != nil || missing.ChangedFiles != nil {
+		t.Fatalf("absent changedFiles: %+v (%v)", missing, err)
+	}
+}
