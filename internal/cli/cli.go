@@ -84,6 +84,7 @@ Workstreams:
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
+  workstream set NAME --land-older-first on|off --hold-timeout DURATION
   workstream list [--group NAME] [--json]  limits and usage per workstream
   workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
@@ -1908,7 +1909,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval, ws.Merge.UpdateBehind}, ","), ws.PlanGate)
+			merge := ws.Merge
+			mergeText := strings.Join([]string{merge.OnConflict, merge.OnBehind, merge.OnRedAfterApproval, merge.UpdateBehind, fmt.Sprintf("land_older_first=%t", merge.LandOlderFirst), "hold_timeout=" + merge.HoldTimeout}, ",")
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), mergeText, ws.PlanGate)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -1945,12 +1948,14 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
-	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind}
+	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout}
+	var landOlderFirst *string
 	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
 	if sub == "set" {
+		landOlderFirst = fs.String("land-older-first", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
@@ -2051,10 +2056,16 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		}
 	}
 	labelSet, identitySet := false, false
-	var reviewErr error
+	var settingErr error
 	fs.Visit(func(f *flag.Flag) {
 		if dest, ok := mergeValues[f.Name]; ok {
 			*dest = mergeFlags[f.Name]
+		} else if f.Name == "land-older-first" {
+			value := *landOlderFirst == "on"
+			if *landOlderFirst != "on" && *landOlderFirst != "off" {
+				settingErr = usagef("land-older-first must be on or off")
+			}
+			merge.LandOlderFirst = &value
 		} else if f.Name == "adopt-label" {
 			labelSet = true
 		} else if f.Name == "run-as" {
@@ -2062,7 +2073,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		} else if f.Name == "changes-requested" {
 			value := *changes == "on"
 			if *changes != "on" && *changes != "off" {
-				reviewErr = usagef("changes-requested must be on or off")
+				settingErr = usagef("changes-requested must be on or off")
 			}
 			settings.ChangesRequested = &value
 		} else if f.Name == "fix-command" {
@@ -2070,7 +2081,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		} else if f.Name == "quiet-period" {
 			duration, err := time.ParseDuration(*quiet)
 			if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
-				reviewErr = usagef("invalid quiet period")
+				settingErr = usagef("invalid quiet period")
 			}
 			seconds := int(duration / time.Second)
 			settings.QuietSeconds = &seconds
@@ -2086,20 +2097,20 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			*target = &values
 		} else if f.Name == "reply-footer" {
 			if !utf8.ValidString(*footer) {
-				reviewErr = usagef("invalid reply footer")
+				settingErr = usagef("invalid reply footer")
 			}
 			settings.ReplyFooter = (*flow.ReplyFooter)(footer)
 		} else if f.Name == "pr-footer" {
 			if !utf8.ValidString(*prFooter) {
-				reviewErr = usagef("invalid PR footer")
+				settingErr = usagef("invalid PR footer")
 			}
 			settings.PRFooter = (*flow.ReplyFooter)(prFooter)
 		} else {
 			*values[f.Name] = flags[f.Name]
 		}
 	})
-	if reviewErr != nil {
-		return reviewErr
+	if settingErr != nil {
+		return settingErr
 	}
 	if merge != (flow.PartialMergeSettings{}) {
 		if labelSet || identitySet || p != (flow.PartialLimits{}) || settings != (flow.PartialReviewSettings{}) {

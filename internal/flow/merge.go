@@ -19,6 +19,7 @@ const (
 	ResumeBehindBase                = "behind_base"
 	ResumeBranchUpdateFailed        = "branch_update_failed"
 	ResumeChecksFailedAfterApproval = "checks_failed_after_approval"
+	defaultMergeHoldTimeout         = 4 * time.Hour
 )
 
 type MergeSettings struct {
@@ -26,10 +27,20 @@ type MergeSettings struct {
 	OnBehind           string `json:"on_behind"`
 	OnRedAfterApproval string `json:"on_red_after_approval"`
 	UpdateBehind       string `json:"update_behind"`
+	LandOlderFirst     bool   `json:"land_older_first"`
+	HoldTimeout        string `json:"hold_timeout"`
 }
 
 func DefaultMergeSettings() MergeSettings {
-	return MergeSettings{OnConflict: "rework", OnBehind: "update", OnRedAfterApproval: "rerun_then_rework", UpdateBehind: "approved"}
+	return MergeSettings{OnConflict: "rework", OnBehind: "update", OnRedAfterApproval: "rerun_then_rework", UpdateBehind: "approved", HoldTimeout: defaultMergeHoldTimeout.String()}
+}
+
+func (s MergeSettings) HoldTimeoutDuration() time.Duration {
+	if s.HoldTimeout == "" {
+		return defaultMergeHoldTimeout
+	}
+	duration, _ := time.ParseDuration(s.HoldTimeout)
+	return duration
 }
 
 func (s MergeSettings) Normalized() MergeSettings {
@@ -46,6 +57,9 @@ func (s MergeSettings) Normalized() MergeSettings {
 	if s.UpdateBehind == "" {
 		s.UpdateBehind = defaults.UpdateBehind
 	}
+	if s.HoldTimeout == "" {
+		s.HoldTimeout = defaults.HoldTimeout
+	}
 	return s
 }
 
@@ -58,6 +72,8 @@ type PartialMergeSettings struct {
 	OnBehind           *string `json:"on_behind,omitempty"`
 	OnRedAfterApproval *string `json:"on_red_after_approval,omitempty"`
 	UpdateBehind       *string `json:"update_behind,omitempty"`
+	LandOlderFirst     *bool   `json:"land_older_first,omitempty"`
+	HoldTimeout        *string `json:"hold_timeout,omitempty"`
 }
 
 func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, error) {
@@ -72,6 +88,16 @@ func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, erro
 	}
 	if p.UpdateBehind != nil {
 		settings.UpdateBehind = *p.UpdateBehind
+	}
+	if p.LandOlderFirst != nil {
+		settings.LandOlderFirst = *p.LandOlderFirst
+	}
+	if p.HoldTimeout != nil {
+		duration, err := time.ParseDuration(*p.HoldTimeout)
+		if err != nil || duration <= 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
+			return settings, fail(CodeInvalid, "invalid hold_timeout: must be a whole-second duration from 1s to 168h")
+		}
+		settings.HoldTimeout = duration.String()
 	}
 	if settings.OnConflict != "rework" && settings.OnConflict != "ignore" {
 		return settings, fail(CodeInvalid, "invalid on_conflict")

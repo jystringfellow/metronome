@@ -151,6 +151,8 @@ var mergeFields = []settingField[PartialMergeSettings, MergeSettings]{
 	scalarSetting("merge.on_behind", func(p *PartialMergeSettings) **string { return &p.OnBehind }, func(s *MergeSettings) *string { return &s.OnBehind }),
 	scalarSetting("merge.on_red_after_approval", func(p *PartialMergeSettings) **string { return &p.OnRedAfterApproval }, func(s *MergeSettings) *string { return &s.OnRedAfterApproval }),
 	scalarSetting("merge.update_behind", func(p *PartialMergeSettings) **string { return &p.UpdateBehind }, func(s *MergeSettings) *string { return &s.UpdateBehind }),
+	scalarSetting("merge.land_older_first", func(p *PartialMergeSettings) **bool { return &p.LandOlderFirst }, func(s *MergeSettings) *bool { return &s.LandOlderFirst }),
+	scalarSetting("merge.hold_timeout", func(p *PartialMergeSettings) **string { return &p.HoldTimeout }, func(s *MergeSettings) *string { return &s.HoldTimeout }),
 }
 
 var releaseFields = []settingField[*ReleaseSettings, ReleaseSettings]{

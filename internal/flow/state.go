@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"cmp"
+	"container/heap"
 	"slices"
 	"sort"
 	"strings"
@@ -855,57 +857,129 @@ func (s *State) readyItemsByPriority() []*Item {
 }
 
 func (s *State) claimableByPriority(runner string, assigned bool) []*Slice {
-	var out []*Slice
+	queues := map[string][]*Slice{}
+	count := 0
 	for _, sl := range s.Slices {
 		if sl.claimable() && assignmentBlock(s.Items[sl.ItemID], runner, assigned) == "" &&
 			len(s.waitsOnItems(sl)) == 0 && len(s.holdAsks(sl)) == 0 {
-			out = append(out, sl)
+			queues[sl.Workstream] = append(queues[sl.Workstream], sl)
+			count++
 		}
+	}
+	if count == 0 {
+		return nil
 	}
 	held := func(sl *Slice) bool { return sl.HoldsExecute || sl.HoldsReview }
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.Workstream != b.Workstream {
-			return a.Workstream < b.Workstream
-		}
-		if a.Rework != b.Rework {
-			return a.Rework
-		}
-		if held(a) != held(b) {
-			return held(a)
-		}
-		if a.Front != b.Front {
-			return a.Front
-		}
-		ra, rb := s.Items[a.ItemID].Rank, s.Items[b.ItemID].Rank
-		if ra != rb {
-			return ra < rb
-		}
-		if a.ItemID != b.ItemID {
-			return a.ItemID < b.ItemID
-		}
-		return a.Seq < b.Seq
-	})
-	positions := map[string]int{}
-	indices := map[string]int{}
-	for _, sl := range out {
-		indices[sl.ID] = positions[sl.Workstream]
-		positions[sl.Workstream]++
-	}
-	sort.Slice(out, func(i, j int) bool {
-		left, right := out[i], out[j]
+	priority := func(left, right *Slice) int {
 		if left.Rework != right.Rework {
-			return left.Rework
+			return prefer(left.Rework)
 		}
 		if held(left) != held(right) {
-			return held(left)
+			return prefer(held(left))
 		}
 		if left.Front != right.Front {
-			return left.Front
+			return prefer(left.Front)
 		}
-		return crossLess(indices[left.ID], indices[right.ID], s.Items[left.ItemID], s.Items[right.ItemID], left.ID, right.ID)
-	})
+		return 0
+	}
+	heads := claimHeads{less: func(left, right claimQueue) bool {
+		first, second := left.slices[left.position], right.slices[right.position]
+		if order := priority(first, second); order != 0 {
+			return order < 0
+		}
+		return crossLess(left.position, right.position, s.Items[first.ItemID], s.Items[second.ItemID], first.ID, second.ID)
+	}}
+	for workstream, queue := range queues {
+		olderFirst := s.Workstreams[workstream].MergeSettings().LandOlderFirst
+		slices.SortFunc(queue, func(left, right *Slice) int {
+			if olderFirst {
+				leftConflict := left.Rework && left.ReworkReason == ResumeConflictsWithBase
+				rightConflict := right.Rework && right.ReworkReason == ResumeConflictsWithBase
+				if leftConflict != rightConflict {
+					return prefer(leftConflict)
+				}
+				if leftConflict {
+					if order := comparePRAge(left.PR, right.PR); order != 0 {
+						return order
+					}
+				}
+			}
+			if order := priority(left, right); order != 0 {
+				return order
+			}
+			if order := cmp.Compare(s.Items[left.ItemID].Rank, s.Items[right.ItemID].Rank); order != 0 {
+				return order
+			}
+			if order := cmp.Compare(left.ItemID, right.ItemID); order != 0 {
+				return order
+			}
+			return cmp.Compare(left.Seq, right.Seq)
+		})
+		heads.queues = append(heads.queues, claimQueue{slices: queue})
+	}
+	heap.Init(&heads)
+	out := make([]*Slice, 0, count)
+	for heads.Len() != 0 {
+		winner := &heads.queues[0]
+		out = append(out, winner.slices[winner.position])
+		winner.position++
+		if winner.position == len(winner.slices) {
+			heap.Pop(&heads)
+		} else {
+			heap.Fix(&heads, 0)
+		}
+	}
 	return out
+}
+
+func prefer(first bool) int {
+	if first {
+		return -1
+	}
+	return 1
+}
+
+func comparePRAge(left, right *PR) int {
+	age := func(pr *PR) (time.Time, int) {
+		if pr == nil {
+			return time.Time{}, 0
+		}
+		return pr.FirstSeenAt, max(pr.Number, 0)
+	}
+	leftTime, leftNumber := age(left)
+	rightTime, rightNumber := age(right)
+	if leftTime.IsZero() != rightTime.IsZero() {
+		return prefer(!leftTime.IsZero())
+	}
+	if order := leftTime.Compare(rightTime); order != 0 {
+		return order
+	}
+	if (leftNumber > 0) != (rightNumber > 0) {
+		return prefer(leftNumber > 0)
+	}
+	return cmp.Compare(leftNumber, rightNumber)
+}
+
+type claimQueue struct {
+	slices   []*Slice
+	position int
+}
+
+type claimHeads struct {
+	queues []claimQueue
+	less   func(left, right claimQueue) bool
+}
+
+func (h claimHeads) Len() int           { return len(h.queues) }
+func (h claimHeads) Less(i, j int) bool { return h.less(h.queues[i], h.queues[j]) }
+func (h claimHeads) Swap(i, j int)      { h.queues[i], h.queues[j] = h.queues[j], h.queues[i] }
+func (h *claimHeads) Push(value any)    { h.queues = append(h.queues, value.(claimQueue)) }
+func (h *claimHeads) Pop() any {
+	last := len(h.queues) - 1
+	queue := h.queues[last]
+	h.queues[last] = claimQueue{}
+	h.queues = h.queues[:last]
+	return queue
 }
 
 func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, rightID string) bool {

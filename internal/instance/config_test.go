@@ -517,7 +517,7 @@ func TestParseWorkstreamDefaults(t *testing.T) {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{
 			"review":{"trusted_bots":[" Team-Bot[bot] ","acme-bot","team-bot"],"trust":` + trust + `,
 				"quiet_period":"2m","reply_footer":"Example reply.","pr_footer":"Example PR."},
-			"merge":{"on_conflict":"ignore"},"release":{"claim_tiers":"none"},
+			"merge":{"on_conflict":"ignore","land_older_first":true,"hold_timeout":"240m"},"release":{"claim_tiers":"none"},
 			"plan_gate":{"approval":"human_from_tier","human_from_tier":2},"limits":{"review":0}}}`))
 		if err != nil {
 			t.Fatal(err)
@@ -532,7 +532,7 @@ func TestParseWorkstreamDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *settings.Merge.OnConflict != "ignore" || settings.Release.ClaimTiers != "none" ||
+		if *settings.Merge.OnConflict != "ignore" || !*settings.Merge.LandOlderFirst || *settings.Merge.HoldTimeout != "4h0m0s" || settings.Merge.OnBehind != nil || settings.Release.ClaimTiers != "none" ||
 			*settings.PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) || *settings.Limits.Review != 0 {
 			t.Fatalf("unexpected defaults: %+v", settings)
 		}
@@ -1437,17 +1437,26 @@ func TestPRFooterConfig(t *testing.T) {
 }
 
 func TestMergeConfig(t *testing.T) {
-	cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":{"on_behind":"ignore"}}]}`))
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":{"on_behind":"ignore","land_older_first":false,"hold_timeout":"90m"}},{"name":"team","merge":{}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	merge := cfg.Workstreams[0].Merge
-	if merge == nil || merge.OnBehind == nil || *merge.OnBehind != "ignore" || merge.OnConflict != nil {
+	if merge == nil || merge.OnBehind == nil || *merge.OnBehind != "ignore" || merge.OnConflict != nil || merge.LandOlderFirst == nil || *merge.LandOlderFirst || merge.HoldTimeout == nil || *merge.HoldTimeout != "90m" {
 		t.Fatal(merge)
 	}
-	for _, invalid := range []string{`{"unknown":true}`, `{"on_conflict":"update"}`, `{"on_red_after_approval":"ignore"}`, `{"on_behind":"always"}`} {
-		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":` + invalid + `}]}`)); err == nil {
-			t.Fatal(invalid)
+	if omitted := cfg.Workstreams[1].Merge; *omitted != (flow.PartialMergeSettings{}) {
+		t.Fatal(omitted)
+	}
+	for _, invalid := range []string{`{"unknown":true}`, `{"on_conflict":"update"}`, `{"on_red_after_approval":"ignore"}`, `{"on_behind":"always"}`,
+		`{"land_older_first":"false"}`, `{"hold_timeout":3600}`, `{"hold_timeout":""}`, `{"hold_timeout":"1.5s"}`, `{"hold_timeout":"169h"}`} {
+		for _, config := range []string{
+			`{"version":1,"workstreams":[{"name":"example","merge":` + invalid + `}]}`,
+			`{"version":1,"workstream_defaults":{"merge":` + invalid + `}}`,
+		} {
+			if _, err := Parse(strings.NewReader(config)); err == nil {
+				t.Fatal(config)
+			}
 		}
 	}
 }

@@ -311,6 +311,18 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
   Moving into review and recording approval both require green checks on the current snapshot head, even
   when that head was previously recorded green.
+- `merge.land_older_first` defaults to `false`. When enabled, eligible `conflicts_with_base` rework
+  leads its workstream's execute queue, ahead of other rework and new work even when they hold slots
+  or were returned to the front. Order these reworks by first PR observation (known before unknown),
+  then by lower positive PR number (known before unknown), then by the ordinary local order: rework,
+  held slots, front, item rank, item ID and slice sequence. Across workstreams, compare only exposed
+  queue heads by rework, held slots, front, local position, item addition time, workstream and slice ID.
+  Changing a head can change which workstream wins, but never reverses a local queue. With the setting
+  off everywhere, the claim order is unchanged. Eligibility and slot capacity still govern claims.
+  `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
+  seven days, stored in canonical form. Both fields independently resolve from workstream override to
+  `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
+  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
