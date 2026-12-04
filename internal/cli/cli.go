@@ -210,6 +210,8 @@ type app struct {
 	group              bool
 	abortClose         <-chan struct{}
 	auth               *appAuth
+	fileSecrets        map[string]string
+	fileSecretPrivate  map[string]bool
 	credentials        *credentials
 	out, errOut        io.Writer
 	client             *api.Client

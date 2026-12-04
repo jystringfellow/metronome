@@ -1547,6 +1547,47 @@ func (fixture *teamNotifyFixture) routeReport(mode string, entries ...string) {
 	}
 }
 
+func checkTeamNotifyCommandEnv(fixture *teamNotifyFixture) {
+	fixture.t.Helper()
+	fixture.app.fileSecrets = map[string]string{
+		"EXAMPLE_ADAPTER_TOKEN": "example-adapter-value",
+		"GH_TOKEN":              "example-file-github-value",
+		"METRONOME_DB":          "example-database-value",
+	}
+	for name := range fixture.app.fileSecrets {
+		fixture.t.Setenv(name+"_FILE", "example-unused-path")
+	}
+	fixture.t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-value")
+	wrap := func(args []string) []string {
+		return append([]string{"sh", "-ec", `
+			test "$EXAMPLE_ADAPTER_TOKEN" = example-adapter-value
+			test -z "${EXAMPLE_ADAPTER_TOKEN_FILE+x}${GH_TOKEN+x}${GH_TOKEN_FILE+x}"
+			test -z "${METRONOME_DB+x}${METRONOME_DB_FILE+x}${METRONOME_SLACK_BOT_TOKEN+x}"
+			exec "$@"
+		`, "team-adapter"}, args...)
+	}
+	fixture.cfg.TeamNotify.RouteCommand = wrap(fixture.cfg.TeamNotify.RouteCommand)
+	fixture.cfg.TeamNotify.Command = wrap(fixture.cfg.TeamNotify.Command)
+}
+
+func TestTeamNotifyRepoRouteCommandEnv(t *testing.T) {
+	for _, mode := range []string{"ok", "v2"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 1)
+			fixture.configureRoute()
+			fixture.routeReport("ok")
+			fixture.destinations["acme/app"] = fixture.cfg.Teams[0]
+			if mode == "v2" {
+				fixture.cfg.TeamNotify.ReportVersion = 2
+			}
+			fixture.mode(mode)
+			checkTeamNotifyCommandEnv(fixture)
+			fixture.add("acme/app", 1, false, github.ChecksNone)
+			fixture.round(fixture.loop(), nil, "acme/app#1")
+		})
+	}
+}
+
 func (fixture *teamNotifyFixture) routeEntry(repo string, since time.Time) string {
 	team := instance.Team{Name: "routed", Channel: testRouteChannel, Mention: testRouteMention}
 	fixture.destinations[repo] = team

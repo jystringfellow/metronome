@@ -43,6 +43,25 @@ func newPathFixture(t *testing.T, batch int) *pathFixture {
 	return fixture
 }
 
+func TestTeamNotifyPathsCommandEnv(t *testing.T) {
+	for _, mode := range []string{"ok", "v2"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newPathFixture(t, 1)
+			fixture.report("", pathEntry("acme/app#1", pathTeam("example")))
+			if mode == "v2" {
+				fixture.cfg.TeamNotify.ReportVersion = 2
+			}
+			fixture.mode(mode)
+			checkTeamNotifyCommandEnv(fixture.teamNotifyFixture)
+			fixture.add("acme/app", 1, github.ChecksNone)
+			attempt := fixture.round(fixture.loop(), nil, "acme/app#1|example|ready")
+			if len(attempt.PRs) != 1 || attempt.PRs[0].PR != "acme/app#1" {
+				t.Fatal("path router did not receive the PR")
+			}
+		})
+	}
+}
+
 func (fixture *pathFixture) PRChangedFiles(_ context.Context, repo string, number, changed int) ([]string, bool, error) {
 	key := github.FormatPRRef(repo, number)
 	fixture.files = append(fixture.files, key)

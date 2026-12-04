@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +61,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		if local.pullRequests == nil || files == nil {
 			return errTeamNotifyUnavailable
 		}
+		commandEnv := local.secretFileEnv(os.Environ())
 		var repos flow.TeamRepos
 		keys := slices.SortedFunc(maps.Keys(carry), compareTeamPRs)
 		if err := local.client.Post(ctx, teamNotifyPath+"/repos", "", api.TeamNotifyReposRequest{
@@ -112,7 +114,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		if len(input.PRs) > 0 {
 			input.Repos = slices.Sorted(maps.Keys(asked))
 			slices.SortFunc(input.PRs, func(left, right teamRoutePR) int { return compareTeamPRs(left.PR, right.PR) })
-			reported, byPR, err := runTeamRouteReport(ctx, notify, input)
+			reported, byPR, err := runTeamRouteReport(ctx, slices.Clone(commandEnv), notify, input)
 			if err != nil {
 				return err
 			}
@@ -177,7 +179,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
 			return nil
 		}
-		if err := deliverTeamNotices(ctx, notify, batch, issued, receipts); err != nil {
+		if err := deliverTeamNotices(ctx, commandEnv, notify, batch, issued, receipts); err != nil {
 			updated := map[string]bool{}
 			for _, notice := range batch.Notices {
 				retry := carry[notice.PR]

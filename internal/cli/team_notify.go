@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -137,7 +138,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 				roundCarry = repos.Carry
 			}
 			var err error
-			roundRoutes, destinations, err = lookupTeamRoutes(ctx, cfg.TeamNotify, teams, repos.Repos, roundCarry)
+			roundRoutes, destinations, err = lookupTeamRoutes(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify, teams, repos.Repos, roundCarry)
 			if err != nil {
 				return err
 			}
@@ -182,7 +183,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 	}
 }
 
-func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams map[string]instance.Team, repos, carry []string) ([]flow.TeamRoute, map[string]instance.Team, error) {
+func lookupTeamRoutes(ctx context.Context, base []string, notify *instance.TeamNotify, teams map[string]instance.Team, repos, carry []string) ([]flow.TeamRoute, map[string]instance.Team, error) {
 	asked := make(map[string]bool, len(repos)+len(carry))
 	for _, repo := range repos {
 		asked[repo] = true
@@ -199,7 +200,15 @@ func lookupTeamRoutes(ctx context.Context, notify *instance.TeamNotify, teams ma
 		payload.Repos = append(payload.Repos, repo)
 	}
 	slices.Sort(payload.Repos)
-	reported, _, err := runTeamRouteReport(ctx, notify, payload)
+	var reported []instance.RoutedTeam
+	err := runReportCommand(ctx, base, notify.RouteCommand, "METRONOME_REPOS", "repos.json", payload, nil, teamRouteErrors, func(body []byte) bool {
+		if len(body) >= maxNotifyReport {
+			return false
+		}
+		var err error
+		reported, err = instance.ParseRouteReport(body, asked)
+		return err == nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -230,7 +239,7 @@ type teamRouteInput struct {
 	PRs   []teamRoutePR `json:"prs,omitempty"`
 }
 
-func runTeamRouteReport(ctx context.Context, notify *instance.TeamNotify, input teamRouteInput) ([]instance.RoutedTeam, map[string][]instance.RoutedTeam, error) {
+func runTeamRouteReport(ctx context.Context, base []string, notify *instance.TeamNotify, input teamRouteInput) ([]instance.RoutedTeam, map[string][]instance.RoutedTeam, error) {
 	asked := make(map[string]bool, len(input.Repos))
 	for _, repo := range input.Repos {
 		asked[repo] = true
@@ -241,7 +250,7 @@ func runTeamRouteReport(ctx context.Context, notify *instance.TeamNotify, input 
 	}
 	var repoRoutes []instance.RoutedTeam
 	var prRoutes map[string][]instance.RoutedTeam
-	err := runReportCommand(ctx, notify.RouteCommand, "METRONOME_REPOS", "repos.json", input, nil, teamRouteErrors, func(body []byte) bool {
+	err := runReportCommand(ctx, base, notify.RouteCommand, "METRONOME_REPOS", "repos.json", input, nil, teamRouteErrors, func(body []byte) bool {
 		if len(body) >= maxNotifyReport {
 			return false
 		}
@@ -351,7 +360,17 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
 		return nil, endErr
 	}
-	if err := deliverTeamNotices(ctx, cfg.TeamNotify, batch, issued, record.StageNotices); err != nil {
+	if cfg.TeamNotify.ThreadReports() {
+		threads, err := runThreadDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+		if err != nil {
+			return carry, err
+		}
+		for index, notice := range batch.Notices {
+			if notice.Thread == "" {
+				record.StageNotices[index].Thread = threads[notice.ID]
+			}
+		}
+	} else if err := runDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
 		return carry, err
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -367,11 +386,11 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 	return nil, endErr
 }
 
-func deliverTeamNotices(ctx context.Context, notify *instance.TeamNotify, batch teamNoticeBatch, issued map[string]bool, receipts []flow.TeamStageNotice) error {
+func deliverTeamNotices(ctx context.Context, base []string, notify *instance.TeamNotify, batch teamNoticeBatch, issued map[string]bool, receipts []flow.TeamStageNotice) error {
 	if !notify.ThreadReports() {
-		return runDeliveryCommand(ctx, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors)
+		return runDeliveryCommand(ctx, base, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors)
 	}
-	threads, err := runThreadDeliveryCommand(ctx, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+	threads, err := runThreadDeliveryCommand(ctx, base, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
 	if err != nil {
 		return err
 	}

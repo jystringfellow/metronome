@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type PRState string
@@ -106,16 +107,18 @@ func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, er
 
 func runGH(ctx context.Context, environ func(context.Context, string, []string) ([]string, error), target string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Env = processenv.WithoutSlackToken(os.Environ())
 	var token string
 	if environ != nil {
 		var err error
-		cmd.Env, err = environ(ctx, target, os.Environ())
+		cmd.Env, err = environ(ctx, target, cmd.Env)
 		if err != nil {
 			if errors.Is(err, githubapp.ErrNotInstalled) {
 				return nil, err
 			}
 			return nil, fmt.Errorf("github app token: %s", githubapp.Redact(err.Error()))
 		}
+		cmd.Env = processenv.WithoutSlackToken(cmd.Environ())
 		for _, entry := range cmd.Env {
 			if value, ok := strings.CutPrefix(entry, "GH_TOKEN="); ok {
 				token = value
