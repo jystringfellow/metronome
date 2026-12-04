@@ -196,7 +196,7 @@ func (a *app) dispatcherStatusCommand(ctx context.Context, action string, fs *fl
 func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) error {
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
 	if kind == "source" {
-		var views []flow.StoredSource
+		var views []api.SourceView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}

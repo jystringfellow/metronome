@@ -20,13 +20,46 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	assignee := fs.String("assignee", "", "")
 	takeAssigned := fs.String("take-assigned", "", "")
 	process := fs.String("process", "scrum", "")
+	noDefault := fs.Bool("no-default-map", false, "")
 	overrides := map[string]string{}
+	byType := map[string]map[string]string{}
+	emptyTypes := map[string]bool{}
 	fs.Func("map", "", func(value string) error {
-		name, target, ok := strings.Cut(value, "=")
-		if !ok || !github.KnownTransition(name) {
-			return usagef("--map needs a known TRANSITION=STATE")
+		key, target, ok := strings.Cut(value, "=")
+		if !ok {
+			return usagef("--map needs TRANSITION=STATE, TYPE:TRANSITION=STATE or TYPE:=")
 		}
-		overrides[name] = strings.TrimSpace(target)
+		itemType, name, typed := strings.Cut(key, ":")
+		if !typed {
+			if !github.KnownTransition(key) {
+				return usagef("--map needs a known transition")
+			}
+			overrides[key] = strings.TrimSpace(target)
+			return nil
+		}
+		if !ado.ValidStateMapType(itemType) || (name == "" && target != "") || (name != "" && !github.KnownTransition(name)) {
+			return usagef("--map needs TYPE:TRANSITION=STATE or TYPE:= with a valid type and known transition")
+		}
+		for previous := range byType {
+			if strings.EqualFold(previous, itemType) {
+				itemType = previous
+				break
+			}
+		}
+		if byType[itemType] == nil {
+			byType[itemType] = map[string]string{}
+		}
+		if name == "" {
+			if len(byType[itemType]) != 0 {
+				return usagef("--map TYPE:= cannot be combined with transitions for the same type")
+			}
+			emptyTypes[itemType] = true
+		} else {
+			if emptyTypes[itemType] {
+				return usagef("--map TYPE:= cannot be combined with transitions for the same type")
+			}
+			byType[itemType][name] = strings.TrimSpace(target)
+		}
 		return nil
 	})
 	if err := parse(fs, args, 0); err != nil {
@@ -52,6 +85,9 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	if !ok {
 		return usagef("--process must be scrum, agile, basic or cmmi")
 	}
+	if *noDefault {
+		mapping = map[string]string{}
+	}
 	maps.Copy(mapping, overrides)
-	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TakeAssigned: taken}, a.stdin, a.out, a.errOut)
+	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TypeMapping: byType, TakeAssigned: taken}, a.stdin, a.out, a.errOut)
 }

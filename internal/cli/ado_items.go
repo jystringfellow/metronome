@@ -23,7 +23,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		return a.adoPublish(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "items" {
-		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE] [--take-assigned WHO,...]")
+		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--no-default-map] [--map TRANSITION=STATE|TYPE:TRANSITION=STATE|TYPE:=] [--take-assigned WHO,...]")
 	}
 	fs := newFlags("ado items")
 	org := fs.String("org", "", "")

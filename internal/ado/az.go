@@ -40,7 +40,7 @@ type WorkItem struct {
 	Tags                                                      []string
 	Predecessors                                              []int
 	Rev                                                       int
-	Project                                                   string
+	Project, Type                                             string
 	Links                                                     []string
 	Hyperlinks                                                []Hyperlink
 }
@@ -55,6 +55,10 @@ func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	return out, nil
 }
+
+type azExitError struct{ message string }
+
+func (err *azExitError) Error() string { return err.message }
 
 func (az AZ) invoke(ctx context.Context, org, project, resource string, route, query []string, method, mediaType string, body any) ([]byte, error) {
 	args := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", resource, "--route-parameters", "project=" + project}
@@ -92,12 +96,60 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 	if err != nil {
 		status := "failed"
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		exited := errors.As(err, &exit)
+		if exited {
 			status = fmt.Sprintf("exit status %d", exit.ExitCode())
 		}
-		return nil, fmt.Errorf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
+		message := fmt.Sprintf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
+		if exited && ctx.Err() == nil {
+			return nil, &azExitError{message: message}
+		}
+		return nil, errors.New(message)
 	}
 	return data, nil
+}
+
+type workItemTypeInfo struct {
+	Name        string
+	States      []struct{ Name string }
+	Transitions map[string][]struct{ To string }
+}
+
+func parseWorkItemType(data []byte) (workItemTypeInfo, error) {
+	var info workItemTypeInfo
+	if err := json.Unmarshal(data, &info); err != nil || len(info.States) == 0 {
+		return info, fmt.Errorf("invalid work item type metadata")
+	}
+	for _, state := range info.States {
+		if state.Name == "" || strings.TrimSpace(state.Name) != state.Name {
+			return info, fmt.Errorf("invalid work item type State")
+		}
+	}
+	var seen []string
+	for from, transitions := range info.Transitions {
+		if strings.TrimSpace(from) != from || transitions == nil || includesFold(seen, from) {
+			return info, fmt.Errorf("invalid work item type transitions")
+		}
+		seen = append(seen, from)
+		for _, transition := range transitions {
+			if transition.To == "" || strings.TrimSpace(transition.To) != transition.To {
+				return info, fmt.Errorf("invalid work item type transition")
+			}
+		}
+	}
+	return info, nil
+}
+
+func (az AZ) workItemType(ctx context.Context, org, project, itemType string) (workItemTypeInfo, error) {
+	data, err := az.invoke(ctx, org, project, "workitemtypes", []string{"type=" + itemType}, nil, "GET", "", nil)
+	if err != nil {
+		return workItemTypeInfo{}, err
+	}
+	info, err := parseWorkItemType(data)
+	if err == nil && info.Name != "" && !strings.EqualFold(info.Name, itemType) {
+		return info, fmt.Errorf("inconsistent work item type response")
+	}
+	return info, err
 }
 
 func (az AZ) Query(ctx context.Context, target Target) ([]int, error) {
@@ -173,6 +225,7 @@ type rawWorkItem struct {
 		Project            string                                    `json:"System.TeamProject"`
 		Title              string                                    `json:"System.Title"`
 		State              string                                    `json:"System.State"`
+		WorkItemType       string                                    `json:"System.WorkItemType"`
 		AssignedTo         *struct{ UniqueName, DisplayName string } `json:"System.AssignedTo"`
 		Description        string                                    `json:"System.Description"`
 		AcceptanceCriteria string                                    `json:"Microsoft.VSTS.Common.AcceptanceCriteria"`
@@ -215,6 +268,7 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 	}
 	item := WorkItem{ID: raw.ID, Title: fields.Title, State: strings.TrimSpace(fields.State), Description: fields.Description, AcceptanceCriteria: fields.AcceptanceCriteria, Rank: fields.Priority}
 	item.Rev, item.Project = raw.Rev, fields.Project
+	item.Type = strings.TrimSpace(fields.WorkItemType)
 	if item.Rank == nil {
 		item.Rank = fields.StackRank
 	}

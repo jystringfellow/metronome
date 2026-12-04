@@ -201,6 +201,22 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
+- Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
+  `{}` disables State writes, not tags, assignments or PR links. A case-insensitive work item type entry
+  replaces the whole map for that type, including when its map is empty. Other or missing types use the
+  flat map when supplied, otherwise the preset. After an `az` PATCH exit on a State write, the publisher
+  lazily reads and caches `wit/workitemtypes` per project and type for the batch. Only metadata confirming
+  an absent State or forbidden transition permits isolation; the empty source key for creation does not
+  restrict updates. For a State-only forbidden transition, an
+  unchanged revision, project and State must also be confirmed by reread. Non-State operations can then
+  retry once under the original revision guard. A successful isolation leaves the State baseline unchanged,
+  completes the record and reports `AB#<id>`; uncertain or failed writes still fail the round and hold the
+  cursor. PATCH and metadata shapes are tested with recorded-shape fixtures; live-organization behavior is
+  Unverified. Acknowledged warnings survive later page failures, appear on clean recovery, and stay visible
+  on idle rounds until a later clean non-empty round. See [Azure publishing](docs/intake.md#built-in-azure-devops-publisher).
+- Stored source listing resolves the current effective `state_map` and optional `type_state_maps` for valid
+  paired Azure Boards, Notion and GitHub sources after taking the source snapshot. Map-only configuration
+  changes do not change source identity; sources without a pair or with changed targets omit both maps.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored

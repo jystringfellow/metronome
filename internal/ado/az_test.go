@@ -30,6 +30,43 @@ func TestRunAZStripsSlackToken(t *testing.T) {
 	}
 }
 
+func TestRunAZPatchFailureDiscardsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AZURE_DEVOPS_EXT_PAT", "pat-token-sentinel")
+	script := `#!/bin/sh
+case "$8" in
+workitemsbatch) printf '%s\n' '` + batch(typedFixtureItem(12, 3, "New", claimTag, "Feature")).response + `' ;;
+workitemtypes) printf '%s\n' '` + strings.Replace(featureMetadata, "In Progress", "Committed", 1) + `' ;;
+workitems)
+  printf '%s\n' "stdout-sentinel $AZURE_DEVOPS_EXT_PAT"
+  printf '%s\n' "stderr-sentinel $AZURE_DEVOPS_EXT_PAT" >&2
+  exit 7 ;;
+*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "az"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := runAZ(t.Context(), "devops", "invoke", "--org", "https://dev.azure.com/example", "--area", "wit", "--resource", "workitems")
+	if data != nil || err == nil {
+		t.Fatal(data, err)
+	}
+	out, notes, err := publishRound(t, AZ{}, publishOptions(t, "null"), strings.Replace(claimRecord, `"claimed"`, `"adopted"`, 1))
+	var exit *azExitError
+	if !errors.As(err, &exit) || !strings.Contains(err.Error(), "wit/workitems PATCH: exit status 7") || out != "" || notes != "" {
+		t.Fatal(out, notes, err)
+	}
+	for _, sentinel := range []string{"stdout-sentinel", "stderr-sentinel", "pat-token-sentinel"} {
+		if strings.Contains(err.Error(), sentinel) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRunAZHidesOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX sh")

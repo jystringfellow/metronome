@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -20,7 +22,75 @@ import (
 type PublishOptions struct {
 	Org, Project, Instance, Assignee, StateFile string
 	Mapping                                     map[string]string
+	TypeMapping                                 map[string]map[string]string
 	TakeAssigned                                []string
+}
+
+func ValidStateMapType(name string) bool {
+	if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, ":=") || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	folded := strings.Map(func(value rune) rune {
+		lowest := value
+		for next := unicode.SimpleFold(value); next != value; next = unicode.SimpleFold(next) {
+			lowest = min(lowest, next)
+		}
+		return unicode.ToLower(lowest)
+	}, name)
+	return !github.KnownTransition(folded)
+}
+
+func (options PublishOptions) targetState(itemType, transition string) string {
+	if itemType != "" {
+		for name, mapping := range options.TypeMapping {
+			if strings.EqualFold(name, itemType) {
+				return mapping[transition]
+			}
+		}
+	}
+	return options.Mapping[transition]
+}
+
+type workItemTypeKey struct{ project, name string }
+
+type workItemTypes map[workItemTypeKey]workItemTypeInfo
+
+func (az AZ) invalidState(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, target string, stateOnly bool) bool {
+	var info workItemTypeInfo
+	for key, cached := range types {
+		if strings.EqualFold(key.project, item.Project) && strings.EqualFold(key.name, item.Type) {
+			info = cached
+			break
+		}
+	}
+	if len(info.States) == 0 {
+		var err error
+		info, err = az.workItemType(ctx, options.Org, item.Project, item.Type)
+		if err != nil || ctx.Err() != nil {
+			return false
+		}
+		types[workItemTypeKey{item.Project, item.Type}] = info
+	}
+	if !slices.ContainsFunc(info.States, func(state struct{ Name string }) bool { return strings.EqualFold(state.Name, target) }) {
+		return true
+	}
+	for from, transitions := range info.Transitions {
+		if from == "" || !strings.EqualFold(from, item.State) {
+			continue
+		}
+		for _, transition := range transitions {
+			if strings.EqualFold(transition.To, target) {
+				return false
+			}
+		}
+		if !stateOnly {
+			return true
+		}
+		fresh, err := az.WorkItems(ctx, options.Org, item.Project, []int{item.ID})
+		return err == nil && ctx.Err() == nil && len(fresh) == 1 && fresh[0].ID == item.ID && fresh[0].Rev == item.Rev &&
+			strings.EqualFold(fresh[0].Project, item.Project) && strings.EqualFold(fresh[0].State, item.State)
+	}
+	return false
 }
 
 type Publisher interface {
@@ -166,6 +236,7 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 	for _, item := range items {
 		byID[item.ID] = item
 	}
+	types := workItemTypes{}
 	for _, record := range records {
 		if state.completed(record) {
 			continue
@@ -179,7 +250,7 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 			fmt.Fprintf(notes, "%s: not in the selected project; skipped\n", record.Ref)
 		default:
 			entry := state.Items[record.Ref]
-			updated, entry, err := az.publishRecord(ctx, options, item, entry, record, out, notes)
+			updated, entry, err := az.publishRecord(ctx, options, types, item, entry, record, out, notes)
 			if err != nil {
 				return err
 			}
@@ -239,10 +310,13 @@ func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, o
 			updated.Links = append(updated.Links, addedLink)
 		}
 	}
+	if updated.Type == "" {
+		updated.Type = item.Type
+	}
 	return updated, nil
 }
 
-func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item WorkItem, entry publishedItem, record flow.Transition, out, notes io.Writer) (WorkItem, publishedItem, error) {
+func (az AZ) publishRecord(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, entry publishedItem, record flow.Transition, out, notes io.Writer) (WorkItem, publishedItem, error) {
 	if !entry.Taken && entry.Assigned == "" && record.Takeover != nil && includesFold(options.TakeAssigned, record.Takeover.Assignee) {
 		entry.Taken = true
 		entry.State = record.Takeover.State
@@ -289,7 +363,10 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 			entry.Linked = append(entry.Linked, pr)
 		}
 	}
-	if target := options.Mapping[record.Transition]; target != "" && !(entry.Taken && claiming) {
+	stateBefore, baselineBefore := entry.State, entry.Baseline
+	stateOp, stateMessage := -1, -1
+	target := options.targetState(item.Type, record.Transition)
+	if target != "" && !(entry.Taken && claiming) {
 		switch {
 		case entry.State != "" && !strings.EqualFold(item.State, entry.State):
 			baseline := "Metronome set " + entry.State
@@ -306,6 +383,7 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 		case strings.EqualFold(item.State, target):
 			entry.State = target
 		default:
+			stateOp, stateMessage = len(ops), len(messages)
 			field("State", target)
 			entry.State = target
 			entry.Baseline = "metronome"
@@ -329,7 +407,22 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, item Wor
 	if len(ops) != 0 {
 		updated, err := az.patch(ctx, options, item, ops, addedLink)
 		if err != nil {
-			return item, entry, err
+			var exit *azExitError
+			if stateOp < 0 || item.Type == "" || ctx.Err() != nil || !errors.As(err, &exit) ||
+				!az.invalidState(ctx, options, types, item, target, len(ops) == 1) || ctx.Err() != nil {
+				return item, entry, err
+			}
+			ops = slices.Delete(ops, stateOp, stateOp+1)
+			messages = slices.Delete(messages, stateMessage, stateMessage+1)
+			if len(ops) > 0 {
+				updated, err = az.patch(ctx, options, item, ops, addedLink)
+				if err != nil {
+					return item, entry, err
+				}
+			}
+			entry.State, entry.Baseline = stateBefore, baselineBefore
+			itemType := strconv.QuoteToGraphic(item.Type)
+			fmt.Fprintf(notes, "%s: invalid State %q for %s; left alone\n", id, target, itemType[1:len(itemType)-1])
 		}
 		item = updated
 		for _, message := range messages {
