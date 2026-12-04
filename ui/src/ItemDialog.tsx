@@ -148,7 +148,7 @@ function Details({ item, lookup, events, selection, actions }: {
     <Section title="Slices">{slices.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
       const run = lookup.openRuns.get(slice.id);
       return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
-        <Typography variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
+        <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
         <SliceState {...{ slice, lookup }} />
         {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
         {slice.pr && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
@@ -164,7 +164,7 @@ function Details({ item, lookup, events, selection, actions }: {
     </Section>
     <Section title="Asks">{asks.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{asks.map(ask => <Box component="li" key={ask.id}
       sx={{ p: 1.5, border: '1px solid var(--focus)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
-      <Typography variant="body2" fontWeight={700} className="mono">{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</Typography>
+      <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</Typography>
       <Typography sx={{ whiteSpace: 'pre-wrap', mt: 0.5 }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
         ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
           'Answer to acknowledge.') : ask.question}</Typography>
