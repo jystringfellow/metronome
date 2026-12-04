@@ -334,10 +334,15 @@ export function App() {
   const totalReady = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
   const totalReview = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.review, 0);
   const approverCap = board?.limits?.per_approver ?? 0;
-  const approverUsage = activeGroup !== undefined ? scoped?.usage?.per_approver : board?.usage?.per_approver;
-  const approverEntries = Object.entries(approverUsage ?? {}).sort();
-  const anyOverCap = approverEntries.some(([, used]) => used > approverCap);
-  const approverLine = approverEntries.map(([name, used]) => `${name} ${used}/${approverCap}${used > approverCap ? ' over cap' : ''}`).join(' · ');
+  const formatApprovers = (usage?: Record<string, number>) => {
+    const entries = Object.entries(usage ?? {}).sort();
+    return {
+      anyOverCap: entries.some(([, used]) => used > approverCap),
+      line: entries.map(([name, used]) => `${name} ${used}/${approverCap}${used > approverCap ? ' over cap' : ''}`).join(' · '),
+    };
+  };
+  const globalApprovers = formatApprovers(board?.usage?.per_approver);
+  const tileApprovers = activeGroup !== undefined ? formatApprovers(scoped?.usage?.per_approver) : globalApprovers;
 
   return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
     <AppBar position="static" color="default" elevation={0}>
@@ -426,8 +431,8 @@ export function App() {
                 note={attentionSummary(attention)} />
               <SummaryTile label="Running" value={totalRuns}
                 note={`${totalReady} ready across view`} />
-              <SummaryTile label="In review" value={totalReview} highlight={anyOverCap}
-                note={approverLine || `approver cap ${approverCap}`} />
+              <SummaryTile label="In review" value={totalReview} highlight={tileApprovers.anyOverCap}
+                note={tileApprovers.line || `approver cap ${approverCap}`} />
             </Stack>}
             {route.label && !full.items.some(entry => entry.labels?.includes(route.label!)) && <Alert severity="warning">
               No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
@@ -475,11 +480,11 @@ export function App() {
                 </Box> : <EmptyFinder {...empty} surface="overview" />}
               </Stack>}
             </Box>
-            <Paper component="section" id="reviewers" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: anyOverCap ? 'var(--warn)' : 'var(--border)' }}>
+            <Paper component="section" id="reviewers" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: globalApprovers.anyOverCap ? 'var(--warn)' : 'var(--border)' }}>
               <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
                 <Typography component="h2" variant="h6">Per approver (cap {approverCap})</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {approverLine || 'No PRs in review'}
+                  {globalApprovers.line || 'No PRs in review'}
                 </Typography>
               </Stack>
             </Paper>

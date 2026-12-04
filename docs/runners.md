@@ -9,7 +9,7 @@ Global flags go before the command. Use `--request-id ID` to make a command safe
 for a new operation.
 
 Changing workstream settings with `metronome workstream set` (limits, plan gate, merge, review and release
-policies, footers, run identity, planning repositories and adopt label) requires one of the workstream's
+policies, footers, run identity, planning repositories, groups and adopt label) requires one of the workstream's
 owners or an instance operator, and never accepts a run token. A workstream's creator is its first owner.
 With sign-in off and no operators, a workstream without owners, such as `default`, refuses these changes;
 add an `operators` entry to the [instance configuration](configuration.md) to allow them.

@@ -1065,8 +1065,11 @@ func TestBoardPageWorkstreamGroups(t *testing.T) {
 	// Real group "ungrouped" and the Ungrouped section collapse independently without localStorage.
 	page.click(`[data-group-toggle="group:ungrouped"]`)
 	page.waitFor(`document.querySelector('[data-group-toggle="group:ungrouped"]')?.getAttribute('aria-expanded') === 'false' &&
+		document.querySelector('[data-group-toggle="group:ungrouped"]')?.getAttribute('aria-controls') === 'rail-group-list:group:ungrouped' &&
+		!document.getElementById('rail-group-list:group:ungrouped') &&
 		document.querySelectorAll('.rail-group[data-group="ungrouped"] .finder-link').length === 0 &&
 		document.querySelector('[data-group-toggle="ungrouped"]')?.getAttribute('aria-expanded') === 'true' &&
+		Boolean(document.getElementById('rail-group-list:ungrouped')) &&
 		document.querySelectorAll('.rail-group[data-group=""] .finder-link').length === 1 &&
 		localStorage.getItem('metronome.collapsedGroups') === null`)
 
@@ -1156,7 +1159,8 @@ func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
 		!document.getElementById('tiles')?.textContent.includes('rev-outside') &&
 		document.getElementById('attention')?.textContent.includes('rev-shared · over reviewer cap (3/2)') &&
 		!document.getElementById('attention')?.textContent.includes('rev-outside') &&
-		!document.getElementById('reviewers')?.textContent.includes('rev-outside')`)
+		document.getElementById('reviewers')?.textContent.includes('rev-outside 3/2 over cap') &&
+		document.getElementById('reviewers')?.textContent.includes('rev-shared 3/2 over cap')`)
 }
 
 func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {

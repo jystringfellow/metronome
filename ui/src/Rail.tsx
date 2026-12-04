@@ -138,10 +138,11 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
           aria-current={!selection.workstream && selection.group === undefined ? 'page' : undefined}>All workstreams</BoardLink>}
         {hasGroups ? grouped.map(group => {
           const sectionKey = group.name ? `group:${group.name}` : 'ungrouped';
+          const listId = `rail-group-list:${sectionKey}`;
           const expanded = Boolean(query.trim()) || !collapsedGroups.has(sectionKey);
           return <Box key={sectionKey} className="rail-group" data-group={group.name}>
             <Stack direction="row" alignItems="center" gap={0.25}>
-              <IconButton size="small" data-group-toggle={sectionKey} aria-expanded={expanded}
+              <IconButton size="small" data-group-toggle={sectionKey} aria-expanded={expanded} aria-controls={listId}
                 aria-label={`${expanded ? 'Collapse' : 'Expand'} group ${group.label}`}
                 onClick={() => toggleGroup(sectionKey)}
                 sx={{ width: 24, height: 24, fontSize: '0.75rem', color: 'var(--muted)' }}>
@@ -164,7 +165,7 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
                 {group.streams.length}
               </Typography>
             </Stack>
-            {expanded && <Stack spacing={0.75} sx={{ pl: 1.5, pt: 0.5 }}>
+            {expanded && <Stack id={listId} spacing={0.75} sx={{ pl: 1.5, pt: 0.5 }}>
               {group.streams.map(entry => renderStreamRow(entry, sectionKey))}
             </Stack>}
           </Box>;

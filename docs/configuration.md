@@ -190,7 +190,9 @@ for chart checks and image upgrades.
   (or `--groups ""` to clear) or `POST /v1/workstreams/{name}/groups` with `{"groups":["pat","platform"]}`.
   Filter with `workstream list --group NAME`, `board --group NAME`, `GET /v1/workstreams?group=NAME`,
   `GET /v1/board?group=NAME`, or `/?group=NAME` on the web board. Only a workstream owner or an operator
-  can change groups at runtime, never a run token.
+  can change groups at runtime, never a run token. Workstream groups are returned on `/v1/workstreams`
+  and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
+  unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
   to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
