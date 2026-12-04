@@ -140,7 +140,8 @@ A digest stores only person, schedule basis sequence, channel, timestamp, listed
 not per-ask receipts, message text or notification-command records. The public event feed redacts receipts.
 If Slack confirms a write but the tracker
 cannot confirm the receipt, the sender keeps it in a bounded in-memory queue and retries only recording.
-A pending digest blocks another for that person; a late receipt does not reset a newer schedule. A full
+A pending digest blocks another for that person and keeps its original `slack-digest:<person>:<basis_seq>`
+request ID. A late receipt neither restarts a disabled schedule nor resets a newer one. A full
 queue prevents further writes. The engine reconciles an ambiguous receipt against the stored event log before
 validating another write or advancing a tick. If it cannot prove the receipt was stored or absent, it pauses
 new sends and writes. A committed receipt survives restart. A lost Slack response or a crash before the

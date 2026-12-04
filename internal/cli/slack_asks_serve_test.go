@@ -350,7 +350,7 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	sqlite.SetMaxOpenConns(1)
 	exec := func(statement string) {
 		t.Helper()
-		if _, err := sqlite.ExecContext(serveCtx, statement); err != nil {
+		if _, err := sqlite.ExecContext(ctx, statement); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -358,6 +358,16 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	var receiptCount int
 	if err := sqlite.QueryRowContext(serveCtx, `SELECT count(*) FROM events WHERE type IN ('slack_ask_message', 'slack_digest_sent')`).Scan(&receiptCount); err != nil || receiptCount != 7 {
 		t.Fatalf("off or generic review wait produced a receipt: count=%d, err=%v", receiptCount, err)
+	}
+	cliSettings("digest (every 1h)", "slack", "digest", "--every", "1h")
+	previous = completedSlackRound(serveCtx)
+	waitFor(t, func() bool { return completedSlackRound(serveCtx).After(previous) && skipOff(0) })
+	assertSkips()
+	mu.Lock()
+	postsBeforeDue := len(messages)
+	mu.Unlock()
+	if err := sqlite.QueryRowContext(serveCtx, `SELECT count(*) FROM events WHERE type IN ('slack_ask_message', 'slack_digest_sent')`).Scan(&receiptCount); err != nil || receiptCount != 7 || postsBeforeDue != 7 {
+		t.Fatalf("before digest due time: posts=%d, receipts=%d, err=%v", postsBeforeDue, receiptCount, err)
 	}
 	exec(`CREATE TRIGGER reject_ask_receipt BEFORE INSERT ON events WHEN NEW.type = 'slack_ask_message'
 		BEGIN SELECT RAISE(ABORT, 'test receipt rejection'); END`)
@@ -527,14 +537,30 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		t.Fatalf("seed due digest setting: %v, close: %v", err, closeErr)
 	}
 	digestKey := flow.SlackDigestKey{Person: "pat", BasisSeq: setting.Events[0].Seq}
+	exec(`CREATE TRIGGER reject_digest_receipt BEFORE INSERT ON events WHEN NEW.type = 'slack_digest_sent'
+		BEGIN SELECT RAISE(ABORT, 'test digest receipt rejection'); END`)
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", secret)
 	serveDigestCtx, cancelDigest := context.WithTimeout(ctx, 10*time.Second)
 	address, stopDigest := start(serveDigestCtx, cancelDigest)
 	defer stopDigest()
 	client.BaseURL = address
+	digestPending := func(want int) bool {
+		health.SlackAsks = nil
+		return client.Get(serveDigestCtx, "/healthz", &health) == nil && health.SlackAsks != nil && health.SlackAsks.Pending == want
+	}
+	waitFor(t, func() bool { return digestPending(1) })
+	previous = completedSlackRound(serveDigestCtx)
+	waitFor(t, func() bool { return completedSlackRound(serveDigestCtx).After(previous) && digestPending(1) })
+	if err := sqlite.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE type = 'slack_digest_sent'`).Scan(&receiptCount); err != nil || receiptCount != 0 {
+		t.Fatalf("blocked digest receipt reached SQLite: count=%d, err=%v", receiptCount, err)
+	}
+	if err := client.Post(serveDigestCtx, "/v1/me/settings/notify-slack", "", flow.SlackPreference{Mode: "digest", Every: "4h"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec(`DROP TRIGGER reject_digest_receipt`)
 	var digestStub flow.Event
 	waitFor(t, func() bool {
-		if client.Get(serveDigestCtx, "/v1/events", &public) != nil {
+		if !digestPending(0) || client.Get(serveDigestCtx, "/v1/events", &public) != nil {
 			return false
 		}
 		for _, event := range public {
@@ -565,6 +591,9 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		digestReceipt.SlackDigestKey != digestKey || digestReceipt.Channel != "DPAT" || digestReceipt.TS != "123.000009" ||
 		digestReceipt.Listed != 8 || digestReceipt.More != 0 {
 		t.Fatalf("unexpected durable digest receipt: %s %s (%v)", digestID, digestData, err)
+	}
+	if err := sqlite.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE type = 'slack_digest_sent'`).Scan(&receiptCount); err != nil || receiptCount != 1 {
+		t.Fatalf("expected exactly one durable digest receipt: count=%d, err=%v", receiptCount, err)
 	}
 }
 

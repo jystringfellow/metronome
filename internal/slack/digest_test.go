@@ -1,15 +1,18 @@
 package slack
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 const digestTestPerson = "pat@example.com"
@@ -185,6 +188,101 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 			}
 			if due := f.eng.DueSlackDigests(); (fault == "reject" && (len(due) != 1 || due[0] != wantKey)) || (fault != "reject" && len(due) != 0) {
 				t.Fatalf("replay lost the current basis: %+v", due)
+			}
+		})
+	}
+}
+
+func TestSlackDigestPendingReceiptRecoversWhileOff(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		fromExpiry   time.Duration
+		wantPrevious int
+	}{
+		{name: "before answer expiry", fromExpiry: -time.Nanosecond, wantPrevious: 1},
+		{name: "at answer expiry"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "events.db")
+			storage, err := store.OpenSQLite(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer storage.Close()
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			exec := func(statement string) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := newAskFixtureWithStore(t, storage)
+			basis := f.digest(digestTestPerson, "1h")
+			closed := f.digestAsk("I1", "Close before receipt recovery", "")
+			f.raise("")
+			expires := f.now.Add(f.eng.Config().AskTimeout)
+			exec(`CREATE TRIGGER reject_digest BEFORE INSERT ON events WHEN NEW.type = 'slack_digest_sent'
+				BEGIN SELECT RAISE(ABORT, 'test digest rejection'); END`)
+			f.now = f.now.Add(time.Hour)
+			if counts := f.deliver(); counts.Posted != 1 || counts.Pending != 1 || len(f.fake.writes) != 1 {
+				t.Fatalf("expected one digest with pending receipt: %+v, %v", counts, f.fake.writes)
+			}
+			f.must(f.eng.ResolveFlag(ctx, digestTestPerson, "", closed, "Resolved"))
+			f.mode(digestTestPerson, "off")
+			f.now = f.now.Add(2 * time.Hour)
+			if counts := f.deliver(); counts.Pending != 1 || counts.Skipped["off"] != 1 || len(f.fake.writes) != 1 || f.eng.Seen(basis.RequestID()) {
+				t.Fatalf("receipt did not stay pending while off: %+v, %v", counts, f.fake.writes)
+			}
+			exec(`DROP TRIGGER reject_digest`)
+			if counts := f.deliver(); counts.Pending != 0 || counts.Skipped["off"] != 1 || len(f.fake.writes) != 1 || !f.eng.Seen(basis.RequestID()) {
+				t.Fatalf("receipt did not recover without reposting while off: %+v, %v", counts, f.fake.writes)
+			}
+			want := flow.SlackDigestSent{SlackDigestKey: basis, Channel: "DPAT", TS: f.fake.writes[0].ts, Listed: 2}
+			for _, attempt := range f.st.digestAttempts {
+				var receipt flow.SlackDigestSent
+				if err := json.Unmarshal(attempt.Data, &receipt); err != nil || receipt != want || attempt.ID != basis.RequestID()+"/0" {
+					t.Fatalf("retry changed the original receipt: %+v (%v)", attempt, err)
+				}
+			}
+			f.restart()
+			var receipts int
+			for _, event := range f.eng.EventsAfter(0, 0) {
+				if event.Type != flow.EvSlackDigestSent {
+					continue
+				}
+				receipts++
+				var receipt flow.SlackDigestSent
+				if err := json.Unmarshal(event.Data, &receipt); err != nil || receipt != want || event.ID != basis.RequestID()+"/0" {
+					t.Fatalf("replayed a different receipt: %+v (%v)", event, err)
+				}
+			}
+			if receipts != 1 {
+				t.Fatalf("expected one durable digest receipt, got %d", receipts)
+			}
+			f.now = expires.Add(test.fromExpiry)
+			if counts := f.deliver(); counts.Skipped["off"] != test.wantPrevious || len(f.fake.writes) != 1 || len(f.eng.DueSlackDigests()) != 0 {
+				t.Fatalf("replayed receipt reactivated delivery while off: %+v, %v", counts, f.fake.writes)
+			}
+			f.mode(digestTestPerson, "each")
+			f.must(f.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Fresh answer", ""))
+			wantPosts := 1 + test.wantPrevious
+			if counts := f.deliver(); counts.Posted != wantPosts || len(f.fake.writes) != 1+wantPosts {
+				t.Fatalf("each sent the wrong number of eligible asks: %+v, %v", counts, f.fake.writes)
+			}
+			var individualText string
+			for _, write := range f.fake.writes[1:] {
+				individualText += write.text
+			}
+			if strings.Count(individualText, "Fresh answer") != 1 || strings.Count(individualText, "Tell me") != test.wantPrevious || strings.Contains(individualText, "Close before receipt recovery") {
+				t.Fatalf("each sent the wrong asks: %s", individualText)
+			}
+			if counts := f.deliver(); counts.Posted != 0 || len(f.fake.writes) != 1+wantPosts {
+				t.Fatalf("next round repeated a post: %+v, %v", counts, f.fake.writes)
 			}
 		})
 	}

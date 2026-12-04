@@ -77,8 +77,9 @@ named recipient to confirm or decline. The native sender sends a buttonless DM w
 to the verified owner of an open ask flag by default. Verified people can use `settings slack off`,
 `settings slack each`, or `settings slack digest --every 1h|4h|24h`. Digest mode replaces individual
 posts with a bounded summary of open asks across workstreams. Entering or re-entering digest mode or changing
-the interval starts a full wait; empty inboxes send nothing. The sender still edits previously sent individual
-DMs on moves and closes, without answer text, but does not edit digests or send separate reminders. Digest
+the interval starts a full wait; empty inboxes send nothing. A late receipt does not reset a newer schedule.
+The sender still edits previously sent individual DMs on moves and closes, without answer text, but does
+not edit digests or send separate reminders. Digest
 asks do not count as skips. These personal settings are an exception to F129(7) for native Slack asks only.
 They change neither proposal notices nor this command's protocol, schedules, or receipts. Operators still
 configure the instance and control the notify command.

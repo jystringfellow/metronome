@@ -480,6 +480,36 @@ func TestApprovedDigestSliceRequiresBothPrerequisites(t *testing.T) {
 	}
 }
 
+func TestApprovedDigestSliceWaitsForSiblingAfterItemRelease(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(2)
+	h.approvedItemAt("I1", 1, 2)
+	specs := dependencySpecs(nil, []int{1})
+	specs[1].AfterItems = []string{"ACME-1"}
+	h.planWith("I2", specs)
+	if claim := h.claim("laptop"); claim.SliceID != "I1.1" {
+		t.Fatal(claim)
+	}
+	h.mergeDependency("I1.1")
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	h.eng = h.reload()
+	_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.2")
+	wantCode(t, err, flow.CodeConflict)
+	if !strings.Contains(err.Error(), "I2.1 (queued) to merge") {
+		t.Fatal(err)
+	}
+	if claim := h.claim("laptop"); claim.SliceID != "I2.1" {
+		t.Fatal(claim)
+	}
+	_, err = h.eng.Claim(ctx(), "pat", "", "laptop", "", "")
+	wantCode(t, err, flow.CodeNoWork)
+	h.mergeDependency("I2.1")
+	h.eng = h.reload()
+	if claim, ok := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.2"))); !ok || claim.SliceID != "I2.2" {
+		t.Fatal(claim)
+	}
+}
+
 func TestApprovedSliceNotesDoNotInstallAnItemDependency(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(2)

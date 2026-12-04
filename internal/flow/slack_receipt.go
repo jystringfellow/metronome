@@ -118,9 +118,6 @@ func (e *Engine) recordSlackReceipt(ctx context.Context, requestID, typ string, 
 		}
 		return Result{}, false, nil
 	}
-	if result, ok, err := indexed(); ok {
-		return result, err
-	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}

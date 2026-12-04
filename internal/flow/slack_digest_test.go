@@ -92,7 +92,14 @@ func TestSlackDigestSchedule(t *testing.T) {
 	h.clock.advance(time.Nanosecond)
 	assertDue(reentered)
 	h.eng = h.reload()
-	assertDue(reentered)
+	staleKey = assertDue(reentered)
+	set("off", "")
+	posted.SlackDigestKey, posted.TS = staleKey, "15.001"
+	h.ok(h.eng.RecordSlackDigestSent(ctx, posted))
+	h.clock.advance(24 * time.Hour)
+	assertDue(0)
+	h.eng = h.reload()
+	assertDue(0)
 }
 
 func TestSlackDigestReceiptAcknowledgement(t *testing.T) {
@@ -219,7 +226,7 @@ func TestSlackDigestReceiptReconcilesBeforeDirectWriterChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer storage.Close()
-	wrapped := &askReceiptStore{Store: storage, mode: "lost acknowledgement and read"}
+	wrapped := &askReceiptStore{Store: storage}
 	clock := newClock()
 	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), wrapped, clock.Now)
 	if err != nil {
@@ -228,10 +235,17 @@ func TestSlackDigestReceiptReconcilesBeforeDirectWriterChecks(t *testing.T) {
 	h := &harness{t: t, eng: eng}
 	h.ok(eng.SetSlackPreference(ctx, "pat", "", flow.SlackPreference{Mode: "digest", Every: "1h"}))
 	clock.advance(time.Hour)
-	receipt := flow.SlackDigestSent{SlackDigestKey: eng.DueSlackDigests()[0], Channel: "D1", TS: "123.000001", Listed: 1}
+	prior := flow.SlackDigestSent{SlackDigestKey: eng.DueSlackDigests()[0], Channel: "D1", TS: "123.000001", Listed: 1}
+	h.ok(eng.RecordSlackDigestSent(ctx, prior))
+	clock.advance(time.Hour)
+	receipt := flow.SlackDigestSent{SlackDigestKey: eng.DueSlackDigests()[0], Channel: "D1", TS: "123.000002", Listed: 1}
+	wrapped.mode = "lost acknowledgement and read"
 	before, watch := eng.LastSeq(), eng.Changed()
 	if _, err := eng.RecordSlackDigestSent(ctx, receipt); !errors.Is(err, errSlackReceiptRead) {
 		t.Fatalf("expected unresolved receipt, got %v", err)
+	}
+	if result, err := eng.RecordSlackDigestSent(ctx, prior); !errors.Is(err, errSlackReceiptRead) || result.Duplicate {
+		t.Fatalf("indexed receipt bypassed reconciliation: %+v, %v", result, err)
 	}
 	if _, err := eng.SeedOwners(ctx, "pat", nil); !errors.Is(err, errSlackReceiptRead) {
 		t.Fatalf("no-op owner seeding bypassed receipt reconciliation: %v", err)
@@ -257,7 +271,7 @@ func TestSlackDigestReceiptReconcilesBeforeDirectWriterChecks(t *testing.T) {
 		t.Fatal("recovered receipt did not notify watchers")
 	}
 	watch = eng.Changed()
-	if result := h.ok(eng.RecordSlackDigestSent(ctx, receipt)); !result.Duplicate || wrapped.receiptAppends != 1 || eng.Changed() != watch {
+	if result := h.ok(eng.RecordSlackDigestSent(ctx, receipt)); !result.Duplicate || wrapped.receiptAppends != 2 || eng.Changed() != watch {
 		t.Fatal("receipt retry appended or notified again")
 	}
 }
