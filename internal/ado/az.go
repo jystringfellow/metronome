@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
@@ -45,6 +47,7 @@ type WorkItem struct {
 
 func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "az", args...)
+	cmd.Env = processenv.WithoutSlackToken(cmd.Environ())
 	cmd.Stderr = io.Discard
 	out, err := cmd.Output()
 	if err != nil {

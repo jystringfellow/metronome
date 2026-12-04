@@ -16,6 +16,42 @@ import (
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 )
 
+func TestRequireEmailVerified(t *testing.T) {
+	issuer := oidctest.New(t)
+	keys := &oidc.KeySet{Issuer: issuer.URL}
+	claims := map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "example-id", "email": "Pat@EXAMPLE.COM"}
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"absent", nil}, {"null", nil}, {"false", false}, {"string", "true"}, {"number", 1}, {"true", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "absent" {
+				delete(claims, "email_verified")
+			} else {
+				claims["email_verified"] = tc.value
+			}
+			raw := oidctest.Sign(t, "RS256", "first", claims)
+			mapping := oidc.Mapping{Claim: "email", Domain: "example.com"}
+			verifier := oidc.Verifier{Keys: keys, Audience: "metronome", Mapping: mapping}
+			legacy, err := (oidc.Issuers{issuer.URL: verifier}).Authenticate(t.Context(), raw)
+			if err != nil || legacy.Actor != "Pat" {
+				t.Fatalf("legacy identity changed: %+v, %v", legacy, err)
+			}
+			verifier.Mapping.RequireEmailVerified = true
+			identity, err := (oidc.Issuers{issuer.URL: verifier}).Authenticate(t.Context(), raw)
+			if tc.name == "true" {
+				if err != nil || identity != legacy {
+					t.Fatalf("verified identity changed: %+v, %v", identity, err)
+				}
+			} else if err == nil || err.Error() != "email is not verified" {
+				t.Fatalf("wanted verification refusal, got %+v, %v", identity, err)
+			}
+		})
+	}
+}
+
 func TestRejectsInvalidSignatures(t *testing.T) {
 	i := oidctest.New(t)
 	now := time.Now()

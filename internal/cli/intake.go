@@ -124,7 +124,7 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, arg
 		return closeErr
 	}
 	var stdout bytes.Buffer
-	cmd := loopCommand(ctx, args, options.provider != "")
+	cmd := loopCommand(ctx, args, options.provider)
 	cmd.Env, err = a.providerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
 	if err != nil {
 		return err

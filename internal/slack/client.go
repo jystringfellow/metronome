@@ -1,0 +1,165 @@
+package slack
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+const maxResponse = 1 << 20
+
+type Client struct {
+	base, token string
+	http        http.Client
+}
+
+func New(token string) *Client {
+	return &Client{base: "https://slack.com/api", token: token, http: http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
+}
+
+type envelope struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+}
+
+type rateLimitError struct{ message string }
+
+func (e rateLimitError) Error() string { return e.message }
+
+func (c *Client) call(ctx context.Context, method string, query url.Values, body any, result any) (envelope, error) {
+	endpoint := c.base + "/" + method
+	verb := http.MethodPost
+	var requestBody io.Reader
+	if query != nil {
+		verb = http.MethodGet
+		endpoint += "?" + query.Encode()
+	} else if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return envelope{}, fmt.Errorf("Slack %s: cannot encode request", method)
+		}
+		requestBody = bytes.NewReader(data)
+	}
+	request, err := http.NewRequestWithContext(ctx, verb, endpoint, requestBody)
+	if err != nil {
+		return envelope{}, fmt.Errorf("Slack %s: cannot build request", method)
+	}
+	request.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return envelope{}, fmt.Errorf("Slack %s: request failed", method)
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		if seconds, err := strconv.ParseUint(response.Header.Get("Retry-After"), 10, 32); err == nil {
+			return envelope{}, rateLimitError{fmt.Sprintf("Slack %s: rate limited (retry after %d seconds)", method, seconds)}
+		}
+		return envelope{}, rateLimitError{fmt.Sprintf("Slack %s: rate limited", method)}
+	}
+	if response.StatusCode != http.StatusOK {
+		return envelope{}, fmt.Errorf("Slack %s: HTTP %d", method, response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+	var status envelope
+	if err != nil || len(data) > maxResponse || json.Unmarshal(data, &status) != nil {
+		return envelope{}, fmt.Errorf("Slack %s: invalid response", method)
+	}
+	if !status.OK {
+		if method == "users.lookupByEmail" && status.Error == "users_not_found" {
+			return status, nil
+		}
+		return envelope{}, fmt.Errorf("Slack %s: API rejected the request", method)
+	}
+	if json.Unmarshal(data, result) != nil {
+		return envelope{}, fmt.Errorf("Slack %s: invalid response", method)
+	}
+	return status, nil
+}
+
+func (c *Client) workspace(ctx context.Context) (string, error) {
+	var result struct {
+		TeamID string `json:"team_id"`
+	}
+	if _, err := c.call(ctx, "auth.test", nil, nil, &result); err != nil {
+		return "", err
+	}
+	if result.TeamID == "" {
+		return "", fmt.Errorf("Slack auth.test: workspace team_id missing")
+	}
+	if !validSlackID(result.TeamID) {
+		return "", fmt.Errorf("Slack auth.test: invalid workspace team_id")
+	}
+	return result.TeamID, nil
+}
+
+func (c *Client) lookup(ctx context.Context, email string) (*user, error) {
+	var result struct {
+		User *user `json:"user"`
+	}
+	if _, err := c.call(ctx, "users.lookupByEmail", url.Values{"email": {email}}, nil, &result); err != nil {
+		return nil, err
+	}
+	return result.User, nil
+}
+
+func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
+	var dm struct {
+		Channel struct {
+			ID string `json:"id"`
+		} `json:"channel"`
+	}
+	if _, err := c.call(ctx, "conversations.open", nil, map[string]string{"users": recipient}, &dm); err != nil {
+		return "", err
+	}
+	if !validSlackID(dm.Channel.ID) {
+		return "", fmt.Errorf("Slack conversations.open: invalid or missing DM channel")
+	}
+	return dm.Channel.ID, nil
+}
+
+func (c *Client) writeDM(ctx context.Context, channel, ts, text string) (string, error) {
+	method := "chat.postMessage"
+	body := map[string]any{"channel": channel, "text": text, "unfurl_links": false, "unfurl_media": false}
+	if ts != "" {
+		method = "chat.update"
+		body["ts"] = ts
+	}
+	var message struct {
+		Channel string `json:"channel"`
+		TS      string `json:"ts"`
+	}
+	if _, err := c.call(ctx, method, nil, body, &message); err != nil {
+		return "", err
+	}
+	if message.Channel != channel || message.TS == "" || (ts != "" && message.TS != ts) {
+		return "", fmt.Errorf("Slack %s: invalid DM receipt", method)
+	}
+	return message.TS, nil
+}
+
+func (c *Client) testDM(ctx context.Context, recipient string) error {
+	channel, err := c.openDM(ctx, recipient)
+	if err != nil {
+		return err
+	}
+	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.")
+	if err != nil {
+		return err
+	}
+	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).")
+	return err
+}

@@ -2,6 +2,9 @@ package github
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +12,21 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestRunGHWithNoEnvironStripsSlackToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntest \"${METRONOME_SLACK_BOT_TOKEN-unset}\" = unset\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	if _, err := runGH(t.Context(), nil, "acme/example", "pr", "list"); err != nil {
+		t.Fatal("gh inherited the Slack token", err)
+	}
+}
 
 const prList = `[
   {"number": 3, "headRefOid": "old", "isDraft": false, "state": "CLOSED", "updatedAt": "2026-11-26T10:00:00Z", "reviews": [], "statusCheckRollup": []},

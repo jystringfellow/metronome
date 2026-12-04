@@ -574,6 +574,18 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	return mux
 }
 
+func rejectReservedRequestID(w http.ResponseWriter, r *http.Request) bool {
+	for _, value := range r.Header.Values(HeaderRequestID) {
+		for key := range strings.SplitSeq(value, ",") {
+			if strings.HasPrefix(strings.TrimSpace(key), "slack:") {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "reserved idempotency key"})
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type call struct {
 	actor     string
 	requestID string
