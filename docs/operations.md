@@ -96,8 +96,9 @@ than `serve`), declared secret mounts, explicit `--db-env` and `--secret-files-o
 offline pre-check use `metronome --as example config check FILE` with nonblank placeholders where only
 presence is checked; App keys must still be valid and files-only delivery must obey the guard.
 
-Continue with normal deployment validation. The offline check doesn't open a DB, replay events or
-acquire a lock. It doesn't check post-replay `applyInstance` limits or release settings, stored
+Continue with normal deployment validation. The offline check validates file members but cannot
+detect clashes involving stored or runtime identities. It doesn't open a DB, replay events or
+acquire a lock, or check post-replay `applyInstance` limits or release settings, stored
 `adopt_label` collisions, owner seeding, stored-loop clashes or target drift, the under-eight-byte
 Notion token runtime disable, or live provider access (`metronome slack check`, for example).
 See [instance configuration](configuration.md#check-an-instance-before-startup) for examples.

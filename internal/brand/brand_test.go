@@ -17,14 +17,14 @@ func TestCheckBrandAssetsIndependently(t *testing.T) {
 	config := &Config{Logo: "invalid\npath", LogoDark: "missing.svg", Favicon: "missing.png", Theme: "missing.css"}
 	issues := &validation.Issues{All: true}
 	config.Check(issues)
-	if assets := LoadWith(config, t.TempDir(), issues); assets != nil {
+	if assets := LoadWith(config, t.TempDir(), issues.Scope("instance", "")); assets != nil {
 		t.Fatal("invalid assets were loaded")
 	}
 	var paths []string
 	for _, issue := range issues.List {
 		paths = append(paths, issue.Path)
 	}
-	if !slices.Equal(paths, []string{"branding.logo", "branding.logo_dark", "branding.favicon", "branding.theme"}) {
+	if !slices.Equal(paths, []string{"branding.logo", "instance.branding.logo_dark", "instance.branding.favicon", "instance.branding.theme"}) {
 		t.Fatalf("paths = %v", paths)
 	}
 }

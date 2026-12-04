@@ -509,6 +509,16 @@ Missing review access, incomplete or wrong-head activity, and failed reads or ca
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
 
+The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
+slice in `pr_open` with its Execute slot and does not open an ask. `threads` lists unanswered trusted threads;
+`pending` keeps the current list (possibly empty) while replies are queued. `unknown` shows why the poll
+could not decide and marks any previous thread evidence stale. A no-checks snapshot can expose a blocker
+only if green checks are already recorded for that head, and never admits the slice.
+
+Leaving `pr_open` or changing the recorded PR or head removes the hold, including on manual review entry.
+The poller also clears it when the held PR becomes a draft, closes, merges, or is confirmed missing by PR
+number. A branch snapshot for another PR or a failed fetch does not establish that the held PR ended.
+
 On the slice's recorded, open PR, Metronome captures trusted commands during the hold, in review, or back in
 rework, including while queued, running, submitted, or waiting for checks on the rework head. The held window
 starts at `ReadySince`, the recorded time checks are green on a non-draft PR; if checks were already green
@@ -970,8 +980,8 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override baseline answers and are pinned with the revision after display. Changed answers that affect slices queue an amend and hold those slices. If a patch is pending, this tool instead approves the displayed patch at its exact amend revision and accepts no overrides. |
 | `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |
-| `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
-| `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
+| `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses before confirmation at Plan capacity (including 0/0) or for a PR-backed item without earlier work. Rechecks eligibility, PR references and backlog scope before writing. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
+| `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. Re-reads these before writing and sends the confirmed status, revision and run to the tracker. |
 | `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
@@ -1005,8 +1015,19 @@ The handoff tools re-read the [handoff previews](#hand-off-to-another-runner) an
 sets as `expected`, so a change between the final read and the write also requires a new confirmation.
 
 Owner changes and direct release completion also check `expected_owner` or `expected_wait` at the tracker.
-Plan start checks `expected_authored` there, pinning the ordered backlog-authored slices or explicitly
-pinning no proposal. Assignment and question writes only re-read the confirmed details before writing.
+`POST /v1/plan/start` and `POST /v1/items/{id}/plan/drop` accept `expected_status`, `expected_revision`
+(the last recorded proposal revision, 0 before any proposal), and `expected_plan_run` (empty means no
+open planning run). MCP sends all three after re-reading; start also sends `expected_authored`, pinning
+the ordered backlog-authored slices or explicitly pinning no proposal. A start with any condition needs a
+nonblank item ID. On mismatch the tracker returns 409 without applying the command. It checks current
+state after housekeeping, not history: an intervening claim that expires can restore the same tuple.
+The tuple does not fence declines without re-proposal, newly raised independent asks or metadata-only Ready edits.
+
+With any of the three new fields, an exact retry with the same request ID, actor, item and conditions
+(and the same workstream argument and authored scope on start) returns the original events as a duplicate.
+Other uses of that key for a conditioned retry conflict; reserved keys remain forbidden. With all three
+omitted, including an `expected_authored`-only start, the tracker keeps legacy event payloads and replay.
+Assignment and question writes only re-read the confirmed details before writing.
 Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
 or a running slice. Release reports and other fact-recording commands remain CLI-only.
 
@@ -1018,11 +1039,26 @@ the tracker separately decides whether the signed-in actor may apply a proposal 
 `merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
 link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is
 an accepted gap under the cached-login rule. Exported GitHub tokens and Metronome environment settings
-are not passed to `gh`. The tool rechecks green checks, review at the recorded head, mergeability and the
-base rules. It refuses merge queues,
-classic branch protection or unknown queue status. From the repository's and branch rules' common
+are not passed to `gh`. The tool requires the current merge ask and an approved slice with matching
+recorded head and approval SHAs. It rechecks the tracker target and reviewer policy after confirmation,
+then rechecks live readiness and the confirmed base and method before submitting the exact head to GitHub.
+Unlike the poller's readiness heuristics, manual confirmation requires `MERGEABLE` and `CLEAN`, complete
+head-bound checks and reviews, required current-head approvals, no changes requested or unresolved threads,
+and all configured required AI reviewers done on that head. At preview and again after confirmation,
+it reads the active base-branch rules and requires green evidence for every required status check,
+including the specified GitHub App when a rule names one. A missing check blocks the merge even if
+GitHub still reports `CLEAN`. The tool refuses merge queues, classic branch protection, and rules it
+cannot read or evaluate. From the repository's and branch rules' common
 methods it prefers merge, then squash, then rebase. If the response is lost, check the PR before trying
 again. The usual GitHub poll records successful merges and closes their asks.
+
+If the maintainer merges directly on GitHub when repository rules allow it, verify the board's approved
+slice points to the exact repository and PR number. Verify that `pr.head_sha == pr.approved_sha` is
+nonempty and matches the live `headRefOid`. On that head require all current required checks green and
+the same clean merge and settled review conditions. If any fact is unknown or changes, stop. Use an
+expected-head merge (for example, `gh pr merge --match-head-commit SHA`) without bypassing protection.
+This does not relax the all-slices merge-ask gate. After the merge, the poller or an operator records
+it, never a runner; verify that the board shows it merged.
 
 ## Sign-in and child credentials
 

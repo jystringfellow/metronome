@@ -149,7 +149,7 @@ const (
 )
 
 func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, issues *validation.Issues) *LoopRegistry {
-	before := len(issues.List)
+	before := issues.Count()
 	commands := cfg.compileCommands(issues)
 	if issues.Stopped() {
 		return nil
@@ -191,7 +191,7 @@ func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, 
 			}
 		}
 	}
-	if len(issues.List) != before {
+	if issues.Count() != before {
 		return nil
 	}
 	return p

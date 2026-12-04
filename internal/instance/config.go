@@ -87,6 +87,7 @@ func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
 
 type Workstream struct {
 	Owners       []string                   `json:"owners"`
+	Members      []string                   `json:"members"`
 	Release      *flow.ReleaseSettings      `json:"release"`
 	Repos        *[]string                  `json:"repos"`
 	Groups       *[]string                  `json:"groups"`
@@ -111,6 +112,7 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	wire := struct {
 		*workstream
 		Manager  json.RawMessage `json:"manager"`
+		Members  json.RawMessage `json:"members"`
 		PlanGate json.RawMessage `json:"plan_gate"`
 	}{workstream: (*workstream)(ws)}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -140,6 +142,14 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	if wire.Manager != nil {
 		if err := json.Unmarshal(wire.Manager, &ws.Manager); err != nil {
 			return fmt.Errorf("workstream %s manager: %w", ws.Name, err)
+		}
+	}
+	if wire.Members != nil {
+		if !utf8.Valid(wire.Members) {
+			return &memberDecodeError{ws.Name, "identities must be valid UTF-8"}
+		}
+		if err := json.Unmarshal(wire.Members, &ws.Members); err != nil {
+			return &memberDecodeError{ws.Name, "expected a list of identities"}
 		}
 	}
 	if wire.PlanGate != nil {
@@ -245,10 +255,10 @@ func checkReviews(data []byte, issues *validation.Issues) {
 		})
 	}
 	_ = readObject(data, func(key string, value json.RawMessage) error {
-		switch strings.ToLower(key) {
-		case "workstream_defaults":
+		switch {
+		case strings.EqualFold(key, "workstream_defaults"):
 			check(value, issues.Scope("workstream_defaults", "workstream_defaults"))
-		case "workstreams":
+		case strings.EqualFold(key, "workstreams"):
 			var entries []json.RawMessage
 			if json.Unmarshal(value, &entries) == nil {
 				for index, entry := range entries {
@@ -517,6 +527,15 @@ func (cfg Config) Check(data []byte, issues *validation.Issues) {
 		checkActors(ws.Owners, issues.Scope(path+".owners", "workstream "+ws.Name+" owners"))
 		if issues.Stopped() {
 			return
+		}
+		members := map[string]bool{}
+		for memberIndex, member := range ws.Members {
+			if !flow.ValidMember(member) || members[member] {
+				if issues.Add(validation.Path(path, "members", memberIndex), fmt.Errorf("workstream %d members: invalid or duplicate member identity", index+1), "invalid or duplicate member identity") {
+					return
+				}
+			}
+			members[member] = true
 		}
 		if ws.Release != nil {
 			if err := ws.Release.Validate(); err != nil {

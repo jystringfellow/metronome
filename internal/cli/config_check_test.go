@@ -97,6 +97,7 @@ func TestConfigCheckParity(t *testing.T) {
 		flags                               []string
 		setup                               func(*testing.T)
 		checkCode, storeCalls               int
+		hidden                              string
 	}{
 		{name: "db conflict", body: checkBase, flags: []string{"--db", "example.db", "--db-env", "METRONOME_DB"}, serveMessage: "mutually exclusive", checkPath: "--db-env"},
 		{name: "db unset", body: checkBase, flags: []string{"--db-env", "METRONOME_DB"}, serveMessage: "unset or empty", checkPath: "--db-env"},
@@ -109,6 +110,12 @@ func TestConfigCheckParity(t *testing.T) {
 		{name: "app assignee", body: checkFixture(checkGitHub), setup: setCheckApp, serveMessage: "publishing requires assignee", checkPath: "connectors.0.assignee"},
 		{name: "policy veto", body: checkFixture(`"connectors":[{"name":"fixture-value","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_AUTH"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_AUTH", "fixture-value") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.0.name"},
 		{name: "defaults", body: checkFixture(`"workstream_defaults":{"review":{"fix_command":"invalid"}}`), serveMessage: "workstream_defaults: invalid", checkPath: "workstream_defaults.review.fix_command"},
+		{name: "folded workstreams", body: checkFixture(`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`), serveMessage: "invalid review quiet_period", checkPath: "workstreams.0.review.quiet_period"},
+		{name: "folded defaults", body: checkFixture(`"workſtream_defaults":{"review":{"trust":[]}}`), serveMessage: "empty review trust list", checkPath: "workstream_defaults.review.trust"},
+		{name: "invalid member", body: checkFixture(`"workstreams":[{"name":"default","members":[" example-member "]}]`), serveMessage: "workstream 1 members: invalid or duplicate member identity", checkPath: "workstreams.0.members.0", hidden: "example-member"},
+		{name: "duplicate member", body: checkFixture(`"workstreams":[{"name":"default","members":["example-member","example-member"]}]`), serveMessage: "workstream 1 members: invalid or duplicate member identity", checkPath: "workstreams.0.members.1", hidden: "example-member"},
+		{name: "member with HTTP token", body: checkFixture(`"workstreams":[{"name":"default","members":["person-opaque-example"]}],"connectors":[{"name":"http","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_VALUE"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_VALUE", "opaque-example") }, serveMessage: "workstream 1 members: invalid member identity", checkPath: "workstreams.0.members.0", hidden: "opaque-example"},
+		{name: "member with mounted Notion token", body: checkFixture(`"workstreams":[{"name":"default","members":["[redacted]"]}],` + checkNotion), flags: []string{"--secret-file", "EXAMPLE_CREDENTIAL"}, setup: func(t *testing.T) { writeSecretTestFile(t, "EXAMPLE_CREDENTIAL", "[redacted]") }, serveMessage: "workstream 1 members: invalid member identity", checkPath: "workstreams.0.members.0", hidden: "[redacted]"},
 		{name: "Slack", body: checkFixture(checkSlack), serveMessage: "slack requires METRONOME_SLACK_BOT_TOKEN", checkPath: "slack.METRONOME_SLACK_BOT_TOKEN"},
 		{name: "Notion DB collision", body: checkFixture(checkNotion), flags: []string{"--db-env", "EXAMPLE_CREDENTIAL"}, setup: func(t *testing.T) { t.Setenv("EXAMPLE_CREDENTIAL", "example-neutral-value") }, serveMessage: "cannot also be used by --db-env", checkPath: "--db-env"},
 		{name: "secret file", body: checkBase, flags: []string{"--secret-file", "PATH"}, serveMessage: "invalid --secret-file name", checkPath: "--secret-file.0"},
@@ -142,18 +149,32 @@ func TestConfigCheckParity(t *testing.T) {
 			if code != want || stdout != "" || !strings.Contains(diagnostic, test.checkPath+":") || outer != 0 || inner != 0 {
 				t.Fatalf("check exit=%d, store=%d, sqlite=%d, stdout=%q, stderr=%s", code, outer, inner, stdout, diagnostic)
 			}
+			if test.hidden != "" && strings.Contains(out.String()+stderr.String()+stdout+diagnostic, test.hidden) {
+				t.Fatal("diagnostics included the rejected identity or credential")
+			}
 		})
 	}
 }
 
 func TestConfigCheckDecodeBoundary(t *testing.T) {
 	clearCheckApp(t)
+	const secret = `fixture"key\example`
+	t.Setenv("EXAMPLE_CREDENTIAL", secret)
+	encodedSecret, err := json.Marshal(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct{ name, body, diagnostic string }{
 		{"syntax", `{"version":]`, "<root>: invalid JSON at byte"},
 		{"truncated", `{"version":`, "<root>: incomplete JSON at byte"},
 		{"trailing", `{"version":9} {}`, "<root>: expected exactly one JSON value"},
 		{"unknown", `{"version":9,"workstream_defaults":{"review":{"unexpected":true}}}`, "workstream_defaults.review.unexpected: unknown field"},
 		{"type", `{"version":9,"connectors":[{"kind":"http","allowed_prefixes":[false]}]}`, "connectors.0.allowed_prefixes.0: incorrect JSON type"},
+		{"WIQL map type", `{"version":9,"connectors":[{"kind":"ado","wiql":{"ready":5}}]}`, "connectors.0.wiql.ready: incorrect JSON type"},
+		{"Notion map type", `{"version":9,"connectors":[{"kind":"notion","status_map":{"claimed":5}}]}`, "connectors.0.status_map.claimed: incorrect JSON type"},
+		{"secret map key", fmt.Sprintf(`{"version":9,"connectors":[{"kind":"notion","token_env":"EXAMPLE_CREDENTIAL","status_map":{%s:5}}]}`, encodedSecret), "connectors.0.status_map.[redacted]: incorrect JSON type"},
+		{"member type", `{"version":9,"workstreams":[{"Members":[false]}]}`, "workstreams.0.members: invalid configuration: expected a list of identities"},
+		{"member UTF-8", "{\"version\":9,\"workstreams\":[{\"members\":[\"\xff\"]}]}", "workstreams.0.members: invalid configuration: identities must be valid UTF-8"},
 		{"trust type", `{"version":9,"workstream_defaults":{"review":{"trust":false}}}`, "workstream_defaults.review.trust: incorrect JSON type"},
 		{"duplicates", `{"version":9,"teams":[],"Teams":[]}`, "teams: invalid configuration"},
 		{"utf8 footer", "{\"version\":9,\"workstreams\":[{\"review\":{\"reply_footer\":\"\xff\"}}]}", "workstreams.0.review.reply_footer: invalid configuration"},
@@ -162,6 +183,9 @@ func TestConfigCheckDecodeBoundary(t *testing.T) {
 			code, stdout, diagnostic := checkRun(t, writeCheckFile(t, test.body), "--secret-file", "invalid.mount")
 			if code != 3 || stdout != "" || !strings.HasPrefix(diagnostic, test.diagnostic) || strings.Count(diagnostic, "\n") != 1 {
 				t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, diagnostic)
+			}
+			if strings.Contains(diagnostic, secret) || strings.Contains(diagnostic, strings.Trim(strconv.Quote(secret), `"`)) || strings.Contains(diagnostic, string(encodedSecret[1:len(encodedSecret)-1])) {
+				t.Fatal("decode diagnostic leaked a credential")
 			}
 		})
 	}
@@ -176,6 +200,28 @@ func TestConfigCheckDecodeBoundary(t *testing.T) {
 	for _, args := range [][]string{{"config"}, {"config", "oops"}, {"config", "check"}, {"config", "check", "first", "second"}, {"config", "check", "--invalid", "file"}, {"config", "check", "--secret-files-only=oops", "file"}, {"config", "check", "--db"}} {
 		if code := Run(t.Context(), args, io.Discard, io.Discard); code != 2 {
 			t.Errorf("%v: exit=%d", args, code)
+		}
+	}
+}
+
+func TestConfigCheckCollectsMemberAndLoopErrors(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	t.Setenv("EXAMPLE_CREDENTIAL", "tiny")
+	body := checkFixture(checkSlack + `,"workstreams":[{"name":"default","members":[" invalid-member ","duplicate-member","duplicate-member","tiny-member"]}],` + strings.Replace(checkNotion, `"databases":["aabbccddeeff00112233445566778899"]`, `"databases":["invalid"]`, 1))
+	path := writeCheckFile(t, body)
+	code, out, diagnostic := checkRun(t, path, "--secret-files-only")
+	if code != 3 || out != "" || strings.Count(diagnostic, "\nslack:") != 1 || strings.Contains(diagnostic, "slack.METRONOME_SLACK_BOT_TOKEN:") {
+		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out, diagnostic)
+	}
+	for _, field := range []string{"connectors.0.databases.0", "workstreams.0.members.0", "workstreams.0.members.2", "workstreams.0.members.3"} {
+		if !strings.Contains(diagnostic, field+":") {
+			t.Errorf("missing path %s", field)
+		}
+	}
+	for _, value := range []string{"invalid-member", "duplicate-member", "tiny"} {
+		if strings.Contains(diagnostic, value) {
+			t.Error("diagnostic included a rejected identity or credential")
 		}
 	}
 }

@@ -822,8 +822,16 @@ func TestBoardDeviceFlow(t *testing.T) {
 		t.Fatal("device refusals wrote events")
 	}
 	operator := "Bearer " + f.token("operator", "operator-sub", time.Minute)
+	const members = "/v1/workstreams/default/members"
+	f.request(boardRequest{method: "POST", path: members + "/add", authorization: operator, body: `{"actor":"member"}`}).check(t, 200)
+	pending = f.started().cookies[0]
+	f.finish(pending, map[string]any{"id_token": f.token("member", "member-sub", time.Minute)}).check(t, 403, "-"+pendingCookie)
 	f.request(boardRequest{method: "POST", path: "/v1/workstreams/default/owners/add", authorization: operator, body: `{"actor":"pat"}`}).check(t, 200)
 	owner := f.signIn("pat", "pat-sub", time.Minute)
+	f.request(boardRequest{method: "GET", path: members, cookies: []*http.Cookie{owner}}).check(t, 403)
+	markedMember := f.marked(members+"/remove", owner)
+	markedMember.body = `{"actor":"member"}`
+	f.request(markedMember).check(t, 403)
 	f.request(boardRequest{method: "POST", path: "/v1/workstreams/default/owners/remove", authorization: operator, body: `{"actor":"pat"}`}).check(t, 200)
 	seq = f.eng.LastSeq()
 	read := boardRequest{method: "GET", path: "/v1/whoami", cookies: []*http.Cookie{owner}}

@@ -225,7 +225,7 @@ func ruleCommandEvent(ev Event) bool {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited:
@@ -248,6 +248,18 @@ func (s *State) applyManagement(ev Event) error {
 		return errUnknown("workstream", ref.Workstream)
 	}
 	switch ev.Type {
+	case EvMemberAdded, EvMemberRemoved:
+		var change memberChange
+		if err := json.Unmarshal(ev.Data, &change); err != nil {
+			return err
+		}
+		if ev.Type == EvMemberAdded {
+			if !slices.Contains(ws.RuntimeMembers, change.Actor) {
+				ws.RuntimeMembers = append(slices.Clone(ws.RuntimeMembers), change.Actor)
+			}
+		} else {
+			ws.RuntimeMembers = without(ws.RuntimeMembers, change.Actor)
+		}
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded:
 		var p ownerChange
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -334,6 +346,10 @@ func WithInstanceConfig(ctx context.Context) context.Context {
 }
 
 func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn func(*decider, *Workstream) error) (Result, error) {
+	return e.manageChecked(ctx, actor, requestID, name, nil, fn)
+}
+
+func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name string, check func() error, fn func(*decider, *Workstream) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
@@ -343,13 +359,18 @@ func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn f
 	if ws == nil {
 		return Result{}, errUnknown("workstream", name)
 	}
-	if !e.canManage(ws, actor) && ctx.Value(instanceConfigKey{}) != true {
-		if start, ok := e.requestStart(requestID); ok {
+	if !e.canManage(ws, actor) && (check != nil || ctx.Value(instanceConfigKey{}) != true) {
+		if start, ok := e.requestStart(requestID); ok && check == nil {
 			if _, err := e.proposalReplay(ctx, actor, requestID, start, proposalOp{}); err != nil {
 				return Result{}, err
 			}
 		}
 		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return Result{}, err
+		}
 	}
 	return e.executeScoped(ctx, actor, requestID, name, false, proposalOp{}, nil, func(d *decider) error { return fn(d, ws) })
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,87 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+type holdHealthSource struct {
+	github.ReviewSource
+	err error
+}
+
+func (*holdHealthSource) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
+	return &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksSuccess}, nil
+}
+
+func (source *holdHealthSource) Activity(context.Context, string, int) (*github.Activity, error) {
+	if source.err != nil {
+		return nil, source.err
+	}
+	return &github.Activity{HeadSHA: "head-a", Viewer: "example[bot]", Visibility: "PRIVATE", Threads: []github.Thread{
+		{ID: "T1", Comments: []github.Comment{{ID: "C1", Author: github.Author{Login: "sam", Person: true}, Body: "Add a test"}}},
+	}}, nil
+}
+
+func TestPollHealthReportsReviewHold(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat",
+		Slices: []flow.SliceSpec{{Title: "Example slice", Repo: "acme/app"}}}}))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+	ok(eng.Submit(ctx, "runner", "", "R1", "example"))
+	health := supervise.NewHealth(clock, nil)
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, nil)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(svc)}
+	var output bytes.Buffer
+	app := &app{client: client, out: &output, errOut: io.Discard, now: clock}
+	source := &holdHealthSource{}
+	poller := github.Poller{Client: client, Source: source, Reviews: source, Now: clock}
+	loop := supervise.Loop{Name: "github poll", Kind: "github_poll", Every: time.Minute, Round: func(ctx context.Context) error {
+		return app.pollOnce(ctx, poller)
+	}}
+	round := func() supervise.LoopStatus {
+		t.Helper()
+		supervise.Run(ctx, []supervise.Loop{loop}, supervise.Options{Now: clock, Health: health, Wait: func(context.Context, time.Duration) error {
+			return context.Canceled
+		}})
+		var board api.Board
+		if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Loops) != 1 || board.Loops[0].Kind != "github_poll" {
+			t.Fatal(board.Loops, err)
+		}
+		return board.Loops[0]
+	}
+	for index := 0; index < 2; index++ {
+		if got := round(); got.State != "healthy" || !strings.Contains(got.Summary, "held: 1 on threads (I1.1)") || !got.NextRunAt.Equal(now.Add(time.Minute)) {
+			t.Fatal(got)
+		}
+	}
+	output.Reset()
+	if err := app.board(ctx, nil); err != nil || !strings.Contains(output.String(), "I1.1: review held: a trusted review thread is unanswered (1 threads)") {
+		t.Fatal(output.String(), err)
+	}
+	now = now.Add(time.Minute)
+	source.err = errors.New("activity read failed")
+	if got := round(); got.State != "failing" || got.Failures != 1 || !got.NextRunAt.Equal(now.Add(time.Second)) ||
+		!strings.Contains(got.LastError, "held: 1 on unknown (I1.1: review activity unavailable); first:") {
+		t.Fatal(got)
+	}
+}
 
 func TestPollHealthReportsRequiredChecksUnavailable(t *testing.T) {
 	const notice = "required-check data unavailable for acme/app#7"

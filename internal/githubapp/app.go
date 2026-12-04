@@ -103,7 +103,7 @@ func LoadWith(getenv func(string) string, readFile func(string) ([]byte, error),
 	if id == "" && installation == "" && key == "" && path == "" {
 		return nil
 	}
-	before := len(issues.List)
+	before := issues.Count()
 	if id == "" || strings.ContainsFunc(id, unicode.IsSpace) {
 		if issues.Add(prefix+"ID", fmt.Errorf("%sID must be nonempty and contain no whitespace", prefix)) {
 			return nil
@@ -134,7 +134,7 @@ func LoadWith(getenv func(string) string, readFile func(string) ([]byte, error),
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback(parsed.Hostname()))) {
 		issues.Add("METRONOME_GITHUB_API_URL", fmt.Errorf("METRONOME_GITHUB_API_URL must be an absolute HTTPS URL (HTTP only on loopback)"))
 	}
-	if len(issues.List) != before {
+	if issues.Count() != before {
 		return nil
 	}
 	if installation != "" {

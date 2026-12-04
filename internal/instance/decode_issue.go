@@ -13,6 +13,14 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+type memberDecodeError struct {
+	workstream, message string
+}
+
+func (err *memberDecodeError) Error() string {
+	return fmt.Sprintf("workstream %s members: %s", err.workstream, err.message)
+}
+
 func DecodeIssue(data []byte, err error) (string, string) {
 	var syntax *json.SyntaxError
 	if errors.As(err, &syntax) {
@@ -20,6 +28,10 @@ func DecodeIssue(data []byte, err error) (string, string) {
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 		return "<root>", fmt.Sprintf("incomplete JSON at byte %d", len(data)+1)
+	}
+	var members *memberDecodeError
+	if errors.As(err, &members) {
+		return decodePath(data, reflect.TypeFor[Config](), "", err), "invalid configuration: " + members.message
 	}
 	text := err.Error()
 	if strings.HasPrefix(text, "expected exactly one JSON value") {
@@ -81,7 +93,12 @@ func decodePath(data []byte, target reflect.Type, path string, err error) string
 	if _, suffix, found := strings.Cut(err.Error(), "json: unknown field "); found {
 		unknown, _ = strconv.Unquote(suffix)
 	}
-	fields := reflect.VisibleFields(target)
+	var fields []reflect.StructField
+	if target.Kind() == reflect.Struct {
+		fields = reflect.VisibleFields(target)
+	}
+	var members *memberDecodeError
+	memberFailure := target == reflect.TypeFor[Workstream]() && errors.As(err, &members)
 	result := path
 	_ = readObject(data, func(key string, raw json.RawMessage) error {
 		if result != path {
@@ -91,6 +108,10 @@ func decodePath(data []byte, target reflect.Type, path string, err error) string
 			if probe(raw, target.Elem()) {
 				result = decodePath(raw, target.Elem(), childPath(key), err)
 			}
+			return nil
+		}
+		if memberFailure && strings.EqualFold(key, "members") {
+			result = childPath("members")
 			return nil
 		}
 		for _, field := range fields {

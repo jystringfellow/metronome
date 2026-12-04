@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -53,6 +54,7 @@ Service:
         including referenced branding, WIQL, key and secret files. --db/--db-env conflict: 3 here, 2 in serve.
         Reports one decode error or all post-decode errors, by path. Missing/blank connector tokens
         (stricter than serve), the Slack bot token when configured, declared mounts and --db-env fail.
+        Checks file members, not clashes involving stored members or runtime state.
         Uses this machine's flags/env, not the pod's: --as, METRONOME_ACTOR, then $USER when actor is omitted;
         also METRONOME_GITHUB_APP_* (when activated), Slack and connector envs, and --secret-files-only.
         CI may have $USER where a container does not. Use pod flags/env/mounts, or --as and nonblank
@@ -93,7 +95,9 @@ Workstreams:
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream list [--group NAME] [--json]  limits and usage per workstream
+  workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
+  workstream members list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
   dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--param KEY=VALUE ... | --no-params]
@@ -554,7 +558,7 @@ func (a *app) serve(ctx context.Context) error {
 	cfg, branding, registry, defaults, db := prepared.cfg, prepared.branding, prepared.registry, prepared.defaults, prepared.db
 	slackToken, slackAppToken, connectorSecrets := prepared.slackToken, prepared.slackAppToken, prepared.connectorSecrets
 	health := supervise.NewHealth(a.now, a.redact)
-	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
+	notionTokens := prepared.notionTokens
 	if len(connectorSecrets) != 0 {
 		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
 		sortSecrets(a.intakeStderrSecrets)
@@ -597,9 +601,22 @@ func (a *app) serve(ctx context.Context) error {
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
+	engineConfig.SafeIdentity = prepared.safeIdentity
+	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
+	engineConfig.ServiceActors = map[string]bool{}
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
 			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
+			engineConfig.ServiceActors[actor] = true
+		}
+	}
+	for _, command := range cfg.Commands {
+		engineConfig.ServiceActors[command.Actor] = true
+	}
+	for _, ws := range cfg.Workstreams {
+		engineConfig.Members[ws.Name] = ws.Members
+		for _, dispatcher := range ws.Dispatch {
+			engineConfig.ServiceActors[dispatcher.Actor] = true
 		}
 	}
 	if a.auth != nil {
@@ -824,6 +841,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 			note, incomplete := b.ReviewReads[sl.ID]
 			if incomplete {
 				reviewNotes = append(reviewNotes, reviewReadLine(sl.ID, note))
+			}
+			if hold := sl.ReviewHold; hold != nil {
+				reviewNotes = append(reviewNotes, fmt.Sprintf("%s: review held: %s (%d threads)", sl.ID, hold.Reason, len(hold.Threads)))
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl, incomplete), slots(sl), dash(sl.RunID), pr, sl.Title)
 		}
@@ -1694,16 +1714,43 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 		if len(res.RequiredChecksUnavailable) > 0 {
 			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
 		}
+		held := heldReviewSummary(res.Held)
 		if err != nil {
-			return fmt.Errorf("%w%s; first: %s", err, notice, res.Errors[0])
+			return fmt.Errorf("%w%s%s; first: %s", err, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
 		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary + notice)
+		reporter.Summarize(summary + held + notice)
 	}
 	return err
+}
+
+func heldReviewSummary(held map[string]github.HeldReview) string {
+	if len(held) == 0 {
+		return ""
+	}
+	byKind := map[string][]string{}
+	for _, id := range slices.Sorted(maps.Keys(held)) {
+		observation := held[id]
+		detail := id
+		if observation.Kind == flow.ReviewHoldUnknown {
+			detail += ": " + observation.Reason
+		}
+		byKind[observation.Kind] = append(byKind[observation.Kind], detail)
+	}
+	var groups []string
+	for _, kind := range []string{flow.ReviewHoldUnknown, flow.ReviewHoldThreads, flow.ReviewHoldPending} {
+		if details := byKind[kind]; len(details) > 0 {
+			groups = append(groups, fmt.Sprintf("%d on %s (%s)", len(details), kind, strings.Join(details, ", ")))
+		}
+	}
+	segment := []rune("; held: " + strings.Join(groups, ", "))
+	if len(segment) > 120 {
+		return string(segment[:119]) + "…"
+	}
+	return string(segment)
 }
 
 func (a *app) printPoll(res github.PollResult) error {
@@ -1759,11 +1806,17 @@ func mergeSource(source github.Source) github.MergeSource {
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|owners")
+		return usagef("usage: workstream create|set|list|show|owners|members")
 	}
 	sub := args[0]
 	if sub == "owners" {
 		return a.workstreamOwners(ctx, args[1:])
+	}
+	if sub == "members" {
+		return a.workstreamMembers(ctx, args[1:])
+	}
+	if sub == "show" {
+		return a.workstreamShow(ctx, args[1:])
 	}
 	fs := newFlags("workstream " + sub)
 	if sub == "list" {
@@ -1819,7 +1872,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list")
+		return usagef("usage: workstream create|set|list|show|owners|members")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string

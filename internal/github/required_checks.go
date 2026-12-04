@@ -13,7 +13,12 @@ import (
 	"time"
 )
 
-const requiredChecksQuery = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId workflow{name}}}} ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}`
+const (
+	requiredChecksPrefix = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$number) checkSuite{`
+	requiredChecksSuffix = `workflowRun{databaseId workflow{name}}}} ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}`
+	requiredChecksQuery  = requiredChecksPrefix + requiredChecksSuffix
+	mergeChecksQuery     = requiredChecksPrefix + `app{databaseId} ` + requiredChecksSuffix
+)
 
 type RequiredCheckReader interface {
 	RequiredChecks(ctx context.Context, snap *Snapshot) error
@@ -28,7 +33,7 @@ type checkObs struct {
 	typename, workflow, name, context, status, conclusion, state string
 	started, completed                                           time.Time
 	required                                                     bool
-	runID                                                        int64
+	runID, appID                                                 int64
 }
 
 func (check checkObs) result() Checks {
@@ -105,24 +110,29 @@ func (snap *Snapshot) requiredOnlyUnstable() bool {
 }
 
 func (g GH) RequiredChecks(ctx context.Context, snap *Snapshot) error {
-	return g.requiredChecks(ctx, "", snap)
+	obs, err := g.readRequiredChecks(ctx, "", snap, requiredChecksQuery)
+	if err != nil {
+		return err
+	}
+	snap.applyRequiredChecks(obs)
+	return nil
 }
 
-func (g GH) requiredChecks(ctx context.Context, host string, snap *Snapshot) error {
+func (g GH) readRequiredChecks(ctx context.Context, host string, snap *Snapshot, query string) ([]checkObs, error) {
 	owner, name, _ := strings.Cut(snap.Repo, "/")
 	args := []string{"api", "graphql"}
 	if host != "" {
 		args = append(args, "--hostname", host)
 	}
-	data, err := g.call(ctx, snap.Repo, append(args, "--paginate", "-f", "query="+requiredChecksQuery,
+	data, err := g.call(ctx, snap.Repo, append(args, "--paginate", "-f", "query="+query,
 		"-f", "owner="+owner, "-f", "name="+name, "-F", "number="+strconv.Itoa(snap.Number))...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	obs, err := parseRequiredChecks(data, snap.HeadSHA)
-	if err != nil {
-		return err
-	}
+	return parseRequiredChecks(data, snap.HeadSHA)
+}
+
+func (snap *Snapshot) applyRequiredChecks(obs []checkObs) {
 	latest := latestChecks(obs)
 	state, failedAt, unrerunnable, _ := foldChecks(latest, nil)
 	baseline := snap.rerunBaseline()
@@ -155,7 +165,6 @@ func (g GH) requiredChecks(ctx context.Context, host string, snap *Snapshot) err
 	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable = state, failedAt, unrerunnable
 	snap.ChecksRead, snap.AnyRequired, snap.RerunScope, snap.RerunBaseline = true, anyRequired, scope, baseline
 	snap.NonRequiredFailing, snap.NonRequiredPending = slices.Compact(failing), slices.Compact(pending)
-	return nil
 }
 
 type requiredCheckNode struct {
@@ -164,6 +173,7 @@ type requiredCheckNode struct {
 	StartedAt, CreatedAt                     time.Time
 	IsRequired                               *bool
 	CheckSuite                               struct {
+		App         struct{ DatabaseID int64 }
 		WorkflowRun struct {
 			DatabaseID int64
 			Workflow   struct{ Name string }
@@ -257,7 +267,7 @@ func parseRequiredChecks(data []byte, head string) ([]checkObs, error) {
 			run := node.CheckSuite.WorkflowRun
 			obs = append(obs, checkObs{typename: node.Typename, name: node.Name, context: node.Context,
 				status: node.Status, conclusion: node.Conclusion, state: node.State, started: started,
-				required: *node.IsRequired, runID: run.DatabaseID, workflow: run.Workflow.Name})
+				required: *node.IsRequired, runID: run.DatabaseID, workflow: run.Workflow.Name, appID: node.CheckSuite.App.DatabaseID})
 		}
 	}
 }

@@ -37,7 +37,7 @@ func LoadWith(cfg *Config, dir string, issues *validation.Issues) *Assets {
 	if cfg == nil {
 		return nil
 	}
-	before := len(issues.List)
+	before := issues.Count()
 	assets := &Assets{Name: "Metronome", ShowMark: cfg.ShowMark()}
 	if cfg.Name != nil {
 		assets.Name = *cfg.Name
@@ -70,7 +70,7 @@ func LoadWith(cfg *Config, dir string, issues *validation.Issues) *Assets {
 			}
 		}
 	}
-	if len(issues.List) != before {
+	if issues.Count() != before {
 		return nil
 	}
 	return assets

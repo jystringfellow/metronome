@@ -59,6 +59,24 @@ func boardClickAt(page *boardBrowser, x, y int) {
 	page.call("Input.dispatchMouseEvent", params, true)
 }
 
+func TestBoardPageMembers(t *testing.T) {
+	boardBrowserPath(t)
+	cfg := operatedConfig()
+	cfg.Members = map[string][]string{"default": {"pat@example.com", "service"}}
+	cfg.ServiceActors = map[string]bool{"service": true}
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, svc)
+	page.navigate("/?workstream=default")
+	page.waitFor(`document.querySelector('[aria-label="Workstream members"]')?.textContent.includes('pat@example.com')`)
+	page.waitFor(`document.querySelector('[aria-label="Workstream members"]')?.textContent.includes('service (inactive: reserved service identity)')`)
+}
+
 func TestBoardPageCSP(t *testing.T) {
 	boardBrowserPath(t)
 	eng, _ := boardEngine(t)
@@ -820,6 +838,43 @@ func TestBoardPageReviewRead(t *testing.T) {
 	}
 	page.open("/items/I1")
 	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"]') && !document.querySelector(%q)`, dialog))
+}
+
+func TestBoardPageReviewHold(t *testing.T) {
+	boardBrowserPath(t)
+	eng, req := reviewHoldBoardFixture(t)
+	handler := api.Handler(eng)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
+	if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	page := openBoardBrowser(t, handler)
+	page.open("/?workstream=default")
+	const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"] [data-review-hold]')`
+	page.waitFor(card + `?.textContent === 'review held: a trusted review thread is unanswered · app.go:12'`)
+	page.check(`!` + card + `.querySelector('a') && !document.querySelector('[data-kind="slice"][data-id="I1.1"] a a')`)
+	page.open("/items/I1")
+	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"] [aria-label="Review threads"] a')?.href === %q`, req.Threads[0].URL))
+	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+	page.waitFor(`(` + nextStep + `)?.textContent.includes('Waiting on replies to 1 review thread(s).')`)
+}
+
+func TestBoardPageLoopHealthHeld(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	health := supervise.NewHealth(time.Now, nil)
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, nil)
+	loop := supervise.Loop{Name: "github poll", Kind: "github_poll", Every: time.Hour, Round: func(context.Context) error {
+		return errors.New("1 problem(s) in this poll round; held: 1 on unknown (I1.1: review activity unavailable); first: read failed")
+	}}
+	supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+		return context.Canceled
+	}})
+	page := openBoardBrowser(t, svc)
+	page.open("/?workstream=default")
+	page.waitFor(`document.querySelector('.loop-health')?.textContent.includes('held: 1 on unknown (I1.1: review activity unavailable); first: read failed')`)
 }
 
 func TestBoardPageDialogFitsLongContent(t *testing.T) {

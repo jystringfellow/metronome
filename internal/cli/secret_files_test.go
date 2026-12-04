@@ -246,7 +246,7 @@ func TestFileSecretChildScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var connectorSecrets []string
-	notion := a.captureNotionTokens(profiles, &connectorSecrets)
+	notion := a.captureNotionTokens(profiles, a.serveGetenv, &connectorSecrets)
 	for _, provider := range []string{"", "http", "notion"} {
 		var extra []string
 		if provider == "notion" {

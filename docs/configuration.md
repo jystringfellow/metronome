@@ -87,9 +87,11 @@ For an offline fixture, use `--as example` and dummy nonblank values for presenc
 example `EXAMPLE_BEARER=placeholder metronome --as example config check instance.json`. An activated
 GitHub App still needs a valid local key and files-only mode still requires allowed delivery.
 
-A pass says nothing about DB connection, replay or locks. It cannot check `applyInstance` against
-stored state (limits, release settings, `adopt_label` collisions), owner seeding, stored-loop clashes
-or target drift, Notion's under-eight-byte runtime disable, or live provider checks such as
+A pass says nothing about DB connection, replay or locks. It checks file member identities for
+invalid, repeated or credential-bearing values, but not clashes with stored or runtime identities.
+It cannot check `applyInstance` against stored state (limits, release settings, `adopt_label`
+collisions), owner seeding, stored-loop clashes or target drift, Notion's under-eight-byte runtime
+disable, or live provider checks such as
 `metronome slack check`. See [Operations](operations.md#pre-checking-a-deployment).
 
 ## Serve credentials
@@ -207,7 +209,7 @@ for chart checks and image upgrades.
   `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
-  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
+  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `members`, `run_as`,
   `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
@@ -221,6 +223,21 @@ for chart checks and image upgrades.
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
 - `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
   list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
+- `members`: optional per-workstream list of identities, for example `["pat@example.com"]`. Entries
+  must be unique, nonempty, valid UTF-8 of at most 200 bytes, without surrounding whitespace or
+  control characters. Credentials, including run tokens, GitHub tokens and configured connector
+  secrets, are not identities and are rejected. Startup checks file members against the effective
+  connector secrets (including secret files) before opening the store. Runtime adds and removes
+  use the same check.
+  The visible list is the union of this file and persistent runtime entries. Owners and operators
+  can use `metronome workstream members list|add|remove NAME [ACTOR]`. Adding a file entry at runtime
+  gives it both sources; runtime removal clears only the runtime entry and reports if the file
+  still keeps it. To remove a file-only entry, edit the instance file and restart. A collision with
+  an instance, intake, connector, registered-command or file-dispatcher actor, or any workstream's
+  `run_as`, blocks runtime adds. Existing entries with those collisions stay listed as inactive
+  until the collision clears; they do not prevent startup. `metronome workstream show NAME [--json]`
+  and the board show the union and mark inactive entries. With `anonymous_reads`, this list is
+  visible on the board and workstream reads. Membership alone grants no access or approvals.
 - `limits`: optional nonnegative integers, including zero. The built-in defaults are Ready 10, Plan 3,
   Execute 5, Review 8 and Release 2. Omitted limits leave existing overrides alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
@@ -378,6 +395,10 @@ success or redacted failure since this service started, with no history across r
 is instance-wide; it appears with every workstream on the web board. Standalone intake, `manage`, publish,
 GitHub polling and dispatch processes are not reported. If anonymous board reads are enabled, health
 is visible to those readers too.
+
+The `github_poll` loop includes a short `held:` summary of review-entry holds, even when no new hold
+event was needed. On a failing round it reports the holds, including the fixed reason for `unknown`,
+before the first error. Holds do not change failure counts or retry timing.
 
 For dispatched runs, loop health can show the last non-blank stderr line of a real nonzero exit or the
 remote `failed`/`cancelled` reason. Redaction checks the whole line before shortening it: if it contains a

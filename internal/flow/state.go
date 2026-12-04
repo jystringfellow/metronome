@@ -185,6 +185,8 @@ type keptApproval struct {
 }
 
 type Slice struct {
+	ReviewHold       *ReviewHold      `json:"review_hold,omitempty"`
+	ReviewHoldGen    int              `json:"review_hold_gen,omitempty"`
 	AmendHold        bool             `json:"amend_hold,omitempty"`
 	Notes            string           `json:"notes,omitempty"`
 	AfterItems       []string         `json:"after_items,omitempty"`
@@ -922,25 +924,26 @@ func crossLess(leftPosition, rightPosition int, left, right *Item, leftID, right
 const DefaultWorkstream = "default"
 
 type Workstream struct {
-	defaults     *settingDefaults
-	stored       storedSettings
-	OwnPlanGate  *PlanGate                    `json:"-"`
-	OwnRelease   *ReleaseSettings             `json:"-"`
-	OwnMerge     PartialMergeSettings         `json:"-"`
-	OwnReview    PartialReviewSettings        `json:"-"`
-	OwnLimits    PartialLimits                `json:"-"`
-	Owners       []string                     `json:"owners,omitempty"`
-	OwnersSeeded bool                         `json:"-"`
-	Sources      map[string]*StoredSource     `json:"sources,omitempty"`
-	Dispatchers  map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
-	Paused       map[string]bool              `json:"-"`
-	Repos        []string                     `json:"repos,omitempty"`
-	Groups       []string                     `json:"groups,omitempty"`
-	RunAs        string                       `json:"run_as,omitempty"`
-	OwnerOnClaim string                       `json:"owner_on_claim,omitempty"`
-	AdoptLabel   string                       `json:"adopt_label,omitempty"`
-	Name         string                       `json:"name"`
-	CreatedAt    time.Time                    `json:"created_at,omitzero"`
+	defaults       *settingDefaults
+	stored         storedSettings
+	OwnPlanGate    *PlanGate                    `json:"-"`
+	OwnRelease     *ReleaseSettings             `json:"-"`
+	OwnMerge       PartialMergeSettings         `json:"-"`
+	OwnReview      PartialReviewSettings        `json:"-"`
+	OwnLimits      PartialLimits                `json:"-"`
+	Owners         []string                     `json:"owners,omitempty"`
+	OwnersSeeded   bool                         `json:"-"`
+	RuntimeMembers []string                     `json:"-"`
+	Sources        map[string]*StoredSource     `json:"sources,omitempty"`
+	Dispatchers    map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
+	Paused         map[string]bool              `json:"-"`
+	Repos          []string                     `json:"repos,omitempty"`
+	Groups         []string                     `json:"groups,omitempty"`
+	RunAs          string                       `json:"run_as,omitempty"`
+	OwnerOnClaim   string                       `json:"owner_on_claim,omitempty"`
+	AdoptLabel     string                       `json:"adopt_label,omitempty"`
+	Name           string                       `json:"name"`
+	CreatedAt      time.Time                    `json:"created_at,omitzero"`
 }
 
 func (ws Workstream) Limits() StageLimits {
@@ -958,6 +961,7 @@ type WorkstreamView struct {
 	Sources      map[string]string `json:"sources"`
 	PlanGate     PlanGate          `json:"plan_gate"`
 	Owners       []string          `json:"owners,omitempty"`
+	Members      []MemberView      `json:"members"`
 	Release      ReleaseSettings   `json:"release"`
 	Repos        []string          `json:"repos,omitempty"`
 	Groups       []string          `json:"groups,omitempty"`

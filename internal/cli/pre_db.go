@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/brand"
@@ -21,6 +22,8 @@ type preparedServe struct {
 	defaults                      flow.WorkstreamDefaults
 	db, slackToken, slackAppToken string
 	connectorSecrets              []string
+	notionTokens                  map[string]string
+	safeIdentity                  func(string) bool
 }
 
 func loadInstanceBranding(cfg instance.Config, path string, issues *validation.Issues) *brand.Assets {
@@ -36,7 +39,8 @@ func (a *app) connectorRedactor(cfg instance.Config, getenv func(string) string)
 			}
 		}
 	}
-	return secrets, func(value string) string { return redactSecrets(a.redact(value), secrets) }
+	environment := slices.Clone(a.environmentSecrets())
+	return secrets, func(value string) string { return redactSecrets(a.redactWithSecrets(value, environment), secrets) }
 }
 
 func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues) (preparedServe, error) {
@@ -113,7 +117,7 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	}
 	status := instance.AppInactive
 	if issues.All {
-		before := len(issues.List)
+		before := issues.Count()
 		a.auth.source = githubapp.LoadWith(a.auth.getenv, func(path string) ([]byte, error) {
 			data, err := os.ReadFile(path)
 			if err == nil {
@@ -121,7 +125,7 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 			}
 			return data, err
 		}, issues)
-		if len(issues.List) != before {
+		if issues.Count() != before {
 			status = instance.AppUnavailable
 		} else if a.auth.source != nil {
 			status = instance.AppActive
@@ -143,8 +147,7 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	}
 	if cfg.Slack != nil && issues.All && filesOnly {
 		issues.Add("slack", usagef("slack cannot be configured with --secret-files-only"))
-	}
-	if cfg.Slack != nil && prepared.slackToken == "" {
+	} else if cfg.Slack != nil && prepared.slackToken == "" {
 		if issues.Add("slack."+processenv.SlackBotToken, usagef("slack requires METRONOME_SLACK_BOT_TOKEN")) {
 			return prepared, issues.First()
 		}
@@ -158,6 +161,22 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	prepared.registry = cfg.CheckLoopPolicy(redact, status, loopIssues)
 	if loopIssues.Stopped() {
 		return prepared, usagef("config %s: %v", *configPath, loopIssues.First())
+	}
+	prepared.notionTokens = a.captureNotionTokens(cfg.Connectors, getenv, &prepared.connectorSecrets)
+	identitySecrets := slices.Concat(a.environmentSecrets(), prepared.connectorSecrets)
+	prepared.safeIdentity = func(value string) bool {
+		return !slices.ContainsFunc(identitySecrets, func(secret string) bool {
+			return secret != "" && strings.Contains(value, secret)
+		}) && !flow.HoldsRunToken(value) && githubapp.Redact(value) == value && a.redact(value) == value
+	}
+	for index, ws := range cfg.Workstreams {
+		for memberIndex, member := range ws.Members {
+			if flow.ValidMember(member) && !prepared.safeIdentity(member) {
+				if issues.Add(validation.Path("workstreams", index, "members", memberIndex), usagef("workstream %d members: invalid member identity", index+1), "invalid member identity") {
+					return prepared, issues.First()
+				}
+			}
+		}
 	}
 	if !issues.All {
 		defaults, err := cfg.WorkstreamDefaults.Flow()

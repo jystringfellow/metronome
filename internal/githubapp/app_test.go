@@ -39,14 +39,14 @@ func TestLoadWithCollectsActivatedAppErrors(t *testing.T) {
 		t.Fatal("API URL alone activated the App")
 	}
 	values[prefix+"INSTALLATION_ID"] = "invalid"
-	if source := LoadWith(getenv, nil, issues); source != nil {
+	if source := LoadWith(getenv, nil, issues.Scope("app", "")); source != nil {
 		t.Fatal("invalid App produced a source")
 	}
 	var paths []string
 	for _, issue := range issues.List {
 		paths = append(paths, issue.Path)
 	}
-	if !reflect.DeepEqual(paths, []string{prefix + "ID", prefix + "INSTALLATION_ID", prefix + "PRIVATE_KEY", "METRONOME_GITHUB_API_URL"}) {
+	if !reflect.DeepEqual(paths, []string{"app." + prefix + "ID", "app." + prefix + "INSTALLATION_ID", "app." + prefix + "PRIVATE_KEY", "app.METRONOME_GITHUB_API_URL"}) {
 		t.Fatalf("paths = %v", paths)
 	}
 	if _, err := Load(getenv, nil); err == nil || !strings.HasPrefix(err.Error(), prefix+"ID") {
