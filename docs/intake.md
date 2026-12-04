@@ -65,6 +65,13 @@ An owner can use `metronome source add WS NAME --command REGISTRY_NAME --param K
 `--every`, or a replacement `--param` set (`--no-params` clears it). The registry and process credentials
 stay under operator control. Changes take effect without restarting `serve --config`.
 
+To deliver a stored HTTP or Notion bearer by file, keep the configured `token_envs` or `token_env` name
+(for example `EXAMPLE_BACKLOG_BEARER`), set `EXAMPLE_BACKLOG_BEARER_FILE` to the file path, and pass
+`serve --secret-file EXAMPLE_BACKLOG_BEARER --secret-files-only`. The bearer goes only to the matching
+connector child, not into the server's or container's initial environment, and the child does not get
+the path variable. It can still read files its UID can access. Credentials are read once per startup;
+restart to rotate them. See [serve credentials](configuration.md#serve-credentials) for guard limits.
+
 Each stored source sees and reconciles only its own items. Legacy intake is a separate source, including
 for items imported before this feature. A ref that belongs to another source or workstream is not taken
 over. Ref uniqueness, Ready capacity and WIP limits remain shared. Failed, invalid or superseded rounds

@@ -158,6 +158,43 @@ func assertNoPostgresSecrets(t *testing.T, dsn, logs string) {
 	}
 }
 
+func TestServeDBFlagsWithSecretFile(t *testing.T) {
+	serveSecretFile(t, "METRONOME_DB", "postgres://example:fixture@127.0.0.1:1/example")
+	var out, stderr bytes.Buffer
+	db := filepath.Join(t.TempDir(), "unused.db")
+	code := cli.Run(t.Context(), []string{"serve", "--db", db, "--db-env", "METRONOME_DB", "--secret-file", "METRONOME_DB"}, &out, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--db and --db-env are mutually exclusive") || out.Len() != 0 {
+		t.Fatalf("file-delivered DB changed DB flag conflict (exit %d)", code)
+	}
+}
+
+func TestServePostgresSecretFile(t *testing.T) {
+	dsn := pgtest.URL(t)
+	serveSecretFile(t, "METRONOME_DB", dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	var out, stderr bytes.Buffer
+	started, done := make(chan string, 1), make(chan int, 1)
+	go func() {
+		done <- cli.Run(ctx, []string{"serve", "--db-env", "METRONOME_DB", "--secret-file", "METRONOME_DB", "--addr", "127.0.0.1:0"}, serveOutput{&out, started}, &stderr)
+	}()
+	defer func() {
+		cancel()
+		if code := <-done; code != 0 {
+			t.Errorf("serve exited %d", code)
+		}
+		assertNoPostgresSecrets(t, dsn, out.String()+stderr.String())
+	}()
+	select {
+	case address := <-started:
+		waitServeReady(t, api.Client{BaseURL: address})
+	case code := <-done:
+		done <- code
+		t.Fatal("serve exited before readiness")
+	case <-ctx.Done():
+		t.Fatal("serve did not start")
+	}
+}
+
 func TestServePostgresAndMigrate(t *testing.T) {
 	dsn := pgtest.URL(t)
 	path := filepath.Join(t.TempDir(), "example.db")

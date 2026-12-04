@@ -7,7 +7,7 @@ on a persistent volume is also supported. Neither the database server nor an ide
 installed by the chart.
 
 Use a published image version or digest. The examples use `1.4.2` as an illustrative version;
-replace it with a published version. By default the Service is private (ClusterIP), ingress is disabled,
+replace it with a published version supporting the options you enable. By default the Service is private (ClusterIP), ingress is disabled,
 and no service account token is mounted. Enable [OIDC authentication](authentication.md) for a shared API.
 
 ## PostgreSQL (default)
@@ -32,6 +32,7 @@ image:
 database:
   postgres:
     existingSecret: metronome-db
+    asFile: true
 config:
   version: 1
   workstreams:
@@ -39,7 +40,7 @@ config:
       intake:
         every: 10m
         command: [metronome, github, issues, --repo, acme/app, --owner, pat]
-secretEnv:
+secretFiles:
   - name: GH_TOKEN
     secretName: metronome-github
     key: token
@@ -49,7 +50,8 @@ secretEnv:
 helm install metronome deploy/helm/metronome -f values.yaml
 ```
 
-The URL is read by `--db-env METRONOME_DB`, from the existing Secret's `url` key by default.
+The URL is selected by `--db-env METRONOME_DB`; with `asFile: true`, `serve` reads it via
+`METRONOME_DB_FILE`, projected from the existing Secret's `url` key by default.
 
 To sign in to GitHub as a GitHub App instead of with `GH_TOKEN`, see [running on Kubernetes](github-app.md#running-on-kubernetes)
 in the GitHub App guide.
@@ -115,17 +117,18 @@ and check store health. Probes directly address Metronome, not an authenticating
 Place the [instance configuration](configuration.md) under `config` as a YAML mapping (JSON is also
 valid YAML). The chart writes it as JSON to a read-only ConfigMap mount and restarts the pod on a
 configuration change. The service validates the JSON. Supply credentials through existing Secrets;
-never put them in the configuration or literal environment values. Restart the pod after changing
-environment-based Secrets.
+never put them in the configuration or literal environment values. Restart the pod after rotating
+credentials: `serve` reads declared files only at startup, even if Kubernetes updates the projection.
 
 | Values | Purpose |
 | --- | --- |
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | Image reference and pull settings; digest wins over tag. A tag or digest is required. |
-| `database.type`, `database.postgres.existingSecret`, `database.postgres.key` | Store choice and existing PostgreSQL Secret reference. |
+| `database.type`, `database.postgres.existingSecret`, `database.postgres.key`, `database.postgres.asFile` | Store choice and existing PostgreSQL Secret reference; opt into projecting the DSN as a file with `asFile`. |
 | `database.sqlite.persistence` | PVC size, storage class, access modes, annotations or existing claim. |
 | `actor`, `config` | Default actor (`METRONOME_ACTOR`) and versioned instance configuration. |
 | `branding.existingConfigMap`, `branding.files` | Existing ConfigMap and file keys for the board's branding assets. |
-| `secretEnv`, `envFromSecrets`, `extraEnv` | Individual secret key references, whole existing Secrets, and non-secret environment entries. |
+| `secretFiles` | Project existing Secret keys as files; each entry has `name`, `secretName` and `key`. |
+| `secretEnv`, `envFromSecrets`, `extraEnv` | Legacy individual and whole-Secret environment references, and non-secret environment entries. |
 | `resources`, `probes` | Container resources and startup, liveness, readiness settings. |
 | `service`, `ingress`, `authProxy` | Service port/type, ingress hosts/TLS/class, and optional proxy sidecar. |
 | `serviceAccount`, `podSecurityContext`, `securityContext` | Service account and security settings. |
@@ -139,6 +142,34 @@ volume. If custom tools need more writable storage, supply additional mounts. Us
 as described in [container](container.md), set `image.repository` to its registry (for example
 `registry.example.com/acme/metronome`), and pin its version or digest. The chart passes arguments to
 the existing image entrypoint.
+
+### Secret file mode and upgrades
+
+Before enabling file mode, upgrade to an image supporting `serve --secret-files-only` and `--secret-file`.
+Pin a supporting `image.tag` or `image.digest`; replace or clear any stale `image.digest`, which overrides
+the tag. An older binary exits nonzero on the unknown flag before serving.
+
+Move Metronome's entries from `secretEnv` and `envFromSecrets` to explicit `secretFiles` mappings. With
+PostgreSQL, set `database.postgres.asFile: true` even when the only projected credential is the DSN. The
+chart refuses `secretFiles` with PostgreSQL unless `asFile` is true, and refuses `asFile` with SQLite.
+Without either opt-in, legacy environment delivery is unchanged.
+
+File mode projects existing Secrets read-only under `/run/metronome/secrets` with mode `0440`, sets
+`NAME_FILE` paths, and enables the serve guard. Names are uppercase identifiers (letters, digits and
+underscores, not starting with a digit); reserved process names and `_FILE` suffixes are refused except
+for the supported GitHub credential base names. `METRONOME_DB` is managed by `asFile`, not `secretFiles`.
+Duplicate names, missing Secret names or keys, and generated paths that overlap a configured connector
+token name are refused.
+
+The chart refuses `secretEnv`, `envFromSecrets`, and `extraEnv` entries with a `secretKeyRef`, known
+credentials, DB names, declared names or their generated `_FILE` names, configured connector tokens, or
+names that look secret (`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PRIVATE_KEY`, `API_KEY`, `CREDENTIAL`, or
+`PAT` as a whole name or final `_PAT` suffix). The native GitHub App key path can still be set when it
+doesn't collide with a declared path. The chart does not inspect referenced Secrets or their contents,
+environment injected outside the chart, or `authProxy` settings. Neither chart nor runtime can detect
+every credential under a neutral, unconfigured name. File delivery keeps values out of the initial
+container environment (including `tini` at PID 1); it does not prevent children from reading files they
+can access or from reading credentials intentionally passed to them.
 
 ## Authenticating proxy and ingress
 

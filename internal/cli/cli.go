@@ -41,6 +41,10 @@ const usage = `metronome: a flow record for AI delivery work
 Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
+        [--secret-file NAME ...] [--secret-files-only]
+        Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
+        --secret-files-only refuses nonempty direct env values by known or configured credential name or
+        secret pattern; it does not detect unconfigured neutral names.
         [--auth-issuer URL --auth-audience AUD --auth-actor-claim CLAIM]
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
@@ -210,6 +214,8 @@ type app struct {
 	group              bool
 	abortClose         <-chan struct{}
 	auth               *appAuth
+	fileSecrets        map[string]string
+	fileSecretPrivate  map[string]bool
 	credentials        *credentials
 	out, errOut        io.Writer
 	client             *api.Client
@@ -394,7 +400,7 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
-	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
+	if cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
 		}
@@ -488,16 +494,36 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	dbEnv := fs.String("db-env", "", "")
 	tick := fs.Duration("tick", 30*time.Second, "")
 	configPath := fs.String("config", "", "")
+	var secretNames []string
+	fs.Func("secret-file", "", func(name string) error {
+		secretNames = append(secretNames, name)
+		return nil
+	})
+	filesOnly := fs.Bool("secret-files-only", false, "")
 	mergeAuth := authFlags(fs)
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	health := supervise.NewHealth(a.now, a.redact)
-	if a.auth != nil && a.auth.source != nil {
-		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
+	files, err := resolveSecretFiles(secretNames)
+	if err != nil {
+		return err
+	}
+	a.fileSecrets = files
+	if a.auth != nil && len(files) != 0 {
+		getenv := a.auth.getenv
+		a.auth.getenv = func(name string) string {
+			if name == appKeyEnv+"_FILE" && files[appKeyEnv] != "" {
+				return ""
+			}
+			if value, ok := files[name]; ok {
+				return value
+			}
+			return getenv(name)
+		}
 	}
 	var cfg instance.Config
 	var branding *brand.Assets
+	var configErr error
 	if *configPath != "" {
 		var err error
 		cfg, err = instance.Load(*configPath, mergeAuth)
@@ -508,21 +534,37 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			branding, err = brand.Load(cfg.Branding, filepath.Dir(*configPath))
 		}
 		if err != nil {
-			return usagef("config %s: %v", *configPath, err)
+			configErr = usagef("config %s: %v", *configPath, err)
 		}
 	} else {
 		cfg.Actor = a.client.Actor
 		mergeAuth(&cfg)
 		if cfg.Auth != nil {
 			if err := cfg.Auth.Validate(); err != nil {
-				return usagef("%v", err)
+				configErr = usagef("%v", err)
 			}
 		}
 	}
+	if *filesOnly && configErr != nil {
+		return configErr
+	}
+	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, *filesOnly); err != nil {
+		return err
+	}
+	if err := a.loadGitHubApp(); err != nil {
+		return err
+	}
+	if a.auth != nil && a.auth.source != nil {
+		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
+	}
+	if configErr != nil {
+		return configErr
+	}
+	health := supervise.NewHealth(a.now, a.redact)
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {
-			if value := os.Getenv(name); value != "" {
+			if value := a.secretLookup(name); value != "" {
 				connectorSecrets = append(connectorSecrets, value)
 			}
 		}
@@ -540,7 +582,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			return usagef("Notion token_env cannot also be used by --db-env")
 		}
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	db, err := resolveDBWith(fs, "db", *dbPath, "db-env", *dbEnv, a.secretLookup)
 	if err != nil {
 		return err
 	}

@@ -26,8 +26,10 @@ metronome serve --config instance.json
 
 Alternatively, have your secret store set `METRONOME_GITHUB_APP_PRIVATE_KEY` in the service environment
 instead of setting the file variable. Do not print the key or put its contents in a command or values file.
-For Helm, use `extraEnv` for the App ID and `secretEnv` for the key contents, or mount an existing Secret
-through `extraVolumes` and `extraVolumeMounts` and set the file variable.
+Prefer a file for containers so the key is not in PID 1's environment. The native key path still works,
+including with `serve --secret-files-only`. You can also declare `--secret-file METRONOME_GITHUB_APP_PRIVATE_KEY`
+to read the same path through serve's bounded startup reader; unset the direct key variable entirely.
+Neither form passes the key to children. Restart `serve` after rotating the file.
 
 Metronome validates configuration before serving and mints installation tokens on demand. It caches and
 refreshes the full and read-only tokens independently for each installation. Tokens normally last an hour;
@@ -130,14 +132,15 @@ intake, publisher, follow-ups manager or flakes manager without App configuratio
 
 ## Running on Kubernetes
 
-With the [Helm chart](kubernetes.md), replace the `GH_TOKEN` entry with these values. The existing Secret
-contains the private key, not an installation token:
+With the [Helm chart](kubernetes.md), replace the `GH_TOKEN` mapping with these values. The existing Secret
+contains the private key, not an installation token. For PostgreSQL also set `database.postgres.asFile: true`.
+Use a supporting `image.tag` or `image.digest` (the digest takes precedence).
 
 ```yaml
 extraEnv:
   - name: METRONOME_GITHUB_APP_ID
     value: "123"
-secretEnv:
+secretFiles:
   - name: METRONOME_GITHUB_APP_PRIVATE_KEY
     secretName: metronome-github
     key: app-key

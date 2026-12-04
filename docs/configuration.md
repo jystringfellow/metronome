@@ -51,6 +51,25 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 }
 ```
 
+## Serve credentials
+
+Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving
+`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
+non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
+process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Restart after rotation.
+
+For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
+For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
+not the path variables. A generated path may not also be a connector credential name. The file-delivered
+DB and App key are not sent to children; a declared connector token goes only to matching connector children.
+
+Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
+the selected `--db-env` name, configured connector names or names that look secret. It accepts the
+declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
+It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+for chart checks and image upgrades.
+
 ## File contract
 
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve

@@ -190,8 +190,9 @@ Legacy hosted media queries still follow the browser's preference. Hosted themes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets the captured token before starting loops and gives it
-  only to the matching stored Notion children. Stored loops do not start unless the token is nonblank and at
+  environment name at the operator level. The server unsets a directly supplied token before starting loops;
+  a file-delivered token never enters its environment. Both go only to the matching stored Notion children.
+  Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
@@ -615,6 +616,22 @@ can opt into the full installation grant with `github_permissions: write`. Only 
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
 `github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
+
+**Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
+without changing the process environment or trimming the bytes. The base must be an uppercase identifier
+without the `_FILE` suffix; reserved process names are refused except the four GitHub CLI token names,
+`METRONOME_DB` and the GitHub App private key. Duplicate declarations, direct definitions of the same name,
+missing paths, unreadable files and files containing NUL or outside 1 byte to 1 MiB fail before App or store
+setup. Restart to rotate credentials. The overlay respects existing child credential filters; the DB and
+App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
+go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
+environment values under known credential names, the `--db-env` name, configured connector credential names
+and secret-pattern names, except declared paths and the native App key path. Generated paths cannot double as
+connector credential names. This keeps the values out of initial container/PID 1 environment, but does not
+isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
+mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
+Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
 
 ## 10. Local connector and tool adapters
 
