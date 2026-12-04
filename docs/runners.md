@@ -818,6 +818,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 | Tool | Does |
 | --- | --- |
 | `list_work` | Workstreams with limits and usage, open items and slices, and open asks. Read-only. |
+| `get_item` | One item by ID, including its slices and open asks on the item and its slices. Read-only. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
 | `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Human review asks have no tool; review the PR on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
@@ -859,13 +860,16 @@ For a separate local session as yourself, sign in to the tracker and enable `--w
 ```
 
 Do not use `--runner`, `METRONOME_RUNNER`, `METRONOME_RUN_TOKEN` or a run token in `METRONOME_TOKEN` with
-`--write`. Writes also refuse if the session holds a run. Start with `my_inbox`, then use the suggested tool:
+`--write`. Writes also refuse if the session holds a run. Use `my_inbox` for asks or `get_item` to inspect a
+specific item before managing its plan:
 
 | Tool | What you confirm |
 | --- | --- |
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices at the shown revision and tier. |
-| `send_back_plan` | The materialised slices of an automatically approved plan, and the reason you can edit. The inbox offers it and the tool asks for confirmation only before any slice is claimed or has a PR. To send back a pending plan, use `metronome plan send-back` instead. |
+| `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. Only the owner can send back an automatically approved plan, and only before any slice is claimed or has a PR. |
+| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Does not claim a run. |
+| `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 

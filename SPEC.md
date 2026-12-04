@@ -543,15 +543,20 @@ Behavior:
   writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
   inbox actions, not grant them new privileges.
 
-`my_inbox` is available on every local stdio MCP session. It lists human review asks without an action
+`get_item` reads one item by ID with its slices and their open asks. It and `my_inbox` are available on
+every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
-expose `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr`. A session with a
-runner, a run token, or a held run cannot use these writes. The MCP client must support form elicitation:
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release` and
+`merge_pr`. A session with a runner, a run token, or a held run cannot use these writes. The MCP client
+must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
 and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
 if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
-Sending back a pending plan is not supported over MCP; use `metronome plan send-back`.
+For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
+plan was authored in the backlog. The tool does not withdraw human-approved plans. `start_plan` names a ready
+item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
+sending the write to the tracker. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the

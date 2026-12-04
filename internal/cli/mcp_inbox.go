@@ -31,7 +31,7 @@ func inboxPath(actor string) string {
 	return "/v1/inbox/" + url.PathEscape(actor)
 }
 
-func inboxItem(board api.Board, id string) *flow.Item {
+func boardItem(board api.Board, id string) *flow.Item {
 	index := slices.IndexFunc(board.Items, func(item flow.Item) bool { return item.ID == id })
 	if index < 0 {
 		return nil
@@ -111,7 +111,7 @@ func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 				ask.ItemID = slice.ItemID
 			}
 		}
-		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(board, flag, inboxItem(board, ask.ItemID))
+		ask.Tool, ask.OtherTools, ask.ProposalRevision = inboxTools(board, flag, boardItem(board, ask.ItemID))
 		asks = append(asks, ask)
 	}
 	notice := "Inbox actions require your confirmation in this MCP client."
