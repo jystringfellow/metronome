@@ -172,6 +172,10 @@ func TestTeamNotifyPathsMultiTeamFallbackAndMarkerReplay(t *testing.T) {
 	fixture.cfg.TeamNotify.RouteSince = fixture.now.Add(time.Minute)
 	fixture.add("acme/app", 5, github.ChecksSuccess)
 	fixture.add("acme/file", 3, github.ChecksSuccess)
+	firstSeen := fixture.registered("acme/file#3").FirstSeenAt
+	if firstSeen.Before(fixture.cfg.Teams[0].Since) || !firstSeen.Before(fixture.cfg.TeamNotify.RouteSince) {
+		t.Fatal("file fallback PR must predate the route cutoff without predating the file cutoff")
+	}
 	fixture.now = fixture.now.Add(time.Minute)
 	pr := fixture.add("acme/app", 1, github.ChecksSuccess)
 	fixture.add("acme/app", 2, github.ChecksSuccess)

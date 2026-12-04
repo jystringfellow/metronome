@@ -398,7 +398,8 @@ Humans are a flag and an inbox, not a stage.
   can be owed and retries undurable receipts before issuing new ones.
   `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
   can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
-  marked truncated only when filenames remain. An incomplete uncapped read, a failed or malformed
+  marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
+  even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback

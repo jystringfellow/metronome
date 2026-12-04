@@ -71,10 +71,11 @@ func TestPRChangedFilesEncodedByteCap(t *testing.T) {
 		changed   int
 		extra     bool
 		truncated bool
+		invalid   bool
 	}{
 		{label: "another filename exceeds cap", changed: 2, extra: true, truncated: true},
 		{label: "exact fit complete", changed: 1},
-		{label: "exact fit with more expected", changed: 2, truncated: true},
+		{label: "exact fit on incomplete short page", changed: 2, invalid: true},
 	} {
 		t.Run(test.label, func(t *testing.T) {
 			calls := 0
@@ -87,6 +88,12 @@ func TestPRChangedFilesEncodedByteCap(t *testing.T) {
 				return json.Marshal(files)
 			}}
 			paths, truncated, err := reader.PRChangedFiles(t.Context(), "acme/app", 7, test.changed)
+			if test.invalid {
+				if calls != 1 || err == nil || paths != nil || truncated {
+					t.Fatalf("calls=%d paths=%d truncated=%v err=%v", calls, len(paths), truncated, err)
+				}
+				return
+			}
 			encoded, _ := json.Marshal(paths)
 			if calls != 1 || err != nil || truncated != test.truncated || !slices.Equal(paths, []string{name}) || len(encoded) != 64<<10 {
 				t.Fatalf("calls=%d paths=%d encoded=%d truncated=%v err=%v", calls, len(paths), len(encoded), truncated, err)
