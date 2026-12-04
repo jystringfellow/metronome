@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
@@ -10,10 +11,10 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-func (a *app) slackLoop(cfg instance.Config, eng *flow.Engine, token string) supervise.Loop {
+func (a *app) slackLoops(cfg instance.Config, eng *flow.Engine, token, appToken string) []supervise.Loop {
 	client := slack.NewWithTransport(token, a.slackTransport)
 	asks := slack.NewAskSender(client)
-	return supervise.Loop{Name: "slack", Kind: "slack", Every: cfg.Slack.Interval(), RetryOnSchedule: true, Redact: a.redact,
+	loops := []supervise.Loop{{Name: "slack", Kind: "slack", Every: cfg.Slack.Interval(), RetryOnSchedule: true, Redact: a.redact,
 		Round: func(ctx context.Context) error {
 			counts, err := client.Deliver(ctx, eng, cfg)
 			askCounts := asks.Deliver(ctx, eng, cfg)
@@ -22,10 +23,27 @@ func (a *app) slackLoop(cfg instance.Config, eng *flow.Engine, token string) sup
 			reporter.Summarize(counts.String() + " " + askCounts.String())
 			return err
 		},
+	}}
+	if appToken != "" {
+		application := slack.New(appToken)
+		loops = append(loops, supervise.Loop{Name: "slack-socket", Kind: "slack", Every: time.Second, Redact: a.redact,
+			Round: func(ctx context.Context) error {
+				reporter := supervise.ReporterFrom(ctx)
+				client.RunSocket(ctx, application, eng, cfg, reporter.Ran, func(line string) {
+					fmt.Fprintln(a.errOut, a.redact(line))
+				})
+				return ctx.Err()
+			},
+		})
 	}
+	return loops
 }
 
 func (a *app) slack(ctx context.Context, args []string) error {
+	token, appToken, err := a.takeSlackTokens()
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 || args[0] != "check" {
 		return usagef("slack check --config FILE --email ADDR")
 	}
@@ -38,10 +56,6 @@ func (a *app) slack(ctx context.Context, args []string) error {
 	if *path == "" || *email == "" {
 		return usagef("slack check requires --config and --email")
 	}
-	token, err := a.takeSlackToken()
-	if err != nil {
-		return err
-	}
 	cfg, err := instance.Load(*path)
 	if err != nil {
 		return usagef("config %s: %v", *path, err)
@@ -52,6 +66,13 @@ func (a *app) slack(ctx context.Context, args []string) error {
 	if token == "" {
 		return usagef("slack check requires METRONOME_SLACK_BOT_TOKEN")
 	}
+	if appToken == "" {
+		return usagef("slack check requires METRONOME_SLACK_APP_TOKEN")
+	}
+	if err := slack.New(appToken).CheckSocket(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, "Socket Mode: received hello")
 	return slack.New(token).Check(ctx, *email, cfg.Slack.EmailDomains, func(line string) {
 		fmt.Fprintln(a.out, line)
 	})

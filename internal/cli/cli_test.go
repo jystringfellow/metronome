@@ -224,10 +224,17 @@ const releaseTestCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const releaseTestMergeTime = "2026-12-01T01:02:03Z"
 
 func seedRelease(e *env) {
+	seedReleaseWithApprover(e, "")
+}
+
+func seedReleaseWithApprover(e *env, approver string) {
 	e.t.Helper()
 	item := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Save records\nMore context", Criteria: []string{"Records exported"}, PredictedTier: intp(2), Slices: []flow.SliceSpec{{Title: "Export records", Repo: "acme/app"}}}
 	e.ok("pat", "backlog", "sync", e.file("release-items.json", api.BacklogRequest{Items: []flow.BacklogItem{item}}))
 	e.ok("pat", "plan", "start", "I1")
+	if approver != "" {
+		e.ok("planner", "plan", "propose", "I1", "--approver", approver, "--slices", e.file("release-plan.json", item.Slices))
+	}
 	e.ok("pat", "plan", "approve", "I1")
 	e.ok("builder", "next", "--runner", "builder")
 	e.ok("builder", "submit", "R1", "--branch", "feature")
@@ -628,6 +635,7 @@ func newBriefEnv(t *testing.T) *env {
 
 func TestAssignmentCommandsAndBoard(t *testing.T) {
 	e := newBriefEnv(t)
+	e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 	for _, args := range [][]string{{"assign", "I1"}, {"assign", "--runner", "platform"}, {"assign", "I1", "--runner", "\xff"}, {"unassign"}} {
 		if out, code := e.run("pat", args...); code != 2 {
 			t.Fatal(args, code, out)

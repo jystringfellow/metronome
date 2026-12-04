@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"flag"
+	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,10 +43,17 @@ func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
 func TestServiceAuthBoardOrigin(t *testing.T) {
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}
-	config := &instance.Auth{Issuer: issuer.URL, ClientID: "board", Audience: "metronome", ActorClaim: "email", BoardOrigin: "https://board.example.com"}
+	cfg, err := instance.Parse(strings.NewReader(fmt.Sprintf(`{"version":1,"auth":{"issuer":%q,"client_id":"board","audience":"metronome","actor_claim":"email","board_origin":"https://board.example.com","board_sign_in_timeout":"2m","trusted_proxies":["127.0.0.1/32","::1/128"]}}`, issuer.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := cfg.Auth
 	options := app.serviceAuth(t.Context(), config)
 	if options.BoardOrigin != config.BoardOrigin || !options.Config.BrowserSessions || options.Context != t.Context() {
 		t.Fatal("service auth did not enable browser sessions at the configured origin")
+	}
+	if options.BoardSignInTimeout != 2*time.Minute || !slices.Equal(options.TrustedProxies, []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}) {
+		t.Fatalf("wrong timeout or trusted proxies: %v, %v", options.BoardSignInTimeout, options.TrustedProxies)
 	}
 	config.BoardOrigin = ""
 	if app.serviceAuth(t.Context(), config).Config.BrowserSessions {
@@ -50,8 +61,32 @@ func TestServiceAuthBoardOrigin(t *testing.T) {
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	authFlags(flags)
-	if flags.Lookup("auth-board-origin") != nil {
-		t.Fatal("board origin must only be configurable in the instance file")
+	for _, name := range []string{"auth-board-origin", "auth-board-sign-in-timeout", "auth-trusted-proxies"} {
+		if flags.Lookup(name) != nil {
+			t.Fatalf("%s must only be configurable in the instance file", name)
+		}
+		var output bytes.Buffer
+		code := Run(t.Context(), []string{"serve", "--" + name + "=example", "--addr", "127.0.0.1:invalid"}, &output, &output)
+		if code == 0 || !strings.Contains(output.String(), "flag provided but not defined: -"+name) {
+			t.Fatalf("serve did not reject --%s as an unknown flag: %d, %s", name, code, &output)
+		}
+	}
+}
+
+func TestServeRejectsInvalidBoardOriginBeforeStartup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "instance.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":"board","board_origin":"https://Board.example.com"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	database := filepath.Join(dir, "metronome.db")
+	var output bytes.Buffer
+	code := Run(t.Context(), []string{"serve", "--config", path, "--db", database, "--addr", "127.0.0.1:invalid"}, &output, &output)
+	if code == 0 || !strings.Contains(output.String(), "board_origin must use a lowercase host") {
+		t.Fatalf("serve returned %d: %s", code, &output)
+	}
+	if _, err := os.Stat(database); !os.IsNotExist(err) {
+		t.Fatalf("serve reached database or listener startup: %v", err)
 	}
 }
 

@@ -2,8 +2,8 @@ import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, Ca
 import { useContext } from 'react';
 import { stages, type Ask, type Board, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { useNow } from './clock';
-import { capacity, capacityState, duration, leaseState, validRepo, type Lookup, type Stage } from './derive';
-import { emptyStage, workstreamLoops } from './Health';
+import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
+import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
 import { proposalText } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
@@ -32,10 +32,11 @@ export function RunView({ run, state, now, leaseSeconds, full }: {
   const expired = lease === 'lease-expired';
   const countdown = expired ? `expired ${duration(-left)} ago · stale` :
     `${duration(Math.ceil(left))} left${lease === 'lease-expiring' ? ' · expiring' : ''}`;
+  const wrapChip = { height: 'auto', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25, lineHeight: 1.3 } };
   return <Stack gap={0.5} mt={1}>
     <Stack direction="row" gap={0.75} flexWrap="wrap">
-      <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" />
-      <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" />
+      <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" sx={wrapChip} />
+      <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" sx={wrapChip} />
       {expired && <Chip data-tone="danger" label="Stale lease" size="small" />}
     </Stack>
     {full && run.started_at && <Typography color="text.secondary">Started <RelativeTime at={run.started_at} /></Typography>}
@@ -191,11 +192,47 @@ function stageGroups({ items, slices }: Board): [Array<Item | Slice>, Array<Item
   return [
     [ready, items.filter(item => item.status === 'shelved')],
     [items.filter(item => item.status === 'planning'), []],
-    [slices.filter(slice => ['running', 'flagged', 'stalled'].includes(slice.status) || slice.status === 'queued' && slice.holds_execute),
-      slices.filter(slice => slice.status === 'queued' && !slice.holds_execute)],
-    [slices.filter(slice => ['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)), []],
+    [slices.filter(slice => sliceColumn(slice) === 'execute'), slices.filter(slice => sliceColumn(slice) === 'up-next')],
+    [slices.filter(slice => sliceColumn(slice) === 'review'), []],
     [items.filter(item => item.holds_release), items.filter(item => item.status === 'awaiting_release' && !item.holds_release)],
   ];
+}
+
+const holderLocations = { execute: 'in Execute', review: 'in Review', 'up-next': 'in Execute’s Up next (not counted)' };
+
+function SlotHolders({ full, board, stage, used, lookup, selection }: {
+  full: Board; board: Board; stage: 'execute' | 'review'; used: number; lookup: Lookup; selection: Selection;
+}) {
+  const { holders, uncounted, hiddenUncounted } = slotHolders(full, board, stage);
+  const stageName = stage === 'execute' ? 'Execute' : 'Review';
+  const nonholders = `${uncounted} ${uncounted === 1 ? 'card' : 'cards'} here${hiddenUncounted ? ' before filtering' : ''} ${uncounted === 1 ? 'holds' : 'hold'}`;
+  if (!used) return uncounted > 0 ? <Typography data-slot-note variant="body2" color="text.secondary" mt={1}>
+    {nonholders} no {stageName} slot
+  </Typography> : null;
+
+  const locations = ['here', ...Object.values(holderLocations).flatMap(location => [location, `${location} (hidden by filter)`]), 'with no slice card'];
+  const counts = new Map<string, number>();
+  const rows = holders.map(({ slice, column, hidden }) => {
+    const mark = hidden ? ' (hidden by filter)' : '';
+    const location = column ? (column === stage && !hidden ? 'here' : holderLocations[column]) + mark : 'with no slice card';
+    counts.set(location, (counts.get(location) ?? 0) + 1);
+    return { slice, location: location + (!column ? mark : '') };
+  });
+  const split = locations.filter(location => counts.has(location)).map(location => `${counts.get(location)} ${location}`).join(', ');
+  const summary = `Slot holders: ${split}${uncounted ? `. ${nonholders} none` : ''}`;
+  return <Accordion data-slot-holders disableGutters elevation={0}
+    sx={{ mt: 1, bgcolor: 'transparent', border: '1px dashed var(--border)', borderRadius: 'var(--radius-m)', '&::before': { display: 'none' } }}>
+    <AccordionSummary id={`holders-${stage}`} aria-controls={`holders-${stage}-details`}
+      sx={{ minHeight: 40, fontSize: '0.8125rem', color: 'var(--muted)' }}>{summary}</AccordionSummary>
+    <AccordionDetails sx={{ pt: 0 }}>
+      <Stack component="ul" spacing={1} sx={{ m: 0, pl: 2 }}>
+        {rows.map(({ slice, location }) => <Typography key={slice.id} component="li" variant="body2">
+          {slice.id} · {slice.title} · <BoardLink selection={{ ...selection, item: slice.item_id }}
+            data-key={`holder:${stage}:${slice.id}`} aria-haspopup="dialog">{lookup.items.get(slice.item_id)?.ref}</BoardLink> · {location}
+        </Typography>)}
+      </Stack>
+    </AccordionDetails>
+  </Accordion>;
 }
 
 export function Columns({ board, full, workstream, lookup, selection, changes }: {
@@ -213,7 +250,7 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       <AccordionDetails sx={{ pt: 0 }}><Stack spacing={1}>{cards(entries)}</Stack></AccordionDetails>
     </Accordion>;
   }
-  return <Stack id="columns" direction="row" gap={2} sx={{ overflowX: 'auto', pb: 2,
+  return <Stack id="columns" direction="row" gap={1.5} sx={{ overflowX: 'auto', pb: 2,
     '@media (max-width: 767px)': { flexDirection: 'column' } }}>
     {stages.map((stage, index) => {
       const key = stage.toLowerCase() as Lowercase<typeof stage>;
@@ -223,15 +260,19 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       const [allPrimary, allSecondary] = totals[index];
       const shown = stage === 'Ready' ? primary.slice(0, 20) : primary;
       return <Paper key={stage} data-stage={key} role="group" aria-label={`${stage}: ${used} of ${limit} used`}
-        elevation={0} sx={{ flex: '1 0 220px', minWidth: 0, p: 1.5, bgcolor: theme => theme.palette.surface2,
+        elevation={0} sx={{ flex: '1 1 180px', minWidth: 175, p: 1.5, bgcolor: theme => theme.palette.surface2,
           border: '1px solid var(--border)',
-          '@media (max-width: 767px)': { flexBasis: 'auto' } }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
-          <Typography id={`stage-${key}`} component="h2" variant="h6" sx={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text)' }}>
-            {stage}
-          </Typography>
+          '@media (max-width: 767px)': { flexBasis: 'auto', minWidth: 0 } }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" gap={0.5} pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
+          <Stack direction="row" alignItems="center" gap={0.25} minWidth={0}>
+            <Typography id={`stage-${key}`} component="h2" variant="h6" sx={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text)' }}>
+              {stage}
+            </Typography>
+            <StageHealthDot stage={stage} loops={loops} />
+          </Stack>
           <CapacityChip stream={workstream} stage={stage} />
         </Stack>
+        {(key === 'execute' || key === 'review') && <SlotHolders stage={key} {...{ full, board, used, lookup, selection }} />}
         <Stack spacing={1} mt={1.25}>
           {(selection.label || selection.filter === 'mine') && <Typography color="text.secondary">
             Showing {primary.length + secondary.length} of {allPrimary.length + allSecondary.length}

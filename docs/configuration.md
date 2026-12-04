@@ -51,6 +51,27 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 }
 ```
 
+## Serve credentials
+
+Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving
+`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
+non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
+process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Restart after rotation.
+
+For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
+For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
+not the path variables. A generated path may not also be a connector credential name. The file-delivered
+DB and App key are not sent to children; a declared connector token goes only to matching connector children.
+
+Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
+the selected `--db-env` name, configured connector names or names that look secret. It accepts the
+declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
+Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
+in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
+It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+for chart checks and image upgrades.
+
 ## File contract
 
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
@@ -111,9 +132,15 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
   fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
-  requires `client_id`. It must be the external HTTPS origin (HTTP only on loopback), with no path,
-  even `/`, query, fragment or user info. It is instance-file only; there is no `--auth-board-origin`
-  serve flag. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  requires `client_id`. It must be the exact external HTTPS origin (HTTP only on loopback), with a
+  lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
+  HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's
+  trailing colon. `board_sign_in_timeout` limits pending device sign-in from registration; it defaults
+  to `15m` and accepts whole-second durations from `1m` through `1h`. `trusted_proxies` is an optional
+  list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
+  peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
+  supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
+  only, with no serve flags. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
@@ -124,7 +151,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
   The block requires `board_url`, effective OIDC auth with `actor_claim: "email"`,
   and `require_email_verified: true`. An auth-disabling override rejects the config. No token belongs in
-  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured.
+  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured. The optional
+  `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
@@ -244,8 +272,9 @@ Never put secret values in the file or command arguments. There is no `env` or t
 the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
-`serve` removes `METRONOME_SLACK_BOT_TOKEN` before starting work, even without a Slack block, and retains
-the value only in memory for redaction. Child launchers also filter it for standalone commands.
+`serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
+without a Slack block, and retains their values in memory for operation and redaction. Child launchers
+also filter both for standalone commands.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision

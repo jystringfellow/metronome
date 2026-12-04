@@ -12,6 +12,7 @@ database:
   postgres:
     existingSecret: ""
     key: url
+    asFile: false
   sqlite:
     persistence:
       existingClaim: ""
@@ -29,6 +30,7 @@ branding:
     favicon: ""
     theme: ""
 secretEnv: []
+secretFiles: []
 envFromSecrets: []
 extraEnv: []
 resources:

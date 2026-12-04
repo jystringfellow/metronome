@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -105,6 +106,12 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		Data: json.RawMessage(`{"flag_id":"F-unowned","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Nobody"}`)}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.Append(ctx, []flow.Event{
+		{ID: "seed-opt-out", Type: flow.EvPersonSettingSet, At: time.Now(), Actor: "Sam", Data: json.RawMessage(`{"person":"Sam","notify_slack":{"mode":"off"}}`)},
+		{ID: "seed-ineligible", Type: flow.EvFlagRaised, At: time.Now(), Actor: "pat", Data: json.RawMessage(`{"flag_id":"F-ineligible","subject":{"kind":"item","id":"I3"},"ask":"decide","owner":"Sam","question":"Invalid actor"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -142,12 +149,13 @@ func TestServeConfigSlackAsks(t *testing.T) {
 			fmt.Fprint(w, `{"ok":true,"channel":{"id":"DPAT"}}`)
 		case "/api/chat.postMessage":
 			var body struct {
-				Channel     string `json:"channel"`
-				Text        string `json:"text"`
-				UnfurlLinks bool   `json:"unfurl_links"`
-				UnfurlMedia bool   `json:"unfurl_media"`
+				Channel     string          `json:"channel"`
+				Text        string          `json:"text"`
+				UnfurlLinks bool            `json:"unfurl_links"`
+				UnfurlMedia bool            `json:"unfurl_media"`
+				Blocks      json.RawMessage `json:"blocks"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Channel != "DPAT" || body.UnfurlLinks || body.UnfurlMedia {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Channel != "DPAT" || body.UnfurlLinks || body.UnfurlMedia || len(body.Blocks) != 0 {
 				t.Error("invalid message body", err)
 			}
 			mu.Lock()
@@ -169,24 +177,41 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	serveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	started, done := make(chan string, 1), make(chan int, 1)
 	var log runOutputBuffer
-	go func() {
-		done <- cli.RunWithDeps(serveCtx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
-			serveOutput{&log, started}, &log, cli.Deps{SlackTransport: transport})
-	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		if code := <-done; code != 0 {
-			t.Errorf("serve exited %d: %s", code, log.String())
+	start := func(serveCtx context.Context, cancel context.CancelFunc) (string, func()) {
+		t.Helper()
+		go func() {
+			done <- cli.RunWithDeps(serveCtx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+				serveOutput{&log, started}, &log, cli.Deps{SlackTransport: transport})
+		}()
+		stop := sync.OnceFunc(func() {
+			cancel()
+			if code := <-done; code != 0 {
+				t.Errorf("serve exited %d: %s", code, log.String())
+			}
+		})
+		t.Cleanup(stop)
+		select {
+		case address := <-started:
+			return address, stop
+		case <-serveCtx.Done():
+			t.Fatal(log.String())
+			return "", stop
 		}
-	})
-	defer stop()
-	var address string
-	select {
-	case address = <-started:
-	case <-serveCtx.Done():
-		t.Fatal(log.String())
 	}
+	address, stop := start(serveCtx, cancel)
+	defer stop()
 	client := api.Client{BaseURL: address, Token: func(context.Context) (string, error) { return personToken, nil }}
+	completedSlackRound := func(ctx context.Context) time.Time {
+		var board api.Board
+		if client.Get(ctx, "/v1/board", &board) == nil {
+			for _, loop := range board.Loops {
+				if loop.Name == "slack" {
+					return loop.LastSuccessAt
+				}
+			}
+		}
+		return time.Time{}
+	}
 	var health struct {
 		SlackAsks *supervise.SlackAskStatus `json:"slack_asks"`
 	}
@@ -197,6 +222,21 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 		return health.SlackAsks != nil && strings.Count(string(eventFeed), "redacted-slack-") == 7 && fileExists(child)
 	})
+	assertSkips := func() {
+		t.Helper()
+		skipped := health.SlackAsks.Skipped
+		if len(skipped) != 2 || skipped["no_owner"] != 1 || skipped["invalid-actor"] != 1 {
+			t.Fatalf("expected only flag skips, with mapping denial before opt-out: %v", skipped)
+		}
+	}
+	assertSkips()
+	mu.Lock()
+	initialPosts := len(messages)
+	reviewPosts := strings.Count(strings.Join(messages, "\n"), "Review on GitHub")
+	mu.Unlock()
+	if initialPosts != 7 || reviewPosts != 1 {
+		t.Fatalf("expected one post per eligible flag including AskReview, got %d posts and %d reviews", initialPosts, reviewPosts)
+	}
 	runSettings := func(args ...string) (int, string, string) {
 		var out, stderr bytes.Buffer
 		code := cli.RunWithDeps(serveCtx, append([]string{"--server", address}, args...), &out, &stderr, cli.Deps{Getenv: func(name string) string {
@@ -240,7 +280,8 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		t.Fatalf("delivered asks appeared as opt-out skips: %+v", health.SlackAsks)
 	}
 	const newQuestion = "Ask raised while delivery is off"
-	if err := client.Post(serveCtx, "/v1/flags", "", api.FlagRequest{Subject: item, Ask: flow.AskAnswer, Question: newQuestion}, nil); err != nil {
+	var raised flow.Result
+	if err := client.Post(serveCtx, "/v1/flags", "", api.FlagRequest{Subject: item, Ask: flow.AskAnswer, Question: newQuestion}, &raised); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return skipOff(1) })
@@ -250,9 +291,32 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if postsWhileOff != 7 {
 		t.Fatalf("expected no new post while off, got %d total posts", postsWhileOff)
 	}
+	sqlite, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlite.Close()
+	sqlite.SetMaxOpenConns(1)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := sqlite.ExecContext(serveCtx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`PRAGMA busy_timeout=5000`)
+	exec(`CREATE TRIGGER reject_ask_receipt BEFORE INSERT ON events WHEN NEW.type = 'slack_ask_message'
+		BEGIN SELECT RAISE(ABORT, 'test receipt rejection'); END`)
 	cliSettings("each", "slack", "each")
+	waitFor(t, func() bool { return skipOff(0) && health.SlackAsks.Pending == 1 })
+	previous := completedSlackRound(serveCtx)
+	waitFor(t, func() bool { return completedSlackRound(serveCtx).After(previous) })
+	var receiptCount int
+	if err := sqlite.QueryRowContext(serveCtx, `SELECT count(*) FROM events WHERE type = 'slack_ask_message'`).Scan(&receiptCount); err != nil || receiptCount != 7 {
+		t.Fatalf("blocked receipt reached SQLite: count=%d, err=%v", receiptCount, err)
+	}
+	exec(`DROP TRIGGER reject_ask_receipt`)
 	waitFor(t, func() bool {
-		return skipOff(0) && client.Get(serveCtx, "/v1/events", &eventFeed) == nil && strings.Count(string(eventFeed), "redacted-slack-") == 8
+		return skipOff(0) && health.SlackAsks.Pending == 0 && client.Get(serveCtx, "/v1/events", &eventFeed) == nil && strings.Count(string(eventFeed), "redacted-slack-") == 8
 	})
 	stop()
 	if len(messages) != 8 || strings.Count(strings.Join(messages, "\n"), newQuestion) != 1 {
@@ -301,24 +365,75 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if strings.Contains(strings.Join(messages, "\n"), "end-sentinel") {
 		t.Fatal("question was not truncated")
 	}
-	skipped := health.SlackAsks.Skipped
-	if len(skipped) != 1 || skipped["no_owner"] != 1 {
-		t.Fatalf("unexpected ask skips: %v", skipped)
-	}
+	assertSkips()
 	st, err = store.OpenSQLite(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
 	events, err := st.Load(ctx)
+	closeErr := st.Close()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	var public []flow.Event
+	if err := json.Unmarshal(eventFeed, &public); err != nil {
+		t.Fatal(err)
+	}
+	var expected flow.SlackAskMessage
+	for _, event := range raised.Events {
+		if event.Type == flow.EvFlagRaised {
+			if err := json.Unmarshal(event.Data, &expected); err != nil {
+				t.Fatal(err)
+			}
+			expected.SlackAskSpan.Person = "pat"
+			expected.OwnedSeq = event.Seq
+			expected.Op = flow.SlackAskPost
+			expected.SlackAskCoordinates = flow.SlackAskCoordinates{Team: "TEXAMPLE", Channel: "DPAT", TS: "123.000008"}
+		}
+	}
+	var recovered flow.Event
+	for _, event := range events {
+		if event.ID == expected.RequestID()+"/0" {
+			recovered = event
+			break
+		}
+	}
+	var receipt flow.SlackAskMessage
+	if recovered.Type != flow.EvSlackAskMessage || json.Unmarshal(recovered.Data, &receipt) != nil || receipt != expected || strings.Contains(string(recovered.Data), newQuestion) {
+		t.Fatal("recovery did not persist the original Slack receipt with its deterministic event ID")
+	}
+	var stub flow.Event
+	for _, event := range public {
+		if event.Seq == recovered.Seq {
+			stub = event
+			break
+		}
+	}
+	if stub.ID != fmt.Sprintf("redacted-slack-%d", recovered.Seq) || stub.Type != flow.EvSlackAskMessage || string(stub.Data) != `{"redacted":true}` {
+		t.Fatal("public receipt stub did not preserve sequence and type while redacting the payload")
 	}
 	persisted, _ := json.Marshal(events)
 	healthJSON, _ := json.Marshal(health)
 	if strings.Contains(string(persisted)+string(healthJSON)+log.String()+string(eventFeed), secret) ||
 		strings.Contains(string(eventFeed), "DPAT") || strings.Contains(string(eventFeed), "slack-ask:") {
 		t.Fatal("exposed a Slack credential or receipt coordinate")
+	}
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", secret)
+	restartCtx, cancelRestart := context.WithTimeout(ctx, 10*time.Second)
+	address, stopRestart := start(restartCtx, cancelRestart)
+	defer stopRestart()
+	client.BaseURL = address
+	waitFor(t, func() bool {
+		previous = completedSlackRound(restartCtx)
+		return !previous.IsZero()
+	})
+	waitFor(t, func() bool { return completedSlackRound(restartCtx).After(previous) })
+	stopRestart()
+	if len(messages) != 8 {
+		t.Fatalf("restart reposted committed asks: %d total posts, want 8", len(messages))
 	}
 }
 

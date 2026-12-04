@@ -37,7 +37,10 @@ func NewService(options ...AuthOptions) *Service {
 	s := &Service{reviewReads: newReviewReadStore()}
 	if len(options) != 0 {
 		s.auth = options[0]
-		s.auth.Config.BrowserSessions = s.auth.BoardOrigin != ""
+		s.auth.Config.BrowserSessions = s.auth.Authenticator != nil && s.auth.BoardOrigin != ""
+		if s.auth.BoardSignInTimeout <= 0 {
+			s.auth.BoardSignInTimeout = 15 * time.Minute
+		}
 	}
 	return s
 }
@@ -97,7 +100,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var slackAsks *supervise.SlackAskStatus
 			if health := s.health.Load(); health != nil {
 				for _, loop := range health.Snapshot().Loops {
-					if loop.Kind == "slack" {
+					if loop.Kind == "slack" && loop.SlackAsks != nil {
 						slackAsks = loop.SlackAsks
 						break
 					}

@@ -32,6 +32,22 @@ non-pending proposal it skips the board, reports that the pinned target is no lo
 server decide the request if you proceed (for example, on a same-key replay). Operators can still use
 `list --all` and `show` to read non-party records with private fields removed.
 
+## MCP
+
+In `metronome mcp --write`, `list_proposals` and `get_proposal` are read-only. `propose_action`,
+`confirm_proposal`, `decline_proposal` and `withdraw_proposal` ask for confirmation in your MCP client.
+All six tools need verified sign-in; `--write` alone is not a sign-in. Confirming in your own client
+grants no new permission: it only permits sending the API request. The tracker separately decides
+whether the signed-in actor may apply the proposed action.
+
+MCP re-reads the resolved target before drafting and the proposal and pinned question or plan before
+applying. Unlike the CLI's explicit replay path, MCP only offers to apply a pending, unredacted proposal.
+Drafting a plan approval uses the board's current proposal revision and its open approval ask ID, not
+another approval ask on the same item.
+Closing previews the ID and an editable reason, not private proposal details. It does not require a
+successful detail lookup: an unrelated caller can receive 404 on lookup but 403 on decline or withdraw,
+even for a non-pending proposal. The tracker checks close authorization before returning a status conflict.
+
 ## API and permissions
 
 - `POST /v1/proposals` accepts `{kind, flag_id?, item_id?, args, note?}` and returns `proposal_id` with the
@@ -50,7 +66,8 @@ server decide the request if you proceed (for example, on a same-key replay). Op
   including in redacted views. Stored statuses such as confirmed, declined and withdrawn do not carry
   `stale_reason`. These GETs do not run housekeeping or append events.
 - `POST /v1/proposals/{id}/confirm` takes no body. `/decline` and `/withdraw` accept `{reason?}`.
-  Confirming a plan approval accepts its assumed decision answers and records the confirmer as the answerer.
+  The confirmation preview shows the plan's assumed decision answers. Confirming accepts them and records
+  the confirmer as the answerer.
   Decision overrides are not action-proposal arguments; use direct plan approval at the proposal revision.
   Once a proposal is confirmed, declined, withdrawn or stale (recorded or computed), new confirm, decline
   and withdraw requests from an authorized caller return 409.

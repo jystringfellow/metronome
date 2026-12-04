@@ -1,16 +1,141 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"gopkg.in/yaml.v3"
 )
+
+type chartContainer struct {
+	Name string
+	Args []string
+	Env  []struct {
+		Name      string
+		Value     string
+		ValueFrom map[string]any `yaml:"valueFrom"`
+	}
+	EnvFrom      []map[string]any `yaml:"envFrom"`
+	VolumeMounts []struct {
+		Name      string
+		MountPath string `yaml:"mountPath"`
+		ReadOnly  bool   `yaml:"readOnly"`
+	} `yaml:"volumeMounts"`
+}
+
+type chartProjection struct {
+	DefaultMode int `yaml:"defaultMode"`
+	Sources     []struct {
+		Secret struct {
+			Name  string
+			Items []struct{ Key, Path string }
+		}
+	}
+}
+
+func chartMetronome(t *testing.T, document string) (chartContainer, *chartProjection) {
+	t.Helper()
+	var deployment struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []chartContainer
+					Volumes    []struct {
+						Name      string
+						Projected *chartProjection
+					}
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(document), &deployment); err != nil {
+		t.Fatal(err)
+	}
+	pod := deployment.Spec.Template.Spec
+	var projection *chartProjection
+	for _, volume := range pod.Volumes {
+		if volume.Name == "secret-files" {
+			projection = volume.Projected
+		}
+	}
+	for _, container := range pod.Containers {
+		if container.Name == "metronome" {
+			return container, projection
+		}
+	}
+	t.Fatal("metronome container missing")
+	return chartContainer{}, nil
+}
+
+func chartFileMode(t *testing.T, deployment string, expected map[string]string) {
+	t.Helper()
+	container, projection := chartMetronome(t, deployment)
+	if len(container.EnvFrom) != 0 {
+		t.Fatal("file mode includes envFrom")
+	}
+	paths := map[string]string{}
+	for _, entry := range container.Env {
+		if _, secretRef := entry.ValueFrom["secretKeyRef"]; secretRef {
+			t.Fatal("file mode includes secretKeyRef")
+		}
+		switch entry.Name {
+		case "GH_TOKEN", "METRONOME_DB", "EXAMPLE_BACKLOG_BEARER", "METRONOME_GITHUB_APP_PRIVATE_KEY":
+			t.Fatal("file mode includes a direct credential", entry.Name)
+		}
+		if name, ok := strings.CutSuffix(entry.Name, "_FILE"); ok {
+			paths[name] = entry.Value
+		}
+	}
+	if projection == nil || projection.DefaultMode != 0440 || len(projection.Sources) != len(expected) {
+		t.Fatal("missing or invalid secret file projection")
+	}
+	mounted := false
+	for _, mount := range container.VolumeMounts {
+		if mount.Name == "secret-files" {
+			mounted = mount.MountPath == "/run/metronome/secrets" && mount.ReadOnly
+		}
+	}
+	if !mounted {
+		t.Fatal("secret files mount missing or writable")
+	}
+	guard := slices.Index(container.Args, "--secret-files-only")
+	db := max(slices.Index(container.Args, "--db"), slices.Index(container.Args, "--db-env"))
+	if db < 0 || guard <= db+1 {
+		t.Fatal("file mode guard missing or before DB args")
+	}
+	declared := map[string]bool{}
+	for index, arg := range container.Args {
+		if arg == "--secret-file" {
+			if index < guard || index+1 == len(container.Args) || declared[container.Args[index+1]] {
+				t.Fatal("secret declaration before guard, missing name, or duplicate")
+			}
+			declared[container.Args[index+1]] = true
+		}
+	}
+	projected := map[string]string{}
+	for _, source := range projection.Sources {
+		for _, item := range source.Secret.Items {
+			projected[item.Path] = source.Secret.Name + "/" + item.Key
+		}
+	}
+	if !reflect.DeepEqual(projected, expected) || len(paths) != len(expected) || len(declared) != len(expected) {
+		t.Fatal("projection, path environment and declarations do not match")
+	}
+	for name := range expected {
+		if !declared[name] || paths[name] != "/run/metronome/secrets/"+name {
+			t.Fatal("incorrect file declaration or path", name)
+		}
+	}
+}
 
 func chartExamples(t *testing.T, path, language string, count int) []string {
 	t.Helper()
@@ -141,6 +266,15 @@ func TestHelmChart(t *testing.T) {
 	sqlite := chartValues(t, examples[1])
 	proxy := chartValues(t, examples[2])
 	branding := chartValues(t, examples[3])
+	legacy := chartValues(t, `
+image: {tag: "1.4.2"}
+database:
+  postgres: {existingSecret: metronome-db, key: connection}
+secretEnv:
+  - {name: GH_TOKEN, secretName: metronome-github, key: token}
+envFromSecrets: [example-secrets]
+`)
+	const sentinel = "example-chart-must-not-render-secret-value"
 	render := func(args ...string) (string, error) {
 		output, err := exec.Command(helm, append([]string{"template", "test", chart}, args...)...).CombinedOutput()
 		return string(output), err
@@ -150,6 +284,9 @@ func TestHelmChart(t *testing.T) {
 		output, err := render(args...)
 		if err != nil {
 			t.Fatalf("helm template: %v\n%s", err, output)
+		}
+		if strings.Contains(output, sentinel) {
+			t.Fatal("render contains a credential value")
 		}
 		return chartDocuments(t, output)
 	}
@@ -182,13 +319,14 @@ func TestHelmChart(t *testing.T) {
 		chartKinds(t, documents, "Deployment", "Service", "ConfigMap", "ServiceAccount")
 		deployment := documents["Deployment"]
 		chartContains(t, deployment, "replicas: 1", "type: Recreate", "- --db-env\n", "- METRONOME_DB\n",
-			"- --config\n", "/etc/metronome/instance.json", "secretKeyRef:", `name: "metronome-db"`, `key: "url"`,
+			"- --config\n", "/etc/metronome/instance.json",
 			"startupProbe:", "livenessProbe:", "readinessProbe:", "path: /healthz", "path: /readyz", "port: http",
 			`image: "ghcr.io/jystringfellow/metronome:1.4.2"`, "name: METRONOME_ACTOR", `value: "metronome"`,
 			"readOnlyRootFilesystem: true", "runAsUser: 65532", "automountServiceAccountToken: false",
 			"mountPath: /etc/metronome", "readOnly: true", "mountPath: /tmp", "mountPath: /home/metronome")
 		chartOmits(t, deployment, "- --db\n", "name: data\n", "mountPath: /data", "persistentVolumeClaim:", "command:", "name: brand\n")
 		chartContains(t, documents["Service"], "type: ClusterIP", "targetPort: http")
+		chartFileMode(t, deployment, map[string]string{"METRONOME_DB": "metronome-db/url", "GH_TOKEN": "metronome-github/token"})
 	})
 	t.Run("sqlite", func(t *testing.T) {
 		documents := mustRender(t, "-f", sqlite)
@@ -237,10 +375,127 @@ func TestHelmChart(t *testing.T) {
 			t.Fatal("config change did not change pod checksum")
 		}
 	})
-	t.Run("secrets", func(t *testing.T) {
-		documents := mustRender(t, "-f", postgres, "--set", "envFromSecrets[0]=example-secrets", "--set", "database.postgres.key=connection")
+	t.Run("legacy secrets", func(t *testing.T) {
+		documents := mustRender(t, "-f", legacy)
 		chartContains(t, documents["Deployment"], `name: "GH_TOKEN"`, "secretKeyRef:", `name: "metronome-github"`, `key: "token"`,
-			"secretRef:", `name: "example-secrets"`, `key: "connection"`)
+			"secretRef:", `name: "example-secrets"`, `name: "metronome-db"`, `key: "connection"`)
+		container, projection := chartMetronome(t, documents["Deployment"])
+		if projection != nil || slices.Contains(container.Args, "--secret-files-only") || slices.Contains(container.Args, "--secret-file") {
+			t.Fatal("legacy deployment unexpectedly uses file mode")
+		}
+		chartOmits(t, documents["Deployment"], "secret-files", "METRONOME_DB_FILE")
+	})
+	t.Run("file only postgres", func(t *testing.T) {
+		documents := mustRender(t, "-f", postgres, "--set-json", "secretFiles=[]")
+		chartFileMode(t, documents["Deployment"], map[string]string{"METRONOME_DB": "metronome-db/url"})
+	})
+	t.Run("mixed file postgres", func(t *testing.T) {
+		extra := chartValues(t, `
+config:
+  connectors:
+    - {name: feed, kind: http, allowed_prefixes: ["https://example.com/"], token_envs: [EXAMPLE_BACKLOG_BEARER]}
+authProxy:
+  enabled: true
+  image: {repository: example.com/acme/proxy, tag: "1"}
+  secretEnv:
+    - {name: PROXY_TOKEN, secretName: example-proxy, key: token}
+secretFiles:
+  - {name: GH_TOKEN, secretName: metronome-github, key: token}
+  - {name: EXAMPLE_BACKLOG_BEARER, secretName: example-feed, key: bearer}
+  - {name: METRONOME_GITHUB_APP_PRIVATE_KEY, secretName: example-app, key: app-key}
+`)
+		documents := mustRender(t, "-f", postgres, "-f", extra)
+		chartFileMode(t, documents["Deployment"], map[string]string{
+			"GH_TOKEN": "metronome-github/token", "METRONOME_DB": "metronome-db/url",
+			"EXAMPLE_BACKLOG_BEARER": "example-feed/bearer", "METRONOME_GITHUB_APP_PRIVATE_KEY": "example-app/app-key",
+		})
+		chartContains(t, documents["Deployment"], "name: auth-proxy", `name: "PROXY_TOKEN"`, `name: "example-proxy"`)
+	})
+	t.Run("file sqlite", func(t *testing.T) {
+		documents := mustRender(t, "-f", sqlite, "--set", "secretFiles[0].name=GH_TOKEN,secretFiles[0].secretName=example,secretFiles[0].key=token")
+		chartFileMode(t, documents["Deployment"], map[string]string{"GH_TOKEN": "example/token"})
+	})
+	t.Run("file mode refusals", func(t *testing.T) {
+		for _, test := range []struct{ label, values, expected string }{
+			{"duplicates", `secretFiles: [{name: EXAMPLE, secretName: example, key: token}, {name: EXAMPLE, secretName: example, key: token}]`, "duplicate secretFiles"},
+			{"empty secretName", `secretFiles: [{name: EXAMPLE, secretName: "", key: token}]`, "requires a nonempty secretName and key"},
+			{"empty key", `secretFiles: [{name: EXAMPLE, secretName: example, key: ""}]`, "requires a nonempty secretName and key"},
+			{"secretEnv", `secretEnv: [{name: EXAMPLE, secretName: example, key: token}]`, "secretEnv and envFromSecrets"},
+			{"envFromSecrets", `envFromSecrets: [example]`, "secretEnv and envFromSecrets"},
+			{"secretKeyRef", `extraEnv: [{name: EXAMPLE, valueFrom: {secretKeyRef: {name: example, key: token}}}]`, "extraEnv name"},
+			{"known credential", `extraEnv: [{name: GH_TOKEN, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"db name", `extraEnv: [{name: METRONOME_DB, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"db path", `extraEnv: [{name: METRONOME_DB_FILE, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"secretFiles name", `secretFiles: [{name: EXAMPLE, secretName: example, key: token}]
+extraEnv: [{name: EXAMPLE, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"secretFiles path", `secretFiles: [{name: EXAMPLE, secretName: example, key: token}]
+extraEnv: [{name: EXAMPLE_FILE, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"app path collision", `secretFiles: [{name: METRONOME_GITHUB_APP_PRIVATE_KEY, secretName: example, key: key}]
+extraEnv: [{name: METRONOME_GITHUB_APP_PRIVATE_KEY_FILE, value: /example}]`, "extraEnv name"},
+			{"connector token_envs", `config: {connectors: [{token_envs: [EXAMPLE_BEARER]}]}
+extraEnv: [{name: EXAMPLE_BEARER, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"connector token_env", `config: {connectors: [{token_env: EXAMPLE_BEARER}]}
+extraEnv: [{name: EXAMPLE_BEARER, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"connector path collision", `config: {connectors: [{token_envs: [EXAMPLE_FILE]}]}
+secretFiles: [{name: EXAMPLE, secretName: example, key: token}]`, "cannot also be a connector credential"},
+			{"pattern", `extraEnv: [{name: EXAMPLE_PAT, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"postgres without asFile", `database: {postgres: {asFile: false}}`, "requires database.postgres.asFile=true"},
+			{"sqlite with asFile", `database: {type: sqlite}`, "database.postgres.asFile requires database.type=postgres"},
+			{"postgres missing Secret", `database: {postgres: {existingSecret: ""}}`, "database.postgres.existingSecret is required"},
+			{"postgres missing key", `database: {postgres: {key: ""}}`, "requires a nonempty secretName and key"},
+		} {
+			t.Run(test.label, func(t *testing.T) {
+				refuse(t, test.expected, "-f", postgres, "-f", chartValues(t, test.values))
+			})
+		}
+		t.Run("native App path remains valid", func(t *testing.T) {
+			mustRender(t, "-f", postgres, "--set", "extraEnv[0].name=METRONOME_GITHUB_APP_PRIVATE_KEY_FILE,extraEnv[0].value=/external/key")
+		})
+	})
+	t.Run("name parity", func(t *testing.T) {
+		for _, test := range []struct {
+			name string
+			ok   bool
+		}{
+			{"GH_TOKEN", true}, {"GITHUB_TOKEN", true}, {"GH_ENTERPRISE_TOKEN", true}, {"GITHUB_ENTERPRISE_TOKEN", true},
+			{"METRONOME_GITHUB_APP_PRIVATE_KEY", true}, {"METRONOME_DB", true}, {"EXAMPLE_BEARER", true}, {"_EXAMPLE_1", true},
+			{"", false}, {"lower", false}, {"9EXAMPLE", false}, {"BAD-NAME", false}, {"EXAMPLE_FILE", false},
+			{"PATH", false}, {"CURL_CA_BUNDLE", false}, {"METRONOME_TOKEN", false}, {"LC_ALL", false}, {"XDG_CONFIG_HOME", false},
+			{"GIT_CONFIG", false}, {"GH_HOST", false}, {"GITHUB_ACTOR", false}, {"SSL_CERT_DIR", false}, {"GOMAXPROCS", false},
+			{"LD_PRELOAD", false}, {"DYLD_LIBRARY_PATH", false}, {"SSH_AUTH_SOCK", false}, {"EXAMPLE_PROXY", false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				if test.ok {
+					t.Setenv(test.name, "")
+					if err := os.Unsetenv(test.name); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv(test.name+"_FILE", "")
+				}
+				var out, stderr bytes.Buffer
+				code := cli.Run(t.Context(), []string{"serve", "--secret-file", test.name}, &out, &stderr)
+				want := "invalid --secret-file name"
+				if test.ok {
+					want = test.name + "_FILE is unset or empty"
+				}
+				if code != 2 || !strings.Contains(stderr.String(), want) {
+					t.Fatal("binary name-rule mismatch", test.name)
+				}
+				data, err := json.Marshal([]map[string]string{{"name": test.name, "secretName": "example", "key": "token"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"-f", sqlite, "--set-json", "secretFiles=" + string(data)}
+				switch {
+				case test.name == "METRONOME_DB":
+					refuse(t, "managed by database.postgres.asFile", args...)
+				case test.ok:
+					mustRender(t, args...)
+				default:
+					refuse(t, "invalid secretFiles name", args...)
+				}
+			})
+		}
 	})
 	t.Run("branding", func(t *testing.T) {
 		documents := mustRender(t, "-f", sqlite, "-f", branding)
@@ -271,6 +526,52 @@ func TestHelmChart(t *testing.T) {
 		chartOmits(t, documents["Deployment"], "port: proxy\n")
 		chartContains(t, documents["Service"], "targetPort: proxy")
 		chartContains(t, documents["Ingress"], "secretName: metronome-tls")
+		chartOmits(t, chartConfig(t, documents["ConfigMap"]), `"auth":`)
+	})
+	t.Run("board trusted proxies", func(t *testing.T) {
+		for _, test := range []struct {
+			name, origin, list, want string
+			sidecar                  bool
+		}{
+			{"default", "https://board.example.com", "", `["127.0.0.1/32","::1/128"]`, true},
+			{"explicit", "https://board.example.com", `["192.0.2.0/24"]`, `["192.0.2.0/24"]`, true},
+			{"opt out", "https://board.example.com", `[]`, `[]`, true},
+			{"no sidecar", "https://board.example.com", "", "", false},
+			{"no board origin", "", "", "", true},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				auth := "config:\n  auth:\n    issuer: https://issuer.example.com\n    audience: metronome\n    actor_claim: email\n    client_id: board\n"
+				if test.origin != "" {
+					auth += "    board_origin: " + test.origin + "\n"
+				}
+				if test.list != "" {
+					auth += "    trusted_proxies: " + test.list + "\n"
+				}
+				args := []string{"-f", postgres, "-f", chartValues(t, auth)}
+				if test.sidecar {
+					args = append(args, "-f", proxy)
+				}
+				rendered := chartConfig(t, mustRender(t, args...)["ConfigMap"])
+				if _, err := instance.Parse(strings.NewReader(rendered)); err != nil {
+					t.Fatalf("invalid rendered config: %v", err)
+				}
+				var config struct{ Auth map[string]any }
+				if err := json.Unmarshal([]byte(rendered), &config); err != nil {
+					t.Fatal(err)
+				}
+				actual, present := config.Auth["trusted_proxies"]
+				if test.want == "" {
+					if present {
+						t.Fatalf("trusted_proxies should be absent, got %v", actual)
+					}
+					return
+				}
+				encoded, err := json.Marshal(actual)
+				if err != nil || string(encoded) != test.want {
+					t.Fatalf("trusted_proxies = %s, want %s (error: %v)", encoded, test.want, err)
+				}
+			})
+		}
 	})
 	t.Run("digest", func(t *testing.T) {
 		digest := "sha256:" + strings.Repeat("a", 64)

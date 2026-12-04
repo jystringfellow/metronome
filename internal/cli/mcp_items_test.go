@@ -21,12 +21,17 @@ type itemWriteTest struct {
 	args                             map[string]any
 	shown, hidden                    []string
 	form, beforePost                 func() error
-	conflict, noForm                 bool
+	conflict, forbidden, noForm      bool
+	actor                            string
 }
 
 func runItemWrite(t *testing.T, env *env, version string, test itemWriteTest) *mcp.CallToolResult {
 	t.Helper()
 	deps := env.deps()
+	actor := test.actor
+	if actor == "" {
+		actor = "pat"
+	}
 	transport := deps.HTTP.Transport
 	posts := make(chan string, 4)
 	forms := make(chan string, 4)
@@ -69,7 +74,7 @@ func runItemWrite(t *testing.T, env *env, version string, test itemWriteTest) *m
 			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true, "question": "Edited?"}}, nil
 		}
 		return acceptMCP(ctx, request)
-	}}, mcpArgs("pat", "--write")...)
+	}}, mcpArgs(actor, "--write")...)
 	result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: test.tool, Arguments: test.args})
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +110,8 @@ func runItemWrite(t *testing.T, env *env, version string, test itemWriteTest) *m
 	}
 	if test.conflict {
 		assertToolError(t, result, nil, "conflict", 409)
+	} else if test.forbidden {
+		assertToolError(t, result, nil, "forbidden", 403)
 	} else if !test.noForm {
 		output, _ := result.StructuredContent.(map[string]any)
 		if result.IsError || output["status"] != test.status && test.status != "" || output["changed"] != (test.status != "") {
@@ -123,8 +130,52 @@ func runItemWrite(t *testing.T, env *env, version string, test itemWriteTest) *m
 	return result
 }
 
+func TestMCPItemWriteAuthorization(t *testing.T) {
+	for _, scenario := range []struct{ tool, actor, route, body string }{
+		{"finish_release", "outsider", "release-done", `{"expected_wait":{"kind":"unclaimed"}}`},
+		{"finish_release", "approver", "release-done", `{"expected_wait":{"kind":"verify","flag_id":"F1"}}`},
+		{"assign_runner", "outsider", "assign", `{"runner":"new"}`},
+		{"unassign_runner", "outsider", "unassign", `{}`},
+	} {
+		t.Run(scenario.tool+"/"+scenario.actor, func(t *testing.T) {
+			env, engine := newWriteEnv(t)
+			ctx := t.Context()
+			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+			args := map[string]any{"item_id": "I1"}
+			body := scenario.body
+			if scenario.tool == "finish_release" {
+				seedReleaseWithApprover(env, "approver")
+				if scenario.actor == "approver" {
+					check(engine.ClaimRelease(ctx, "releaser", "", flow.ReleaseClaimRequest{Item: "I1", Runner: "deploy"}))
+					check(engine.ReportRelease(ctx, "releaser", "", "R2", flow.ReleaseReport{Outcome: "released", Summary: "Verified", Evidence: "https://example.com/releases/42"}))
+					engine.View(func(s *flow.State) {
+						item := s.Items["I1"]
+						if item.Approver != scenario.actor || item.ReleaseSignoff == "" {
+							t.Fatal(item)
+						}
+						body = fmt.Sprintf(`{"expected_wait":{"kind":"verify","flag_id":%q}}`, item.ReleaseSignoff)
+					})
+				}
+			} else {
+				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+				if scenario.tool == "assign_runner" {
+					args["runner"] = "new"
+				} else {
+					check(engine.Assign(ctx, "pat", "", "I1", "old"))
+				}
+			}
+			before := engine.LastSeq()
+			runItemWrite(t, env, "2025-11-25", itemWriteTest{tool: scenario.tool, args: args, actor: scenario.actor,
+				path: "/v1/items/I1/" + scenario.route, body: body, forbidden: true})
+			if engine.LastSeq() != before {
+				t.Fatal("forbidden write appended events")
+			}
+		})
+	}
+}
+
 func TestMCPItemOwnerConfirmation(t *testing.T) {
-	for _, variant := range []string{"success", "former owner", "same owner", "decline", "cancel"} {
+	for _, variant := range []string{"success", "pending proposal", "former owner", "same owner", "decline", "cancel"} {
 		t.Run(variant, func(t *testing.T) {
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
@@ -135,6 +186,24 @@ func TestMCPItemOwnerConfirmation(t *testing.T) {
 			check(raiseItemAsk(ctx, engine, item, "Item question?", "pat"))
 			check(raiseItemAsk(ctx, engine, slice, "Slice question?", "pat"))
 			check(raiseItemAsk(ctx, engine, slice, "Excluded question?", "lee"))
+			var proposalID string
+			if variant == "pending proposal" {
+				var flagID string
+				for _, ask := range env.board().Flags {
+					if ask.Question == "Item question?" {
+						flagID = ask.ID
+						break
+					}
+				}
+				result, err := engine.ProposeAction(flow.WithAuth(ctx, "https://login.example.com", "bot-id"), "bot", "", flow.ProposalRequest{
+					Kind: flow.ProposalAnswer, FlagID: flagID, Args: json.RawMessage(`{"answer":"Use JSON"}`),
+				})
+				check(result, err)
+				proposalID = result.ProposalID
+				if proposalID == "" {
+					t.Fatal("missing pending proposal ID")
+				}
+			}
 			before := engine.LastSeq()
 			test := itemWriteTest{tool: "change_owner", args: map[string]any{"item_id": "I1", "owner": "sam"},
 				shown:  []string{`"Export" (I1, executing)`, "Current owner: pat", "New owner: sam", "on item I1", "on slice I1.1", "Item question?", "Slice question?", "close as stale"},
@@ -155,8 +224,19 @@ func TestMCPItemOwnerConfirmation(t *testing.T) {
 					}
 				}
 			}
-			runItemWrite(t, env, "", test)
-			owner := map[string]string{"success": "sam", "former owner": "lee"}[variant]
+			result := runItemWrite(t, env, "", test)
+			if proposalID != "" {
+				output := result.StructuredContent.(map[string]any)
+				if _, exists := output["proposal_id"]; exists {
+					t.Fatalf("owner change returned a proposal ID: %+v", output)
+				}
+				engine.View(func(state *flow.State) {
+					if proposal := state.Proposal(proposalID); proposal == nil || proposal.Status != "stale" {
+						t.Errorf("owner change did not close proposal as stale: %+v", proposal)
+					}
+				})
+			}
+			owner := map[string]string{"success": "sam", "pending proposal": "sam", "former owner": "lee"}[variant]
 			if owner == "" {
 				owner = "pat"
 				assertItemEventsAbsent(t, engine, before, flow.EvItemOwnerChanged, flow.EvActionClosed)
@@ -317,7 +397,7 @@ func TestMCPAssignmentConfirmation(t *testing.T) {
 					test.form = func() error {
 						var err error
 						if tool == "assign_runner" {
-							_, err = engine.Assign(ctx, "sam", "", "I1", "old")
+							_, err = engine.Assign(ctx, "operator", "", "I1", "old")
 						} else {
 							_, err = engine.StartPlan(ctx, "pat", "", "", "I1")
 						}

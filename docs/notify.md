@@ -63,17 +63,20 @@ and persons in its payload; the event envelope dates the record.
 
 Metronome parses stdout only as the report and never forwards it. It discards all stderr. Health and
 service logs expose counts or fixed failure text, not child arguments, environment, or output.
-The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOME_RUN_TOKEN`, `METRONOME_SLACK_BOT_TOKEN`,
-`GH_TOKEN`, `GITHUB_TOKEN`, or GitHub App and enterprise token settings. Other environment variables
+The child does not inherit `METRONOME_TOKEN`, `METRONOME_CREDENTIALS`, `METRONOME_RUN_TOKEN`,
+`METRONOME_SLACK_BOT_TOKEN`, `METRONOME_SLACK_APP_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, or GitHub App and
+enterprise token settings. Other environment variables
 are inherited. The command is trusted, not sandboxed: it runs with the service account's access,
 including any credentials that account can load from disk. Configure only commands you trust.
 
-[Slack notices](slack.md) are separate from notification commands. The native sender keeps proposals
-link-only, and sends an ask DM with a question preview to the verified owner of an open flag. It edits
-sent DMs on moves and closes, without answer text, reports skips in health, and sends no reminders.
+[Slack notices](slack.md) are separate from notification commands. The authenticated board is always
+available for proposal decisions; with Socket Mode enabled, eligible new proposal DMs also allow the
+named recipient to confirm or decline. The native sender sends a buttonless DM with a question preview
+to the verified owner of an open ask flag. It edits sent DMs on moves and closes, without answer text,
+reports skips in health, and sends no reminders.
 The verified person's `settings slack off|each` preference is an exception to F129(7) for native Slack
 asks only; it changes neither proposal notices nor this command's protocol. Operators still configure
-the instance and control the notify command. The bot does not handle confirmations or execute actions.
+the instance and control the notify command.
 
 ## Personal rules
 
@@ -81,6 +84,12 @@ With [verified sign-in](authentication.md), anyone can manage their own rules an
 live shared rules in the same workstream. Rules start private. Only the rule's owner can share,
 unshare or remove it, not a workstream owner or operator acting on someone else's behalf.
 An actor header or a run token is not a sign-in.
+
+`metronome mcp --write` also needs verified sign-in for `list_rules` (read-only, with `shared: true`
+for live shared rules) and the form-confirmed `add_rule`, `remove_rule`, `share_rule`, `unshare_rule`
+and `copy_rule`. Confirming in your own client only permits sending the request and grants no new
+permission. The tracker still decides who may change or copy the rule. MCP re-reads visible settings
+before sending the write and asks for a new confirmation if they changed.
 
 ```sh
 metronome login

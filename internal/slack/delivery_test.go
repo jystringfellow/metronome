@@ -40,7 +40,8 @@ func newDeliveryFixture(t *testing.T, actor string) *deliveryFixture {
 		Slack:    &instance.Slack{EmailDomains: []string{"example.com"}},
 	}}
 	f.restart()
-	f.ok(f.engine.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "private item", Owner: "pat"}}))
+	tier := 0
+	f.ok(f.engine.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "private item", Owner: "pat", PredictedTier: &tier}}))
 	f.propose(actor)
 	return f
 }
@@ -172,6 +173,7 @@ func (fake *deliverySlack) client(t *testing.T, proposalID string) *Client {
 			want := map[string]any{"channel": "D123", "text": text, "unfurl_links": false, "unfurl_media": false}
 			if method == "chat.update" {
 				want["ts"] = "123.0001"
+				want["blocks"] = []any{}
 			}
 			if !reflect.DeepEqual(body, want) || !strings.HasSuffix(text, " <https://board.example.com/nested/board?proposal="+proposalID+"|Open on the board>") {
 				t.Errorf("invalid message payload: %v", body)

@@ -32,6 +32,7 @@ func TestRuleRequestIDRefusedByBoardSession(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
 	const actor, issuer, subject, requestID = "acme", "https://issuer.example.com", "acme-subject", "rule-request"
+	h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", actor))
 	bearer := flow.WithAuth(ctx(), issuer, subject)
 	h.ok(h.eng.AddRule(bearer, actor, requestID, "default", flow.RuleSpec{Trigger: flow.EvItemDone}))
 	h.ok(h.eng.ShareRule(bearer, actor, "share", "default", "N1"))

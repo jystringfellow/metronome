@@ -297,6 +297,13 @@ func runPath(id, action string) (string, error) {
 	return "/v1/runs/" + url.PathEscape(id) + "/" + action, nil
 }
 
+func mcpRecordIDSegment(id, field string) (string, error) {
+	if strings.TrimSpace(id) == "" || id == "." || id == ".." || !utf8.ValidString(id) {
+		return "", fmt.Errorf("%s must be a valid ID", field)
+	}
+	return url.PathEscape(id), nil
+}
+
 type mcpEvent struct {
 	Seq  int64  `json:"seq"`
 	Type string `json:"type"`
@@ -399,6 +406,8 @@ func (s *mcpSession) register(server *mcp.Server) {
 	if s.write {
 		s.registerInboxWrites(server)
 		s.registerItemWrites(server)
+		s.registerProposalTools(server, readOnly)
+		s.registerRuleTools(server, readOnly)
 	}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_work", Annotations: readOnly,
 		Description: "List workstreams with their limits and usage, open items and slices, and open asks. The tracker decides eligibility when you claim."}, s.listWork)

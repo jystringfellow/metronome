@@ -1,15 +1,18 @@
 package flow_test
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func claimSliceAssignedBySam(h *harness) flow.Claim {
 	h.t.Helper()
+	h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": {"sam", "kim"}}))
 	h.backlog(1)
 	h.approvedItem("I1", 1)
 	h.ok(h.eng.Assign(ctx(), "sam", "", "I1", "laptop"))
@@ -43,6 +46,7 @@ func TestAssignedPlanAndReleaseRunAsksGoToAssigner(t *testing.T) {
 	} {
 		t.Run(tt.stage, func(t *testing.T) {
 			h := newHarness(t, nil)
+			h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", "sam"))
 			h.backlog(1)
 			if tt.stage == "release" {
 				h.approvedItem("I1", 1)
@@ -67,6 +71,111 @@ func TestAssignedPlanAndReleaseRunAsksGoToAssigner(t *testing.T) {
 				t.Fatalf("assigner inbox: %v; want one ask owned by sam on %v", flags, want)
 			}
 		})
+	}
+}
+
+func (h *harness) wantForbiddenWrite(before int64, result flow.Result, err error) {
+	h.t.Helper()
+	wantCode(h.t, err, flow.CodeForbidden)
+	if !reflect.DeepEqual(result, flow.Result{}) || h.eng.LastSeq() != before {
+		h.t.Fatalf("forbidden write returned %+v or appended events after %d", result, before)
+	}
+}
+
+func TestAssignmentAuthorizationAndReplay(t *testing.T) {
+	for _, actor := range []string{"pat", "stream-owner", "operator"} {
+		t.Run(actor, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(2)
+			h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", "stream-owner"))
+			claim := h.ok(h.eng.ClaimPlan(ctx(), actor, "", "planner", "", "I2"))
+			grant, err := h.eng.RunGrant(claim.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scoped := flow.WithRunGrant(ctx(), grant)
+			h.ok(h.eng.RaiseFlag(ctx(), "outsider", "flag", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify?", "outsider"))
+			h.clock.advance(h.cfg.Lease + 1)
+			before := h.eng.LastSeq()
+			result, err := h.eng.Unassign(ctx(), "outsider", "", "I1")
+			h.wantForbiddenWrite(before, result, err)
+			result, err = h.eng.Unassign(scoped, actor, "", "I1")
+			h.wantForbiddenWrite(before, result, err)
+			for _, command := range []struct {
+				key, event string
+				call       func(context.Context, string, string) (flow.Result, error)
+			}{
+				{"assign", flow.EvItemAssigned, func(ctx context.Context, actor, key string) (flow.Result, error) {
+					return h.eng.Assign(ctx, actor, key, "I1", "runner")
+				}},
+				{"unassign", flow.EvItemUnassigned, func(ctx context.Context, actor, key string) (flow.Result, error) {
+					return h.eng.Unassign(ctx, actor, key, "I1")
+				}},
+			} {
+				before := h.eng.LastSeq()
+				result, err := command.call(ctx(), "outsider", "")
+				h.wantForbiddenWrite(before, result, err)
+				result, err = command.call(scoped, actor, "")
+				h.wantForbiddenWrite(before, result, err)
+				result, err = command.call(ctx(), "outsider", "flag")
+				h.wantForbiddenWrite(before, result, err)
+				first := h.ok(command.call(ctx(), actor, command.key))
+				if releaseEventCount(first, command.event) != 1 {
+					t.Fatal(first)
+				}
+				before = h.eng.LastSeq()
+				result, err = command.call(ctx(), "outsider", command.key)
+				h.wantForbiddenWrite(before, result, err)
+				retry := h.ok(command.call(ctx(), actor, command.key))
+				if !retry.Duplicate || !reflect.DeepEqual(retry.Events, first.Events) || h.eng.LastSeq() != before {
+					t.Fatal(first, retry)
+				}
+			}
+			h.ok(h.eng.Assign(ctx(), actor, "", "I1", "runner"))
+			h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
+			h.ok(h.eng.DropPlan(ctx(), "pat", "", "I1"))
+			before = h.eng.LastSeq()
+			result, err = h.eng.Unassign(ctx(), "outsider", "", "I1")
+			h.wantForbiddenWrite(before, result, err)
+			result, err = h.eng.Unassign(scoped, actor, "", "I1")
+			h.wantForbiddenWrite(before, result, err)
+			h.ok(h.eng.Unassign(ctx(), actor, "", "I1"))
+			if item := h.item("I1"); item.Assignment != nil || item.Status != flow.ItemDropped {
+				t.Fatal(item)
+			}
+		})
+	}
+}
+
+func TestLegacyUnauthorizedWritesReplay(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Operators = []string{"operator", "former-operator"} })
+	h.backlog(2)
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+	h.ok(h.eng.Assign(ctx(), "former-operator", "assigned-and-cleared", "I1", "runner"))
+	h.ok(h.eng.Unassign(ctx(), "former-operator", "unassigned", "I1"))
+	h.ok(h.eng.Assign(ctx(), "former-operator", "assigned-and-kept", "I2", "runner"))
+	h.ok(h.eng.ReleaseDone(ctx(), "former-operator", "finished", "I1"))
+	var historical *flow.State
+	h.eng.View(func(s *flow.State) { historical = s })
+	if historical.Items["I1"].Status != flow.ItemDone || historical.Items["I1"].Assignment != nil || historical.Items["I2"].Assignment.By != "former-operator" {
+		t.Fatal("incomplete historical fixture")
+	}
+	events := h.eng.EventsAfter(0, 0)
+	h.store = store.NewMemory()
+	if _, err := h.store.Append(ctx(), events); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Operators = []string{"operator"}
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		if !reflect.DeepEqual(historical, s) {
+			t.Fatal("replay changed historical state")
+		}
+	})
+	loaded, err := h.store.Load(ctx())
+	if err != nil || !reflect.DeepEqual(events, loaded) {
+		t.Fatal("replay changed historical events", err)
 	}
 }
 
@@ -125,6 +234,7 @@ func TestOwnerChangeKeepsAskRoutedToAssigner(t *testing.T) {
 
 func TestAssignmentEventsAndReplay(t *testing.T) {
 	h := newHarness(t, nil)
+	h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": {"pat@example.com", "sam@example.com"}}))
 	h.backlog(1)
 	before := h.eng.LastSeq()
 	const pat, sam = "pat@example.com", "sam@example.com"
@@ -206,6 +316,7 @@ func TestAssignmentValidation(t *testing.T) {
 
 func TestAssignedSliceRoutingAndCapturedIdentity(t *testing.T) {
 	h := newHarness(t, func(c *flow.Config) { c.Limits.Execute = 1 })
+	h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": {"pat@example.com", "sam@example.com"}}))
 	h.backlog(2)
 	h.approvedItem("I1", 1)
 	h.approvedItem("I2", 1)
@@ -255,6 +366,7 @@ func TestAssignedSliceRoutingAndCapturedIdentity(t *testing.T) {
 
 func TestAssignedPlanningAndDependencyWaits(t *testing.T) {
 	h := newHarness(t, nil)
+	h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", "pat@example.com"))
 	h.backlog(2)
 	h.ok(h.eng.SetRunAs(ctx(), "operator", "", "default", "svc-example"))
 	h.ok(h.eng.Assign(ctx(), "pat@example.com", "", "I1", "platform"))
@@ -297,6 +409,7 @@ func TestAssignedPlanningAndDependencyWaits(t *testing.T) {
 
 func TestPlanningNoWorkNamesReadyAssignments(t *testing.T) {
 	h := newHarness(t, func(c *flow.Config) { c.Limits.Plan = 0 })
+	h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", "pat@example.com"))
 	h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "default", []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Ready", Owner: "pat"},
 		{Ref: "ACME-2", Title: "Already planned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}},
@@ -304,6 +417,7 @@ func TestPlanningNoWorkNamesReadyAssignments(t *testing.T) {
 	h.ok(h.eng.Assign(ctx(), "pat@example.com", "", "I1", "platform"))
 	h.ok(h.eng.Assign(ctx(), "pat@example.com", "", "I2", "platform"))
 	h.ok(h.eng.CreateWorkstream(ctx(), "pat", "", "example", flow.PartialLimits{}))
+	h.ok(h.eng.AddOwner(ctx(), "pat", "", "example", "pat@example.com"))
 	h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "example", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Other stream", Owner: "pat"}}))
 	h.ok(h.eng.Assign(ctx(), "pat@example.com", "", "I3", "platform"))
 

@@ -107,6 +107,45 @@ func TestHTTPItemsRedirectAndTimeout(t *testing.T) {
 	}
 }
 
+func TestServeHTTPIntakeSecretFile(t *testing.T) {
+	const name = "EXAMPLE_BEARER"
+	const bearer = "example-file-bearer"
+	serveSecretFile(t, name, bearer)
+	t.Setenv("METRONOME_TEST_HELPER", "1")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	received := make(chan bool, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case received <- req.Header.Get("Authorization") == "Bearer "+bearer:
+		default:
+		}
+		io.WriteString(w, `{"items":[]}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	data := map[string]any{
+		"version": 1, "actor": "operator",
+		"connectors":  []instance.Connector{{Name: "feed", Kind: "http", AllowedPrefixes: []string{server.URL + "/feed/"}, TokenEnvs: []string{name}}},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+	}
+	deps := cli.Deps{Self: []string{os.Args[0], "metronome"}}
+	client, _, stop := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, deps, "--secret-file", name)
+	defer stop()
+	if err := client.Post(t.Context(), "/v1/workstreams/default/sources", "", flow.SourceSpec{
+		Name: "feed", Command: "feed", Every: "1h", Params: map[string]string{"url": server.URL + "/feed/items", "token_env": name},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-received:
+		if !ok || os.Getenv(name) != "" {
+			t.Fatal("bearer did not stay scoped to the HTTP child")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("HTTP child did not send a request")
+	}
+}
+
 func TestServeHTTPIntakeOnly(t *testing.T) {
 	const bearer = "example-reflectable-value"
 	const item = `{"items":[{"ref":"FEED-1","title":"Example","owner":"owner"}]}`

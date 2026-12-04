@@ -38,17 +38,28 @@ Use one of these examples, not both. Stop and remove the container before replac
 volume. For a filesystem backup, stop the server before copying the database directory, including
 any `-wal` and `-shm` files; do not copy a live database's files independently.
 
-For hosted instances, PostgreSQL is recommended. Provide `METRONOME_DB` from your secret store (a URL
-such as `postgres://metronome@db.example.com/metronome`, with credentials supplied securely). Override the
-default command; no `/data` volume is needed for the PostgreSQL event store:
+For hosted instances, PostgreSQL is recommended. Mount a protected file containing the URL from your
+secret store (with no trailing newline, readable by UID/GID 65532). Override the default command;
+no `/data` volume is needed for the PostgreSQL event store:
 
 ```sh
 docker run -d --name metronome -p 127.0.0.1:7340:7340 \
-  -e METRONOME_DB "$IMAGE" serve --addr 0.0.0.0:7340 --db-env METRONOME_DB
+  --mount "type=bind,source=$PWD/db-url,target=/run/secrets/db-url,readonly" \
+  -e METRONOME_DB_FILE=/run/secrets/db-url \
+  "$IMAGE" serve --addr 0.0.0.0:7340 --db-env METRONOME_DB \
+  --secret-files-only --secret-file METRONOME_DB
 ```
 
 Keep one server per database/schema and use a stop-then-start rollout. See [operations](operations.md)
 for PostgreSQL setup, migration and backups. The image still defaults to SQLite for small installations.
+
+Use a supporting image tag or digest before adopting these flags (for Helm, `image.digest` overrides
+`image.tag`). An older image exits nonzero on the unknown flag before serving. You can use the same
+pattern with SQLite and `GH_TOKEN_FILE` plus `--secret-file GH_TOKEN` for a configured GitHub loop.
+File delivery keeps values out of `tini`'s initial PID 1 environment; the guard refuses known direct
+credentials, not every value under a neutral name. It does not prevent another process from reading
+mounted files its UID can access or protect intentionally inherited credentials. Restart to rotate.
+These flags are for `serve`, not the standalone client commands below.
 
 ## Run the loops alongside the server
 

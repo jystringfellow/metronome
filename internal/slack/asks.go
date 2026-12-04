@@ -155,7 +155,7 @@ func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, 
 	if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || phaseCtx.Err() != nil {
 		return
 	}
-	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask))
+	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask), "")
 	if err != nil {
 		counts.Failed++
 		return

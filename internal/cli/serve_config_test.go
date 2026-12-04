@@ -783,13 +783,14 @@ func TestServeConfig(t *testing.T) {
 	t.Setenv("METRONOME_TOKEN", "example-personal-bearer")
 	t.Setenv("METRONOME_RUN_TOKEN", "example-run-bearer")
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	writeConfig := func(text string) {
 		t.Helper()
 		if err := os.WriteFile(config, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	noCredentials := `test "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:unset:none; `
+	noCredentials := `test "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:unset:unset:none; `
 	command := []string{"sh", "-ec", noCredentials + `if [ ! -f "$1" ]; then touch "$1"; exit 1; fi; test "$METRONOME_TEST_SECRET" = s3cret; printf '%s\n' '{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}'`, "sh", counter}
 	intake, _ := json.Marshal(command)
 	publish, _ := json.Marshal([]string{"sh", "-ec", noCredentials + `cat >> "$1"`, "sh", published})
@@ -1025,7 +1026,7 @@ func TestServeConfigLoopHealth(t *testing.T) {
 	start(now.Add(time.Minute), "found nothing new")
 }
 
-func startStoredLoopService(t *testing.T, db, config string, data map[string]any, deps cli.Deps) (api.Client, *runOutputBuffer, func()) {
+func startStoredLoopService(t *testing.T, db, config string, data map[string]any, deps cli.Deps, extraArgs ...string) (api.Client, *runOutputBuffer, func()) {
 	t.Helper()
 	body, err := json.Marshal(data)
 	if err != nil {
@@ -1038,7 +1039,7 @@ func startStoredLoopService(t *testing.T, db, config string, data map[string]any
 	started, done := make(chan string, 1), make(chan int, 1)
 	var log runOutputBuffer
 	go func() {
-		done <- cli.RunWithDeps(ctx, []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"},
+		done <- cli.RunWithDeps(ctx, append([]string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db, "--tick", "1h"}, extraArgs...),
 			serveOutput{&log, started}, &log, deps)
 	}()
 	stop := sync.OnceFunc(func() {
@@ -1070,6 +1071,27 @@ func runLoopCLI(t *testing.T, client api.Client, want int, args ...string) strin
 		t.Fatalf("%v: exit %d != %d: %s%s", args, code, want, out.String(), errOut.String())
 	}
 	return out.String() + errOut.String()
+}
+
+func serveSecretFile(t *testing.T, name, value string) {
+	t.Helper()
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal("could not unset", name)
+	}
+	path := filepath.Join(t.TempDir(), "secret-fixture")
+	if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+		t.Fatal("could not write fixture", name)
+	}
+	t.Setenv(name+"_FILE", path)
+}
+
+func waitServeReady(t *testing.T, client api.Client) {
+	t.Helper()
+	waitFor(t, func() bool {
+		var status struct{ Status string }
+		return client.Get(t.Context(), "/readyz", &status) == nil && status.Status == "ready"
+	})
 }
 
 func TestServeStoredSource(t *testing.T) {
