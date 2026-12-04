@@ -82,9 +82,10 @@ to restore its previous assignments. See [runner handoff](docs/runners.md#hand-o
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
-Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners or operators
-take item ownership when they drive work out of Ready into planning. The default is `keep`; a new source
-owner still wins. See [workstream settings](docs/configuration.md#file-contract).
+Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners, operators
+or verified signed-in active workstream members take item ownership when they drive work out of Ready
+into planning. The default is `keep`; a new source owner still wins. See
+[workstream settings](docs/configuration.md#file-contract).
 
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service

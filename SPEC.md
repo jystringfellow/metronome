@@ -210,18 +210,21 @@ pills and slices and asks as inset bordered list cards.
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
   defaulted owner). A manual change, even back to the source value, does not restore eligibility. Adoption,
   shelving and claims of already-Planning items do not transfer ownership.
-  The gate is membership in the item's workstream owners or the instance operators. Only owners and
+  The gate admits the item's workstream owners and the instance operators. It also admits active members
+  of the item's workstream on `plan start` or an unassigned planning claim, only with sign-in on and
+  verified identity from the caller's own request, never a run token. The assigned runner's request and
+  recorded assignment evidence cannot qualify a member through this rule. Only owners and
   operators can grant ownership of an existing workstream at runtime; operator membership comes from
   instance configuration, which can also seed workstream owners. Operators can already make themselves item
-  owner. `driver` deliberately gives workstream owners item-owner powers on work they drive, including plan
-  approval and release sign-off, subject to the usual rules. Refusing intake actors (including the instance
+  owner. An actual `driver` transfer gives the driver item-owner powers, including plan approval and
+  release sign-off, subject to the usual rules. Refusing intake actors (including the instance
   actor), any workstream's `run_as`, `[bot]` identities, effective `review.trusted_bots` and
   `review.required_ai_reviewers`, and run tokens keeps known machines from collecting approval asks; these
   filters are not the authorization gate.
-  With sign-in on, the driver needs issuer and subject from the request or the recorded assignment, not the
-  assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the original
-  assignment. Legacy assignments without that evidence do not transfer. With sign-in off, an eligible
-  assigner or `plan start` caller can transfer without sign-in evidence, but an unassigned claimant cannot.
+  With sign-in on, owners and operators need issuer and subject from the request or the recorded assignment,
+  not the assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the
+  original assignment. Legacy assignments without that evidence do not transfer. With sign-in off, an eligible
+  owner or operator can transfer as assigner or `plan start` caller, but not as an unassigned claimant.
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
@@ -684,7 +687,8 @@ when the file still keeps it, and file-only removal conflicts without writing. S
 current `run_as` values anywhere in the instance block runtime adds and mark existing entries inactive,
 without blocking startup. Invalid identities and credentials are rejected. Startup checks file members
 against captured connector credentials before opening the store; runtime adds and removes use the
-same check. Membership itself grants neither a board session nor approvals, driver or assignment rights.
+same check. Active membership qualifies a verified signed-in caller for the opt-in `owner_on_claim: driver`
+rule as described above and grants nothing else: no board session, management, approval or assignment rights.
 The union is visible on the board and regular workstream reads under `anonymous_reads`; the member
 management routes still require OIDC in sign-in mode and never accept run tokens.
 

@@ -194,7 +194,9 @@ for chart checks and image upgrades.
   `run_as`, blocks runtime adds. Existing entries with those collisions stay listed as inactive
   until the collision clears; they do not prevent startup. `metronome workstream show NAME [--json]`
   and the board show the union and mark inactive entries. With `anonymous_reads`, this list is
-  visible on the board and workstream reads. Membership alone grants no access or approvals.
+  visible on the board and workstream reads. Active members qualify for `owner_on_claim: driver` when
+  verified and signed in as described below. Membership grants no other permissions, including board
+  sessions, management, approvals or assignment.
 - `limits`: optional nonnegative integers, including zero. The built-in defaults are Ready 10, Plan 3,
   Execute 5, Review 8 and Release 2. Omitted limits leave existing overrides alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
@@ -206,7 +208,10 @@ for chart checks and image upgrades.
   off a stored `driver`. Set it at runtime with `metronome workstream set NAME --owner-on-claim driver|keep`
   or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,
   so `--inherit` does not apply. `workstream list --json`, `/v1/workstreams` and `/v1/board` show the effective
-  value. Only a workstream owner or an operator can set it at runtime, never a run token. See
+  value. Only a workstream owner or an operator can set it at runtime, never a run token. In addition
+  to eligible owners and operators, active members of the item's workstream can become the driver on
+  `plan start` or an unassigned planning claim with their own verified sign-in. Header-only callers
+  with auth off, run tokens and recorded assignments do not qualify through membership. See
   [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
