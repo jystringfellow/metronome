@@ -29,6 +29,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 	"github.com/mattn/go-isatty"
@@ -239,7 +240,12 @@ type app struct {
 	now                func() time.Time
 	wait               func(context.Context, time.Duration) error
 	envSecrets         []string
+	startup            *serveStartup
+	secretHandoff      func(secretenv.Snapshot) error
+	received           *secretenv.Snapshot
 	notifyRulesTimeout time.Duration
+
+	intakeStderrSecrets []string
 }
 
 type Deps struct {
@@ -262,6 +268,8 @@ type Deps struct {
 	Terminal      func() bool
 	Now           func() time.Time
 	Wait          func(context.Context, time.Duration) error
+	Handoff       func(secretenv.Snapshot) error
+	Received      *secretenv.Snapshot
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -281,7 +289,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.HTTP == nil {
 		deps.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
-	if deps.Getenv == nil {
+	customGetenv := deps.Getenv != nil
+	if !customGetenv {
 		deps.Getenv = os.Getenv
 	}
 	if deps.Boards == nil {
@@ -309,13 +318,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
-	global := flag.NewFlagSet("metronome", flag.ContinueOnError)
-	global.SetOutput(errOut)
-	global.Usage = func() { fmt.Fprint(errOut, usage) }
-	server := global.String("server", envOr("METRONOME_URL", defaultServer), "")
 	actorEnv := os.Getenv("METRONOME_ACTOR")
-	actor := global.String("as", envOr("METRONOME_ACTOR", os.Getenv("USER")), "")
-	requestID := global.String("request-id", "", "")
+	global, server, actor, requestID := globalFlags(errOut)
 	if err := global.Parse(args); err != nil {
 		return 2
 	}
@@ -324,8 +328,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
-		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
+		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
 		configDir = func() (string, error) { return deps.ConfigDir, nil }
@@ -378,6 +382,11 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		a.projects = gh
 	}
 	if err := a.dispatch(ctx, rest[0], rest[1:]); err != nil {
+		var size secretenv.SizeError
+		if err == secretenv.ErrHandoff || errors.As(err, &size) {
+			fmt.Fprintf(errOut, "metronome serve: %s\n", err)
+			return 1
+		}
 		var status exitStatus
 		if errors.As(err, &status) {
 			return int(status)
@@ -407,6 +416,11 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
+	if cmd == "serve" {
+		if err := a.prepareServe(args); err != nil {
+			return err
+		}
+	}
 	if len(args) > 0 {
 		switch cmd + " " + args[0] {
 		case "github issues", "github publish", "ado items", "ado publish":
@@ -426,7 +440,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	case "version":
 		return a.version(ctx, args)
 	case "serve":
-		return a.serve(ctx, args)
+		return a.serve(ctx)
 	case "backup":
 		return a.backup(ctx, args)
 	case "migrate-store":
@@ -504,53 +518,23 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 
 var instanceApplied = func(engineStart, applied int64) {}
 
-func (a *app) serve(ctx context.Context, args []string) error {
-	fs := newFlags("serve")
-	addr := fs.String("addr", "127.0.0.1:7340", "")
-	dbPath := fs.String("db", "metronome.db", "")
-	dbEnv := fs.String("db-env", "", "")
-	tick := fs.Duration("tick", 30*time.Second, "")
-	configPath := fs.String("config", "", "")
-	var secretNames []string
-	fs.Func("secret-file", "", func(name string) error {
-		secretNames = append(secretNames, name)
-		return nil
-	})
-	filesOnly := fs.Bool("secret-files-only", false, "")
-	mergeAuth := authFlags(fs)
-	if err := parse(fs, args, 0); err != nil {
-		return err
-	}
-	files, err := resolveSecretFiles(secretNames)
-	if err != nil {
-		return err
-	}
-	a.fileSecrets = files
-	if a.auth != nil && len(files) != 0 {
-		getenv := a.auth.getenv
-		a.auth.getenv = func(name string) string {
-			if name == appKeyEnv+"_FILE" && files[appKeyEnv] != "" {
-				return ""
-			}
-			if value, ok := files[name]; ok {
-				return value
-			}
-			return getenv(name)
-		}
-	}
+func (a *app) serve(ctx context.Context) error {
+	startup := a.startup
+	fs, addr, dbPath, dbEnv, tick, configPath, mergeAuth := startup.fs, startup.addr, startup.dbPath,
+		startup.dbEnv, startup.tick, startup.configPath, startup.mergeAuth
+	filesOnly := *startup.filesOnly
 	var slackToken, slackAppToken string
-	if !*filesOnly {
-		slackToken, slackAppToken, err = a.takeSlackTokens()
-		if err != nil {
-			return err
-		}
+	if !filesOnly {
+		slackToken, slackAppToken = a.serveSlackTokens()
 	}
 	var cfg instance.Config
 	var branding *brand.Assets
 	var configErr error
 	if *configPath != "" {
-		var err error
-		cfg, err = instance.Load(*configPath, mergeAuth)
+		err := startup.readErr
+		if err == nil {
+			cfg, err = instance.ParseWith(startup.snapshot.Config, mergeAuth)
+		}
 		if err == nil {
 			err = cfg.ResolveActors(a.client.Actor)
 		}
@@ -569,10 +553,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	if *filesOnly && configErr != nil {
+	if filesOnly && configErr != nil {
 		return configErr
 	}
-	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, *filesOnly); err != nil {
+	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, filesOnly); err != nil {
 		return err
 	}
 	if err := a.loadGitHubApp(); err != nil {
@@ -584,11 +568,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if configErr != nil {
 		return configErr
 	}
-	if *filesOnly {
-		slackToken, slackAppToken, err = a.takeSlackTokens()
-		if err != nil {
-			return err
-		}
+	if startup.screenErr != nil {
+		return startup.screenErr
+	}
+	if filesOnly {
+		slackToken, slackAppToken = a.serveSlackTokens()
 	}
 	if cfg.Slack != nil && slackToken == "" {
 		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
@@ -597,7 +581,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {
-			if value := a.secretLookup(name); value != "" {
+			if value := a.serveGetenv(name); value != "" {
 				connectorSecrets = append(connectorSecrets, value)
 			}
 		}
@@ -610,16 +594,18 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: workstream_defaults: %v", *configPath, err)
 	}
-	for _, profile := range cfg.Connectors {
-		if profile.Kind == "notion" && profile.TokenEnv == *dbEnv {
-			return usagef("Notion token_env cannot also be used by --db-env")
-		}
+	if startup.dbErr != nil {
+		return startup.dbErr
 	}
-	db, err := resolveDBWith(fs, "db", *dbPath, "db-env", *dbEnv, a.secretLookup)
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, a.serveGetenv)
 	if err != nil {
 		return err
 	}
 	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
+	if len(connectorSecrets) != 0 {
+		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
+		sortSecrets(a.intakeStderrSecrets)
+	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, description, err := openEventStore(ctx, db)
@@ -778,7 +764,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 	if *dest == "" {
 		return usagef("--to FILE is required")
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, os.Getenv)
 	if err != nil {
 		return err
 	}

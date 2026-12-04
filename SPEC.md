@@ -220,12 +220,29 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets a directly supplied token before starting loops;
-  a file-delivered token never enters its environment. Both go only to the matching stored Notion children.
+  environment name at the operator level. The server removes the directly supplied token from its initial
+  environment; a file-delivered token never enters it. Both go only to matching stored Notion children.
   Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
+- Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
+  value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, both Slack tokens,
+  and configured HTTP and Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
+  rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
+  fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
+  the combined handoff, including declared file values at a mixed start, not to starts that need no handoff;
+  reduce the payload or use supported file-backed credentials without direct captured values.
+  Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
+  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
+  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
+  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
+  from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
+  a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
+  secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
+  and publish are not covered. See [startup secret handling](docs/operations.md#startup-secret-handling).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
@@ -718,7 +735,9 @@ Assembly rules:
 scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
 can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
-`github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
+`github_permissions: read` overrides that default for a configured publisher. In discovery mode, a stored
+registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
+mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
@@ -735,6 +754,7 @@ and optional app token are direct environment values; Slack cannot be configured
 Generated paths cannot double as connector credential names. This keeps the values out of initial
 container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+Both the direct-definition check and files-only guard use the original environment before any replacement.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.

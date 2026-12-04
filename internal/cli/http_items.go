@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -12,6 +13,8 @@ import (
 )
 
 const httpItemsLimit = 16 << 20
+
+var errHTTPBearerMissing = errors.New("HTTP bearer environment variable is empty or unset")
 
 func (a *app) httpItems(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "items" {
@@ -65,7 +68,7 @@ func (a *app) httpItems(ctx context.Context, args []string) error {
 	if tokenEnv != "" {
 		token = a.credentials.getenv(tokenEnv)
 		if token == "" {
-			return fmt.Errorf("HTTP bearer environment variable is empty or unset")
+			return errHTTPBearerMissing
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

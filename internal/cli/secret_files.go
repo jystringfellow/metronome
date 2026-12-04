@@ -29,6 +29,17 @@ func knownServeCredential(name string) bool {
 }
 
 func resolveSecretFiles(names []string) (map[string]string, error) {
+	return resolveSecretFilesFromEnv(names, os.LookupEnv)
+}
+
+func resolveSecretFilesFromEnv(names []string, lookup func(string) (string, bool)) (map[string]string, error) {
+	return resolveSecretFilesWith(names, lookup, func(name string) (string, error) {
+		path, _ := lookup(name + "_FILE")
+		return readSecretFile(name, path)
+	})
+}
+
+func resolveSecretFilesWith(names []string, lookup func(string) (string, bool), load func(string) (string, error)) (map[string]string, error) {
 	values := make(map[string]string, len(names))
 	for _, name := range names {
 		if !secretFileName.MatchString(name) || strings.HasSuffix(name, "_FILE") ||
@@ -38,31 +49,38 @@ func resolveSecretFiles(names []string) (map[string]string, error) {
 		if _, exists := values[name]; exists {
 			return nil, usagef("--secret-file %s declared twice", name)
 		}
-		if _, exists := os.LookupEnv(name); exists {
+		if _, exists := lookup(name); exists {
 			return nil, usagef("%s is also set directly", name)
 		}
-		path := os.Getenv(name + "_FILE")
-		if path == "" {
-			return nil, usagef("%s_FILE is unset or empty", name)
-		}
-		file, err := os.Open(path)
+		value, err := load(name)
 		if err != nil {
-			return nil, usagef("%s_FILE cannot be read", name)
+			return nil, err
 		}
-		data, err := io.ReadAll(io.LimitReader(file, maxSecretFile+1))
-		_ = file.Close()
-		if err != nil {
-			return nil, usagef("%s_FILE cannot be read", name)
-		}
-		if len(data) == 0 || len(data) > maxSecretFile {
-			return nil, usagef("%s_FILE must contain 1 byte to 1 MiB", name)
-		}
-		if bytes.IndexByte(data, 0) >= 0 {
-			return nil, usagef("%s_FILE contains a NUL byte", name)
-		}
-		values[name] = string(data)
+		values[name] = value
 	}
 	return values, nil
+}
+
+func readSecretFile(name, path string) (string, error) {
+	if path == "" {
+		return "", usagef("%s_FILE is unset or empty", name)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", usagef("%s_FILE cannot be read", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxSecretFile+1))
+	_ = file.Close()
+	if err != nil {
+		return "", usagef("%s_FILE cannot be read", name)
+	}
+	if len(data) == 0 || len(data) > maxSecretFile {
+		return "", usagef("%s_FILE must contain 1 byte to 1 MiB", name)
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", usagef("%s_FILE contains a NUL byte", name)
+	}
+	return string(data), nil
 }
 
 func (a *app) configureSecretFiles(dbEnv string, profiles []instance.Connector, guard bool) error {
@@ -75,6 +93,11 @@ func (a *app) configureSecretFiles(dbEnv string, profiles []instance.Connector, 
 			connectorNames[profile.TokenEnv] = true
 		}
 	}
+	a.fileSecretPrivate = connectorNames
+	return a.checkSecretFilePolicy(dbEnv, connectorNames, guard)
+}
+
+func (a *app) checkSecretFilePolicy(dbEnv string, connectorNames map[string]bool, guard bool) error {
 	for _, name := range slices.Sorted(maps.Keys(a.fileSecrets)) {
 		if connectorNames[name+"_FILE"] {
 			return usagef("%s_FILE cannot also be a connector credential", name)
@@ -82,37 +105,27 @@ func (a *app) configureSecretFiles(dbEnv string, profiles []instance.Connector, 
 		if (name == dbEnv || name == serveDBEnv) && connectorNames[name] {
 			return usagef("%s cannot be both a file-delivered database and connector credential", name)
 		}
-		a.envSecrets = append(a.envSecrets, environmentSecrets([]string{name + "=" + a.fileSecrets[name]})...)
 	}
-	slices.SortStableFunc(a.envSecrets, func(left, right string) int { return len(right) - len(left) })
-	a.fileSecretPrivate = connectorNames
 	if dbEnv != "" {
-		a.fileSecretPrivate[dbEnv] = true
+		connectorNames[dbEnv] = true
 	}
 	if !guard {
 		return nil
 	}
-	for _, entry := range os.Environ() {
+	for _, entry := range a.originalEnviron() {
 		name, value, _ := strings.Cut(entry, "=")
 		if value == "" {
 			continue
 		}
 		base, path := strings.CutSuffix(name, "_FILE")
-		if !a.fileSecretPrivate[name] && path && (a.fileSecrets[base] != "" || base == appKeyEnv) {
+		if !connectorNames[name] && path && (a.fileSecrets[base] != "" || base == appKeyEnv) {
 			continue
 		}
-		if knownServeCredential(name) || a.fileSecretPrivate[name] || secretEnvName.MatchString(name) {
+		if knownServeCredential(name) || connectorNames[name] || secretEnvName.MatchString(name) {
 			return usagef("--secret-files-only refuses environment variable %s", name)
 		}
 	}
 	return nil
-}
-
-func (a *app) secretLookup(name string) string {
-	if value, ok := a.fileSecrets[name]; ok {
-		return value
-	}
-	return os.Getenv(name)
 }
 
 func (a *app) secretFileEnv(base []string) []string {

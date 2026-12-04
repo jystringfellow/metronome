@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -138,7 +137,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 				roundCarry = repos.Carry
 			}
 			var err error
-			roundRoutes, destinations, err = lookupTeamRoutes(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify, teams, repos.Repos, roundCarry)
+			roundRoutes, destinations, err = lookupTeamRoutes(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify, teams, repos.Repos, roundCarry)
 			if err != nil {
 				return err
 			}
@@ -361,7 +360,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		return nil, endErr
 	}
 	if cfg.TeamNotify.ThreadReports() {
-		threads, err := runThreadDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+		threads, err := runThreadDeliveryCommand(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
 		if err != nil {
 			return carry, err
 		}
@@ -370,7 +369,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 				record.StageNotices[index].Thread = threads[notice.ID]
 			}
 		}
-	} else if err := runDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
+	} else if err := runDeliveryCommand(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
 		return carry, err
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

@@ -57,7 +57,10 @@ Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounte
 `NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
 non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
 process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
-unreadable, empty, over-1-MiB or NUL-containing files fail startup. Restart after rotation.
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Setting `NAME` directly, even to an
+empty value, is also an error. Restart after rotation. If a directly supplied credential requires a
+handoff, the file values count toward the same 64 KiB limit; a file-only start without any captured
+direct values keeps the per-file limit instead.
 
 For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
 For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
@@ -69,7 +72,8 @@ the selected `--db-env` name, configured connector names or names that look secr
 declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
 Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
 in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
-It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+The guard checks the original environment before any handoff. It does not find every credential under a
+neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
 for chart checks and image upgrades.
 
 ## File contract
@@ -120,7 +124,10 @@ for chart checks and image upgrades.
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. Optional `params` entries have a lowercase `name`, a Go regex
+  `github_owner` and `github_permissions` apply only to intake. In GitHub App discovery mode, a stored
+  registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
+  configured installation even when no owner is named.
+  Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
@@ -281,10 +288,16 @@ tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or con
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
-Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
-the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
-directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
-must still read secrets from their environment. Commands must not print secrets or include them in output.
+Never put secret values in the file or command arguments. There is no `env` or token field.
+Commands inherit the service environment **minus captured startup values** and get their
+[intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
+`--db-env` value or HTTP bearers. If a custom command relied on those values, configure a separate,
+least-privilege credential for that command, for example through a mounted secret file. Without an App,
+GitHub consumers, registered commands and runners still receive the ambient GitHub tokens where allowed;
+notify commands do not. See [startup secret handling](operations.md#startup-secret-handling) for which
+variables are captured, the 64 KiB handoff limit and what this does not protect. Arguments are passed
+directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice.
+Commands must not print secrets or include them in output.
 `serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
 without a Slack block, and retains their values in memory for operation and redaction. Child launchers
 also filter both for standalone commands.
@@ -383,12 +396,15 @@ connector actor counts as a configured intake actor for applying source owner ch
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
-  bearer credentials. Do not use Metronome or GitHub credential variables. The profile authorizes
-  those credentials for the profile's allowed endpoints; use separate profiles for unrelated feeds.
+  bearer credentials. Reserved process (for example `PATH` or `LD_PRELOAD`), Metronome and GitHub
+  variables are not allowed. `serve` captures these values and passes only the selected, nonempty bearer to
+  its stored HTTP child. Even short bearers are masked in loop diagnostics and in stderr from intake commands
+  hosted by `serve`, including unrelated registered commands. An unset or empty bearer is a loop failure.
+  Standalone `http items --token-env` is unchanged. Use separate profiles for unrelated feeds.
 - `notion`: bind at least one ID in `databases` and an uppercase `token_env`. Dashed and 32-hex
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
-  profile's token name, or the name passed to `serve --db-env`. After validation, `serve` captures
-  and unsets the variable, passes it only to the stored Notion children for that token, and redacts
+  profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,
+  removes it from its startup environment, passes it only to the stored Notion children for that token, and redacts
   its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
   disables the loop before any child starts or any Notion request is made.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
