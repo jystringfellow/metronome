@@ -209,7 +209,7 @@ func (a *app) waitRemote(ctx context.Context, task remoteTask, env []string, pol
 }
 
 func (a *app) recordRemoteTask(ctx context.Context, b brief, task *remoteTask, dir string) bool {
-	if !bytes.Equal(bytes.TrimSpace(task.Resumable), []byte("true")) || !a.group || b.Plan != nil || b.Release != nil || flow.DispatcherFrom(ctx) == nil {
+	if !bytes.Equal(bytes.TrimSpace(task.Resumable), []byte("true")) || !a.group || b.Release != nil || flow.DispatcherFrom(ctx) == nil {
 		return false
 	}
 	unsafe := func(value string) bool {
@@ -296,7 +296,7 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 		if task.Task == "" && strings.HasPrefix(outcome.reason, "remote submit printed no valid task:") {
 			fmt.Fprintln(a.errOut, "metronome run: "+outcome.reason)
 		}
-		err := a.remoteAlreadyClosed(ctx, b, runner, task.displayRef(), branch, lease)
+		err := a.remoteAlreadyClosed(ctx, b, runner, task.displayRef(), branch, lease, nil)
 		if err == nil && outcome.succeeded && outcome.code != 0 {
 			return exitStatus(outcome.code)
 		}
@@ -323,7 +323,7 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 		err := a.client.Post(reportCtx, "/v1/runs/"+b.Claim.RunID+"/heartbeat", "", api.ReportRequest{Note: note}, &result)
 		cancel()
 		if flow.CodeOf(err) == flow.CodeConflict {
-			return a.remoteAlreadyClosed(ctx, b, runner, task.displayRef(), branch, lease)
+			return a.remoteAlreadyClosed(ctx, b, runner, task.displayRef(), branch, lease, nil)
 		}
 		if err != nil {
 			fmt.Fprintf(a.errOut, "metronome run: could not report %s: %v\n", note, err)
@@ -331,7 +331,7 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 			lease.until = heartbeatDeadline(result, lease.until)
 		}
 	}
-	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals, result, filepath.Join(filepath.Dir(branchPath), "replies.json")); err != nil && outcome.code == 0 {
+	if err := a.closeAfterExit(ctx, b, runner, branch, outcome.reason, lease.until, signals, result, task.displayRef(), filepath.Join(filepath.Dir(branchPath), "replies.json")); err != nil && outcome.code == 0 {
 		return exitStatus(1)
 	}
 	if outcome.code != 0 {
@@ -340,9 +340,9 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 	return nil
 }
 
-func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, branch string, lease renewal) error {
+func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, branch string, lease renewal, fallback error) error {
 	if ref != "" {
-		fmt.Fprintf(a.errOut, "metronome run: stopped waiting for remote task %q; cancel it on the platform if needed\n", ref)
+		fmt.Fprintf(a.errOut, "metronome run: stopped waiting for remote task %q; cancel it on the platform if needed\n", a.redact(ref))
 	}
 	if lease.expired {
 		a.reportExpired(b, runner, branch, lease.until)
@@ -353,6 +353,12 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 	var run flow.Run
 	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID, &run); err != nil {
 		return err
+	}
+	if run.ClosedReason == flow.CloseSuperseded && ref != "" {
+		return a.remoteUncollected(ref)
+	}
+	if run.ClosedReason == flow.CloseFlagged {
+		return nil
 	}
 	if run.ClosedReason == flow.CloseLeaseExpired {
 		if b.Plan != nil || b.Release != nil {
@@ -366,5 +372,10 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 		}
 		return exitStatus(1)
 	}
-	return nil
+	return fallback
+}
+
+func (a *app) remoteUncollected(ref string) error {
+	fmt.Fprintf(a.errOut, "metronome run: result from remote task %q was not collected: run superseded\n", a.redact(ref))
+	return exitStatus(1)
 }

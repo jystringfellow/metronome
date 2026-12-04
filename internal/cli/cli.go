@@ -1217,6 +1217,7 @@ type brief struct {
 	api.Brief
 	runToken string
 	notes    []string
+	resumed  bool
 }
 
 type (

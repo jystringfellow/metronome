@@ -167,7 +167,7 @@ func TestResumeRemoteSynchronizesRenewalAndStatusOutput(t *testing.T) {
 	if _, err := engine.RecordRemoteTask(ctx, "pat", "", claim.Claim.RunID, "T1", status); err != nil {
 		t.Fatal(err)
 	}
-	records := engine.RecoverableRuns(ref, "pat", time.Now())
+	records := engine.RecoverableRuns(ref, "pat", "execute", time.Now())
 	if len(records) != 1 {
 		t.Fatalf("recoverable run count = %d, want 1", len(records))
 	}
@@ -211,7 +211,7 @@ func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
 	}
 }
 
-func TestRemoteRecordRequiresHostedExecution(t *testing.T) {
+func TestRemoteRecordRequiresHostedExecuteOrPlan(t *testing.T) {
 	local := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{
 		Transport: closeSignalTransport(func(*http.Request) (*http.Response, error) {
 			t.Error("run outside hosted execution tried to record")
@@ -227,9 +227,18 @@ func TestRemoteRecordRequiresHostedExecution(t *testing.T) {
 	if local.recordRemoteTask(t.Context(), brief{}, &task, "/tmp/run") {
 		t.Fatal("standalone dispatcher recorded")
 	}
-	for _, runBrief := range []api.Brief{{Plan: &api.PlanningBrief{}}, {Release: &api.ReleaseBrief{}}} {
-		if local.recordRemoteTask(hosted, brief{Brief: runBrief}, &task, "/tmp/run") {
-			t.Fatal("non-execution claim recorded")
+	if local.recordRemoteTask(hosted, brief{Brief: api.Brief{Release: &api.ReleaseBrief{}}}, &task, "/tmp/run") {
+		t.Fatal("release claim recorded")
+	}
+	local.errOut = io.Discard
+	local.client.HTTP.Transport = closeSignalTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/runs/R1/remote-task" {
+			t.Errorf("unexpected record request: %s %s", req.Method, req.URL.Path)
 		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"events":[{"type":"remote_task_recorded"}]}`))}, nil
+	})
+	plan := api.PlanBriefClaim(flow.PlanClaim{RunID: "R1"}).WithPlan(api.PlanningBrief{})
+	if !local.recordRemoteTask(hosted, brief{Brief: plan}, &task, "/tmp/run") {
+		t.Fatal("hosted plan did not record")
 	}
 }
