@@ -191,13 +191,16 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	tool, otherTools, revision := inboxTools(board, flag, item)
 	switch tool {
 	case "":
+		if flag.Ask == flow.AskApprove {
+			return confirmation[askPin]{}, fmt.Errorf("this approval ask cannot be answered directly: %s", flag.Question)
+		}
 		return confirmation[askPin]{}, errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")
 	case "approve_plan":
 		if slices.Contains(otherTools, "send_back_plan") {
 			return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan or send_back_plan")
 		}
 		return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan")
-	case "merge_pr", "sign_off_release":
+	case "merge_pr", "send_back_plan", "sign_off_release":
 		return confirmation[askPin]{}, fmt.Errorf("this ask cannot be answered directly; use %s", tool)
 	}
 	message := fmt.Sprintf("Answer ask %s?\nQuestion: %q", flag.ID, inboxQuestion(flag, item, otherTools))
@@ -211,7 +214,7 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	return confirmation[askPin]{pin: askPin{Flag: flag, Revision: revision}, message: message, edit: "answer", value: input.Answer}, nil
 }
 
-func prepareApproval(ctx context.Context, client api.Client, _ string, input approvePlanInput) (confirmation[approvalPin], error) {
+func prepareApproval(ctx context.Context, client api.Client, actor string, input approvePlanInput) (confirmation[approvalPin], error) {
 	_, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
 	if err != nil {
 		return confirmation[approvalPin]{}, err
@@ -219,6 +222,9 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input app
 	if item.AmendPending() {
 		if len(input.Decisions) > 0 {
 			return confirmation[approvalPin]{}, &flow.Error{Code: flow.CodeInvalid, Message: "amend approval cannot change decisions"}
+		}
+		if err := item.AmendApprovalRefusal(actor); err != nil {
+			return confirmation[approvalPin]{}, err
 		}
 		var message strings.Builder
 		writeAmend(&message, item, "Approve")
@@ -265,7 +271,7 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 		return confirmation[planPin]{}, err
 	}
 	if item.AmendPending() {
-		if !amendSendBackAllowed(item, actor) {
+		if !item.CanDeclineAmend(actor) {
 			return confirmation[planPin]{}, &flow.Error{Code: flow.CodeForbidden, Message: "only the owner or named approver who did not propose the amend by hand can decline it"}
 		}
 		var message strings.Builder
@@ -281,11 +287,6 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 	}
 	message := fmt.Sprintf("Send back the automatically approved plan for %q (%s)?\nRevision: %d\nTier: %d%s", item.Title, item.ID, item.ProposalRevision, item.ConfirmedTier, slices)
 	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision}, message: message, edit: "reason", value: input.Reason}, nil
-}
-
-func amendSendBackAllowed(item *flow.Item, actor string) bool {
-	amend := item.Amend
-	return (actor == item.Owner || (amend.Source == "hand" && actor == amend.Approver)) && (amend.Source == "run" || actor != amend.ProposedBy)
 }
 
 func pendingSendBackRefusal(proposal api.BoardProposal, item *flow.Item, actor string) error {

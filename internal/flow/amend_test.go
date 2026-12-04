@@ -245,6 +245,8 @@ func TestAmendPropose(t *testing.T) {
 		h.slice("I1.1").Title != patch[0].Title || h.slice("I1.3").Title != patch[1].Title || len(h.slice("I1.1").WaitsOn) != 0 || len(h.slice("I1.3").WaitsOn) != 0 {
 		t.Fatal(string(before), string(after), h.item("I1"))
 	}
+	appended, _ := json.Marshal(h.slice("I1.3"))
+	firstRevision := revision
 	decideAmend(h, "", 2, "XML")
 	plan, result = claimAmend(h, "planner", "", "I1")
 	if history := handoffRun(h, plan.RunID).PlanHistory; len(history.Baseline) != 3 || !slices.Equal(history.Baseline[0].After, []int{2}) {
@@ -253,12 +255,25 @@ func TestAmendPropose(t *testing.T) {
 	patch[1].Title = "Validate XML"
 	h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", plan.RunID, "I1", patch))
 	revision = h.item("I1").Amend.Revision
+	seq = h.eng.LastSeq()
+	for _, stale := range []*int64{&baseline, &firstRevision} {
+		_, err := h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, stale)
+		wantCode(t, err, flow.CodeConflict)
+		_, err = h.eng.SendBackPlanAtRevision(ctx(), "pat", "", "I1", "Stale decline", stale)
+		wantCode(t, err, flow.CodeConflict)
+	}
+	if h.eng.LastSeq() != seq || len(h.item("I1").Slices) != 3 {
+		t.Fatal("stale amend action changed state or appended a slice")
+	}
 	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve-next", "I1", nil, &revision))
 	h.eng = h.reload()
 	if replay := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve-next", "I1", nil, &revision)); !replay.Duplicate {
 		t.Fatal(replay)
 	}
-	if !slices.Equal(h.item("I1").Slices, []string{"I1.1", "I1.2", "I1.3", "I1.4"}) || h.slice("I1.4").Title != "Validate XML" || h.slice("I1.3").Title != "Validate JSON" {
+	finalSibling, _ := json.Marshal(h.slice("I1.2"))
+	finalAppended, _ := json.Marshal(h.slice("I1.3"))
+	if string(finalSibling) != string(before) || string(finalAppended) != string(appended) ||
+		!slices.Equal(h.item("I1").Slices, []string{"I1.1", "I1.2", "I1.3", "I1.4"}) || h.slice("I1.4").Title != "Validate XML" {
 		t.Fatal(h.item("I1"))
 	}
 }
@@ -370,7 +385,7 @@ func TestAmendLifecycle(t *testing.T) {
 			h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", claim.RunID, "I1", amendPatch()))
 			revision := h.item("I1").Amend.Revision
 			h.ok(h.eng.SendBackPlanAtRevision(ctx(), "pat", "decline", "I1", "Refine the change", &revision))
-			if !h.item("I1").HoldsPlan || h.item("I1").Amend.Phase != "queued" {
+			if !h.item("I1").HoldsPlan || h.item("I1").Amend.Phase != "queued" || !h.slice("I1.1").AmendHold || h.slice("I1.2").AmendHold {
 				t.Fatal(h.item("I1"))
 			}
 			claim, _ = claimAmend(h, "planner", "", "")
@@ -417,6 +432,9 @@ func TestAmendLifecycle(t *testing.T) {
 			if it := h.item("I1"); it.HoldsPlan || it.Status != flow.ItemExecuting || !it.Amend.Front || !h.slice("I1.1").AmendHold {
 				t.Fatal(it)
 			}
+			if again := h.ok(h.eng.Tick(ctx())); slices.ContainsFunc(again.Events, func(event flow.Event) bool { return event.Type == flow.EvAmendParked }) {
+				t.Fatal("parked twice", again)
+			}
 			h.eng.View(func(st *flow.State) {
 				if st.Flags[notice].Closed {
 					t.Fatal("parking closed automatic approval notice")
@@ -428,6 +446,7 @@ func TestAmendLifecycle(t *testing.T) {
 	for _, phase := range []string{"queued", "running", "parked"} {
 		t.Run("withdraw "+phase, func(t *testing.T) {
 			h := amendHarness(t, true, false)
+			notice := h.item("I1").AutoApproval.NoticeID
 			decideAmend(h, "", 2, "JSON")
 			var claim flow.PlanClaim
 			if phase != "queued" {
@@ -445,6 +464,11 @@ func TestAmendLifecycle(t *testing.T) {
 			if claim.RunID != "" && !handoffRun(h, claim.RunID).Closed {
 				t.Fatal("withdrawal did not close run")
 			}
+			h.eng.View(func(st *flow.State) {
+				if !st.Flags[notice].Closed || st.Slices["I1.1"] != nil || st.Slices["I1.2"] != nil {
+					t.Fatal("withdrawal left the notice or materialised slices")
+				}
+			})
 			if phase == "parked" {
 				h.eng = h.reload()
 				_, err := h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")

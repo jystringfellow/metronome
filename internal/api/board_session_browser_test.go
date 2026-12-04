@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -566,7 +567,7 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 	fixture.signIn()
 	fixture.item("I1", "approve")
 	pending := boardDialogSection("Decisions (assumed answers)")
-	page.check(pending + `?.textContent.includes('Which format?') && ` + pending + `?.textContent.includes('JSON') && ` +
+	page.check(pending + `?.getClientRects().length && ` + pending + `?.textContent.includes('Which format?') && ` + pending + `?.textContent.includes('JSON') && ` +
 		pending + `?.textContent.includes('Assumed: CSV') && !` + pending + `?.querySelector('input, select, textarea, button') && ` +
 		actionButton("approve") + `.textContent.includes('and assumed answers') && ` + actionButton("send-back"))
 	page.click(actionSelector("approve"))
@@ -592,8 +593,13 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 
 func TestBoardPageSessionAmend(t *testing.T) {
 	boardBrowserPath(t)
-	for _, action := range []string{"approve", "send-back", "outsider"} {
-		t.Run(action, func(t *testing.T) {
+	for _, mode := range []string{"approve", "send-back", "stale approve", "stale send-back", "outsider", "owner-proposer", "named approver"} {
+		t.Run(mode, func(t *testing.T) {
+			action := strings.TrimPrefix(mode, "stale ")
+			stale := action != mode
+			if mode == "named approver" {
+				action = "approve"
+			}
 			fixture := newBoardSessionBrowser(t, true, false)
 			ctx, page := t.Context(), fixture.page
 			ok := boardRequireResult(t)
@@ -613,16 +619,19 @@ func TestBoardPageSessionAmend(t *testing.T) {
 				[]flow.SliceSpec{{Title: "Automatic plan", Repo: "example/app"}}, []flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}))
 			ok(fixture.eng.SetOwner(ctx, "lee", "", "I2", "pat"))
 			var revision int64
+			var noticeID string
 			fixture.eng.View(func(state *flow.State) {
 				item := state.Items["I2"]
 				if item.AutoApproval == nil {
 					t.Fatal("missing auto approval")
 				}
 				revision = item.DecisionRevision
+				noticeID = item.AutoApproval.NoticeID
 			})
 			ok(fixture.eng.DecidePlan(ctx, "pat", "", "I2", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
 			patch := []flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "example/app"}}
-			if action == "outsider" {
+			switch mode {
+			case "outsider", "owner-proposer", "named approver":
 				result, err := fixture.eng.ClaimPlan(ctx, "pat", "", "laptop", "default", "I2")
 				ok(result, err)
 				amend, found := flow.PlanClaimFrom(result)
@@ -630,38 +639,74 @@ func TestBoardPageSessionAmend(t *testing.T) {
 					t.Fatal(result)
 				}
 				ok(fixture.eng.ProposePlanForRun(ctx, "pat", "", amend.RunID, "I2", patch))
-				fixture.issue("jo", time.Now().Add(time.Hour))
-				page.open("/")
-				fixture.signIn()
-				boardSetView(page, "/items/I2?workstream=default")
-				section := boardDialogSection("Plan amend")
-				page.waitFor(section + `?.textContent.includes('Replace position 1: Export JSON')`)
-				page.check(`!` + section + `?.querySelector('[data-action="approve"], [data-action="send-back"]')`)
-				return
+				if mode == "outsider" {
+					fixture.issue("jo", time.Now().Add(time.Hour))
+				} else if mode == "named approver" {
+					ok(fixture.eng.ProposePlan(ctx, "pat", "", "I2", patch, "lee"))
+					fixture.issue("lee", time.Now().Add(time.Hour))
+				}
+			default:
+				amend := claimRun()
+				ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, amend), "planner", "", amend.RunID, "I2", patch))
 			}
-			amend := claimRun()
-			ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, amend), "planner", "", amend.RunID, "I2", patch))
 			fixture.eng.View(func(state *flow.State) { revision = state.Items["I2"].Amend.Revision })
 			page.open("/")
 			fixture.signIn()
-			fixture.item("I2", action)
-			page.check(boardDialogSection("Plan amend") + `?.textContent.includes('Replace position 1: Export JSON') && ` +
+			boardSetView(page, "/items/I2?workstream=default")
+			section, next, asks := boardDialogSection("Plan amend"), boardDialogSection("Next step"), boardDialogSection("Asks")
+			page.waitFor(section + `?.textContent.includes('Replace position 1: Export JSON')`)
+			page.check(
 				boardDialogSection("Slices") + `?.textContent.includes('Held for a plan amend') && ` +
-				`!` + boardDialogSection("Plan approval") + `?.querySelector('[data-action="send-back"]') && ` +
-				boardDialogSection("Asks") + `?.textContent.includes('Answer to acknowledge.') && !` + boardDialogSection("Asks") + `?.textContent.includes('plan send-back I2')`)
+					`!` + boardDialogSection("Plan approval") + `?.querySelector('[data-action="send-back"]') && ` +
+					asks + `?.textContent.includes('Answer to acknowledge.') && !` + asks + `?.textContent.includes('plan send-back I2')`)
+			if mode != "outsider" && mode != "named approver" {
+				page.check(actionButton("answer:" + noticeID))
+			}
+			if mode == "outsider" || mode == "owner-proposer" {
+				page.check(`!` + section + `?.querySelector('[data-action="approve"], [data-action="send-back"]') && !` + next + `?.textContent.includes('plan approve I2')`)
+				if mode == "owner-proposer" {
+					page.check(next + `?.textContent.includes('plan propose I2 --approver OTHER --slices FILE')`)
+				}
+				return
+			}
+			page.waitFor(actionButton(action))
+			page.check(next + `?.textContent.includes(` + strconv.Quote(fmt.Sprintf("plan approve I2 --revision %d", revision)) + `)`)
 			wantField, wantEvent := "proposal_revision", flow.EvAmendApproved
+			path := "/v1/items/I2/plan/" + action
+			var replacementRevision int64
 			if action == "send-back" {
 				wantField, wantEvent = "revision", flow.EvAmendDeclined
 				fillBoardAction(page, "reason", "Needs another example")
 			}
+			if stale {
+				page.allowErrors(browserErrorEntry{path, 409})
+				page.eval(`Object.defineProperty(document, 'hidden', {value: true})`)
+				ok(fixture.eng.SendBackPlanAtRevision(ctx, "pat", "", "I2", "Revise it", &revision))
+				replacement := claimRun()
+				patch[0].Title = "Replacement JSON patch"
+				ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, replacement), "planner", "", replacement.RunID, "I2", patch))
+				fixture.eng.View(func(state *flow.State) { replacementRevision = state.Items["I2"].Amend.Revision })
+			}
 			before := fixture.eng.LastSeq()
 			page.click(actionSelector(action))
-			page.waitFor(`!` + actionButton(action) + ` || !` + boardDialogSection("Plan amend") + `?.textContent.includes('Amend revision')`)
-			fixture.eventSince(before, wantEvent)
+			if stale {
+				page.waitFor(actionStatus + `?.includes('exact amend revision') && ` + section + `?.textContent.includes('Replacement JSON patch') && ` +
+					next + `?.textContent.includes(` + strconv.Quote(fmt.Sprintf("plan approve I2 --revision %d", replacementRevision)) + `)`)
+				fixture.noEventsSince(before)
+			} else {
+				page.waitFor(`!` + actionButton(action) + ` || !` + section + `?.textContent.includes('Amend revision')`)
+				if mode != "named approver" {
+					fixture.eventSince(before, wantEvent)
+				} else if events := fixture.eng.EventsAfter(before, 0); !slices.ContainsFunc(events, func(event flow.Event) bool {
+					return event.Type == wantEvent && event.Actor == "lee" && event.Auth != nil && event.Auth.Subject == "lee-sub"
+				}) {
+					t.Fatal(events)
+				}
+			}
 			posts := fixture.requests.apiPosts()
 			var body map[string]any
 			last := posts[len(posts)-1]
-			if err := json.Unmarshal([]byte(last.Body), &body); err != nil || last.Path != "/v1/items/I2/plan/"+action || body[wantField] != float64(revision) {
+			if err := json.Unmarshal([]byte(last.Body), &body); err != nil || last.Path != path || body[wantField] != float64(revision) {
 				t.Fatalf("amend %s did not pin revision %d: %+v (%v)", action, revision, body, err)
 			}
 		})

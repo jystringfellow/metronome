@@ -1518,6 +1518,8 @@ place. An owner who proposed without a token can use `plan propose I1 --approver
 to replace it and name a different approver. The old revision no longer works.
 If the owner changes, the new owner takes over approval and decline for the run proposal, unless they
 proposed it without a token. A hand replacement keeps its named approver.
+The signed-in board and MCP inbox offer only the amend actions available to the current actor. A tokenless
+owner-proposer still sees the approval ask and recovery guidance, but cannot confirm it with an MCP write tool.
 
 Approval applies the patch, clears its holds, and releases Plan without changing the baseline approval or
 tier. Decline requeues the amend with the same holds and slot; MCP `send_back_plan` returns status

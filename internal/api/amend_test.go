@@ -105,7 +105,8 @@ func TestAmendApprovalRejectsOutsiderForOwnerClaimant(t *testing.T) {
 }
 
 func TestAmendClaimAndBrief(t *testing.T) {
-	owner, board := decisionAPIPlan(t, proposalDecisions)
+	sibling := flow.SliceSpec{Title: "Document", Repo: "acme/docs", Notes: "Use an example", Approvers: []string{"sam"}, Criteria: []string{"Has example"}, After: []int{1}}
+	owner, board := decisionAPIPlan(t, proposalDecisions, sibling)
 	planner := owner
 	planner.Actor = "planner"
 	post := func(client api.Client, path, key string, body, into any) {
@@ -130,29 +131,56 @@ func TestAmendClaimAndBrief(t *testing.T) {
 	if err := planner.Post(t.Context(), itemPath+"decide", "", request, nil); flow.CodeOf(err) != flow.CodeForbidden {
 		t.Fatal(err)
 	}
-	post(owner, itemPath+"decide", "decide", request, nil)
-	if err := owner.Post(t.Context(), itemPath+"decide", "other", request, nil); flow.CodeOf(err) != flow.CodeConflict {
-		t.Fatal(err)
+	var decided, retried flow.Result
+	post(owner, itemPath+"decide", "decide", request, &decided)
+	readBoard := func() api.Board {
+		t.Helper()
+		var snapshot api.Board
+		if err := owner.Get(t.Context(), "/v1/board", &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	before := readBoard()
+	post(owner, itemPath+"decide", "decide", request, &retried)
+	if !retried.Duplicate || !reflect.DeepEqual(decided.Events, retried.Events) {
+		t.Fatal(decided, retried)
+	}
+	changed := api.DecideRequest{Revision: &before.Items[0].DecisionRevision, Decisions: []flow.DecisionOverride{{Decision: 2, Answer: "XML"}}}
+	for key, body := range map[string]api.DecideRequest{"stale": request, "decide": changed, "second-amend": changed} {
+		if err := owner.Post(t.Context(), itemPath+"decide", key, body, nil); flow.CodeOf(err) != flow.CodeConflict {
+			t.Fatal(key, err)
+		}
+	}
+	if after := readBoard(); !reflect.DeepEqual(before, after) {
+		t.Fatal("decide retry or conflict changed the board")
 	}
 	var result, replay flow.Result
-	post(planner, "/v1/plan/claims", "claim", api.PlanClaimRequest{RunnerID: "laptop"}, &result)
-	post(planner, "/v1/plan/claims", "claim", api.PlanClaimRequest{RunnerID: "laptop"}, &replay)
+	post(owner, "/v1/plan/claims", "claim", api.PlanClaimRequest{RunnerID: "laptop"}, &result)
+	post(owner, "/v1/plan/claims", "claim", api.PlanClaimRequest{RunnerID: "laptop"}, &replay)
 	claim, ok := flow.PlanClaimFrom(result)
-	if second, found := flow.PlanClaimFrom(replay); !ok || !found || !replay.Duplicate || claim != second || claim.ItemID != "I1" {
+	if second, found := flow.PlanClaimFrom(replay); !ok || !found || !replay.Duplicate || claim != second || claim.ItemID != "I1" || replay.RunToken == "" {
 		t.Fatal(claim, second, result, replay)
 	}
-	scoped := planner
+	scoped := owner
 	scoped.Token = func(context.Context) (string, error) { return replay.RunToken, nil }
-	if err := scoped.Post(t.Context(), itemPath+"decide", "decide", request, nil); flow.CodeOf(err) != flow.CodeForbidden {
+	before = readBoard()
+	if err := scoped.Post(t.Context(), itemPath+"decide", "scoped", changed, nil); flow.CodeOf(err) != flow.CodeForbidden {
 		t.Fatal(err)
+	}
+	if after := readBoard(); !reflect.DeepEqual(before, after) {
+		t.Fatal("scoped decide changed the board")
 	}
 	var brief api.PlanningBrief
 	if err := scoped.Get(t.Context(), "/v1/runs/"+claim.RunID+"/brief", &brief); err != nil {
 		t.Fatal(err)
 	}
 	history := brief.History
-	if history.Reason != "amend" || !reflect.DeepEqual(history.Affected, []int{1}) || len(history.Baseline) != 1 || history.Baseline[0].Title != "Export" ||
-		history.Baseline[0].Position != 1 || history.Baseline[0].ID != "I1.1" || history.Decisions[1].Answer != "JSON" || history.Changes[0].Previous != "CSV" {
+	wantBaseline := []flow.BaselineSlice{{Position: 1, ID: "I1.1", SliceSpec: flow.SliceSpec{Title: "Export", Repo: "acme/app"}},
+		{Position: 2, ID: "I1.2", SliceSpec: sibling}}
+	if history.Reason != "amend" || !reflect.DeepEqual(history.Affected, []int{1}) || !reflect.DeepEqual(history.Baseline, wantBaseline) ||
+		!reflect.DeepEqual(history.Decisions, before.Items[0].Decisions) ||
+		!reflect.DeepEqual(history.Changes, []flow.DecisionChange{{Decision: 2, Previous: "CSV", Answer: "JSON"}}) {
 		t.Fatal(history)
 	}
 }

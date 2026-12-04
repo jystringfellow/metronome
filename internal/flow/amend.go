@@ -287,24 +287,35 @@ func amendRevision(it *Item, revision *int64) error {
 	return nil
 }
 
+func (it *Item) AmendApprovalRefusal(actor string) error {
+	if !it.AmendPending() {
+		return fail(CodeConflict, "item %s has no pending amend", it.ID)
+	}
+	amend := it.Amend
+	if amend.Source != proposalRun && actor == amend.ProposedBy {
+		return fail(CodeConflict, "an amend proposed without a run token needs a different actor to approve it")
+	}
+	if amend.Source == proposalHand {
+		if actor != amend.Approver {
+			return fail(CodeForbidden, "only the named approver can approve this amend")
+		}
+	} else if actor != it.Owner {
+		return fail(CodeConflict, "only the item owner can approve an amend proposed through a run")
+	}
+	return nil
+}
+
 func (d *decider) approveAmend(it *Item, revision *int64, tier *int, overrides []DecisionOverride) error {
 	if err := amendRevision(it, revision); err != nil {
 		return err
 	}
-	amend := it.Amend
 	if len(overrides) != 0 || (tier != nil && *tier != it.ConfirmedTier) {
 		return fail(CodeInvalid, "amend approval does not change decisions or tier")
 	}
-	if amend.Source != proposalRun && d.actor == amend.ProposedBy {
-		return fail(CodeConflict, "an amend proposed without a run token needs a different actor to approve it")
+	if err := it.AmendApprovalRefusal(d.actor); err != nil {
+		return err
 	}
-	if amend.Source == proposalHand {
-		if d.actor != amend.Approver {
-			return fail(CodeForbidden, "only the named approver can approve this amend")
-		}
-	} else if d.actor != it.Owner {
-		return fail(CodeConflict, "only the item owner can approve an amend proposed through a run")
-	}
+	amend := it.Amend
 	if err := d.validateAmend(it, amend.Patch); err != nil {
 		return err
 	}
@@ -313,12 +324,17 @@ func (d *decider) approveAmend(it *Item, revision *int64, tier *int, overrides [
 	return nil
 }
 
+func (it *Item) CanDeclineAmend(actor string) bool {
+	amend := it.Amend
+	return it.AmendPending() && (actor == it.Owner || (amend.Source == proposalHand && actor == amend.Approver)) &&
+		(amend.Source == proposalRun || actor != amend.ProposedBy)
+}
+
 func (d *decider) declineAmend(it *Item, revision *int64, reason string) error {
 	if err := amendRevision(it, revision); err != nil {
 		return err
 	}
-	amend := it.Amend
-	if (amend.Source != proposalRun && d.actor == amend.ProposedBy) || (d.actor != it.Owner && (amend.Source != proposalHand || d.actor != amend.Approver)) {
+	if !it.CanDeclineAmend(d.actor) {
 		return fail(CodeForbidden, "only the owner or named approver who did not propose the amend by hand can decline it")
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "amend declined")

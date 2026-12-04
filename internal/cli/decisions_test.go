@@ -146,7 +146,19 @@ func TestStaleDecisions(t *testing.T) {
 		t.Fatal(item)
 	}
 	env.ok("pat", "plan", "approve", "I1")
-	if item := read(flow.ItemExecuting); len(item.Decisions) != 2 {
+	approved := read(flow.ItemExecuting)
+	if len(approved.Decisions) != 2 {
+		t.Fatal(approved)
+	}
+	if out, code := env.run("planner", "plan", "decide", "I1", "--revision", strconv.FormatInt(approved.DecisionRevision, 10), "--decide", "1=Download"); code == 0 || !strings.Contains(out, "only the item owner") {
+		t.Fatal(out, code)
+	}
+	oldPin := strconv.FormatInt(approved.DecisionRevision, 10)
+	env.ok("pat", "plan", "decide", "I1", "--revision", oldPin, "--decide", "1=Download")
+	if out, code := env.run("pat", "plan", "decide", "I1", "--revision", oldPin, "--decide", "1=Convert"); code == 0 || !strings.Contains(out, "changed or are not editable") {
+		t.Fatal(out, code)
+	}
+	if item := read(flow.ItemExecuting); item.Decisions[0].Answer != "Download" || item.Amend != nil || item.ProposalRevision != approved.ProposalRevision {
 		t.Fatal(item)
 	}
 	env.ok("pat", "plan", "send-back", "I1", "--reason", "More detail")

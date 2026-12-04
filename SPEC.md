@@ -323,7 +323,8 @@ retry and an answer to the last blocker restarts the stall clock. The baseline a
 does not block the amend and is not closed by parking it.
 
 While an amend proposal is pending, the baseline cannot be withdrawn. The board and MCP show the patch and
-pin approval and decline to it. The automatic approval notice is then acknowledgement-only. MCP has no
+pin approval and decline to it. They offer those actions only to eligible actors; the tokenless owner-proposer
+still sees recovery guidance. The automatic approval notice is then acknowledgement-only. MCP has no
 `plan decide` tool. A queued or running amend is cancelled if the eligible baseline is withdrawn; its run
 and applicable asks close, any held Plan slot is retained, and final decisions appear in the next planning brief.
 Withdrawal clears the active answers and decision revision. The cancelled amend's final answers are history

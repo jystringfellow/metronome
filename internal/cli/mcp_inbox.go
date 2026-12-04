@@ -60,10 +60,19 @@ func inboxTools(board api.Board, flag flow.Flag, item *flow.Item) (string, []str
 			return "sign_off_release", nil, 0
 		case flag.Ask == flow.AskApprove:
 			if item.AmendPending() {
-				if amendSendBackAllowed(item, flag.Owner) {
-					return "approve_plan", []string{"send_back_plan"}, item.Amend.Revision
+				var tool string
+				var alternatives []string
+				if item.AmendApprovalRefusal(flag.Owner) == nil {
+					tool = "approve_plan"
 				}
-				return "approve_plan", nil, item.Amend.Revision
+				if item.CanDeclineAmend(flag.Owner) {
+					if tool == "" {
+						tool = "send_back_plan"
+					} else {
+						alternatives = []string{"send_back_plan"}
+					}
+				}
+				return tool, alternatives, item.Amend.Revision
 			}
 			if err := pendingSendBackRefusal(board.Proposals[item.ID], item, flag.Owner); err != nil {
 				return "approve_plan", nil, item.ProposalRevision

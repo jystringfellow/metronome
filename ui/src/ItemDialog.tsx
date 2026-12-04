@@ -6,7 +6,7 @@ import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText } from './Columns';
 import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
-import { nextStep, proposalText, shellArg } from './nextStep';
+import { amendActions, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
@@ -58,7 +58,7 @@ function Details({ item, lookup, events, selection, actions }: {
   const slices = lookup.itemSlices.get(item.id) ?? [];
   const asks = lookup.itemFlags.get(item.id) ?? [];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
-  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now);
+  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now, actions?.actor);
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
   const sendBack = `metronome plan send-back ${shellArg(item.id)} --reason TEXT`;
@@ -72,10 +72,7 @@ function Details({ item, lookup, events, selection, actions }: {
   const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
   const amend = item.amend;
   const amendRevision = amend?.revision;
-  const amendDecliner = !actions || (actions.actor === item.owner || actions.actor === amend?.approver) &&
-    (amend?.source === 'run' || actions.actor !== amend?.proposed_by);
-  const amendApprover = !actions || actions.actor === (amend?.source === 'hand' ? amend.approver : item.owner) &&
-    (amend?.source === 'run' || actions.actor !== amend?.proposed_by);
+  const amendAccess = amendActions(item, actions?.actor);
   const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
     args={proposal && { revision: proposal.revision }} />;
   return <DialogContent dividers sx={{
@@ -151,9 +148,12 @@ function Details({ item, lookup, events, selection, actions }: {
         {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
       </li>)}</ul>}
       {!!amendRevision && (actions ? <>
-        {amendApprover && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: amendRevision }} label="Approve amend" />}
-        {amendDecliner && <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} args={{ revision: amendRevision }} field="reason" label="Decline amend" />}
-      </> : <pre><code>{`metronome plan approve ${shellArg(item.id)} --revision ${amendRevision}\n${sendBack} --revision ${amendRevision}`}</code></pre>)}
+        {amendAccess.approve && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: amendRevision }} label="Approve amend" />}
+        {amendAccess.decline && <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} args={{ revision: amendRevision }} field="reason" label="Decline amend" />}
+      </> : <>
+        <Typography>Only the eligible approver may approve. The owner or named approver may decline. A tokenless proposer may do neither.</Typography>
+        <pre><code>{`metronome plan approve ${shellArg(item.id)} --revision ${amendRevision}\n${sendBack} --revision ${amendRevision}`}</code></pre>
+      </>)}
     </Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
