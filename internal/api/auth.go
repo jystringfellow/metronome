@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -22,13 +23,16 @@ type AuthConfig struct {
 }
 
 type AuthOptions struct {
-	Authenticator  oidc.Authenticator
-	Config         AuthConfig
-	AnonymousReads bool
-	BoardOrigin    string
-	Context        context.Context
-	Now            func() time.Time
-	Wait           func(context.Context, time.Duration) error
+	Authenticator      oidc.Authenticator
+	Config             AuthConfig
+	AnonymousReads     bool
+	BoardOrigin        string
+	BoardSignInTimeout time.Duration
+	TrustedProxies     []netip.Prefix
+	Context            context.Context
+	Now                func() time.Time
+	Wait               func(context.Context, time.Duration) error
+	After              func(time.Duration) <-chan time.Time
 }
 
 type localRequest struct{}

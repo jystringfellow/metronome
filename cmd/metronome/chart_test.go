@@ -526,6 +526,52 @@ secretFiles: [{name: EXAMPLE, secretName: example, key: token}]`, "cannot also b
 		chartOmits(t, documents["Deployment"], "port: proxy\n")
 		chartContains(t, documents["Service"], "targetPort: proxy")
 		chartContains(t, documents["Ingress"], "secretName: metronome-tls")
+		chartOmits(t, chartConfig(t, documents["ConfigMap"]), `"auth":`)
+	})
+	t.Run("board trusted proxies", func(t *testing.T) {
+		for _, test := range []struct {
+			name, origin, list, want string
+			sidecar                  bool
+		}{
+			{"default", "https://board.example.com", "", `["127.0.0.1/32","::1/128"]`, true},
+			{"explicit", "https://board.example.com", `["192.0.2.0/24"]`, `["192.0.2.0/24"]`, true},
+			{"opt out", "https://board.example.com", `[]`, `[]`, true},
+			{"no sidecar", "https://board.example.com", "", "", false},
+			{"no board origin", "", "", "", true},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				auth := "config:\n  auth:\n    issuer: https://issuer.example.com\n    audience: metronome\n    actor_claim: email\n    client_id: board\n"
+				if test.origin != "" {
+					auth += "    board_origin: " + test.origin + "\n"
+				}
+				if test.list != "" {
+					auth += "    trusted_proxies: " + test.list + "\n"
+				}
+				args := []string{"-f", postgres, "-f", chartValues(t, auth)}
+				if test.sidecar {
+					args = append(args, "-f", proxy)
+				}
+				rendered := chartConfig(t, mustRender(t, args...)["ConfigMap"])
+				if _, err := instance.Parse(strings.NewReader(rendered)); err != nil {
+					t.Fatalf("invalid rendered config: %v", err)
+				}
+				var config struct{ Auth map[string]any }
+				if err := json.Unmarshal([]byte(rendered), &config); err != nil {
+					t.Fatal(err)
+				}
+				actual, present := config.Auth["trusted_proxies"]
+				if test.want == "" {
+					if present {
+						t.Fatalf("trusted_proxies should be absent, got %v", actual)
+					}
+					return
+				}
+				encoded, err := json.Marshal(actual)
+				if err != nil || string(encoded) != test.want {
+					t.Fatalf("trusted_proxies = %s, want %s (error: %v)", encoded, test.want, err)
+				}
+			})
+		}
 	})
 	t.Run("digest", func(t *testing.T) {
 		digest := "sha256:" + strings.Repeat("a", 64)
