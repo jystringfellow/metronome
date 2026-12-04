@@ -69,6 +69,9 @@ func (e *Engine) slackProposal(proposal *Proposal, now time.Time) SlackProposal 
 func (e *Engine) SlackProposals() []SlackProposal {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.uncertainSlackReceipt != nil {
+		return nil
+	}
 	var views []SlackProposal
 	now := e.clock()
 	for _, proposal := range e.state.AllProposals() {

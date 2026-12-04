@@ -94,7 +94,9 @@ func (fake *askSlack) client() *Client {
 
 type askTestStore struct {
 	*store.Memory
-	fail bool
+	fail           bool
+	digestFault    string
+	digestAttempts []flow.Event
 }
 
 func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
@@ -103,6 +105,18 @@ func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow
 	}
 	if st.fail && len(events) == 1 && events[0].Type == flow.EvSlackAskMessage {
 		return nil, errors.New("receipt append failed")
+	}
+	if len(events) == 1 && events[0].Type == flow.EvSlackDigestSent {
+		st.digestAttempts = append(st.digestAttempts, events[0])
+		switch st.digestFault {
+		case "reject":
+			return nil, errors.New("digest append rejected before commit")
+		case "lost ack":
+			if _, err := st.Memory.Append(ctx, events); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("digest append committed without acknowledgement")
+		}
 	}
 	return st.Memory.Append(ctx, events)
 }

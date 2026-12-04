@@ -106,7 +106,7 @@ type Engine struct {
 	byID        map[string]int
 	changed     chan struct{}
 
-	uncertainSlackAsk *Event
+	uncertainSlackReceipt *Event
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
@@ -187,6 +187,9 @@ func (e *Engine) Tick(ctx context.Context) (Result, error) {
 func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if i, ok := e.requestStart(requestID); ok {
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			if e.events[j].Type == EvPersonSettingSet {
@@ -241,6 +244,9 @@ func (e *Engine) executeChecked(ctx context.Context, actor, requestID string, ch
 }
 
 func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, check *commandCheck, fn func(d *decider) error) (Result, error) {
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	now := e.clock()
 	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
 	var lifetimeErr error
@@ -399,7 +405,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	if len(d.events) == 0 {
 		return Result{Events: []Event{}, Notes: d.notes}, nil
 	}
-	if err := e.reconcileSlackAskAppend(ctx); err != nil {
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
 	if auth := AuthFrom(ctx); auth != nil {

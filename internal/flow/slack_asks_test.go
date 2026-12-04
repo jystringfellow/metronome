@@ -26,7 +26,7 @@ func (st *askReceiptStore) Load(ctx context.Context) ([]flow.Event, error) {
 }
 
 func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
-	if len(events) != 1 || events[0].Type != flow.EvSlackAskMessage {
+	if len(events) != 1 || (events[0].Type != flow.EvSlackAskMessage && events[0].Type != flow.EvSlackDigestSent) {
 		return st.Store.Append(ctx, events)
 	}
 	st.receiptAppends++

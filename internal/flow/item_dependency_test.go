@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 )
@@ -429,6 +430,85 @@ func TestSliceItemDependenciesAffectOnlyThatSlice(t *testing.T) {
 	}
 	if got := h.claim("laptop"); got.SliceID != "I2.1" {
 		t.Fatal(got)
+	}
+}
+
+func TestApprovedDigestSliceRequiresBothPrerequisites(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(2)
+	h.approvedItemAt("I1", 1, 2)
+	specs := dependencySpecs(nil, []int{1})
+	specs[1].AfterItems = []string{"ACME-1"}
+	h.planWith("I2", specs)
+	assertBlocked := func(contains string) {
+		t.Helper()
+		_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.2")
+		wantCode(t, err, flow.CodeConflict)
+		if !strings.Contains(err.Error(), contains) {
+			t.Fatal(err)
+		}
+	}
+	if view := itemDependencyView(h, "I2.2"); !reflect.DeepEqual(view.AfterItems, specs[1].AfterItems) || len(view.ItemDependencies) != 1 || view.ItemDependencies[0].ItemID != "I1" {
+		t.Fatalf("approved plan did not bind item dependency: %+v", view)
+	}
+	assertBlocked("I2.1 (queued) to merge and on item")
+	if claim := h.claim("laptop"); claim.SliceID != "I1.1" {
+		t.Fatal(claim)
+	}
+	h.mergeDependency("I1.1")
+	assertBlocked("I2.1 (queued) to merge and on item ACME-1 (I1, releasing)")
+	if claim := h.claim("laptop"); claim.SliceID != "I2.1" {
+		t.Fatal(claim)
+	}
+	h.mergeDependency("I2.1")
+	assertBlocked("item ACME-1 (I1, releasing) to be done")
+	_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "")
+	wantCode(t, err, flow.CodeNoWork)
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	h.eng = h.reload()
+	claim := h.claim("laptop")
+	if claim.SliceID != "I2.2" {
+		t.Fatal(claim)
+	}
+	view := itemDependencyView(h, claim.SliceID)
+	brief := api.ExecutionBrief(claim, view, []flow.Slice{h.slice("I2.1")}, h.item("I2"), flow.SliceHistory{})
+	if deps := brief.Slice.ItemDependencies; len(deps) != 1 || deps[0].ItemID != "I1" || deps[0].Status != flow.ItemDone || deps[0].Reason != "" {
+		t.Fatalf("claim brief did not resolve item dependency: %+v", brief.Slice)
+	}
+	if len(brief.Slice.After) != 1 || brief.Slice.After[0].Status != flow.SliceMerged {
+		t.Fatalf("claim brief did not resolve positional dependency: %+v", brief.Slice)
+	}
+}
+
+func TestApprovedSliceNotesDoNotInstallAnItemDependency(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(2)
+	h.approvedItemAt("I1", 1, 2)
+	specs := dependencySpecs(nil, []int{1})
+	specs[1].Notes = `after_items: ["ACME-1"]`
+	h.planWith("I2", specs)
+
+	_, err := h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.2")
+	wantCode(t, err, flow.CodeConflict)
+	if !strings.Contains(err.Error(), "I2.1 (queued) to merge") {
+		t.Fatalf("positional dependency did not block the claim: %v", err)
+	}
+	h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I1.1"))
+	h.mergeDependency("I1.1")
+	h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I2.1"))
+	h.mergeDependency("I2.1")
+	h.eng = h.reload()
+	if upstream := h.item("I1"); upstream.Status != flow.ItemReleasing {
+		t.Fatalf("upstream must still be releasing: %s", upstream.Status)
+	}
+	claim := h.claim("laptop")
+	if claim.SliceID != "I2.2" {
+		t.Fatalf("missing structured edge should leave the slice claimable: %+v", claim)
+	}
+	brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I2.1")}, h.item("I2"), h.history(claim.RunID))
+	if brief.Slice.Notes != specs[1].Notes || len(brief.Slice.ItemDependencies) != 0 ||
+		len(brief.Slice.After) != 1 || brief.Slice.After[0].Status != flow.SliceMerged {
+		t.Fatalf("expected prose and a merged positional dependency, but no item edge: %+v", brief.Slice)
 	}
 }
 

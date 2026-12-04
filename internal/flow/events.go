@@ -58,6 +58,7 @@ const (
 	EvActionClosed            = "action_closed"
 	EvSlackDelivery           = "slack_delivery"
 	EvSlackAskMessage         = "slack_ask_message"
+	EvSlackDigestSent         = "slack_digest_sent"
 	EvPersonSettingSet        = "person_setting_set"
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
@@ -332,6 +333,8 @@ func (s *State) apply(e Event) error {
 		return s.applySlackDelivery(e)
 	case EvSlackAskMessage:
 		return s.applySlackAskMessage(e)
+	case EvSlackDigestSent:
+		return s.applySlackDigestSent(e)
 	case EvPersonSettingSet:
 		return s.applyPersonSetting(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,

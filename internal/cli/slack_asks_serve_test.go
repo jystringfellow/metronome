@@ -51,6 +51,7 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		{Ref: "ACME-1", Title: "Export <files>", Owner: "pat", PredictedTier: &tier},
 		{Ref: "ACME-2", Title: "Deploy", Owner: "pat", PredictedTier: &tier},
 		{Ref: "ACME-3", Title: "Review only", Owner: "pat"},
+		{Ref: "ACME-4", Title: "Generic wait only", Owner: "pat"},
 	}))
 	openPR := func(item string, number int, approvers ...string) string {
 		t.Helper()
@@ -77,6 +78,7 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	}
 	must(eng.ReportRelease(ctx, "pat", "", claim.RunID, flow.ReleaseReport{Outcome: "released", Summary: "Deployed", Evidence: "https://example.com/deployments/2"}))
 	ineligible := openPR("I3", 3, "Sam")
+	reviewOnly := openPR("I4", 4)
 	item := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
 	slice := flow.Subject{Kind: flow.SubjectSlice, ID: generic}
 	for _, ask := range []flow.AskType{flow.AskDecide, flow.AskAnswer, flow.AskApprove, flow.AskVerify} {
@@ -86,14 +88,15 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 		must(eng.RaiseFlag(ctx, "pat", "", subject, ask, "Need <!here> "+strings.Repeat("界", 250)+" end-sentinel", ""))
 	}
-	var hasReviewWait, hasIneligibleWait bool
+	var hasReviewWait, hasIneligibleWait, hasReviewOnlyWait bool
 	eng.View(func(s *flow.State) {
 		for _, wait := range s.Waits(flow.DefaultWorkstream) {
 			hasReviewWait = hasReviewWait || wait.SliceID == generic && strings.HasPrefix(wait.Wait, "review:")
 			hasIneligibleWait = hasIneligibleWait || wait.SliceID == ineligible && wait.Person == "Sam" && strings.HasPrefix(wait.Wait, "review:")
+			hasReviewOnlyWait = hasReviewOnlyWait || wait.SliceID == reviewOnly && wait.Person == "pat" && strings.HasPrefix(wait.Wait, "review:")
 		}
 	})
-	if !hasReviewWait || !hasIneligibleWait {
+	if !hasReviewWait || !hasIneligibleWait || !hasReviewOnlyWait {
 		t.Fatal("fixture needs generic review waits for eligible and ineligible recipients")
 	}
 	for _, ask := range []flow.AskType{flow.AskMerge, flow.AskReview} {
@@ -237,9 +240,14 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if initialPosts != 7 || reviewPosts != 1 {
 		t.Fatalf("expected one post per eligible flag including AskReview, got %d posts and %d reviews", initialPosts, reviewPosts)
 	}
+	var settingsRequests int
+	settingsHTTP := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		settingsRequests++
+		return http.DefaultTransport.RoundTrip(r)
+	})}
 	runSettings := func(args ...string) (int, string, string) {
 		var out, stderr bytes.Buffer
-		code := cli.RunWithDeps(serveCtx, append([]string{"--server", address}, args...), &out, &stderr, cli.Deps{Getenv: func(name string) string {
+		code := cli.RunWithDeps(serveCtx, append([]string{"--server", address}, args...), &out, &stderr, cli.Deps{HTTP: settingsHTTP, Getenv: func(name string) string {
 			if name == "METRONOME_TOKEN" {
 				return personToken
 			}
@@ -260,16 +268,35 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		want string
 	}{
 		{[]string{"settings", "slack", "digest"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "digest", "--every"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "digest", "--every="}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "digest", "--every", "2h"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "digest", "--every=2h"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "digest", "--every=4h", "--every", "4h"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "digest", "--every=4h", "surplus"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "off", "--every", "1h"}, 2, "settings slack off|each"},
+		{[]string{"settings", "slack", "each", "--every=1h"}, 2, "settings slack off|each"},
 		{[]string{"settings", "slack", "weekly"}, 2, "settings slack off|each"},
 		{[]string{"--as", "sam", "settings", "show"}, 1, "does not match the signed-in actor"},
 		{[]string{"--as", "sam", "settings", "slack", "off"}, 1, "does not match the signed-in actor"},
+		{[]string{"--as", "sam", "settings", "slack", "digest", "--every", "1h"}, 1, "does not match the signed-in actor"},
 	} {
+		before := settingsRequests
 		if code, out, stderr := runSettings(test.args...); code != test.code || out != "" || !strings.Contains(stderr, test.want) {
 			t.Fatalf("settings %v: exit %d, out %q, stderr %q", test.args, code, out, stderr)
+		}
+		if test.code == 2 && settingsRequests != before {
+			t.Fatalf("settings %v made an HTTP request despite invalid arguments", test.args)
 		}
 	}
 	cliSettings("each", "show")
 	cliSettings("settings slack off|each", "--help")
+	for _, every := range []string{"1h", "4h", "24h"} {
+		cliSettings("digest (every "+every+")", "slack", "digest", "--every", every)
+		cliSettings("digest (every "+every+")", "show")
+	}
+	cliSettings("digest (every 4h)", "slack", "digest", "--every=4h")
+	cliSettings("digest (every 4h)", "show")
 	cliSettings("off", "slack", "off")
 	cliSettings("off", "show")
 	skipOff := func(want int) bool {
@@ -284,7 +311,16 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if err := client.Post(serveCtx, "/v1/flags", "", api.FlagRequest{Subject: item, Ask: flow.AskAnswer, Question: newQuestion}, &raised); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return skipOff(1) })
+	var previous, observedOffRound time.Time
+	waitFor(t, func() bool {
+		previous = completedSlackRound(serveCtx)
+		return !previous.IsZero()
+	})
+	waitFor(t, func() bool {
+		observedOffRound = completedSlackRound(serveCtx)
+		return observedOffRound.After(previous) && skipOff(1)
+	})
+	waitFor(t, func() bool { return completedSlackRound(serveCtx).After(observedOffRound) })
 	mu.Lock()
 	postsWhileOff := len(messages)
 	mu.Unlock()
@@ -304,13 +340,16 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 	}
 	exec(`PRAGMA busy_timeout=5000`)
+	var receiptCount int
+	if err := sqlite.QueryRowContext(serveCtx, `SELECT count(*) FROM events WHERE type IN ('slack_ask_message', 'slack_digest_sent')`).Scan(&receiptCount); err != nil || receiptCount != 7 {
+		t.Fatalf("off or generic review wait produced a receipt: count=%d, err=%v", receiptCount, err)
+	}
 	exec(`CREATE TRIGGER reject_ask_receipt BEFORE INSERT ON events WHEN NEW.type = 'slack_ask_message'
 		BEGIN SELECT RAISE(ABORT, 'test receipt rejection'); END`)
 	cliSettings("each", "slack", "each")
 	waitFor(t, func() bool { return skipOff(0) && health.SlackAsks.Pending == 1 })
-	previous := completedSlackRound(serveCtx)
+	previous = completedSlackRound(serveCtx)
 	waitFor(t, func() bool { return completedSlackRound(serveCtx).After(previous) })
-	var receiptCount int
 	if err := sqlite.QueryRowContext(serveCtx, `SELECT count(*) FROM events WHERE type = 'slack_ask_message'`).Scan(&receiptCount); err != nil || receiptCount != 7 {
 		t.Fatalf("blocked receipt reached SQLite: count=%d, err=%v", receiptCount, err)
 	}
@@ -434,6 +473,62 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	stopRestart()
 	if len(messages) != 8 {
 		t.Fatalf("restart reposted committed asks: %d total posts, want 8", len(messages))
+	}
+	st, err = store.OpenSQLite(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldClock := func() time.Time { return time.Now().Add(-2 * time.Hour) }
+	digestEng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, oldClock)
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	digestCtx := flow.WithAuth(ctx, issuer.URL, "pat-subject")
+	setting, err := digestEng.SetSlackPreference(digestCtx, "pat", "", flow.SlackPreference{Mode: "digest", Every: "1h"})
+	closeErr = st.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("seed due digest setting: %v, close: %v", err, closeErr)
+	}
+	digestKey := flow.SlackDigestKey{Person: "pat", BasisSeq: setting.Events[0].Seq}
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", secret)
+	serveDigestCtx, cancelDigest := context.WithTimeout(ctx, 10*time.Second)
+	address, stopDigest := start(serveDigestCtx, cancelDigest)
+	defer stopDigest()
+	client.BaseURL = address
+	var digestStub flow.Event
+	waitFor(t, func() bool {
+		if client.Get(serveDigestCtx, "/v1/events", &public) != nil {
+			return false
+		}
+		for _, event := range public {
+			if event.Type == flow.EvSlackDigestSent {
+				digestStub = event
+				return true
+			}
+		}
+		return false
+	})
+	previous = completedSlackRound(serveDigestCtx)
+	waitFor(t, func() bool { return completedSlackRound(serveDigestCtx).After(previous) })
+	stopDigest()
+	if len(messages) != 9 || !strings.Contains(messages[8], newQuestion) || strings.Contains(messages[8], "ACME-4") ||
+		!strings.HasSuffix(messages[8], "<https://board.example.com/nested/board/|Open on the board>") {
+		t.Fatalf("expected one digest with open asks but no generic review wait: %v", messages)
+	}
+	if digestStub.ID != fmt.Sprintf("redacted-slack-%d", digestStub.Seq) || string(digestStub.Data) != `{"redacted":true}` {
+		t.Fatalf("digest receipt not redacted: %+v", digestStub)
+	}
+	var digestID string
+	var digestData []byte
+	if err := sqlite.QueryRowContext(ctx, `SELECT id, data FROM events WHERE seq = ?`, digestStub.Seq).Scan(&digestID, &digestData); err != nil {
+		t.Fatal(err)
+	}
+	var digestReceipt flow.SlackDigestSent
+	if err := json.Unmarshal(digestData, &digestReceipt); err != nil || digestID != digestKey.RequestID()+"/0" ||
+		digestReceipt.SlackDigestKey != digestKey || digestReceipt.Channel != "DPAT" || digestReceipt.TS != "123.000009" ||
+		digestReceipt.Listed != 8 || digestReceipt.More != 0 {
+		t.Fatalf("unexpected durable digest receipt: %s %s (%v)", digestID, digestData, err)
 	}
 }
 

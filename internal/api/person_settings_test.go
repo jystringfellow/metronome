@@ -21,7 +21,9 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 	st := store.NewMemory()
 	newEngine := func() *flow.Engine {
 		t.Helper()
-		eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+		cfg := flow.DefaultConfig()
+		cfg.Operators = []string{"pat"}
+		eng, err := flow.NewEngine(ctx, cfg, st, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +68,7 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 		}
 		return res
 	}
-	for _, route := range []struct{ method, path, body string }{{"GET", read, ""}, {"POST", write, `{"mode":"off"}`}} {
+	for _, route := range []struct{ method, path, body string }{{"GET", read, ""}, {"POST", write, `{"mode":"off"}`}, {"POST", write, `{"mode":"digest","every":"4h"}`}} {
 		check(service, route.method, route.path, "", "pat", "", route.body, 401)
 		check(service, route.method, route.path, "invalid", "pat", "", route.body, 401)
 		check(service, route.method, route.path, claim.RunToken, "pat", "", route.body, 403)
@@ -77,13 +79,13 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 		if route.method == "GET" {
 			err = local.Get(ctx, route.path, nil)
 		} else {
-			err = local.Post(ctx, route.path, "", flow.SlackPreference{Mode: "off"}, nil)
+			err = local.Post(ctx, route.path, "", json.RawMessage(route.body), nil)
 		}
 		if flow.CodeOf(err) != flow.CodeForbidden {
 			t.Fatalf("trusted local %s: %v", route.method, err)
 		}
 		for _, handler := range []http.Handler{api.Handler(eng), service} {
-			for _, values := range [][]string{{"slack-ask:receipt"}, {"normal", "slack-ask:receipt"}, {"normal, slack-ask:receipt"}} {
+			for _, values := range [][]string{{"slack-ask:receipt"}, {"slack-digest:receipt"}, {"normal", "slack-digest:receipt"}, {"normal, slack-digest:receipt"}} {
 				req := httptest.NewRequest(route.method, route.path, nil)
 				for _, value := range values {
 					req.Header.Add(api.HeaderRequestID, value)
@@ -105,7 +107,10 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 		}
 	}
 	mode(pat, "each")
-	for _, body := range []string{"", `{}`, `{"mode":"digest"}`, `{"mode":"weekly"}`, `{"mode":"off","every":"1h"}`, `{"mode":1}`} {
+	for _, body := range []string{"", `{}`, `{"mode":"digest"}`, `{"mode":"weekly"}`, `{"mode":"off","every":"1h"}`, `{"mode":1}`,
+		`{"mode":"off","every":null}`, `{"mode":"each","every":""}`, `{"mode":"digest","every":null}`, `{"mode":"digest","every":""}`,
+		`{"mode":"digest","every":"60m"}`, `{"mode":"digest","every":4}`, `{"mode":"digest","every":"1h","unknown":true}`,
+		`{"mode":"digest","every":"1h","every":"4h"}`, `{"mode":"digest","every":"1h"} {}`} {
 		check(service, "POST", write, pat, "", "", body, 400)
 	}
 	check(service, "POST", write, pat, "", "", `{"mode":"off","person":"sam"}`, 403)
@@ -127,5 +132,37 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 	res = check(service, "GET", "/v1/events", sam, "", "", "", 200)
 	if strings.Contains(res.Body.String(), `"mode":"off"`) {
 		t.Fatal("another person could see the preference in the event feed")
+	}
+	check(service, "POST", write, pat, "", "", `{"mode":"digest","every":"1h","target":"sam"}`, 403)
+	for _, every := range []string{"1h", "4h", "24h"} {
+		body := `{"mode":"digest","every":"` + every + `"}`
+		key := "digest-setting-" + every
+		check(service, "POST", write, pat, "", key, body, 200)
+		eng = newEngine()
+		service.Ready(eng, st)
+		res = check(service, "GET", read, pat, "", "", "", 200)
+		var settings flow.PersonSettings
+		if err := json.Unmarshal(res.Body.Bytes(), &settings); err != nil || settings.NotifySlack != (flow.SlackPreference{Mode: "digest", Every: every}) {
+			t.Fatalf("digest setting did not survive reload: %s (%v)", res.Body, err)
+		}
+		res = check(service, "POST", write, pat, "", key, body, 200)
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || !result.Duplicate {
+			t.Fatalf("digest setting replay: %s (%v)", res.Body, err)
+		}
+		check(service, "POST", write, sam, "", key, body, 409)
+		check(service, "POST", write, otherPat, "", key, body, 409)
+		if every != "1h" {
+			check(service, "POST", write, pat, "", key, `{"mode":"digest","every":"1h"}`, 409)
+		}
+	}
+	key := flow.SlackDigestKey{Person: "pat", BasisSeq: eng.LastSeq()}
+	receipt, err := eng.RecordSlackDigestSent(ctx, flow.SlackDigestSent{SlackDigestKey: key, Channel: "D123", TS: "12.01", Listed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = check(service, "GET", "/v1/events", sam, "", "", "", 200)
+	if strings.Contains(res.Body.String(), key.RequestID()) || strings.Contains(res.Body.String(), "D123") ||
+		!strings.Contains(res.Body.String(), `"type":"slack_digest_sent"`) || !strings.Contains(res.Body.String(), `"data":{"redacted":true}`) || receipt.Events[0].Type != flow.EvSlackDigestSent {
+		t.Fatalf("digest receipt not redacted: %s", res.Body)
 	}
 }

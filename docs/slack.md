@@ -91,7 +91,7 @@ decision. An update removes the buttons. The sender never confirms a proposal or
 
 ## Ask DMs
 
-A decide, answer, approve, verify, merge, or review ask flag gets one DM per ownership span. The message
+By default, a decide, answer, approve, verify, merge, or review ask flag gets one DM per ownership span. The message
 contains the item ref and title, slice or item-level label, ask type, up to 240 characters of the
 normalized question, a next-step hint, and an item link. Unlike proposal notices, these messages disclose
 a question preview to Slack; do not put secrets in questions. Merge and review hints point to GitHub.
@@ -105,14 +105,26 @@ the original workspace and continue even after the recipient opts out.
 
 `metronome settings show` shows your effective preference. `metronome settings slack off` stops new
 ask posts to you; `metronome settings slack each` (the default) enables posts for open spans without
-receipts. There is no digest. The corresponding API is `GET /v1/me/settings` and
-`POST /v1/me/settings/notify-slack` with `{"mode":"off"}` or `{"mode":"each"}`. Only the verified signed-in
+individual receipts. `metronome settings slack digest --every 1h|4h|24h` switches to a periodic inbox DM.
+The corresponding API is `GET /v1/me/settings` and `POST /v1/me/settings/notify-slack` with `{"mode":"off"}`,
+`{"mode":"each"}`, or `{"mode":"digest","every":"4h"}` (also accepts `1h` and `24h`). `every` is required
+in digest mode and must be omitted otherwise. Only the verified signed-in
 person can read or change their own setting. This is the personal native Slack **ask** exception to
 F129(7): operators still configure the instance and notify command, and this preference changes neither
 proposal DMs nor the notify-command protocol.
 
+A digest is due one full interval after entering digest mode, changing the interval, or recording a digest
+for the current schedule. Setting the same interval again does not reset it. An empty inbox sends nothing;
+later open asks can go out on the next Slack poll. Each digest summarizes open, unexpired ask flags across
+all workstreams, including ones with an individual DM, oldest first. It lists up to 20 single-line summaries
+with bounded question previews and no answers. The complete escaped text fits within 3,500 UTF-8 bytes,
+including the `and N more` count when truncated and a link to `board_url`. Digests have no buttons and are
+not edited when asks close or move. A later scheduled digest may include asks that are still open, but
+there are no separate reminders or catch-up bursts. Individual DMs already sent still get move/close edits.
+
 In `/healthz`, `slack_asks.skipped` gives last-observed counts of open asks whose current owner has not
-received a DM. Posts with a receipt pending are reported separately, not counted as skips. An empty
+received a DM. Digest-mode asks are excluded, even if Slack identity lookup would fail. Posts with a receipt
+pending are reported separately, not counted as skips. An empty
 owner counts as `no_owner`; otherwise invalid actor, denied domain, missing Slack user, or denied Slack
 identity takes precedence over `off`. A missing key is zero. Verification rotates through large backlogs,
 so mapping results can reflect an earlier pass; a mapping that has not been checked does not count as
@@ -122,11 +134,16 @@ from starting; a write already started keeps the Slack client's normal request t
 receipt-recording window, subject to service cancellation. Slack's `Retry-After` cools down only the
 affected API method.
 
-The event log stores the ownership span, operation, workspace, channel and timestamp, not the question,
-answer, or token. The public event feed redacts receipts. If Slack confirms a write but the tracker
+For individual DMs the event log stores the ownership span, operation, workspace, channel and timestamp.
+A digest stores only person, schedule basis sequence, channel, timestamp, listed count and overflow count,
+not per-ask receipts, message text or notification-command records. The public event feed redacts receipts.
+If Slack confirms a write but the tracker
 cannot confirm the receipt, the sender keeps it in a bounded in-memory queue and retries only recording.
-A full queue prevents further writes. A lost Slack response, a crash before a durable receipt, or a fenced
-ambiguous commit that did not land can still cause a duplicate. A committed receipt survives restart.
+A pending digest blocks another for that person; a late receipt does not reset a newer schedule. A full
+queue prevents further writes. A committed receipt survives restart. A lost Slack response or a crash before
+the receipt commits can repeat a digest. If PostgreSQL fences an ambiguous append, sends stop until a
+controlled reopen replays the event log; it does not assume the append succeeded or bypass the fence.
+
 ## Decisions in Slack
 
 Only newly posted pending notices can get buttons, and only after the first Socket Mode `hello`.

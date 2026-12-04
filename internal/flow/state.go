@@ -410,6 +410,7 @@ type State struct {
 	Proposals   map[string]*Proposal       `json:"-"`
 
 	personSettings map[string]PersonSettings
+	slackDigests   map[string]slackDigestBasis
 	slackAskOwners map[string][]slackAskOwner
 	proposalEvents map[string]string
 	inReviewSeq    map[string]int64
@@ -440,6 +441,7 @@ func NewState() *State {
 		Runs:           map[string]*Run{},
 		Flags:          map[string]*Flag{},
 		personSettings: map[string]PersonSettings{},
+		slackDigests:   map[string]slackDigestBasis{},
 		slackAskOwners: map[string][]slackAskOwner{},
 		Handoffs:       map[string]*Handoff{},
 		Proposals:      map[string]*Proposal{},
