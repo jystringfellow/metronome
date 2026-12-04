@@ -772,6 +772,14 @@ func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
 				t.Fatal(posts.Load(), status.Load(), engine.EventsAfter(racedSeq.Load(), 0))
 			}
 			before, after := racedBoard.Load(), env.board()
+			if variant == "drop proposal" || variant == "drop re-proposal" {
+				hasApproval := slices.ContainsFunc(before.Flags, func(flag flow.Flag) bool {
+					return flag.Ask == flow.AskApprove && !flag.Closed && flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: "I1"})
+				})
+				if !hasApproval || len(before.Items[0].Proposal) == 0 || before.Items[0].ProposalRevision <= item.ProposalRevision {
+					t.Fatal("racing proposal did not leave a pending proposal and approval ask")
+				}
+			}
 			if after.Items[0].Status != flow.ItemPlanning || !reflect.DeepEqual(before.Items, after.Items) ||
 				!reflect.DeepEqual(before.PlanRuns, after.PlanRuns) || !reflect.DeepEqual(before.Flags, after.Flags) {
 				t.Fatal("refusal changed the racing plan, run or asks")

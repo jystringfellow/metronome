@@ -66,6 +66,7 @@ func TestPlanWriteHTTPPreconditions(t *testing.T) {
 			refuse(400, path, "pat", "unknown", map[string]any{"expected_run": "R1"})
 			if path == startPath {
 				for _, field := range []string{"expected_status", "expected_revision", "expected_plan_run", "expected_authored"} {
+					refuse(400, path, "pat", "missing", map[string]any{field: body[field]})
 					for _, id := range []string{"", " \t"} {
 						refuse(400, path, "pat", "empty", map[string]any{"item_id": id, field: body[field]})
 					}
@@ -193,6 +194,48 @@ func TestPlanDropHTTPPreconditionUsesDeclinedProposalRevision(t *testing.T) {
 	}
 	if err := client.Post(ctx, path, "drop", api.PlanDropRequest{PlanPreconditions: flow.PlanPreconditions{ExpectedRevision: &revision}}, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanStartHTTPPreconditionUsesParkedProposalRevision(t *testing.T) {
+	ctx := t.Context()
+	cfg := operatedConfig()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	engine, err := flow.NewEngine(ctx, cfg, store.NewMemory(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := boardRequireResult(t)
+	must(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+	must(engine.StartPlan(ctx, "pat", "", "", "I1"))
+	must(engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
+	var revision int64
+	engine.View(func(state *flow.State) { revision = state.Items["I1"].ProposalRevision })
+	must(engine.SendBackPlanAtRevision(ctx, "pat", "", "I1", "Needs detail", &revision))
+	must(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+	now = now.Add(cfg.Lease + cfg.StallTimeout)
+	must(engine.Tick(ctx))
+	var parked flow.Item
+	engine.View(func(state *flow.State) { parked = state.ItemView("I1") })
+	if parked.Status != flow.ItemReady || parked.PlanRunID != "" || len(parked.Proposal) != 0 || revision == 0 || parked.ProposalRevision != revision {
+		t.Fatal(parked)
+	}
+	server := httptest.NewServer(api.Handler(engine))
+	defer server.Close()
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	var expectedRevision int64
+	request := api.PlanStartRequest{ItemID: "I1", PlanPreconditions: flow.PlanPreconditions{
+		ExpectedStatus: &parked.Status, ExpectedRevision: &expectedRevision, ExpectedPlanRun: &parked.PlanRunID,
+	}}
+	seq := engine.LastSeq()
+	wantPreconditionConflict(t, client.Post(ctx, "/v1/plan/start", "stale", request, nil))
+	if engine.LastSeq() != seq {
+		t.Fatal(engine.EventsAfter(seq, 0))
+	}
+	expectedRevision = revision
+	var result flow.Result
+	if err := client.Post(ctx, "/v1/plan/start", "current", request, &result); err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvPlanStarted {
+		t.Fatal(result, err)
 	}
 }
 

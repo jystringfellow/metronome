@@ -99,6 +99,17 @@ func TestPlanWritePreconditionsUseLastProposalRevision(t *testing.T) {
 	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
 	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
 	proposed := h.item("I1")
+	var approvalID string
+	h.eng.View(func(state *flow.State) {
+		for _, flag := range state.Inbox("pat") {
+			if flag.Ask == flow.AskApprove && flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: "I1"}) {
+				approvalID = flag.ID
+			}
+		}
+	})
+	if len(proposed.Proposal) == 0 || approvalID == "" {
+		t.Fatal("expected a pending proposal with an open approval ask")
+	}
 	noProposal := int64(0)
 	seq := h.eng.LastSeq()
 	_, err := h.eng.DropPlanExpected(ctx(), "pat", "", "I1", flow.PlanPreconditions{ExpectedRevision: &noProposal})
@@ -106,6 +117,11 @@ func TestPlanWritePreconditionsUseLastProposalRevision(t *testing.T) {
 	if h.eng.LastSeq() != seq || !reflect.DeepEqual(h.item("I1"), proposed) {
 		t.Fatal(h.eng.EventsAfter(seq, 0))
 	}
+	h.eng.View(func(state *flow.State) {
+		if flag := state.Flags[approvalID]; flag == nil || flag.Closed {
+			t.Fatalf("stale drop did not preserve approval ask %s: %+v", approvalID, flag)
+		}
+	})
 	h.ok(h.eng.SendBackPlanAtRevision(ctx(), "pat", "", "I1", "Needs detail", &proposed.ProposalRevision))
 	h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1"))
 	h.clock.advance(h.cfg.Lease + h.cfg.StallTimeout)
@@ -146,7 +162,15 @@ func TestPlanWritePreconditionsAfterLeaseExpiry(t *testing.T) {
 				ExpectedStatus: &item.Status, ExpectedPlanRun: &item.PlanRunID,
 			})
 			wantCode(t, err, flow.CodeConflict)
-			wantEventTypes(t, flow.Result{Events: h.eng.EventsAfter(seq, 0)}, events...)
+			appended := h.eng.EventsAfter(seq, 0)
+			wantEventTypes(t, flow.Result{Events: appended}, events...)
+			var closed struct {
+				RunID  string `json:"run_id"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(appended[0].Data, &closed); err != nil || closed.RunID != item.PlanRunID || closed.Reason != flow.CloseLeaseExpired {
+				t.Fatalf("want expiry of %s, got %s (%v)", item.PlanRunID, appended[0].Data, err)
+			}
 		})
 	}
 }
