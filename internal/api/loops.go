@@ -18,6 +18,10 @@ type OwnersResponse struct {
 	Owners []string `json:"owners"`
 }
 
+type MembersResponse struct {
+	Members []flow.MemberView `json:"members"`
+}
+
 type OwnerRequest struct {
 	Actor string `json:"actor"`
 }
@@ -99,6 +103,24 @@ func (s *server) registerManagement(mux *routeMux) {
 		"add": eng.AddOwner, "remove": eng.RemoveOwner,
 	} {
 		mux.HandleFunc("POST "+owners+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}))
+	}
+	const members = "/v1/workstreams/{name}/members"
+	mux.HandleFunc("GET "+members, func(w http.ResponseWriter, r *http.Request) {
+		eng.View(func(st *flow.State) {
+			name := r.PathValue("name")
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, MembersResponse{Members: st.WorkstreamMembers(eng.Config(), name)})
+		})
+	})
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"add": eng.AddMember, "remove": eng.RemoveMember,
+	} {
+		mux.HandleFunc("POST "+members+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}

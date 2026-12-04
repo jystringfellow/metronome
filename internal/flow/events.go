@@ -324,7 +324,7 @@ func (s *State) apply(e Event) error {
 		return s.applyProposal(e)
 	case EvSlackDelivery:
 		return s.applySlackDelivery(e)
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:

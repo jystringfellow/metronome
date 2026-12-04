@@ -1,0 +1,24 @@
+{
+  "data": {
+    "viewer": { "login": "maintainer" },
+    "repository": {
+      "visibility": "PUBLIC",
+      "pullRequest": {
+        "headRefOid": "c93d9229bbee5cda699d19a474b5eaaef95f77d3",
+        "author": { "login": "runner", "__typename": "User" },
+        "reviewThreads": { "totalCount": 0, "nodes": [] },
+        "comments": { "totalCount": 0, "nodes": [] },
+        "reviews": {
+          "totalCount": 1,
+          "nodes": [{
+            "id": "PRR_example",
+            "author": {"login": "rev", "__typename": "User"},
+            "commit": {"oid": "c93d9229bbee5cda699d19a474b5eaaef95f77d3"},
+            "state": "APPROVED",
+            "submittedAt": "2026-12-01T16:43:39Z"
+          }]
+        }
+      }
+    }
+  }
+}

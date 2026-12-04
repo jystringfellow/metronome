@@ -139,10 +139,17 @@ use the configured read mode, with no browser sign-in or actions.
 
 ## Workstream management
 
-Only owners and configured operators can change owners, stored intake sources or stored dispatchers.
+Only owners and configured operators can change owners, runtime members, stored intake sources or stored dispatchers.
 Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.
+
+Membership alone grants no board session, approvals, assignment or ownership-on-claim eligibility.
+With `anonymous_reads`, `/v1/board` and `/v1/workstreams` show the union of file and runtime members,
+including inactive entries. The separate member management routes (`GET /members`, `POST /members/add`
+and `POST /members/remove` under the workstream path) require OIDC sign-in in sign-in mode, not a board
+session or run token. A runtime removal does not erase a member from the instance file. See
+[workstream configuration](configuration.md#file-contract) for removal and collision behavior.
 
 With auth off there is no sign-in: the service trusts `X-Metronome-Actor`. Bind to loopback for trusted
 local clients, or make the service reachable only through an authenticating proxy. The proxy must strip

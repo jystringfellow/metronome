@@ -1686,6 +1686,169 @@ func TestServeStoredOwnersRestartAndClash(t *testing.T) {
 	}
 }
 
+func TestServeStoredMembersRestartAndClash(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	ws := map[string]any{"name": "default", "owners": []string{"owner"}}
+	other := map[string]any{"name": "team", "intake": map[string]any{"actor": "source", "every": "1h", "command": []string{"printf", "%s", `{"items":[]}`}},
+		"dispatch": []any{map[string]any{"name": "configured", "actor": "file-dispatcher", "runner": "example", "assigned": true, "command": []string{"false"}}}}
+	data := map[string]any{"version": 1, "actor": "instance", "operators": []string{"ops"}, "workstreams": []any{ws, other},
+		"connectors": []any{map[string]any{"name": "feed", "kind": "http", "actor": "connector", "allowed_prefixes": []string{"https://example.com/"}}},
+		"commands": []any{
+			map[string]any{"name": "source", "kind": "intake", "actor": "registered-source", "command": []string{"true"}},
+			map[string]any{"name": "builder", "kind": "dispatch", "actor": "registered-dispatcher", "command": []string{"true"}},
+		}}
+	client, _, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+	ctx := t.Context()
+	const base = "/v1/workstreams/default/members"
+	memberEvents := func() []flow.Event {
+		t.Helper()
+		var events []flow.Event
+		if err := client.Get(ctx, "/v1/events", &events); err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(events, func(event flow.Event) bool {
+			return event.Type != flow.EvMemberAdded && event.Type != flow.EvMemberRemoved
+		})
+	}
+	checkViews := func(want []flow.MemberView) {
+		t.Helper()
+		var list api.MembersResponse
+		var board api.Board
+		var streams []flow.WorkstreamView
+		for path, value := range map[string]any{base: &list, "/v1/board?workstream=default": &board, "/v1/workstreams": &streams} {
+			if err := client.Get(ctx, path, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(board.Workstreams) != 1 || len(streams) != 2 || streams[0].Name != "default" ||
+			!reflect.DeepEqual(list.Members, want) || !reflect.DeepEqual(board.Workstreams[0].Members, want) || !reflect.DeepEqual(streams[0].Members, want) {
+			t.Fatalf("unexpected member views: list=%+v board=%+v streams=%+v; want %+v", list, board.Workstreams, streams, want)
+		}
+	}
+	checkViews([]flow.MemberView{})
+	for _, actor := range []string{"x", "z", "run-identity"} {
+		runLoopCLI(t, client, 0, "workstream", "members", "add", "default", actor)
+	}
+	operator := client
+	operator.Actor = "ops"
+	runLoopCLI(t, operator, 0, "workstream", "set", "team", "--run-as", "run-identity")
+	inactive := flow.MemberView{Actor: "run-identity", Runtime: true, Reason: "used as a workstream run_as identity"}
+	checkViews([]flow.MemberView{inactive, {Actor: "x", Runtime: true, Active: true}, {Actor: "z", Runtime: true, Active: true}})
+	for _, actor := range []string{"instance", "source", "connector", "registered-source", "registered-dispatcher", "file-dispatcher", "run-identity"} {
+		t.Run("reserved/"+actor, func(t *testing.T) {
+			var result flow.Result
+			var status *api.StatusError
+			err := client.Post(ctx, base+"/add", "", api.OwnerRequest{Actor: actor}, &result)
+			if !errors.As(err, &status) || status.Code != http.StatusBadRequest || len(result.Events)+len(result.Notes) != 0 {
+				t.Fatalf("expected invalid with no events or notes, got %+v, %v", result, err)
+			}
+		})
+	}
+	before := memberEvents()
+	stop()
+	ws["members"] = []string{"x", "y", "connector"}
+	client, _, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
+	fileCollision := flow.MemberView{Actor: "connector", File: true, Reason: "reserved service identity"}
+	fileOnly := flow.MemberView{Actor: "y", File: true, Active: true}
+	runtimeOnly := flow.MemberView{Actor: "z", Runtime: true, Active: true}
+	checkViews([]flow.MemberView{fileCollision, inactive, {Actor: "x", File: true, Runtime: true, Active: true}, fileOnly, runtimeOnly})
+	for _, args := range [][]string{{"workstream", "show", "default"}, {"workstream", "members", "list", "default"}} {
+		if out := runLoopCLI(t, client, 0, args...); !strings.Contains(out, "run-identity (inactive:") || !strings.Contains(out, "y") {
+			t.Fatal(out)
+		}
+	}
+	var shown flow.WorkstreamView
+	if out := runLoopCLI(t, client, 0, "workstream", "show", "default", "--json"); json.Unmarshal([]byte(out), &shown) != nil ||
+		!slices.Equal(shown.Owners, []string{"owner"}) || !shown.Members[2].File || !shown.Members[2].Runtime {
+		t.Fatal(out)
+	}
+	runLoopCLI(t, client, 1, "workstream", "show", "missing")
+	runLoopCLI(t, client, 2, "workstream", "show")
+	if out := runLoopCLI(t, client, 1, "workstream", "members", "remove", "default", "y"); !strings.Contains(out, "instance file") || !reflect.DeepEqual(before, memberEvents()) {
+		t.Fatal("file-only removal changed state or omitted source:", out)
+	}
+	if out := runLoopCLI(t, client, 0, "workstream", "members", "remove", "default", "x"); !strings.Contains(out, "file still lists") {
+		t.Fatal(out)
+	}
+	checkViews([]flow.MemberView{fileCollision, inactive, {Actor: "x", File: true, Active: true}, fileOnly, runtimeOnly})
+	stop()
+	ws["members"] = []string{"y", "connector"}
+	client, _, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
+	checkViews([]flow.MemberView{fileCollision, inactive, fileOnly, runtimeOnly})
+	after := memberEvents()
+	if len(after) != len(before)+1 || after[len(after)-1].Type != flow.EvMemberRemoved {
+		t.Fatal(after)
+	}
+	stop()
+	client, _, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
+	checkViews([]flow.MemberView{fileCollision, inactive, fileOnly, runtimeOnly})
+	if !reflect.DeepEqual(after, memberEvents()) {
+		t.Fatal("unchanged restart wrote member events")
+	}
+	stop()
+}
+
+func TestServeMembersRejectConnectorCredentials(t *testing.T) {
+	for _, kind := range []string{"http", "notion"} {
+		t.Run(kind, func(t *testing.T) {
+			const name, token = "EXAMPLE_VALUE", "opaque-connector-fixture-8719"
+			t.Setenv(name, token)
+			dir := t.TempDir()
+			db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+			connector := map[string]any{"name": "example", "kind": kind}
+			if kind == "http" {
+				connector["allowed_prefixes"] = []string{"https://example.com/"}
+				connector["token_envs"] = []string{name}
+			} else {
+				connector["databases"] = []string{"00000000000000000000000000000001"}
+				connector["token_env"] = name
+			}
+			ws := map[string]any{"name": "default", "owners": []string{"owner"}, "members": []string{token}}
+			data := map[string]any{"version": 1, "actor": "instance", "workstreams": []any{ws}, "connectors": []any{connector}}
+			body, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(config, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if code := cli.Run(t.Context(), []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db}, &out, &out); code != 2 ||
+				!strings.Contains(out.String(), "members: invalid member identity") || strings.Contains(out.String(), token) {
+				t.Fatal("file member did not fail with a safe diagnostic")
+			}
+			if _, err := os.Stat(db); !os.IsNotExist(err) {
+				t.Fatal("opened the store before member validation", err)
+			}
+			t.Setenv(name, token)
+			delete(ws, "members")
+			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			const base = "/v1/workstreams/default/members"
+			for _, action := range []string{"add", "remove"} {
+				for _, actor := range []string{token, "ghp_" + strings.Repeat("a", 32), "mrt_R1_" + strings.Repeat("b", 43)} {
+					var result flow.Result
+					var status *api.StatusError
+					err := client.Post(t.Context(), base+"/"+action, "", api.OwnerRequest{Actor: actor}, &result)
+					if !errors.As(err, &status) || status.Code != http.StatusBadRequest || strings.Contains(err.Error(), actor) || len(result.Events)+len(result.Notes) != 0 {
+						t.Fatalf("%s did not reject a credential safely", action)
+					}
+				}
+			}
+			for _, path := range []string{base, "/v1/workstreams", "/v1/board", "/v1/events"} {
+				var view json.RawMessage
+				if err := client.Get(t.Context(), path, &view); err != nil || bytes.Contains(view, []byte(token)) || bytes.Contains(view, []byte("workstream_member_")) {
+					t.Fatalf("unsafe response from %s", path)
+				}
+			}
+			stop()
+			if strings.Contains(log.String(), token) {
+				t.Fatal("service log contains connector credential")
+			}
+		})
+	}
+}
+
 func scheduledManager(name, every string, cap int, script string, args ...string) map[string]any {
 	return map[string]any{"name": name, "manager": map[string]any{
 		"every": every, "max_failures": cap, "command": append([]string{"sh", "-ec", script, "sh"}, args...),

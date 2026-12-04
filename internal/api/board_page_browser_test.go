@@ -59,6 +59,24 @@ func boardClickAt(page *boardBrowser, x, y int) {
 	page.call("Input.dispatchMouseEvent", params, true)
 }
 
+func TestBoardPageMembers(t *testing.T) {
+	boardBrowserPath(t)
+	cfg := operatedConfig()
+	cfg.Members = map[string][]string{"default": {"pat@example.com", "service"}}
+	cfg.ServiceActors = map[string]bool{"service": true}
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, svc)
+	page.navigate("/?workstream=default")
+	page.waitFor(`document.querySelector('[aria-label="Workstream members"]')?.textContent.includes('pat@example.com')`)
+	page.waitFor(`document.querySelector('[aria-label="Workstream members"]')?.textContent.includes('service (inactive: reserved service identity)')`)
+}
+
 func TestBoardPageCSP(t *testing.T) {
 	boardBrowserPath(t)
 	eng, _ := boardEngine(t)

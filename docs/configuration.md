@@ -155,7 +155,7 @@ for chart checks and image upgrades.
   `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
-  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
+  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `members`, `run_as`,
   `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
@@ -169,6 +169,19 @@ for chart checks and image upgrades.
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
 - `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
   list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
+- `members`: optional per-workstream list of identities, for example `["pat@example.com"]`. Entries
+  must be unique, nonempty, valid UTF-8 of at most 200 bytes, without surrounding whitespace or
+  control characters. Credentials, including run tokens, GitHub tokens and configured connector
+  secrets, are not identities and are rejected.
+  The visible list is the union of this file and persistent runtime entries. Owners and operators
+  can use `metronome workstream members list|add|remove NAME [ACTOR]`. Adding a file entry at runtime
+  gives it both sources; runtime removal clears only the runtime entry and reports if the file
+  still keeps it. To remove a file-only entry, edit the instance file and restart. A collision with
+  an instance, intake, connector, registered-command or file-dispatcher actor, or any workstream's
+  `run_as`, blocks runtime adds. Existing entries with those collisions stay listed as inactive
+  until the collision clears; they do not prevent startup. `metronome workstream show NAME [--json]`
+  and the board show the union and mark inactive entries. With `anonymous_reads`, this list is
+  visible on the board and workstream reads. Membership alone grants no access or approvals.
 - `limits`: optional nonnegative integers, including zero. The built-in defaults are Ready 10, Plan 3,
   Execute 5, Review 8 and Release 2. Omitted limits leave existing overrides alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,

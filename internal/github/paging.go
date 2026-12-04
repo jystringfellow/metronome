@@ -141,7 +141,11 @@ func (g GH) reviewQuery(ctx context.Context, repo string, number int, query stri
 	if !ok {
 		return nil, fmt.Errorf("invalid repository")
 	}
-	args := []string{"api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner, "-f", "name=" + name, "-F", fmt.Sprintf("number=%d", number)}
+	args := []string{"api", "graphql"}
+	if g.reviewHost != "" {
+		args = append(args, "--hostname", g.reviewHost)
+	}
+	args = append(args, "-f", "query="+query, "-f", "owner="+owner, "-f", "name="+name, "-F", fmt.Sprintf("number=%d", number))
 	return g.call(ctx, repo, append(args, extra...)...)
 }
 
