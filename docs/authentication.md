@@ -22,6 +22,12 @@ failures do not affect sign-in. If no browser opens, use the printed link and co
 on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
 
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
+With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
+`email_verified: true`; missing claims, `false`, strings, and other types are refused. This applies to
+CLI bearer verification and board sign-in and does not lowercase or otherwise change the mapped actor.
+Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery and its
+diagnostic](slack.md) require this setting and `actor_claim: "email"`, and separately check Slack's own
+confirmation field. An auth-off instance cannot send Slack notices.
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.
@@ -38,10 +44,11 @@ workstream reads public to anyone who can reach the API, including audit subject
 A supplied bearer must still be valid. Leave anonymous reads disabled unless that data should be
 visible or an authenticating proxy and network controls restrict all access to those routes.
 
-[Proposed actions](proposals.md) require a verified OIDC bearer, including for list and show. With OIDC
-enabled, a missing or invalid bearer returns 401; with authentication off, through trusted local transport,
-or with a valid run token, these routes return 403. The actor header is not proof of identity. Confirmation
-uses the addressee's verified bearer and compares the mapped actor name to the pinned addressee, so the
+[Proposed actions](proposals.md) require a verified OIDC identity. The CLI and other direct API clients
+use a bearer; board sessions can read, confirm, and decline individual proposals. With OIDC enabled,
+missing or invalid credentials return 401; with authentication off, through trusted local transport, or
+with a valid run token, these routes return 403. The actor header is not proof of identity. Confirmation
+compares the verified actor name to the pinned addressee, so the
 actor claim must be stable, unique across accepted issuers, and provider-controlled. A bot signed in with
 its own identity can still answer asks directly where the direct command permits it.
 The CLI previews the pinned target and asks before posting (unless you pass `--yes`), and refuses to
@@ -88,7 +95,9 @@ The board pauses updates when `session_expires` is reached, when a request retur
 revokes the session. Signing in again resumes polling without reloading. **Sign out** removes board actions
 and restores local Me wherever anonymous reads are allowed.
 
-Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events` and `/v1/workstreams`. They can approve or
+Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events`, `/v1/workstreams` and individual proposals at
+`/v1/proposals/{id}` subject to proposal visibility. Only the addressee can confirm or decline a pending
+proposal using a board session. Sessions can also approve or
 send back plans, assign or unassign items, and answer flags, subject to existing command permissions.
 Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origin` equal to
 `auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an

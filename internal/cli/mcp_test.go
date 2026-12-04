@@ -506,9 +506,9 @@ func TestMCPAskAndDrop(t *testing.T) {
 }
 
 func TestMCPPlanningProposal(t *testing.T) {
-	e := newEnv(t)
+	e := newServiceEnv(t, store.NewMemory())
 	seedPlanning(e)
-	p := startMCP(t, e.deps(), mcpArgs("planner", "--runner", "laptop")...)
+	p := startMCP(t, e.deps(), "--server", e.serverURL(), "--as", "planner", "mcp", "--runner", "laptop")
 	p.fails("next_work", map[string]any{"stage": "plan", "slice": "I1.1"}, "--slice cannot be used with --stage plan")
 	var claimed mcpBrief
 	p.ok("next_work", map[string]any{"stage": "plan", "item": "I1"}, &claimed)
@@ -517,11 +517,15 @@ func TestMCPPlanningProposal(t *testing.T) {
 	}
 	p.fails("ask_human", map[string]any{"run_id": "R1", "type": "approve", "question": "Approve?"}, "planning approval is requested by proposing a plan")
 	p.fails("submit_work", map[string]any{"run_id": "R1", "branch": "acme/plan"}, "is a planning run")
+	proposal := map[string]any{"run_id": "R1", "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app", "criteria": []string{"CSV"}}}}
+	proposal["request_id"] = "slack:internal"
+	p.fails("propose_plan", proposal, "reserved idempotency key")
 	if board := e.board(); len(board.PlanRuns) != 1 || len(board.Flags) != 0 {
 		t.Fatalf("denials changed the run: %+v", board)
 	}
 	var proposed mcpChange
-	p.ok("propose_plan", map[string]any{"run_id": "R1", "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app", "criteria": []string{"CSV"}}}}, &proposed)
+	proposal["request_id"] = "example-plan"
+	p.ok("propose_plan", proposal, &proposed)
 	if !strings.Contains(proposed.Status, "not approved") {
 		t.Fatalf("propose: %+v", proposed)
 	}

@@ -37,6 +37,8 @@ type ProposalActor struct {
 }
 
 type Proposal struct {
+	revision    int64
+	slack       SlackReceipt
 	ID          string          `json:"id"`
 	Kind        string          `json:"kind"`
 	ItemID      string          `json:"item_id"`
@@ -146,6 +148,7 @@ func (s *State) applyProposal(e Event) error {
 			Addressee: data.Addressee, PlanSeq: data.PlanSeq, Args: data.Args, Note: data.Note,
 			Proposer:   ProposalActor{Actor: e.Actor, Issuer: e.Auth.Issuer, Subject: e.Auth.Subject},
 			ProposedAt: e.At, Status: proposalPending,
+			revision: e.Seq,
 		}
 		s.proposalEvents[e.ID] = data.ProposalID
 		return nil
@@ -173,6 +176,7 @@ func (s *State) applyProposal(e Event) error {
 		p.Status, p.Reason = data.Status, data.Reason
 	}
 	p.ClosedBy, p.ClosedAt = e.Actor, &e.At
+	p.revision = e.Seq
 	s.proposalEvents[e.ID] = p.ID
 	return nil
 }

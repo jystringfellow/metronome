@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -201,6 +202,89 @@ func TestGHUpdateBranchOutcomes(t *testing.T) {
 				t.Fatal(outcome, err)
 			}
 		})
+	}
+}
+
+func TestGHBaseHead(t *testing.T) {
+	const pulls = "repos/acme/app/pulls/7"
+	const refs = "repos/acme/app/git/ref/heads/"
+	stale, live := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	pr := func(ref string) string { return fmt.Sprintf(`{"base":{"ref":%q,"sha":%q}}`, ref, stale) }
+	tip := fmt.Sprintf(`{"object":{"sha":%q}}`, live)
+	failure := errors.New("GitHub API unavailable")
+	for _, test := range []struct {
+		name, pr, path, ref, want string
+		prErr, refErr             error
+	}{
+		{name: "live tip", pr: pr("main"), path: "main", ref: tip, want: live},
+		{name: "escaped branch", pr: pr("release/a#%"), path: "release/a%23%25", ref: tip, want: live},
+		{name: "PR error", pr: pr("main"), prErr: failure},
+		{name: "malformed PR", pr: `{`},
+		{name: "missing ref", pr: fmt.Sprintf(`{"base":{"sha":%q}}`, stale)},
+		{name: "ref error", pr: pr("main"), path: "main", ref: tip, refErr: failure},
+		{name: "malformed ref", pr: pr("main"), path: "main", ref: `{`},
+		{name: "null ref", pr: pr("main"), path: "main", ref: `null`},
+		{name: "ref array", pr: pr("main"), path: "main", ref: `[` + tip + `]`},
+		{name: "missing SHA", pr: pr("main"), path: "main", ref: `{"object":{}}`},
+		{name: "short SHA", pr: pr("main"), path: "main", ref: `{"object":{"sha":"1234"}}`},
+		{name: "non-hex SHA", pr: pr("main"), path: "main", ref: fmt.Sprintf(`{"object":{"sha":%q}}`, strings.Repeat("z", 40))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls [][]string
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls = append(calls, args)
+				if len(calls) == 1 {
+					return []byte(test.pr), test.prErr
+				}
+				return []byte(test.ref), test.refErr
+			}}
+			got, err := gh.BaseHead(t.Context(), "acme/app", 7)
+			if got != test.want || (err != nil) != (test.want == "") {
+				t.Fatalf("BaseHead = %q, %v; want %q", got, err, test.want)
+			}
+			wantCalls := [][]string{{"api", pulls}}
+			if test.path != "" {
+				wantCalls = append(wantCalls, []string{"api", refs + test.path})
+			}
+			if !slices.EqualFunc(calls, wantCalls, slices.Equal[[]string]) {
+				t.Fatalf("calls = %v, want %v", calls, wantCalls)
+			}
+		})
+	}
+	for _, invalid := range []string{"", " main", "main\t", "release/\u00a0main", "main\u007f", "/main", "main/", "release//main", ".", "..", "release/./main", "release/../main"} {
+		t.Run(fmt.Sprintf("invalid %q", invalid), func(t *testing.T) {
+			calls := 0
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls++
+				if !slices.Equal(args, []string{"api", pulls}) {
+					t.Fatalf("unexpected call: %v", args)
+				}
+				data, err := json.Marshal(map[string]any{"base": map[string]string{"ref": invalid, "sha": stale}})
+				return data, err
+			}}
+			if got, err := gh.BaseHead(t.Context(), "acme/app", 7); got != "" || err == nil || calls != 1 {
+				t.Fatalf("BaseHead = %q, %v after %d calls", got, err, calls)
+			}
+		})
+	}
+}
+
+func TestMergeStepResolvedBranchUpdate(t *testing.T) {
+	sl := inReview("aaa")
+	sl.Status, sl.PR.ApprovedSHA = flow.SliceApproved, "aaa"
+	sl.BranchUpdates = 1
+	sl.BranchUpdate = &flow.HeadAttempt{HeadSHA: "aaa", BaseSHA: "base-1", Seq: 1, At: t0, Resolved: true}
+	snap := open("aaa", ChecksSuccess)
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	for _, base := range []string{"", "base-1", "base-2"} {
+		step := MergeStep(sl, snap, flow.DefaultMergeSettings(), t0.Add(AttemptGrace), func() string { return base })
+		if base == "base-2" {
+			if step.Kind != "update" || step.Base != base || step.Attempt != 2 {
+				t.Fatal(step)
+			}
+		} else if step.Kind != "wait" || !strings.Contains(step.Detail, "already failed") {
+			t.Fatal(step)
+		}
 	}
 }
 

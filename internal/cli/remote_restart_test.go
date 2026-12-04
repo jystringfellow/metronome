@@ -141,6 +141,7 @@ func remotePlanRestartConfig(dir, resumable string) map[string]any {
 		test "$METRONOME_TASK:$METRONOME_STAGE:$METRONOME_ITEM_ID" = T1:plan:I1
 		test "$METRONOME_PLAN_FILE" = "${METRONOME_BRIEF%/*}/plan.json"
 		test -z "${METRONOME_BRANCH_FILE+x}${METRONOME_REPLIES_FILE+x}"
+		test -z "${METRONOME_SLACK_BOT_TOKEN+x}"
 		if [ ! -f "$1/restarted" ]; then
 			printf '%s' "${METRONOME_BRIEF%/*}" > "$1/submit-dir"
 			: > "$1/status-blocked"
@@ -185,6 +186,7 @@ func seedRemotePlanRestart(t *testing.T, client api.Client) {
 func TestServeRemotePlanRestart(t *testing.T) {
 	for _, outcome := range []string{"propose", "ask", "replace", "replace-during-renewal", "drop", "decline", "send-back", "superseded-offline", "execute-dispatcher"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-token")
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remotePlanRestartConfig(dir, "true")
@@ -218,6 +220,7 @@ func TestServeRemotePlanRestart(t *testing.T) {
 				remoteRestartDispatcher(data)["stage"] = "execute"
 			}
 			writeServeConfig(t, filepath.Join(dir, "restarted"), "")
+			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-token")
 			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
 			if outcome == "execute-dispatcher" || outcome == "superseded-offline" {
 				waitFor(t, func() bool {
@@ -278,6 +281,233 @@ func TestServeRemotePlanRestart(t *testing.T) {
 				t.Fatalf("completed run = %+v", run)
 			}
 			assertRemotePlanEvents(t, client, dir, wantProposals, wantFlags)
+		})
+	}
+}
+
+func remoteReleaseRestartConfig(dir, optIn string) map[string]any {
+	status := []string{"sh", "-ec", `
+		test "$METRONOME_TASK:$METRONOME_STAGE:$METRONOME_ITEM_ID:$METRONOME_RUN_ID" = T1:release:I1:R2
+		test "$METRONOME_RELEASE_FILE" = "${METRONOME_BRIEF%/*}/release.json"
+		test -z "${METRONOME_BRANCH_FILE+x}${METRONOME_PLAN_FILE+x}${METRONOME_REPLIES_FILE+x}"
+		if [ ! -f "$1/restarted" ]; then
+			printf '%s' "$METRONOME_BRIEF" > "$1/first-brief"
+			: > "$1/status-blocked"
+			exec sleep 60
+		fi
+		test -z "${METRONOME_RUN_TOKEN+x}"
+		test "$METRONOME_BRIEF" != "$(cat "$1/first-brief")"
+		cp "$METRONOME_BRIEF" "$1/resumed-brief.tmp"
+		mv "$1/resumed-brief.tmp" "$1/resumed-brief"
+		if [ -f "$1/wait-for-renewal" ]; then exec sleep 60; fi
+		while [ ! -f "$1/finish" ]; do sleep 0.01; done
+		printf '%s\n' "$2" > "$METRONOME_RELEASE_FILE"
+		printf '%s\n' succeeded`, "sh", dir, remoteReleaseReport}
+	data := remoteRestartConfig(dir, "config", "10ms", optIn, 1, status)
+	dispatcher := remoteRestartDispatcher(data)
+	dispatcher["stage"], dispatcher["max_failures"], dispatcher["every"] = "release", 1, "1h"
+	return data
+}
+
+func TestServeRemoteReleaseRestart(t *testing.T) {
+	for _, outcome := range []string{"reported", "owner-is-claimant", "superseded-before-report", "superseded-before-renewal", "superseded-offline"} {
+		t.Run(outcome, func(t *testing.T) {
+			dir := t.TempDir()
+			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			data := remoteReleaseRestartConfig(dir, "true")
+			dispatcher := remoteRestartDispatcher(data)
+			claimant := "builder"
+			if outcome == "owner-is-claimant" {
+				claimant = "pat"
+				dispatcher["actor"] = claimant
+			}
+			client, firstLog, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			seedRelease(&env{t: t, dir: dir, url: client.BaseURL})
+			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
+			runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
+			stop()
+			if !strings.Contains(firstLog.String(), "left run R2 open for remote task T1") {
+				t.Fatal(firstLog.String())
+			}
+			const donePath = "/v1/items/I1/release-done"
+			if outcome == "superseded-offline" {
+				client, _, stop = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "", 1, nil), cli.Deps{})
+				remotePlanPost(t, client, donePath, struct{}{})
+				stop()
+			}
+			if outcome == "superseded-before-renewal" {
+				writeServeConfig(t, filepath.Join(dir, "wait-for-renewal"), "")
+				dispatcher["every"] = "30ms"
+			}
+			writeServeConfig(t, filepath.Join(dir, "restarted"), "")
+			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			wantClose, wantReports, wantRenewals := flow.CloseReported, 1, 1
+			if strings.HasPrefix(outcome, "superseded-") {
+				wantClose, wantReports = flow.CloseSuperseded, 0
+			}
+			if outcome == "superseded-offline" {
+				wantRenewals = 0
+				waitFor(t, func() bool {
+					var board api.Board
+					return client.Get(t.Context(), "/v1/board", &board) == nil && len(board.Loops) == 1 && strings.Contains(board.Loops[0].Summary, "paused")
+				})
+				if fileExists(filepath.Join(dir, "resumed-brief")) || strings.Contains(log.String(), "resumed polling") {
+					t.Fatal("polled a release superseded offline: ", log.String())
+				}
+			} else {
+				briefPath := filepath.Join(dir, "resumed-brief")
+				waitFor(t, func() bool { return fileExists(briefPath) })
+				body, err := os.ReadFile(briefPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var resumed api.ReleaseBrief
+				if err := json.Unmarshal(body, &resumed); err != nil || resumed.Claim.Stage != "release" || resumed.Claim.RunID != "R2" || resumed.Claim.ItemID != "I1" ||
+					resumed.Item.Title != "Export" || resumed.Item.Tier != 2 || len(resumed.PRs) != 1 || resumed.PRs[0].MergeCommit != releaseTestCommit || resumed.History.Attempts == nil {
+					t.Fatalf("invalid resumed release brief: %+v, %v", resumed, err)
+				}
+				if wantClose == flow.CloseSuperseded {
+					remotePlanPost(t, client, donePath, struct{}{})
+				}
+				writeServeConfig(t, filepath.Join(dir, "finish"), "")
+				if wantClose == flow.CloseSuperseded {
+					waitFor(t, func() bool {
+						return strings.Contains(log.String(), "after 1 consecutive failed runs; last: R2 (superseded")
+					})
+					if !strings.Contains(log.String(), `result from remote task "T1" was not collected: run superseded`) ||
+						strings.Contains(log.String(), "stopped renewing") != (outcome == "superseded-before-renewal") {
+						t.Fatal(log.String())
+					}
+				} else {
+					waitFor(t, func() bool { return strings.Contains(log.String(), "run R2 reported") })
+				}
+			}
+			if run := remoteRestartRun(t, client, "R2"); run.ClosedReason != wantClose {
+				t.Fatalf("completed run = %+v", run)
+			}
+			assertRemoteReleaseEvents(t, client, dir, claimant, wantReports, wantRenewals)
+			var board api.Board
+			if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Items) != 1 || board.Items[0].ReleaseAttempts != 1 || len(board.Flags) != wantReports {
+				t.Fatalf("unexpected release state: %+v, %v", board, err)
+			}
+			if wantReports == 0 {
+				var history flow.ReleaseHistory
+				if err := client.Get(t.Context(), "/v1/items/I1/release-history", &history); err != nil || len(history.Attempts) != 1 || history.Attempts[0].RunID != "R2" || history.Attempts[0].Outcome != "superseded" {
+					t.Fatalf("unexpected release history: %+v, %v", history, err)
+				}
+			} else {
+				flag := board.Flags[0]
+				if flag.Ask != flow.AskVerify || flag.Owner != "pat" || flag.ID != board.Items[0].ReleaseSignoff {
+					t.Fatal(flag)
+				}
+				owner := client
+				owner.Actor = "pat"
+				if claimant == owner.Actor {
+					if output := runLoopCLI(t, owner, 1, "answer", flag.ID, flow.SignoffAnswer); !strings.Contains(output, "owner distinct from the reporter and claimant") {
+						t.Fatal(output)
+					}
+				} else {
+					runLoopCLI(t, owner, 0, "answer", flag.ID, flow.SignoffAnswer)
+				}
+			}
+			stop()
+		})
+	}
+}
+
+func assertRemoteReleaseEvents(t *testing.T, client api.Client, dir, claimant string, wantReports, wantRenewals int) {
+	t.Helper()
+	if body, err := os.ReadFile(filepath.Join(dir, "submits")); err != nil || string(body) != "R2\n" {
+		t.Fatalf("submits = %q, %v", body, err)
+	}
+	claims, records, renewals, reports := 0, 0, 0, 0
+	for _, event := range remoteRestartEvents(t, client) {
+		switch event.Type {
+		case flow.EvReleaseClaimed:
+			claims++
+			if event.Actor != claimant {
+				t.Fatalf("release claimant = %q, want %q", event.Actor, claimant)
+			}
+		case flow.EvRemoteTaskRecorded:
+			records++
+		case flow.EvRunTokenIssued:
+			t.Fatalf("unexpected token reissuance: %s", event.Type)
+		case flow.EvHeartbeat:
+			if strings.Contains(string(event.Data), "resumed polling remote task T1") {
+				renewals++
+			}
+		case flow.EvReleaseReported:
+			reports++
+			var payload struct {
+				RunID  string `json:"run_id"`
+				Source string `json:"source"`
+				flow.ReleaseReport
+			}
+			if err := json.Unmarshal(event.Data, &payload); err != nil || payload.RunID != "R2" || payload.Source != "claimant" || payload.Outcome != "released" || event.Actor != claimant {
+				t.Fatalf("unexpected report provenance: %s %s, %v", event.Actor, event.Data, err)
+			}
+		}
+	}
+	if claims != 1 || records != 1 || renewals != wantRenewals || reports != wantReports {
+		t.Fatalf("claims=%d records=%d renewals=%d reports=%d", claims, records, renewals, reports)
+	}
+}
+
+func TestServeRemoteReleaseUnrecordedDrops(t *testing.T) {
+	for _, tc := range []struct {
+		name, optIn, diagnostic string
+		polls                   bool
+	}{
+		{name: "missing opt-in", diagnostic: "stopped waiting for remote task T1", polls: true},
+		{name: "non-boolean opt-in", optIn: `"true"`, diagnostic: "stopped waiting for remote task T1", polls: true},
+		{name: "invalid submit", optIn: "true", diagnostic: "remote submit printed no valid task"},
+		{name: "refused persistence", optIn: "true", diagnostic: "remote task is not resumable", polls: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			data := remoteReleaseRestartConfig(dir, tc.optIn)
+			command := remoteRestartDispatcher(data)["command"].([]string)
+			switch tc.name {
+			case "invalid submit":
+				command[2] += `; printf '%s\n' 'trailing data'`
+			case "refused persistence":
+				var payload struct {
+					Status []string `json:"status"`
+				}
+				if err := json.Unmarshal([]byte(command[5]), &payload); err != nil {
+					t.Fatal(err)
+				}
+				status, err := json.Marshal(payload.Status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				command[2] = `printf '%s\n' "$METRONOME_RUN_ID" >> "$1/submits"; printf '{"task":"T1","status":%s,"resumable":true}\n' "${2%]} ,\"$METRONOME_BRIEF\"]"`
+				command[5] = string(status)
+			}
+			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			seedRelease(&env{t: t, dir: dir, url: client.BaseURL})
+			marker := filepath.Join(dir, "status-blocked")
+			if tc.polls {
+				waitFor(t, func() bool { return fileExists(marker) })
+				runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
+			} else {
+				waitFor(t, func() bool { return strings.Contains(log.String(), "after 1 consecutive failed runs") })
+			}
+			stop()
+			if fileExists(marker) != tc.polls || !strings.Contains(log.String(), tc.diagnostic) || strings.Contains(log.String(), "left run R2 open") {
+				t.Fatal(log.String())
+			}
+			client, _, stop = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "", 1, nil), cli.Deps{})
+			if run := remoteRestartRun(t, client, "R2"); run.ClosedReason != flow.CloseReleased {
+				t.Fatalf("unrecorded run = %+v", run)
+			}
+			for _, event := range remoteRestartEvents(t, client) {
+				if event.Type == flow.EvRemoteTaskRecorded || event.Type == flow.EvReleaseReported {
+					t.Fatalf("unexpected %s", event.Type)
+				}
+			}
+			stop()
 		})
 	}
 }

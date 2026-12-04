@@ -374,7 +374,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	}
 	ref := flow.DispatcherFrom(ctx)
 	var adopted []flow.RecoverableRun
-	if ref != nil && config.Remote && (config.Stage == "execute" || config.Stage == "plan") {
+	if ref != nil && config.Remote {
 		path := dispatcherPath(ref.Workstream, ref.Name) + "/recoverable-runs?stage=" + config.Stage
 		if err := a.client.Get(ctx, path, &adopted); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(a.errOut, "metronome dispatch: could not list recoverable runs: %s\n", a.redact(err.Error()))

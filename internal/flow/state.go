@@ -375,20 +375,21 @@ const (
 )
 
 type Flag struct {
-	resolution flagResolution
-	withdrawn  bool
-	ID         string    `json:"id"`
-	Subject    Subject   `json:"subject"`
-	Ask        AskType   `json:"ask"`
-	Question   string    `json:"question"`
-	Owner      string    `json:"owner"`
-	RaisedAt   time.Time `json:"raised_at"`
-	TimeoutAt  time.Time `json:"timeout_at"`
-	Closed     bool      `json:"closed"`
-	Outcome    string    `json:"outcome,omitempty"`
-	Answer     string    `json:"answer,omitempty"`
-	AnsweredBy string    `json:"answered_by,omitempty"`
-	AnsweredAt time.Time `json:"answered_at,omitzero"`
+	closedRevision int64
+	resolution     flagResolution
+	withdrawn      bool
+	ID             string    `json:"id"`
+	Subject        Subject   `json:"subject"`
+	Ask            AskType   `json:"ask"`
+	Question       string    `json:"question"`
+	Owner          string    `json:"owner"`
+	RaisedAt       time.Time `json:"raised_at"`
+	TimeoutAt      time.Time `json:"timeout_at"`
+	Closed         bool      `json:"closed"`
+	Outcome        string    `json:"outcome,omitempty"`
+	Answer         string    `json:"answer,omitempty"`
+	AnsweredBy     string    `json:"answered_by,omitempty"`
+	AnsweredAt     time.Time `json:"answered_at,omitzero"`
 }
 
 func (f *Flag) answerTimedOut(now time.Time) bool {

@@ -12,6 +12,7 @@ import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open,
 import { boardURL, useRoute, type Selection } from './route';
 import { boardPost, requestID, responseMessage } from './session';
 import { SignIn } from './SignIn';
+import { ProposalPanel } from './ProposalPanel';
 import { usePreferences } from './storage';
 import { ThemeModeContext } from './theme';
 
@@ -316,17 +317,20 @@ export function App() {
       </Toolbar>
     </AppBar>
     <Stack direction="row" alignItems="flex-start">
-      {!signedOut && board && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
+      {route.proposal === undefined && !signedOut && board && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
-        {narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
+        {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
+        {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
+          actor={actor} active={!signingOut} updated={snapshot?.updated} refresh={() => { void controls.current?.refresh(true); }}
+          expired={() => controls.current?.requireSignIn('expired')} />}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
           Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
             auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
             'This board needs an authenticating proxy that adds a bearer; reload after signing in.'}
-        </Alert> : <>
+        </Alert> : route.proposal === undefined && <>
           <Stack direction="row" alignItems="center" gap={1}>
             <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected ? 'mono' : undefined}>
               {selected?.name ?? 'Workstream overview'}
@@ -426,7 +430,7 @@ export function App() {
         </Typography>
       </Stack>
     </Stack>
-    {!signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
+    {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
       events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut ? undefined : {
         actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
         expired: () => controls.current?.requireSignIn('expired'), checkSession: async () => { await controls.current?.checkSession(); },

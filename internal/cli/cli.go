@@ -45,6 +45,7 @@ Service:
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
         The instance configuration's branding block customizes the board (docs/theming.md).
+  slack check --config FILE --email ADDR  check a test workspace and send and edit a test DM if eligible
 
 Sign-in:
   login [--server URL] [--no-browser]  sign in using the provider's device flow
@@ -116,7 +117,9 @@ Runners (the connector operations):
   release report --run RUN --outcome released --summary TEXT --evidence URL
   release report --run RUN --outcome failed --reason TEXT
   run --runner ID [--assigned] [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
-  run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
+  run --runner ID [--stage execute|plan|release] --remote [--poll 30s] -- SUBMIT [ARGS...]
+      Remote release: status writes METRONOME_RELEASE_FILE before succeeded; failed/cancelled REASON drops the run
+      Hosted dispatchers resume the same task after restart when submit returns JSON with "resumable":true
   run --runner ID --open-pr [--pr-base BRANCH] [--draft] -- CMD [ARGS...]  open or reuse a PR after submit
       METRONOME_BRANCH_FILE: one branch name; a value holding a credential drops the run
   dispatch --runner ID [--assigned] [--stage execute|plan|release] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
@@ -395,6 +398,14 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
+	if len(args) > 0 {
+		switch cmd + " " + args[0] {
+		case "github issues", "github publish", "ado items", "ado publish":
+			var stop context.CancelFunc
+			ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+			defer stop()
+		}
+	}
 	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
@@ -459,6 +470,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.answer(ctx, args)
 	case "proposal":
 		return a.proposal(ctx, args)
+	case "slack":
+		return a.slack(ctx, args)
 	case "rule":
 		return a.rule(ctx, args)
 	case "release-done":
@@ -493,6 +506,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
+	slackToken, err := a.takeSlackToken()
+	if err != nil {
+		return err
+	}
 	health := supervise.NewHealth(a.now, a.redact)
 	if a.auth != nil && a.auth.source != nil {
 		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
@@ -519,6 +536,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 				return usagef("%v", err)
 			}
 		}
+	}
+	if cfg.Slack != nil && slackToken == "" {
+		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
 	}
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
@@ -614,17 +634,20 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		}
 		a = &local
 	}
-	if *configPath != "" {
-		loops = a.instanceLoops(cfg)
-		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
-	} else {
-		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
-	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
 		stop()
 		<-served
 		return err
+	}
+	if *configPath != "" {
+		loops = a.instanceLoops(cfg)
+		if cfg.Slack != nil && cfg.Auth != nil {
+			loops = append(loops, a.slackLoop(cfg, eng, slackToken))
+		}
+		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
+	} else {
+		fmt.Fprintf(a.out, "metronome serving on http://%s with %s\n", ln.Addr(), description)
 	}
 	engineStart := eng.LastSeq()
 	health.Register(loops)

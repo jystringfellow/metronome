@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -38,7 +39,18 @@ func (s *server) registerProposals(mux *routeMux) {
 		return s.eng.ConfirmAction(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	})))
 	mux.HandleFunc("POST /v1/proposals/{id}/decline", verifiedOnly(command(func(r *http.Request, c call, req proposalReason) (flow.Result, error) {
-		return s.eng.DeclineAction(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+		id := r.PathValue("id")
+		if _, board := r.Context().Value(boardSessionKey{}).(boardSession); board {
+			var addressee bool
+			s.eng.View(func(st *flow.State) {
+				proposal := st.Proposal(id)
+				addressee = proposal != nil && proposal.Addressee == c.actor
+			})
+			if !addressee {
+				return flow.Result{}, &flow.Error{Code: flow.CodeForbidden, Message: "only the addressee can decline from the board"}
+			}
+		}
+		return s.eng.DeclineAction(r.Context(), c.actor, c.requestID, id, req.Reason)
 	})))
 	mux.HandleFunc("POST /v1/proposals/{id}/withdraw", verifiedOnly(command(func(r *http.Request, c call, req proposalReason) (flow.Result, error) {
 		return s.eng.WithdrawAction(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
@@ -80,12 +92,23 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 func (s *server) showProposal(w http.ResponseWriter, r *http.Request) {
 	id, actor := r.PathValue("id"), r.Header.Get(HeaderActor)
 	operator := slices.Contains(s.eng.Config().Operators, actor)
-	var view flow.Proposal
+	var view struct {
+		flow.Proposal
+		Target *proposalTarget `json:"target,omitempty"`
+	}
 	now := s.eng.Now()
 	s.eng.View(func(st *flow.State) {
 		p := st.Proposal(id)
 		if p != nil && (p.IsParty(actor) || operator) {
-			view = proposalView(st, p, actor, now)
+			view.Proposal = proposalView(st, p, actor, now)
+			if !view.Redacted && view.Status == "pending" {
+				view.Target = &proposalTarget{Question: st.Flags[p.FlagID].Question}
+				if p.Kind == flow.ProposalPlanApprove {
+					item := st.Items[p.ItemID]
+					view.Target.Slices = item.Proposal
+					view.Target.Decisions = item.ProposalDecisions
+				}
+			}
 		}
 	})
 	if view.ID == "" {
@@ -95,11 +118,22 @@ func (s *server) showProposal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+type proposalTarget struct {
+	Question  string              `json:"question"`
+	Slices    []flow.SliceSpec    `json:"slices,omitempty"`
+	Decisions []flow.PlanDecision `json:"decisions,omitempty"`
+}
+
 func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) error {
 	verified, actor := proposalVerified(r), r.Header.Get(HeaderActor)
 	var err error
 	s.eng.View(func(st *flow.State) {
 		for index, ev := range events {
+			if ev.Type == flow.EvSlackDelivery {
+				events[index].ID = fmt.Sprintf("redacted-slack-%d", ev.Seq)
+				events[index].Data = json.RawMessage(`{"redacted":true}`)
+				continue
+			}
 			p := st.ProposalForEvent(ev.ID)
 			if p == nil || (verified && p.IsParty(actor)) || ev.Type == flow.EvActionConfirmed {
 				continue
