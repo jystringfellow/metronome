@@ -47,8 +47,8 @@ func (s *server) registerRemoteTaskRoutes(mux *routeMux) {
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		stages, present := query["stage"]
-		if err != nil || (present && (len(stages) != 1 || (stages[0] != "execute" && stages[0] != "plan"))) {
-			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "stage must be execute or plan"})
+		if err != nil || (present && (len(stages) != 1 || (stages[0] != "execute" && stages[0] != "plan" && stages[0] != "release"))) {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "stage must be execute, plan or release"})
 			return
 		}
 		stage := "execute"

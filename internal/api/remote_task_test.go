@@ -86,20 +86,20 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 	if body := external(http.MethodGet, "/v1/runs/R1", "", "", http.StatusOK); strings.Contains(body, private) || strings.Contains(body, `"dispatcher"`) {
 		t.Fatalf("private run data: %s", body)
 	}
-	for _, query := range []string{"", "?stage=execute", "?stage=plan"} {
+	for _, query := range []string{"", "?stage=execute", "?stage=plan", "?stage=release"} {
 		var recovered []flow.RecoverableRun
 		if err := client.Get(hosted, recoverPath+query, &recovered); err != nil {
 			t.Fatal(err)
 		}
-		if query == "?stage=plan" {
+		if query == "?stage=plan" || query == "?stage=release" {
 			if len(recovered) != 0 {
-				t.Fatalf("execute run exposed to plan recovery: %+v", recovered)
+				t.Fatalf("execute run exposed to %s recovery: %+v", query, recovered)
 			}
 		} else if len(recovered) != 1 || len(recovered[0].Status) != 1 || recovered[0].Status[0] != private {
 			t.Fatalf("local recovery %q = %+v", query, recovered)
 		}
 	}
-	for _, query := range []string{"?stage=", "?stage=release", "?stage=execute&stage=plan", "?stage=%ZZ"} {
+	for _, query := range []string{"?stage=", "?stage=unknown", "?stage=execute&stage=release", "?stage=%ZZ"} {
 		if err := client.Get(hosted, recoverPath+query, nil); flow.CodeOf(err) != flow.CodeInvalid {
 			t.Fatalf("invalid stage query %s: %v", query, err)
 		}

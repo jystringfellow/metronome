@@ -253,10 +253,13 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 		if r.Stage != "release" {
 			return fail(CodeConflict, "run %s is not a release run", r.ID)
 		}
+		it := d.s.Items[r.ItemID]
+		if it == nil || it.ReleaseRunID != r.ID {
+			return fail(CodeConflict, "release run %s no longer holds item %s", r.ID, r.ItemID)
+		}
 		if err := report.Validate(); err != nil {
 			return err
 		}
-		it := d.s.Items[r.ItemID]
 		var flag flagRaised
 		if report.Outcome == "failed" {
 			report.Summary, report.Evidence = "", ""

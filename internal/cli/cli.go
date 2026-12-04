@@ -115,7 +115,9 @@ Runners (the connector operations):
   release report --run RUN --outcome released --summary TEXT --evidence URL
   release report --run RUN --outcome failed --reason TEXT
   run --runner ID [--assigned] [--workstream NAME] [--slice S] [--every 5m] -- CMD [ARGS...]  claim, run CMD with its brief, renew, submit or drop
-  run --runner ID --remote [--poll 30s] -- SUBMIT [ARGS...]  submit and poll remote work
+  run --runner ID [--stage execute|plan|release] --remote [--poll 30s] -- SUBMIT [ARGS...]
+      Remote release: status writes METRONOME_RELEASE_FILE before succeeded; failed/cancelled REASON drops the run
+      Hosted dispatchers resume the same task after restart when submit returns JSON with "resumable":true
   run --runner ID --open-pr [--pr-base BRANCH] [--draft] -- CMD [ARGS...]  open or reuse a PR after submit
       METRONOME_BRANCH_FILE: one branch name; a value holding a credential drops the run
   dispatch --runner ID [--assigned] [--stage execute|plan|release] [--workstream NAME] [--concurrency 1] [--idle 30s] [--max-idle 5m] [--max-failures 3]
