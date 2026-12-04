@@ -20,6 +20,7 @@ func (g GH) PRChangedFiles(ctx context.Context, repo string, number, changed int
 		return nil, false, invalid
 	}
 	paths, used := []string{}, len(`[]`)
+	seen := make(map[string]bool, min(changed, maxPaths))
 	for page := 1; page <= maxPaths/pageSize; page++ {
 		endpoint := fmt.Sprintf("repos/%s/pulls/%d/files?per_page=%d&page=%d", repo, number, pageSize, page)
 		body, err := g.call(ctx, repo, "api", "--method", "GET", endpoint)
@@ -28,9 +29,10 @@ func (g GH) PRChangedFiles(ctx context.Context, repo string, number, changed int
 			return nil, false, invalid
 		}
 		for _, file := range files {
-			if file.Filename == "" || strings.ContainsRune(file.Filename, 0) {
+			if file.Filename == "" || strings.ContainsRune(file.Filename, 0) || seen[file.Filename] {
 				return nil, false, invalid
 			}
+			seen[file.Filename] = true
 		}
 		for _, file := range files {
 			encoded, _ := json.Marshal(file.Filename)

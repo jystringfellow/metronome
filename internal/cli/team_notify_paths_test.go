@@ -582,6 +582,12 @@ func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 		t.Fatalf("report with a valid repo route and invalid PR route affected the round: %v", fixture.wire[before:])
 	}
 	before = len(fixture.wire)
+	fixture.routeReport("fail")
+	fixture.round(loop, teamRouteErrors.command)
+	if !slices.Equal(fixture.wire[before:], failedQuery) || len(fixture.markers()) != markers || fixture.registered(closingKey).EndState != "" || fixture.registered(reopeningKey).EndState != "closed" {
+		t.Fatalf("route command failure affected the round: %v", fixture.wire[before:])
+	}
+	before = len(fixture.wire)
 	fixture.report("", good)
 	fixture.round(loop, nil, key+"|delta|ready", closingKey+"|example|closed")
 	if !slices.Equal(fixture.wire[before:before+2], failedQuery) || fixture.registered(reopeningKey).EndState != "" {

@@ -16,6 +16,7 @@ func TestPRChangedFiles(t *testing.T) {
 		changed, available, calls     int
 		failPage, want                int
 		truncated, malformed, invalid bool
+		overlap                       bool
 	}{
 		{name: "two pages", changed: 150, available: 150, calls: 2, want: 150},
 		{name: "exact cap", changed: 300, available: 300, calls: 3, want: 300},
@@ -23,6 +24,7 @@ func TestPRChangedFiles(t *testing.T) {
 		{name: "zero", calls: 1},
 		{name: "short", changed: 150, available: 149, calls: 2, invalid: true},
 		{name: "page error", changed: 150, available: 150, calls: 2, failPage: 2, invalid: true},
+		{name: "overlapping pages", changed: 150, available: 150, calls: 2, overlap: true, invalid: true},
 		{name: "malformed filename", changed: 1, calls: 1, malformed: true, invalid: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -41,7 +43,11 @@ func TestPRChangedFiles(t *testing.T) {
 				}
 				files := []map[string]string{}
 				for idx := (calls - 1) * 100; idx < min(test.available, calls*100); idx++ {
-					files = append(files, map[string]string{"filename": fmt.Sprintf("src/%03d", idx), "patch": "ignored"})
+					pathIndex := idx
+					if test.overlap && idx == 100 {
+						pathIndex--
+					}
+					files = append(files, map[string]string{"filename": fmt.Sprintf("src/%03d", pathIndex), "patch": "ignored"})
 				}
 				return json.Marshal(files)
 			}}
