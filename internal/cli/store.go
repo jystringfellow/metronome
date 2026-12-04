@@ -35,7 +35,7 @@ func validateSQLitePath(path string) error {
 	return nil
 }
 
-func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string) (string, error) {
+func dbFlagSelection(fs *flag.FlagSet, directFlag, envFlag string) (bool, bool) {
 	var directSet, envSet bool
 	fs.Visit(func(option *flag.Flag) {
 		if option.Name == directFlag {
@@ -45,13 +45,18 @@ func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string) (strin
 			envSet = true
 		}
 	})
+	return directSet, envSet
+}
+
+func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string, getenv func(string) string) (string, error) {
+	directSet, envSet := dbFlagSelection(fs, directFlag, envFlag)
 	if !envSet {
 		return direct, nil
 	}
 	if directSet {
 		return "", usagef("--%s and --%s are mutually exclusive", directFlag, envFlag)
 	}
-	value := os.Getenv(env)
+	value := getenv(env)
 	if value == "" {
 		return "", usagef("environment variable %q is unset or empty", env)
 	}
@@ -87,7 +92,7 @@ func (a *app) migrateStore(ctx context.Context, args []string) error {
 	if err := validateSQLitePath(*from); err != nil {
 		return usagef("--from must be an SQLite file path, not a connection string")
 	}
-	db, err := resolveDB(fs, "to", *to, "to-env", *toEnv)
+	db, err := resolveDB(fs, "to", *to, "to-env", *toEnv, os.Getenv)
 	if err != nil {
 		return err
 	}

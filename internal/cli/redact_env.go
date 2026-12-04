@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -30,13 +29,12 @@ func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecret
 		if _, seen := tokens[name]; seen {
 			continue
 		}
-		value := os.Getenv(name)
+		value := a.serveGetenv(name)
 		tokens[name] = value
 		if globalEnvSecret(value) {
 			a.envSecrets = append(a.envSecrets, value)
 			*connectorSecrets = append(*connectorSecrets, value)
 		}
-		_ = os.Unsetenv(name)
 	}
 	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
 	return tokens

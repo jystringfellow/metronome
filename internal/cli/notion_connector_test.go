@@ -52,12 +52,12 @@ func TestServeRefusedNotionProfileKeepsEnvironment(t *testing.T) {
 			if err := os.WriteFile(config, body, 0600); err != nil {
 				t.Fatal(err)
 			}
-			before := os.Environ()
+			before := slices.Sorted(slices.Values(os.Environ()))
 			var output bytes.Buffer
 			if code := cli.Run(t.Context(), append([]string{"serve", "--config", config}, tc.extra...), &output, &output); code == 0 || !strings.Contains(output.String(), tc.want) {
 				t.Fatalf("serve = %d: %s", code, output.String())
 			}
-			if !slices.Equal(before, os.Environ()) || os.Getenv(notionBearerEnv) != notionToken {
+			if !slices.Equal(before, slices.Sorted(slices.Values(os.Environ()))) || os.Getenv(notionBearerEnv) != notionToken {
 				t.Fatal("refused configuration changed the environment")
 			}
 		})
@@ -382,6 +382,9 @@ esac`)
 		}
 	}
 	stop()
+	if os.Getenv(notionBearerEnv) != notionToken {
+		t.Fatal("serve did not restore the Notion token after shutdown")
+	}
 	for _, name := range []string{"registered", "runner", "notify", "gh"} {
 		data, err := os.ReadFile(filepath.Join(dir, name+".env"))
 		if err != nil || string(data) != "checked\n" {

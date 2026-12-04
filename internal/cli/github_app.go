@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 )
 
 type appAuth struct {
@@ -40,7 +41,20 @@ func (a *app) loadGitHubApp() error {
 }
 
 func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]string, error) {
-	return a.githubEnvFor(ctx, target, githubapp.Full, base)
+	return a.githubEnvFor(ctx, target, githubapp.Full, a.withAmbientGitHub(slices.Clone(base)))
+}
+
+func (a *app) withAmbientGitHub(base []string) []string {
+	if a.startup == nil {
+		return base
+	}
+	for _, name := range secretenv.GitHubNames() {
+		entry := a.startup.snapshot.Entries[name]
+		if entry.Set && !slices.ContainsFunc(base, func(item string) bool { return strings.HasPrefix(item, name+"=") }) {
+			base = append(base, name+"="+entry.Value)
+		}
+	}
+	return base
 }
 
 func (a *app) githubEnvFor(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
@@ -62,19 +76,24 @@ func githubKind(setting string) githubapp.Kind {
 }
 
 func (a *app) childEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, extra ...string) ([]string, error) {
-	base := withoutMetronomeCredentials(os.Environ())
+	return a.childEnvFor(ctx, owner, kind, args, false, extra...)
+}
+
+func (a *app) childEnvFor(ctx context.Context, owner string, kind githubapp.Kind, args []string, requireOwner bool, extra ...string) ([]string, error) {
+	base := withoutMetronomeCredentials(a.withAmbientGitHub(os.Environ()))
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
-	if a.auth != nil && a.auth.source != nil && a.auth.source.Discovering() && owner == "" {
+	if a.auth != nil && a.auth.source != nil && owner == "" && (requireOwner || a.auth.source.Discovering()) {
 		owners := commandOwners(args)
-		switch len(owners) {
-		case 0:
+		if len(owners) == 0 {
 			return append(githubapp.WithoutCredentials(base), extra...), nil
-		case 1:
+		}
+		if a.auth.source.Discovering() {
+			if len(owners) > 1 {
+				return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
+			}
 			owner = owners[0]
-		default:
-			return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
 		}
 	}
 	env, err := a.githubEnvFor(ctx, owner, kind, base)

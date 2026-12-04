@@ -29,6 +29,11 @@ instead of setting the file variable. Do not print the key or put its contents i
 For Helm, use `extraEnv` for the App ID and `secretEnv` for the key contents, or mount an existing Secret
 through `extraVolumes` and `extraVolumeMounts` and set the file variable.
 
+`serve` captures the App ID, installation ID and key or key-file setting, plus all four ambient GitHub
+token variables, before replacing its startup environment. Use the protected key file to avoid carrying
+the key contents in the 64 KiB handoff or retaining them in a container's PID 1 environment. See
+[startup secret handling](operations.md#startup-secret-handling) for failure messages and limitations.
+
 Metronome validates configuration before serving and mints installation tokens on demand. It caches and
 refreshes the full and read-only tokens independently for each installation. Tokens normally last an hour;
 Metronome refreshes about ten minutes early (half the lifetime for shorter tokens). Transient request failures
@@ -72,8 +77,11 @@ Azure DevOps or another HTTP source, runs without a GitHub token: the App settin
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
 the round before the child starts. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
-Setting `github_permissions` does not supply an owner. Limit mode and authentication without an App do not
-require an owner; in limit mode a child with no owner can get either token kind for the configured installation.
+Setting `github_permissions` does not supply an owner. With an App, a stored source that uses a registered
+intake command gets no GitHub token unless the command sets `github_owner` or names an owner in its arguments.
+This also applies in limit mode; naming an owner enables token minting but does not select a different installation.
+Other limit-mode children can still get either token kind without naming an owner. Authentication without an App
+does not require an owner.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;

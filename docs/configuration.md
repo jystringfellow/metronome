@@ -95,7 +95,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. Optional `params` entries have a lowercase `name`, a Go regex
+  `github_owner` and `github_permissions` apply only to intake. With a GitHub App, a stored registered
+  intake command needs an explicit or inferred GitHub owner to receive a token, even with a fixed installation.
+  Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
@@ -230,8 +232,12 @@ tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or con
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
-Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
-the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
+Never put secret values in the file or command arguments. There is no `env` or token field.
+Commands inherit the service environment **minus captured startup values** and get their
+[intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
+`--db-env` value or HTTP bearers. Without an App, GitHub consumers, registered commands and runners still
+receive the ambient GitHub tokens where allowed; notify commands do not. See [startup secret handling](operations.md#startup-secret-handling)
+for which variables are captured, the 64 KiB handoff limit and what this does not protect. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
@@ -327,12 +333,14 @@ connector actor counts as a configured intake actor for applying source owner ch
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
-  bearer credentials. Do not use Metronome or GitHub credential variables. The profile authorizes
-  those credentials for the profile's allowed endpoints; use separate profiles for unrelated feeds.
+  bearer credentials. Reserved process (for example `PATH` or `LD_PRELOAD`), Metronome and GitHub
+  variables are not allowed. `serve` captures these values and passes only the selected, nonempty bearer to
+  its stored HTTP child. Even short bearers are masked in loop diagnostics; an unset or empty bearer is a
+  loop failure. Standalone `http items --token-env` is unchanged. Use separate profiles for unrelated feeds.
 - `notion`: bind at least one ID in `databases` and an uppercase `token_env`. Dashed and 32-hex
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
-  profile's token name, or the name passed to `serve --db-env`. After validation, `serve` captures
-  and unsets the variable, passes it only to the stored Notion children for that token, and redacts
+  profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,
+  removes it from its startup environment, passes it only to the stored Notion children for that token, and redacts
   its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
   disables the loop before any child starts or any Notion request is made.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default

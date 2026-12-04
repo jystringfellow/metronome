@@ -29,6 +29,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 	"github.com/mattn/go-isatty"
@@ -228,6 +229,9 @@ type app struct {
 	now                func() time.Time
 	wait               func(context.Context, time.Duration) error
 	envSecrets         []string
+	startup            *serveStartup
+	secretHandoff      func(secretenv.Snapshot) error
+	received           *secretenv.Snapshot
 	notifyRulesTimeout time.Duration
 }
 
@@ -250,6 +254,8 @@ type Deps struct {
 	Terminal      func() bool
 	Now           func() time.Time
 	Wait          func(context.Context, time.Duration) error
+	Handoff       func(secretenv.Snapshot) error
+	Received      *secretenv.Snapshot
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -297,13 +303,8 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
-	global := flag.NewFlagSet("metronome", flag.ContinueOnError)
-	global.SetOutput(errOut)
-	global.Usage = func() { fmt.Fprint(errOut, usage) }
-	server := global.String("server", envOr("METRONOME_URL", defaultServer), "")
 	actorEnv := os.Getenv("METRONOME_ACTOR")
-	actor := global.String("as", envOr("METRONOME_ACTOR", os.Getenv("USER")), "")
-	requestID := global.String("request-id", "", "")
+	global, server, actor, requestID := globalFlags(errOut)
 	if err := global.Parse(args); err != nil {
 		return 2
 	}
@@ -313,7 +314,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		return 2
 	}
 	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
-		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}}
+		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
 		configDir = func() (string, error) { return deps.ConfigDir, nil }
@@ -365,6 +366,11 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		a.projects = gh
 	}
 	if err := a.dispatch(ctx, rest[0], rest[1:]); err != nil {
+		var size secretenv.SizeError
+		if err == secretenv.ErrHandoff || errors.As(err, &size) {
+			fmt.Fprintf(errOut, "metronome serve: %s\n", err)
+			return 1
+		}
 		var status exitStatus
 		if errors.As(err, &status) {
 			return int(status)
@@ -394,6 +400,13 @@ func envOr(key, def string) string {
 }
 
 func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
+	if cmd == "serve" {
+		restore, err := a.prepareServe(args)
+		if err != nil {
+			return err
+		}
+		defer restore()
+	}
 	if cmd == "serve" || cmd == "intake" || cmd == "manage" || cmd == "publish" || (cmd == "github" && len(args) > 0 && (args[0] == "poll" || args[0] == "adopt" || args[0] == "issues" || args[0] == "publish" || args[0] == "follow-ups" || args[0] == "flakes")) {
 		if err := a.loadGitHubApp(); err != nil {
 			return err
@@ -405,7 +418,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	case "version":
 		return a.version(ctx, args)
 	case "serve":
-		return a.serve(ctx, args)
+		return a.serve(ctx)
 	case "backup":
 		return a.backup(ctx, args)
 	case "migrate-store":
@@ -481,16 +494,12 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 
 var instanceApplied = func(engineStart, applied int64) {}
 
-func (a *app) serve(ctx context.Context, args []string) error {
-	fs := newFlags("serve")
-	addr := fs.String("addr", "127.0.0.1:7340", "")
-	dbPath := fs.String("db", "metronome.db", "")
-	dbEnv := fs.String("db-env", "", "")
-	tick := fs.Duration("tick", 30*time.Second, "")
-	configPath := fs.String("config", "", "")
-	mergeAuth := authFlags(fs)
-	if err := parse(fs, args, 0); err != nil {
-		return err
+func (a *app) serve(ctx context.Context) error {
+	startup := a.startup
+	fs, addr, dbPath, dbEnv, tick, configPath, mergeAuth := startup.fs, startup.addr, startup.dbPath,
+		startup.dbEnv, startup.tick, startup.configPath, startup.mergeAuth
+	if startup.flagErr != nil {
+		return startup.flagErr
 	}
 	health := supervise.NewHealth(a.now, a.redact)
 	if a.auth != nil && a.auth.source != nil {
@@ -499,8 +508,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	var cfg instance.Config
 	var branding *brand.Assets
 	if *configPath != "" {
-		var err error
-		cfg, err = instance.Load(*configPath, mergeAuth)
+		err := startup.readErr
+		if err == nil {
+			cfg, err = instance.ParseWith(startup.snapshot.Config, mergeAuth)
+		}
 		if err == nil {
 			err = cfg.ResolveActors(a.client.Actor)
 		}
@@ -522,7 +533,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	var connectorSecrets []string
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {
-			if value := os.Getenv(name); value != "" {
+			if value := a.serveGetenv(name); value != "" {
 				connectorSecrets = append(connectorSecrets, value)
 			}
 		}
@@ -535,12 +546,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("config %s: workstream_defaults: %v", *configPath, err)
 	}
-	for _, profile := range cfg.Connectors {
-		if profile.Kind == "notion" && profile.TokenEnv == *dbEnv {
-			return usagef("Notion token_env cannot also be used by --db-env")
-		}
+	if startup.dbErr != nil {
+		return startup.dbErr
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, a.serveGetenv)
 	if err != nil {
 		return err
 	}
@@ -700,7 +709,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 	if *dest == "" {
 		return usagef("--to FILE is required")
 	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv)
+	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, os.Getenv)
 	if err != nil {
 		return err
 	}

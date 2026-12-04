@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,13 @@ import (
 
 // TestMain runs the real main when the test binary is started as a child process.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "serve-environment-probe" {
+		if err := writeServeEnvironmentProbe(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("METRONOME_TEST_RUN_MAIN") == "1" {
 		main()
 		return

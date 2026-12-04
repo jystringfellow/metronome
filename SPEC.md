@@ -190,11 +190,26 @@ Legacy hosted media queries still follow the browser's preference. Hosted themes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets the captured token before starting loops and gives it
+  environment name at the operator level. The server removes the captured token from its startup environment and gives it
   only to the matching stored Notion children. Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
+- Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
+  value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, and configured HTTP and
+  Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
+  rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
+  fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
+  the combined handoff, not to configs that need no handoff; reduce the config or use supported file-backed secrets.
+  Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
+  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels; Notion requires a
+  nonblank value of at least eight bytes. Global name-based masking still requires a nonblank value of at least
+  eight bytes. Ambient GitHub tokens are restored only for eligible GitHub consumers, registered commands and
+  runners, not notify. This does not protect from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
+  a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
+  secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
+  and publish are not covered. See [startup secret handling](docs/operations.md#startup-secret-handling).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
@@ -608,7 +623,9 @@ Assembly rules:
 scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
 can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
-`github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
+`github_permissions: read` overrides that default for a configured publisher. In both App modes, a stored
+registered intake command without an explicit or inferred GitHub owner receives neither an installation
+token nor ambient GitHub tokens. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
 ## 10. Local connector and tool adapters

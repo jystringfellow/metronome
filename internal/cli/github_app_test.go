@@ -23,6 +23,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 )
 
 func appFixture(t *testing.T) *atomic.Int32 {
@@ -134,6 +135,10 @@ func TestGitHubAppManagerDiscovery(t *testing.T) {
 	script := `test "$GH_TOKEN" = "$1"; test "$GITHUB_TOKEN" = "$1"; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset`
 	scheduled := scheduledManager("example", "1h", 3, script, "fixture-acme-read")
 	scheduled["manager"].(map[string]any)["github_owner"] = "acme"
+	standaloneEnv := map[string]string{}
+	for _, name := range secretenv.Names("", nil) {
+		standaloneEnv[name] = os.Getenv(name)
+	}
 	client, log := startManagerServe(t, ":memory:", scheduled)
 	var board api.Board
 	waitFor(t, func() bool {
@@ -152,7 +157,13 @@ func TestGitHubAppManagerDiscovery(t *testing.T) {
 	} {
 		var out, errOut bytes.Buffer
 		base := []string{"--server", client.BaseURL, "--as", "pat", "manage", "--workstream", "default"}
-		if code := cli.Run(t.Context(), append(base, args...), &out, &errOut); code != 0 {
+		deps := cli.Deps{Getenv: func(name string) string {
+			if value, ok := standaloneEnv[name]; ok {
+				return value
+			}
+			return os.Getenv(name)
+		}}
+		if code := cli.RunWithDeps(t.Context(), append(base, args...), &out, &errOut, deps); code != 0 {
 			t.Error("one-shot manager token environment:", code, out.String(), errOut.String())
 		}
 	}
@@ -341,8 +352,15 @@ func TestGitHubAppRegisteredIntake(t *testing.T) {
 		if setting == "write" {
 			name, want = "writer", "app-fixture"
 		}
-		commands = append(commands, map[string]any{"name": name, "kind": "intake", "github_permissions": setting,
-			"command": []string{"sh", "-ec", `test "$GH_TOKEN" = "$1"; touch "$2"; printf '%s' '{"items":[]}'`, "sh", want, filepath.Join(dir, name)}})
+		args := []string{"sh", "-ec", `test "$GH_TOKEN" = "$1"; touch "$2"; printf '%s' '{"items":[]}'`, "sh", want, filepath.Join(dir, name)}
+		command := map[string]any{"name": name, "kind": "intake", "github_permissions": setting}
+		if setting == "write" {
+			args = append(args, "--repo=acme/example")
+		} else {
+			command["github_owner"] = "acme"
+		}
+		command["command"] = args
+		commands = append(commands, command)
 	}
 	data := map[string]any{"version": 1, "actor": "operator", "commands": commands,
 		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}}}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -123,7 +122,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 				cmd.Command = append(slices.Clone(s.app.self), cmd.Command...)
 			}
 			if tokenName := spec.Params["token_env"]; err == nil && resolved.Provider == "http" && tokenName != "" {
-				bearer = os.Getenv(tokenName)
+				bearer = s.app.serveGetenv(tokenName)
 			}
 			if err == nil && resolved.Provider == "notion" {
 				bearer = s.tokens[resolved.TokenEnv]
@@ -154,6 +153,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			if resolved.Provider == "notion" {
 				env = append(env, resolved.TokenEnv+"="+bearer)
 			}
+			if resolved.Provider == "http" && bearer != "" {
+				env = append(env, spec.Params["token_env"]+"="+bearer)
+			}
 			redactArgs = slices.Clone(s.app.self)
 			for _, arg := range cmd.Command[len(s.app.self):] {
 				if flag, ok := strings.CutPrefix(arg, "--"); ok {
@@ -165,7 +167,10 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		}
 		loop.Redact = s.app.loopRedactor(redactArgs, spec.Params, bearer)
 		round := func(ctx context.Context, local *app) error {
-			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider}); err != nil {
+			if resolved.Provider == "http" && spec.Params["token_env"] != "" && bearer == "" {
+				return fmt.Errorf("%w; nothing synced", errHTTPBearerMissing)
+			}
+			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider, registered: resolved.Provider == ""}); err != nil {
 				return fmt.Errorf("%w; nothing synced", err)
 			}
 			return nil
