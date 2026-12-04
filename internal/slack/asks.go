@@ -147,12 +147,12 @@ func (sender *AskSender) awaitingPost(ask flow.SlackAsk) bool {
 	return !pending
 }
 
-func (sender *AskSender) write(ctx context.Context, eng *flow.Engine, board *url.URL, ask flow.SlackAsk, coords flow.SlackAskCoordinates, counts *AskCounts) {
+func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, board *url.URL, ask flow.SlackAsk, coords flow.SlackAskCoordinates, counts *AskCounts) {
 	key := askKey(ask)
 	if !sender.canWrite(key) {
 		return
 	}
-	if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || ctx.Err() != nil {
+	if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || phaseCtx.Err() != nil {
 		return
 	}
 	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask))
@@ -167,7 +167,9 @@ func (sender *AskSender) write(ctx context.Context, eng *flow.Engine, board *url
 	} else {
 		counts.Updated++
 	}
-	sender.record(ctx, eng, key, counts)
+	recordCtx, cancel := context.WithTimeout(ctx, askPhaseTime)
+	defer cancel()
+	sender.record(recordCtx, eng, key, counts)
 }
 
 func askActor(ask flow.SlackAsk, cfg instance.Config) (string, string) {
@@ -187,9 +189,9 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		counts.Failed++
 		return counts
 	}
-	ctx, cancel := context.WithTimeout(ctx, 4*askPhaseTime)
+	roundCtx, cancel := context.WithTimeout(ctx, 4*askPhaseTime)
 	defer cancel()
-	recordCtx, endRecord := context.WithTimeout(ctx, askPhaseTime)
+	recordCtx, endRecord := context.WithTimeout(roundCtx, askPhaseTime)
 	for _, key := range slices.Sorted(maps.Keys(sender.pending)) {
 		if recordCtx.Err() != nil {
 			break
@@ -213,6 +215,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 			var err error
 			team, err = sender.client.workspace(ctx)
 			if err != nil {
+				clear(sender.mapping)
 				counts.Failed++
 			} else if sender.team != team {
 				clear(sender.mapping)
@@ -221,13 +224,13 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		}
 		return team
 	}
-	editCtx, endEdit := context.WithTimeout(ctx, askPhaseTime)
+	editCtx, endEdit := context.WithTimeout(roundCtx, askPhaseTime)
 	visitAsks(editCtx, edits, &sender.editAt, func(ask flow.SlackAsk) {
 		if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || !sender.canWrite(askKey(ask)) {
 			return
 		}
 		if workspace(editCtx) == ask.Post.Team {
-			sender.write(editCtx, eng, board, ask, ask.Post, &counts)
+			sender.write(ctx, editCtx, eng, board, ask, ask.Post, &counts)
 		}
 	})
 	endEdit()
@@ -248,6 +251,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		if !ok {
 			member, err := sender.client.lookup(ctx, email)
 			if err != nil {
+				delete(sender.mapping, ask.Person)
 				counts.Failed++
 			} else {
 				mapping.reason = checkUser(func(string) {}, member, email, team)
@@ -260,7 +264,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		}
 		return mapping
 	}
-	scanCtx, endScan := context.WithTimeout(ctx, askPhaseTime)
+	scanCtx, endScan := context.WithTimeout(roundCtx, askPhaseTime)
 	visitAsks(scanCtx, open, &sender.scanAt, func(ask flow.SlackAsk) { lookup(scanCtx, ask) })
 	endScan()
 	if team == "" {
@@ -274,7 +278,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 			}
 		}
 	}
-	postCtx, endPost := context.WithTimeout(ctx, askPhaseTime)
+	postCtx, endPost := context.WithTimeout(roundCtx, askPhaseTime)
 	defer endPost()
 	visitAsks(postCtx, posts, &sender.postAt, func(ask flow.SlackAsk) {
 		if !sender.canWrite(askKey(ask)) {
@@ -289,7 +293,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 			counts.Failed++
 			return
 		}
-		sender.write(postCtx, eng, board, ask, flow.SlackAskCoordinates{Team: team, Channel: channel}, &counts)
+		sender.write(ctx, postCtx, eng, board, ask, flow.SlackAskCoordinates{Team: team, Channel: channel}, &counts)
 	})
 	active := make(map[string]bool)
 	for _, ask := range eng.SlackAsks() {

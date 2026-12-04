@@ -108,8 +108,11 @@ received a DM. Posts with a receipt pending are reported separately, not counted
 owner counts as `no_owner`; otherwise invalid actor, denied domain, missing Slack user, or denied Slack
 identity takes precedence over `off`. A missing key is zero. Verification rotates through large backlogs,
 so mapping results can reflect an earlier pass; a mapping that has not been checked does not count as
-`off`. Transport errors are not identity skips. Ask work has its own budget after proposal work, and
-Slack's `Retry-After` cools down only the affected API method.
+`off`. A failed Slack workspace or user lookup invalidates the affected observations; transport errors
+are not identity skips. Ask work has its own budget after proposal work. The budget stops new writes
+from starting; a write already started keeps the Slack client's normal request timeout and a separate
+receipt-recording window, subject to service cancellation. Slack's `Retry-After` cools down only the
+affected API method.
 
 The event log stores the ownership span, operation, workspace, channel and timestamp, not the question,
 answer, or token. The public event feed redacts receipts. If Slack confirms a write but the tracker

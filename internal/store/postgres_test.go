@@ -61,6 +61,12 @@ func TestPostgresFencedSlackAskReceiptRequiresReopen(t *testing.T) {
 	if result, err := eng.RecordSlackAskMessage(ctx, message); !errors.Is(err, ErrFenced) || result.Duplicate || eng.Seen(message.RequestID()) {
 		t.Fatalf("treated a fenced append as confirmed: %+v, %v", result, err)
 	}
+	if _, err := eng.SetOwner(ctx, "pat", "move", "I1", "sam"); !errors.Is(err, ErrFenced) || eng.Seen("move") {
+		t.Fatalf("normal append bypassed the writer fence: %v", err)
+	}
+	if result, err := eng.RecordSlackAskMessage(ctx, message); !errors.Is(err, ErrFenced) || result.Duplicate {
+		t.Fatalf("retry bypassed the writer fence: %+v, %v", result, err)
+	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}

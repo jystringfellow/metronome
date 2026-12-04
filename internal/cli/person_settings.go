@@ -8,7 +8,10 @@ import (
 )
 
 func (a *app) personSettings(ctx context.Context, args []string) error {
+	const usage = "settings show | settings slack off|each"
 	switch {
+	case len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h"):
+		fmt.Fprintln(a.out, "Usage: metronome "+usage)
 	case len(args) == 1 && args[0] == "show":
 		var settings flow.PersonSettings
 		if err := a.client.Get(ctx, "/v1/me/settings", &settings); err != nil {
@@ -21,7 +24,7 @@ func (a *app) personSettings(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintln(a.out, "Slack ask notifications:", args[1])
 	default:
-		return usagef("settings show | settings slack off|each")
+		return usagef("%s", usage)
 	}
 	return nil
 }

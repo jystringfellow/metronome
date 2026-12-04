@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
@@ -48,11 +49,12 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Export <files>", Owner: "pat", PredictedTier: &tier},
 		{Ref: "ACME-2", Title: "Deploy", Owner: "pat", PredictedTier: &tier},
+		{Ref: "ACME-3", Title: "Review only", Owner: "pat"},
 	}))
-	openPR := func(item string, number int) string {
+	openPR := func(item string, number int, approvers ...string) string {
 		t.Helper()
 		must(eng.StartPlan(ctx, "pat", "", "", item))
-		must(eng.ProposePlan(ctx, "planner", "", item, []flow.SliceSpec{{Title: "Implement", Repo: "acme/app"}}, ""))
+		must(eng.ProposePlan(ctx, "planner", "", item, []flow.SliceSpec{{Title: "Implement", Repo: "acme/app", Approvers: approvers}}, ""))
 		must(eng.ApprovePlan(ctx, "pat", "", item, nil))
 		claim, ok := flow.ClaimFrom(must(eng.Claim(ctx, "builder", "", "builder", "", item+".1")))
 		if !ok {
@@ -73,6 +75,7 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		t.Fatal("missing release claim")
 	}
 	must(eng.ReportRelease(ctx, "pat", "", claim.RunID, flow.ReleaseReport{Outcome: "released", Summary: "Deployed", Evidence: "https://example.com/deployments/2"}))
+	ineligible := openPR("I3", 3, "Sam")
 	item := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
 	slice := flow.Subject{Kind: flow.SubjectSlice, ID: generic}
 	for _, ask := range []flow.AskType{flow.AskDecide, flow.AskAnswer, flow.AskApprove, flow.AskVerify} {
@@ -82,14 +85,15 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 		must(eng.RaiseFlag(ctx, "pat", "", subject, ask, "Need <!here> "+strings.Repeat("界", 250)+" end-sentinel", ""))
 	}
-	var hasReviewWait bool
+	var hasReviewWait, hasIneligibleWait bool
 	eng.View(func(s *flow.State) {
 		for _, wait := range s.Waits(flow.DefaultWorkstream) {
 			hasReviewWait = hasReviewWait || wait.SliceID == generic && strings.HasPrefix(wait.Wait, "review:")
+			hasIneligibleWait = hasIneligibleWait || wait.SliceID == ineligible && wait.Person == "Sam" && strings.HasPrefix(wait.Wait, "review:")
 		}
 	})
-	if !hasReviewWait {
-		t.Fatal("fixture has no generic review wait")
+	if !hasReviewWait || !hasIneligibleWait {
+		t.Fatal("fixture needs generic review waits for eligible and ineligible recipients")
 	}
 	for _, ask := range []flow.AskType{flow.AskMerge, flow.AskReview} {
 		data, _ := json.Marshal(map[string]any{"flag_id": "F-" + string(ask), "subject": slice, "ask": ask, "owner": "pat", "question": "GitHub pending"})
@@ -131,14 +135,19 @@ func TestServeConfigSlackAsks(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"ok":true,"user":{"id":"UPAT","team_id":"TEXAMPLE","profile":{"email":"pat@example.com"},"is_email_confirmed":true,"deleted":false,"is_bot":false,"is_restricted":false,"is_ultra_restricted":false}}`)
 		case "/api/conversations.open":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["users"] != "UPAT" {
+				t.Errorf("unexpected DM recipient: %v (%v)", body, err)
+			}
 			fmt.Fprint(w, `{"ok":true,"channel":{"id":"DPAT"}}`)
 		case "/api/chat.postMessage":
 			var body struct {
+				Channel     string `json:"channel"`
 				Text        string `json:"text"`
 				UnfurlLinks bool   `json:"unfurl_links"`
 				UnfurlMedia bool   `json:"unfurl_media"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.UnfurlLinks || body.UnfurlMedia {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Channel != "DPAT" || body.UnfurlLinks || body.UnfurlMedia {
 				t.Error("invalid message body", err)
 			}
 			mu.Lock()
@@ -220,6 +229,7 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 	}
 	cliSettings("each", "show")
+	cliSettings("settings slack off|each", "--help")
 	cliSettings("off", "slack", "off")
 	cliSettings("off", "show")
 	skipOff := func(want int) bool {
@@ -248,9 +258,44 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if len(messages) != 8 || strings.Count(strings.Join(messages, "\n"), newQuestion) != 1 {
 		t.Fatalf("expected one post per flag, not per generic review wait: %v", messages)
 	}
-	for _, match := range []string{"ACME-1 — Export &lt;files&gt; (slice I1.1, decide", "answer ask", "approve ask", "verify ask", "merge ask", "review ask", "&lt;!here&gt;", "…", "https://board.example.com/nested/board/items/I1|", "metronome plan approve I1", `"Signed off"`, "Merge in GitHub", "Review on GitHub"} {
-		if !strings.Contains(strings.Join(messages, "\n"), match) {
-			t.Errorf("missing %q in ask messages: %v", match, messages)
+	preview := "Need <!here> " + strings.Repeat("界", 250)
+	for _, expect := range []struct{ header, hint, item, question string }{
+		{"slice I1.1, decide", "metronome answer", "I1", preview},
+		{"slice I1.1, answer", "metronome answer", "I1", preview},
+		{"item-level, approve", "metronome plan approve I1", "I1", preview},
+		{"slice I1.1, verify", "metronome answer", "I1", preview},
+		{"slice I1.1, merge", "Merge in GitHub", "I1", "GitHub pending"},
+		{"slice I1.1, review", "Review on GitHub", "I1", "GitHub pending"},
+		{"item-level, verify", `"Signed off"`, "I2", ""},
+		{"item-level, answer", "metronome answer", "I1", newQuestion},
+	} {
+		var matches int
+		for _, message := range messages {
+			lines := strings.Split(message, "\n")
+			if len(lines) != 3 || !strings.Contains(lines[0], "("+expect.header+" ask ") {
+				continue
+			}
+			matches++
+			title := "ACME-1 — Export &lt;files&gt;"
+			if expect.item == "I2" {
+				title = "ACME-2 — Deploy"
+			}
+			if !strings.Contains(lines[0], title) || !strings.Contains(lines[2], expect.hint) ||
+				!strings.Contains(lines[2], "<https://board.example.com/nested/board/items/"+expect.item+"|Open on the board>") {
+				t.Errorf("missing context for %s: %q", expect.header, message)
+			}
+			question := strings.NewReplacer("&lt;", "<", "&gt;", ">").Replace(lines[1])
+			if expect.question == preview {
+				if !utf8.ValidString(question) || utf8.RuneCountInString(question) != 240 || !strings.HasSuffix(question, "…") ||
+					!strings.HasPrefix(preview, strings.TrimSuffix(question, "…")) || !strings.Contains(lines[1], "&lt;!here&gt;") {
+					t.Errorf("invalid question preview for %s: %q", expect.header, lines[1])
+				}
+			} else if question == "" || (expect.question != "" && question != expect.question) {
+				t.Errorf("wrong question for %s: %q", expect.header, question)
+			}
+		}
+		if matches != 1 {
+			t.Errorf("expected one message for %s, got %d", expect.header, matches)
 		}
 	}
 	if strings.Contains(strings.Join(messages, "\n"), "end-sentinel") {
@@ -284,6 +329,23 @@ func TestServeConfigSlackAskStartupGates(t *testing.T) {
 			dir := t.TempDir()
 			config, db := filepath.Join(dir, "instance.json"), filepath.Join(dir, "events.db")
 			if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat"`+test.block+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.OpenSQLite(t.Context(), db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.RaiseFlag(t.Context(), "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Deliverable ask", ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Close(); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "test-secret")

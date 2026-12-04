@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -30,6 +31,7 @@ type askSlack struct {
 	writes  []askWrite
 	calls   map[string]int
 	limited string
+	latency map[string]time.Duration
 }
 
 func (fake *askSlack) client() *Client {
@@ -79,6 +81,12 @@ func (fake *askSlack) client() *Client {
 		default:
 			return nil, errors.New("unexpected Slack method")
 		}
+		if delay := fake.latency[method]; delay > 0 {
+			time.Sleep(delay)
+			if err := req.Context().Err(); err != nil {
+				return nil, err
+			}
+		}
 		resp.Body = io.NopCloser(strings.NewReader(text))
 		return resp, nil
 	}))
@@ -90,6 +98,9 @@ type askTestStore struct {
 }
 
 func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if st.fail && len(events) == 1 && events[0].Type == flow.EvSlackAskMessage {
 		return nil, errors.New("receipt append failed")
 	}
@@ -229,40 +240,77 @@ func TestSlackAskSenderMoveToNoOwner(t *testing.T) {
 }
 
 func TestSlackAskChangesBeforeAndDuringPost(t *testing.T) {
-	for _, method := range []string{"conversations.open", "chat.postMessage"} {
-		for _, move := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/move=%t", method, move), func(t *testing.T) {
-				f := newAskFixture(t)
-				flag := f.raise("")
-				f.fake.hook = func(called string) {
-					if called != method {
-						return
-					}
-					f.fake.hook = nil
-					if move {
-						f.must(f.eng.SetOwner(t.Context(), "operator", "", "I1", "sam@example.com"))
-						f.must(f.eng.ResolveFlag(t.Context(), "sam@example.com", "", flag, "secret answer"))
-					} else {
-						f.must(f.eng.ResolveFlag(t.Context(), "pat@example.com", "", flag, "secret answer"))
-					}
-				}
-				f.deliver()
-				f.deliver()
-				if method == "conversations.open" {
-					if len(f.fake.writes) != 0 {
-						t.Fatal("obsolete unsent span posted or edited")
-					}
+	for _, test := range []struct{ method, change, owner, want string }{
+		{"conversations.open", "close", "", ""},
+		{"conversations.open", "move to ineligible owner", "missing@example.com", ""},
+		{"conversations.open", "move to eligible owner", "sam@example.com", "DSAM"},
+		{"chat.postMessage", "close", "", "Answered by pat@example.com"},
+		{"chat.postMessage", "move then close", "sam@example.com", "Moved to sam@example.com"},
+	} {
+		t.Run(test.method+"/"+test.change, func(t *testing.T) {
+			f := newAskFixture(t)
+			flag := f.raise("")
+			f.fake.hook = func(called string) {
+				if called != test.method {
 					return
 				}
-				want := "Answered by pat@example.com"
-				if move {
-					want = "Moved to sam@example.com"
+				f.fake.hook = nil
+				if test.owner != "" {
+					f.must(f.eng.SetOwner(t.Context(), "operator", "", "I1", test.owner))
+					if test.method == "chat.postMessage" {
+						f.must(f.eng.ResolveFlag(t.Context(), test.owner, "", flag, "secret answer"))
+					}
+				} else {
+					f.must(f.eng.ResolveFlag(t.Context(), "pat@example.com", "", flag, "secret answer"))
 				}
-				if len(f.fake.writes) != 2 || !strings.Contains(f.fake.writes[1].text, want) || strings.Contains(f.fake.writes[1].text, "secret answer") {
-					t.Fatalf("late receipt failed to reconcile: %v", f.fake.writes)
+			}
+			f.st.fail = test.method == "chat.postMessage"
+			counts := f.deliver()
+			if test.method == "conversations.open" {
+				if len(f.fake.writes) != 0 {
+					t.Fatalf("obsolete unsent span posted or edited: %v", f.fake.writes)
 				}
-			})
-		}
+				f.deliver()
+				if test.want == "" {
+					if len(f.fake.writes) != 0 || f.fake.calls["conversations.open"] != 1 {
+						t.Fatalf("wrote to a closed or ineligible span: %v; calls %v", f.fake.writes, f.fake.calls)
+					}
+				} else if len(f.fake.writes) != 1 || f.fake.writes[0].method != "chat.postMessage" ||
+					f.fake.writes[0].channel != test.want || !strings.Contains(f.fake.writes[0].text, "Tell me") {
+					t.Fatalf("expected only a post to the eligible successor: %v", f.fake.writes)
+				}
+				return
+			}
+			if counts.Pending != 1 || len(f.fake.writes) != 1 {
+				t.Fatalf("late post did not stay pending: %+v, %v", counts, f.fake.writes)
+			}
+			f.st.fail = false
+			if counts := f.deliver(); counts.Pending != 0 || len(f.fake.writes) != 2 {
+				t.Fatalf("receipt retry did not reconcile: %+v, %v", counts, f.fake.writes)
+			}
+			post, edit := f.fake.writes[0], f.fake.writes[1]
+			if post.method != "chat.postMessage" || post.channel != "DPAT" || edit.method != "chat.update" ||
+				edit.channel != post.channel || edit.ts != post.ts || !strings.Contains(edit.text, test.want) || strings.Contains(edit.text, "secret answer") {
+				t.Fatalf("late receipt failed to reconcile: %v", f.fake.writes)
+			}
+		})
+	}
+}
+
+func TestSlackAskLookupFailuresAreNotSkips(t *testing.T) {
+	for _, method := range []string{"auth.test", "users.lookupByEmail"} {
+		t.Run(method, func(t *testing.T) {
+			f := newAskFixture(t)
+			f.raise("")
+			f.mode("pat@example.com", "off")
+			if counts := f.deliver(); counts.Skipped["off"] != 1 {
+				t.Fatalf("expected verified opt-out: %+v", counts)
+			}
+			f.fake.limited = method
+			if counts := f.deliver(); counts.Failed != 1 || len(counts.Skipped) != 0 || len(f.fake.writes) != 0 {
+				t.Fatalf("failed verification counted as a skip: %+v", counts)
+			}
+		})
 	}
 }
 
@@ -319,6 +367,9 @@ func TestSlackAskSkipsAndMethodCooldownDoNotBlockProposal(t *testing.T) {
 	if got := f.deliver().Skipped; len(got) != 4 || got["no-user"] != 1 || got["identity-denied"] != 1 || got["invalid-actor"] != 1 || got["domain-denied"] != 1 {
 		t.Fatalf("unexpected skip precedence: %v", got)
 	}
+	if f.fake.calls["conversations.open"] != 0 || len(f.fake.writes) != 0 {
+		t.Fatalf("ineligible identities received Slack action details: %v", f.fake.writes)
+	}
 	first := f.raise("")
 	f.deliver()
 	f.must(f.eng.ResolveFlag(ctx, "pat@example.com", "", first, "secret answer"))
@@ -345,11 +396,99 @@ func TestSlackAskSkipsAndMethodCooldownDoNotBlockProposal(t *testing.T) {
 	}
 }
 
+func TestSlackAskBacklogKeepsAcknowledgementsAtPhaseBoundary(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		backlog       int
+		sharedLimiter bool
+	}{
+		{"steady latency", 38, false},
+		{"shared limiter recovery", 34, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newAskFixture(t)
+				ctx := t.Context()
+				var old string
+				if test.sharedLimiter {
+					old = f.raise("")
+					if counts := f.deliver(); counts.Posted != 1 {
+						t.Fatalf("missing initial post: %+v", counts)
+					}
+				}
+				flags := make(map[string]bool)
+				var last string
+				for range test.backlog {
+					last = f.raise("")
+					flags[last] = true
+				}
+				f.fake.latency = map[string]time.Duration{
+					"conversations.open": 63 * time.Millisecond,
+					"chat.postMessage":   65 * time.Millisecond,
+				}
+				if test.sharedLimiter {
+					f.must(f.eng.ProposeAction(flow.WithAuth(ctx, "https://issuer.example.com", "bot"), "bot", "", flow.ProposalRequest{
+						Kind: flow.ProposalAnswer, FlagID: last, Args: json.RawMessage(`{"answer":"private proposal"}`),
+					}))
+					if counts, err := f.sender.client.Deliver(ctx, f.eng, f.cfg); err != nil || counts.Posted != 1 ||
+						!strings.Contains(f.fake.writes[len(f.fake.writes)-1].text, "?proposal=") {
+						t.Fatalf("proposal was not posted ahead of backlog: %+v, %v", counts, err)
+					}
+					f.fake.limited = "chat.postMessage"
+					f.deliver()
+					f.fake.limited = ""
+					attempts := f.fake.calls["chat.postMessage"]
+					f.must(f.eng.ResolveFlag(ctx, "pat@example.com", "", old, "private answer"))
+					if counts := f.deliver(); counts.Updated != 1 || f.fake.calls["chat.postMessage"] != attempts {
+						t.Fatalf("post cooldown should permit edits but suppress posts: %+v", counts)
+					}
+					time.Sleep(15 * time.Second)
+				}
+				firstWrite := len(f.fake.writes)
+				f.deliver()
+				if admitted := len(f.fake.writes) - firstWrite; admitted < 1 || admitted >= test.backlog {
+					t.Fatalf("first pass should deliver only a bounded part of the backlog, got %d posts", admitted)
+				}
+				for range 5 {
+					f.deliver()
+				}
+				receipts := make(map[string]string)
+				events, err := f.st.Load(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, event := range events {
+					if event.Type != flow.EvSlackAskMessage {
+						continue
+					}
+					var msg flow.SlackAskMessage
+					if err := json.Unmarshal(event.Data, &msg); err != nil {
+						t.Fatal(err)
+					}
+					if flags[msg.FlagID] && msg.Op == flow.SlackAskPost {
+						receipts[msg.TS] = msg.FlagID
+					}
+				}
+				if len(receipts) != test.backlog {
+					t.Fatalf("backlog did not converge: %d receipts for %d asks", len(receipts), test.backlog)
+				}
+				for _, write := range f.fake.writes[firstWrite:] {
+					if write.method != "chat.postMessage" || receipts[write.ts] == "" {
+						t.Errorf("Slack accepted a write that was not receipted: %+v", write)
+					}
+				}
+				if accepted := len(f.fake.writes) - firstWrite; accepted != test.backlog {
+					t.Errorf("Slack accepted %d posts for %d asks", accepted, test.backlog)
+				}
+			})
+		})
+	}
+}
+
 func TestSlackAskCloseResolutionAndWorkspace(t *testing.T) {
 	for _, test := range []struct{ name, resolution, want string }{
 		{"closed", "closed_without_answer", "Closed without answer by operator"},
 		{"legacy", "", "Resolved by operator"},
-		{"parked", "", "Closed without answer by operator"},
 		{"timeout", "", "Timed out."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -360,15 +499,8 @@ func TestSlackAskCloseResolutionAndWorkspace(t *testing.T) {
 				f.now = f.now.Add(f.eng.Config().AskTimeout)
 				f.must(f.eng.Tick(t.Context()))
 			} else {
-				answer := "never include answer text"
-				if test.name == "parked" {
-					answer = "item parked"
-				}
-				data, _ := json.Marshal(map[string]string{"flag_id": flag, "answer": answer, "resolution": test.resolution})
+				data, _ := json.Marshal(map[string]string{"flag_id": flag, "answer": "never include answer text", "resolution": test.resolution})
 				events := []flow.Event{{ID: "close", Type: flow.EvFlagResolved, Actor: "operator", At: f.now, Data: data}}
-				if test.name == "parked" {
-					events = append(events, flow.Event{ID: "park", Type: flow.EvItemParked, Actor: "operator", At: f.now, Data: json.RawMessage(`{"item_id":"I1"}`)})
-				}
 				if _, err := f.st.Append(t.Context(), events); err != nil {
 					t.Fatal(err)
 				}
@@ -385,6 +517,35 @@ func TestSlackAskCloseResolutionAndWorkspace(t *testing.T) {
 				t.Fatalf("unexpected resolution edit: %v", f.fake.writes)
 			}
 		})
+	}
+}
+
+func TestSlackAskParkEditsSentSpanAndDoesNotPostExpiredAsk(t *testing.T) {
+	f := newAskFixture(t)
+	ctx := t.Context()
+	subject := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
+	f.must(f.eng.StartPlan(ctx, "operator", "", "", "I1"))
+	f.must(f.eng.RaiseFlag(ctx, "operator", "", subject, flow.AskApprove, "Approve this plan?", ""))
+	if counts := f.deliver(); counts.Posted != 1 {
+		t.Fatalf("expected a post before parking: %+v", counts)
+	}
+	f.raise("")
+	f.now = f.now.Add(f.eng.Config().AskTimeout)
+	if counts := f.deliver(); counts.Posted != 0 || counts.Updated != 0 || len(f.fake.writes) != 1 {
+		t.Fatalf("already expired ask sent or edited before Tick: %+v", counts)
+	}
+	f.must(f.eng.Tick(ctx))
+	f.eng.View(func(state *flow.State) {
+		if state.Items["I1"].Status != flow.ItemReady {
+			t.Fatalf("fixture did not park item: %+v", state.Items["I1"])
+		}
+	})
+	if counts := f.deliver(); counts.Posted != 0 || counts.Updated != 1 || len(f.fake.writes) != 2 {
+		t.Fatalf("expected one park edit and no expired ask post: %+v", counts)
+	}
+	post, edit := f.fake.writes[0], f.fake.writes[1]
+	if edit.method != "chat.update" || edit.channel != post.channel || edit.ts != post.ts || edit.text != "Metronome ask F1: Closed without answer by metronome." {
+		t.Fatalf("wrong park edit: %+v", edit)
 	}
 }
 

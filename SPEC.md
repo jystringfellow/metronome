@@ -475,7 +475,10 @@ and resolver, if any, but never the answer. A move takes precedence over later c
 owner. The sender records receipts separately from proposal delivery and reports counts of skipped open
 asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
 their own native Slack ask preference to `off` or `each` (default).
-Mapping failures take precedence over `off`; opting out does not prevent edits of already sent DMs.
+The ask work budget limits when a write can start, not how long an already-started write can wait for
+Slack's acknowledgement within the normal request timeout.
+Identity rejections take precedence over `off`; unverified mappings and Slack transport failures are
+not identity skips. Opting out does not prevent edits of already sent DMs.
 There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
 only: operators still configure the instance and control the notify command, and the setting affects
 neither proposal DMs nor the notify-command protocol.

@@ -13,8 +13,9 @@ import (
 
 type askReceiptStore struct {
 	flow.Store
-	mode      string
-	blockLoad bool
+	mode           string
+	blockLoad      bool
+	receiptAppends int
 }
 
 func (st *askReceiptStore) Load(ctx context.Context) ([]flow.Event, error) {
@@ -28,11 +29,34 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 	if len(events) != 1 || events[0].Type != flow.EvSlackAskMessage {
 		return st.Store.Append(ctx, events)
 	}
+	st.receiptAppends++
 	switch st.mode {
 	case "duplicate":
 		return nil, store.ErrDuplicateID
 	case "empty":
 		return nil, nil
+	case "wrong sequence", "wrong actor", "wrong type", "wrong ID", "wrong payload", "unexpected auth":
+		stored, err := st.Store.Load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		wrong := events[0]
+		wrong.Seq = stored[len(stored)-1].Seq + 1
+		switch st.mode {
+		case "wrong sequence":
+			wrong.Seq++
+		case "wrong actor":
+			wrong.Actor = "somebody-else"
+		case "wrong type":
+			wrong.Type = flow.EvPersonSettingSet
+		case "wrong ID":
+			wrong.ID += "-different"
+		case "wrong payload":
+			wrong.Data = []byte(`{"flag_id":"F2"}`)
+		case "unexpected auth":
+			wrong.Auth = &flow.EventAuth{}
+		}
+		return []flow.Event{wrong}, nil
 	case "conflicting tail":
 		wrong := events[0]
 		wrong.Actor = "somebody-else"
@@ -51,7 +75,8 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 }
 
 func TestSlackAskReceiptAcknowledgement(t *testing.T) {
-	for _, mode := range []string{"append failed", "duplicate", "empty", "conflicting tail", "lost acknowledgement", "lost acknowledgement and read"} {
+	for _, mode := range []string{"append failed", "duplicate", "empty", "wrong sequence", "wrong actor", "wrong type", "wrong ID", "wrong payload",
+		"unexpected auth", "conflicting tail", "lost acknowledgement", "lost acknowledgement and read"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			storage, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "events.db"))
@@ -76,6 +101,7 @@ func TestSlackAskReceiptAcknowledgement(t *testing.T) {
 				t.Fatalf("receipt request ID = %q, want %q", msg.RequestID(), want)
 			}
 			changed := eng.Changed()
+			before := eng.LastSeq()
 			result, err := eng.RecordSlackAskMessage(ctx, msg)
 			if mode == "lost acknowledgement" {
 				if err != nil || !result.Duplicate || len(result.Events) != 1 || result.Events[0].ID != msg.RequestID()+"/0" {
@@ -86,8 +112,13 @@ func TestSlackAskReceiptAcknowledgement(t *testing.T) {
 				default:
 					t.Fatal("recovered append did not notify watchers")
 				}
-			} else if err == nil || eng.Seen(msg.RequestID()) {
+			} else if err == nil || eng.Seen(msg.RequestID()) || eng.LastSeq() != before {
 				t.Fatalf("unproven receipt acknowledged: %+v, %v", result, err)
+			}
+			if mode == "conflicting tail" || mode == "lost acknowledgement and read" {
+				if _, err := eng.SetOwner(ctx, "pat", "owner-change", "I1", "sam"); err == nil || eng.Seen("owner-change") || eng.LastSeq() != before {
+					t.Fatal("normal command bypassed unresolved receipt reconciliation", err)
+				}
 			}
 			wrapped.mode = ""
 			wrapped.blockLoad = false
@@ -97,9 +128,20 @@ func TestSlackAskReceiptAcknowledgement(t *testing.T) {
 				}
 				return
 			}
+			if mode == "lost acknowledgement and read" {
+				move := h.ok(eng.SetOwner(ctx, "pat", "owner-change", "I1", "sam"))
+				if len(move.Events) != 1 || move.Events[0].Seq != before+2 || !eng.Seen(msg.RequestID()) {
+					t.Fatalf("normal command did not first project the recovered receipt: %+v", move)
+				}
+			}
 			retry := h.ok(eng.RecordSlackAskMessage(ctx, msg))
-			if mode == "lost acknowledgement and read" && !retry.Duplicate {
-				t.Fatal("read recovery did not find the previously committed receipt")
+			if len(retry.Events) != 1 || retry.Events[0].Seq != before+1 || retry.Events[0].Auth != nil {
+				t.Fatalf("unexpected receipt projection: %+v", retry)
+			}
+			if mode == "lost acknowledgement" || mode == "lost acknowledgement and read" {
+				if !retry.Duplicate || wrapped.receiptAppends != 1 {
+					t.Fatal("recovery did not reuse the previously committed receipt")
+				}
 			}
 			replayed, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
 			if err != nil {

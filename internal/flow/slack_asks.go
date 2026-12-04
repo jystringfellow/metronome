@@ -255,7 +255,7 @@ func (e *Engine) RecordSlackAskMessage(ctx context.Context, m SlackAskMessage) (
 	indexed := func() (Result, bool, error) {
 		if index, ok := e.requestStart(m.RequestID()); ok {
 			event := e.events[index]
-			if !sameSlackAskEvent(event, expected) || (index+1 < len(e.events) && e.events[index+1].ID == eventID(m.RequestID(), 1)) {
+			if _, extra := e.byID[eventID(m.RequestID(), 1)]; extra || !sameSlackAskEvent(event, expected) {
 				return Result{}, true, fail(CodeConflict, "Slack ask key belongs to a different receipt")
 			}
 			return Result{Events: []Event{event}, Duplicate: true}, true, nil
