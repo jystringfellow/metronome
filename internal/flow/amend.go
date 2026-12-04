@@ -42,6 +42,10 @@ type PlanAmend struct {
 
 func (it *Item) AmendPending() bool { return it.Amend != nil && it.Amend.Revision > 0 }
 
+func (it *Item) IsHandAmendApprovalAsk(subject Subject, ask AskType) bool {
+	return it.AmendPending() && it.Amend.Source == proposalHand && subject.Kind == SubjectItem && subject.ID == it.ID && ask == AskApprove
+}
+
 func (it *Item) ActionPlanRevision() int64 {
 	if it.AmendPending() {
 		return it.Amend.Revision
@@ -310,7 +314,7 @@ func (d *decider) declineAmend(it *Item, revision *int64, reason string) error {
 		return err
 	}
 	amend := it.Amend
-	if (amend.Source != proposalRun && d.actor == amend.ProposedBy) || (d.actor != it.Owner && d.actor != amend.Approver) {
+	if (amend.Source != proposalRun && d.actor == amend.ProposedBy) || (d.actor != it.Owner && (amend.Source != proposalHand || d.actor != amend.Approver)) {
 		return fail(CodeForbidden, "only the owner or named approver who did not propose the amend by hand can decline it")
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "amend declined")

@@ -37,6 +37,7 @@ type remoteTaskRecorded struct {
 type RecoverableRun struct {
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
+	Stage      string    `json:"stage,omitempty"`
 	Task       string    `json:"task"`
 	Status     []string  `json:"status"`
 	LeaseUntil time.Time `json:"lease_until"`
@@ -49,7 +50,7 @@ func ValidRemoteTask(task string, status []string) bool {
 func (e *Engine) RecordRemoteTask(ctx context.Context, actor, requestID, runID, task string, status []string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		run := d.s.Runs[runID]
-		if run == nil || run.Closed || run.Stage != "" || run.Claimant != actor || run.RemoteTask != "" || !d.now.Before(run.LeaseUntil) {
+		if run == nil || run.Closed || (run.Stage != "" && run.Stage != "plan") || run.Claimant != actor || run.RemoteTask != "" || !d.now.Before(run.LeaseUntil) {
 			return fail(CodeConflict, "run cannot record a remote task")
 		}
 		ref := DispatcherFrom(ctx)
@@ -76,15 +77,19 @@ func (s *State) currentDispatcher(ref DispatcherRef) bool {
 	}
 }
 
-func (e *Engine) RecoverableRuns(ref DispatcherRef, actor string, now time.Time) []RecoverableRun {
+func (e *Engine) RecoverableRuns(ref DispatcherRef, actor, stage string, now time.Time) []RecoverableRun {
 	out := []RecoverableRun{}
 	e.View(func(s *State) {
 		if !s.currentDispatcher(ref) {
 			return
 		}
 		for _, run := range sortedRuns(s) {
-			if !run.Closed && run.Stage == "" && run.RemoteTask != "" && run.Dispatcher != nil && *run.Dispatcher == ref && run.Claimant == actor && now.Before(run.LeaseUntil) {
-				out = append(out, RecoverableRun{run.ID, run.SliceID, run.RemoteTask, slices.Clone(run.RemoteStatus), run.LeaseUntil})
+			runStage := run.Stage
+			if runStage == "" {
+				runStage = "execute"
+			}
+			if !run.Closed && runStage == stage && run.RemoteTask != "" && run.Dispatcher != nil && *run.Dispatcher == ref && run.Claimant == actor && now.Before(run.LeaseUntil) {
+				out = append(out, RecoverableRun{RunID: run.ID, SliceID: run.SliceID, Stage: run.Stage, Task: run.RemoteTask, Status: slices.Clone(run.RemoteStatus), LeaseUntil: run.LeaseUntil})
 			}
 		}
 	})

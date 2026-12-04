@@ -208,15 +208,17 @@ func TestAmendPropose(t *testing.T) {
 	plan, result := claimAmend(h, "planner", "", "I1")
 	scoped := amendToken(h, result)
 	patch := amendPatch()
+	beforeItem, beforeSeq := h.item("I1"), h.eng.LastSeq()
 	for _, invalid := range [][]flow.SliceSpec{patch[1:], {patch[0], patch[0]}, {{Replaces: 2, Title: "Wrong target", Repo: "acme/app"}},
+		{patch[0], patch[1], {Replaces: 2, Title: "Guide", Repo: "acme/docs", After: []int{3}}},
 		{{Replaces: 1, Title: "Cycle", Repo: "acme/app", After: []int{3}}, {Title: "Append", Repo: "acme/app", After: []int{1}}}} {
 		_, err := h.eng.ProposePlanForRun(scoped, "planner", "", plan.RunID, "I1", invalid)
 		wantCode(t, err, flow.CodeInvalid)
 	}
 	_, err := h.eng.ProposeRunPlan(scoped, "planner", "", plan.RunID, "I1", patch, exampleDecisions())
 	wantCode(t, err, flow.CodeInvalid)
-	if handoffRun(h, plan.RunID).Closed {
-		t.Fatal("invalid patch closed the run")
+	if handoffRun(h, plan.RunID).Closed || h.eng.LastSeq() != beforeSeq || !reflect.DeepEqual(h.item("I1"), beforeItem) {
+		t.Fatal("invalid patch changed state")
 	}
 	patch[0].After, patch[1].After = []int{2}, []int{2}
 	h.ok(h.eng.ProposePlanForRun(scoped, "planner", "", plan.RunID, "I1", patch))
@@ -226,6 +228,9 @@ func TestAmendPropose(t *testing.T) {
 	revision := h.item("I1").Amend.Revision
 	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve", "I1", nil, &revision))
 	h.eng = h.reload()
+	if replay := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve", "I1", nil, &revision)); !replay.Duplicate {
+		t.Fatal(replay)
+	}
 	after, _ := json.Marshal(h.slice("I1.2"))
 	if string(before) != string(after) || !slices.Equal(h.item("I1").Slices, []string{"I1.1", "I1.2", "I1.3"}) ||
 		h.slice("I1.1").Title != patch[0].Title || h.slice("I1.3").Title != patch[1].Title || len(h.slice("I1.1").WaitsOn) != 0 || len(h.slice("I1.3").WaitsOn) != 0 {
@@ -239,8 +244,12 @@ func TestAmendPropose(t *testing.T) {
 	patch[1].Title = "Validate XML"
 	h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", plan.RunID, "I1", patch))
 	revision = h.item("I1").Amend.Revision
-	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision))
-	if h.slice("I1.4").Title != "Validate XML" || h.slice("I1.3").Title != "Validate JSON" {
+	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve-next", "I1", nil, &revision))
+	h.eng = h.reload()
+	if replay := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve-next", "I1", nil, &revision)); !replay.Duplicate {
+		t.Fatal(replay)
+	}
+	if !slices.Equal(h.item("I1").Slices, []string{"I1.1", "I1.2", "I1.3", "I1.4"}) || h.slice("I1.4").Title != "Validate XML" || h.slice("I1.3").Title != "Validate JSON" {
 		t.Fatal(h.item("I1"))
 	}
 }
@@ -282,6 +291,64 @@ func TestAmendApproval(t *testing.T) {
 	_, err = h.eng.ApprovePlanAtRevision(ctx(), "sam", "", "I1", nil, &current)
 	wantCode(t, err, flow.CodeConflict)
 	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &current))
+}
+
+func TestAmendApprovalAfterOwnerChange(t *testing.T) {
+	for _, action := range []string{"approve", "decline"} {
+		t.Run(action, func(t *testing.T) {
+			h := amendHarness(t, false, true)
+			claim, result := claimAmend(h, "planner", "", "I1")
+			h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", claim.RunID, "I1", amendPatch()))
+			revision := h.item("I1").Amend.Revision
+			h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "lee"))
+			h.eng = h.reload()
+			before := h.eng.LastSeq()
+			_, err := h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision)
+			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.SendBackPlanAtRevision(ctx(), "pat", "", "I1", "Revise", &revision)
+			wantCode(t, err, flow.CodeForbidden)
+			if h.eng.LastSeq() != before {
+				t.Fatal("former owner's requests changed state")
+			}
+			if amend := h.item("I1").Amend; amend.Approver != "lee" || amend.Revision != revision {
+				t.Fatal(amend)
+			}
+			if action == "approve" {
+				h.ok(h.eng.ApprovePlanAtRevision(ctx(), "lee", "", "I1", nil, &revision))
+			} else {
+				h.ok(h.eng.SendBackPlanAtRevision(ctx(), "lee", "", "I1", "Revise", &revision))
+			}
+		})
+	}
+	t.Run("hand proposal keeps named approver", func(t *testing.T) {
+		h := amendHarness(t, false, true)
+		claim, _ := claimAmend(h, "pat", "", "I1")
+		h.ok(h.eng.ProposePlanForRun(ctx(), "pat", "", claim.RunID, "I1", amendPatch()))
+		h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I1", amendPatch(), "sam"))
+		h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
+		h.ok(h.eng.SetOwner(ctx(), "sam", "", "I1", "lee"))
+		assertInbox := func() {
+			t.Helper()
+			h.eng.View(func(state *flow.State) {
+				isAmendApproval := func(flag *flow.Flag) bool {
+					return flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: "I1"}) && flag.Ask == flow.AskApprove
+				}
+				if !slices.ContainsFunc(state.Inbox("sam"), isAmendApproval) || slices.ContainsFunc(state.Inbox("lee"), isAmendApproval) {
+					t.Fatal("the hand amend approval ask must stay in the named approver's inbox")
+				}
+			})
+		}
+		assertInbox()
+		h.eng = h.reload()
+		assertInbox()
+		amend := h.item("I1").Amend
+		if amend.Approver != "sam" {
+			t.Fatal(amend)
+		}
+		_, err := h.eng.ApprovePlanAtRevision(ctx(), "lee", "", "I1", nil, &amend.Revision)
+		wantCode(t, err, flow.CodeForbidden)
+		h.ok(h.eng.ApprovePlanAtRevision(ctx(), "sam", "", "I1", nil, &amend.Revision))
+	})
 }
 
 func TestAmendLifecycle(t *testing.T) {

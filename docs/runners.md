@@ -224,6 +224,21 @@ the run was claimed without an assignment. Changing the item owner only moves op
 the old owner. The next claim uses the assignment in effect then. Closed items cannot be assigned, but
 an old assignment can still be cleared.
 
+In a person's MCP `--write` session, `assign_runner` and `unassign_runner` show the item's status, current
+runner and assigner, and new assignment. They re-read the item before posting; a change while the form is
+open needs a new confirmation. The tracker has no assignment precondition, so the re-read and write are
+not atomic. If the tracker treats the command as a no-op, the result has `changed: false` and no events.
+
+### Change an item's owner
+
+`metronome owner ITEM WHO` or confirmed MCP `change_owner` changes the owner of an open item. Only the
+current owner or an instance operator can do this. Open asks addressed to that owner on the item and its
+slices move to the new owner, except that a hand amend's approval ask stays with its named approver.
+Pending proposals on the moved asks close as stale. The tool shows the
+board-visible asks that will move. It sends `expected_owner` with the owner shown in the form to
+`POST /v1/items/{id}/owner`. The tracker returns 409 if the owner no longer matches, even when the caller
+is the former owner. API callers that omit `expected_owner` keep the original behavior.
+
 ## Hand off to another runner
 
 Push any in-progress branch to a remote the destination can access, then **stop the local processes**
@@ -925,10 +940,20 @@ specific item before managing its plan:
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
+| `change_owner` | The current and new owner, plus board-visible asks that move. Pending proposals on them close as stale. |
+| `finish_release` | Direct by-hand completion for the shown release wait, including the last report if present. Any open release run closes as superseded. |
+| `assign_runner` | The item, its status, current runner and assigner, and the new runner. |
+| `unassign_runner` | The item, its status, and the runner assignment to clear. |
+| `ask_question` | The item or slice, ask type (`decide`, `answer`, `approve` or `verify`), recipient (default: item owner), and editable question. |
 
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
+
+Owner and direct release completion also check `expected_owner` or `expected_wait` at the tracker. For
+assignment, asking a question and starting a plan, the confirmation re-read is not atomic with the write.
+Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
+or a running slice. Release reports and other fact-recording commands remain CLI-only.
 
 Confirmation protects against an agent acting through someone else's MCP client. It does not protect
 against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
@@ -961,6 +986,8 @@ or `next` output. Do not copy it into logs or work artifacts. The wrapper only p
 or loopback service URLs; unauthenticated runners do not need it. `GET /v1/runs/{id}/brief` returns the same
 JSON as `next --json` for an execution, planning or release run, read with that run's token while the run is open or
 with the wrapper's credentials.
+After hosted remote recovery, the host status command gets no run token. The remote agent can still
+use the original token it received at submit to ask on the same open run.
 
 Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` and get
 `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and publish get no run token.
@@ -1002,7 +1029,7 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
-It leaves recorded resumable remote execute runs open for the next service to adopt.
+It leaves recorded resumable remote execute and planning runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
@@ -1212,16 +1239,17 @@ to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference i
 directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
 send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
 
-Hosted remote execute dispatchers can opt in to restart recovery with the JSON literal
+Hosted remote execute and planning dispatchers can opt in to restart recovery with the JSON literal
 `"resumable":true`. Omitting it or using any other value, including `"true"`, keeps the usual drop
-on shutdown. Planning runs and standalone wrappers do not record recovery information. The service
-stores the task reference and status arguments before polling. The status command must be able to
-run from a fresh run directory with the rebuilt brief and current dispatcher environment. Use the
-new `$METRONOME_BRANCH_FILE` to hand back the branch; do not embed temporary run paths in the task
-reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
+on shutdown. Standalone wrappers do not record recovery information, and release dispatchers are local only.
+The service stores the task reference and status arguments before polling. The status command must be able to
+run from a fresh run directory with the rebuilt stage-specific brief and current dispatcher environment. Use
+the new `$METRONOME_BRANCH_FILE` for a shipped branch or `$METRONOME_PLAN_FILE` for a plan. Do not embed temporary
+run paths in the task reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
 event log and backups contain the private arguments, but API event views and command results omit them.
 If recovery is refused because the task reference contains a credential or run directory, wrapper
-diagnostics hide the reference instead of printing it.
+diagnostics hide the reference instead of printing it. A valid submit that cannot be recorded still polls normally
+but drops the run on shutdown; an invalid or failed submit never starts polling.
 
 Every `--poll` interval (default `30s`) the wrapper starts the status command in the same directory and
 environment, with `METRONOME_TASK` set and stdin closed to input. Both submit and status receive
@@ -1230,17 +1258,20 @@ as a secret; never put it in a task reference, command arguments or status outpu
 with the lease or when the run closes.
 
 After service restart, matching dispatchers adopt recorded, open runs with a live lease before
-claiming more work. The actor, workstream, dispatcher name and origin (file or stored) must match,
+claiming more work. The stage, actor, workstream, dispatcher name and origin (file or stored) must match,
 as must the revision for a stored dispatcher. The service renews the lease and polls the same task
-without another submit or a `METRONOME_RUN_TOKEN` in the polling environment. Unmatched runs are
-left for normal lease expiry; if the task was recorded, the close note names it.
+without another claim, submit or token issuance. The resumed status command cannot raise a run-scoped ask
+itself: it receives no `METRONOME_RUN_TOKEN`. An ask from the remote agent with its original token still flags
+the original run and stops polling. Unmatched runs are left for normal lease expiry; if the task was recorded,
+the close note names it.
 
 For each status call, exit zero and write one line:
 
 | Status | Action | Wrapper exit |
 | --- | --- | --- |
 | `running` | Keep polling; any reason is ignored. | — |
-| `succeeded` | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
+| `succeeded` (execute) | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
+| `succeeded` (plan) | Propose the plan from the host plan file; drop if empty or invalid. After restart, propose as the original claimant without automatic approval. | 0 on successful close; 1 for an invalid plan |
 | `failed REASON` | Record the failure and drop. | 1 |
 | `cancelled REASON` | Record the cancellation and drop. | 1 |
 
@@ -1249,6 +1280,7 @@ For each status call, exit zero and write one line:
 | Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output, even if the run closed meanwhile |
 | Status exits nonzero, times out or prints invalid output | Retry after the next interval. After five consecutive errors, report and drop. A valid poll resets the count. | 1 on giving up |
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
+| Run superseded | Leave the run alone and name the uncollected remote task. Dispatch counts it as a failure. | 1 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
@@ -1368,9 +1400,11 @@ or a failing command drops the run; invalid plans report an error and drop it. A
 left alone. On a proposal 401 the wrapper checks the run state without retrying the proposal. Only a
 previous proposal or ask under that run counts as success. If the run was dropped or superseded, or the
 outcome is otherwise unconfirmed, it exits nonzero and preserves the nonempty plan in a private temporary
-file, as it does on expiry or when close retries stop. If a credential-safe claim returns no token, it
+file, as it does on expiry or when close retries stop. If a fresh credential-safe claim returns no token, it
 preserves the plan, drops the run and exits nonzero without proposing. Follow the recovery commands to
-propose under a valid planning claim.
+propose under a valid planning claim. An adopted hosted remote planning run is different: its wrapper
+proposes without a token as the original claimant, under the same run ID. This proposal waits for human
+approval even if the workstream would automatically approve a run-token proposal.
 
 ### Decisions or ask?
 
@@ -1422,9 +1456,12 @@ other slice specs. Approve with `plan approve I1 --revision N` or decline with
 token-verified amend without a run token. With a tokenless proposal, the proposer cannot approve or decline
 it. An owner who proposed without a token can use `plan propose I1 --approver OTHER --slices patch.json`
 to replace it and name a different approver. The old revision no longer works.
+If the owner changes, the new owner takes over approval and decline for the run proposal, unless they
+proposed it without a token. A hand replacement keeps its named approver.
 
 Approval applies the patch, clears its holds, and releases Plan without changing the baseline approval or
-tier. Decline requeues the amend with the same holds and slot. A stalled amend or one whose answer ask
+tier. Decline requeues the amend with the same holds and slot; MCP `send_back_plan` returns status
+`amend_declined`. A stalled amend or one whose answer ask
 times out parks at the front of the amend queue, keeping holds but freeing Plan; an answer to the last
 blocking ask restarts the stall timeout. The baseline auto-approval notice does not block the amend.
 Before an amend is proposed, ordinary baseline withdrawal rules still apply; a withdrawal cancels the
@@ -1496,6 +1533,13 @@ prioritize retries after an answered failure ask or a first drop or lease expiry
 or lease expiries without a report, the item goes behind other eligible release work until its next
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
 merge to finish by hand and close any open release run and item asks.
+
+Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
+ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,
+`{"kind":"verify","flag_id":"F3"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
+the tracker returns 409 and does not finish the release. The `release_done` event records the condition
+when supplied so an exact retry can return the original result. Omitting `expected_wait`, including a
+bodyless request or `{}`, retains the original behavior.
 
 When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
 line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an

@@ -86,9 +86,23 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 	if body := external(http.MethodGet, "/v1/runs/R1", "", "", http.StatusOK); strings.Contains(body, private) || strings.Contains(body, `"dispatcher"`) {
 		t.Fatalf("private run data: %s", body)
 	}
-	var recovered []flow.RecoverableRun
-	if err := client.Get(hosted, recoverPath, &recovered); err != nil || len(recovered) != 1 || len(recovered[0].Status) != 1 || recovered[0].Status[0] != private {
-		t.Fatalf("local recovery = %+v, %v", recovered, err)
+	for _, query := range []string{"", "?stage=execute", "?stage=plan"} {
+		var recovered []flow.RecoverableRun
+		if err := client.Get(hosted, recoverPath+query, &recovered); err != nil {
+			t.Fatal(err)
+		}
+		if query == "?stage=plan" {
+			if len(recovered) != 0 {
+				t.Fatalf("execute run exposed to plan recovery: %+v", recovered)
+			}
+		} else if len(recovered) != 1 || len(recovered[0].Status) != 1 || recovered[0].Status[0] != private {
+			t.Fatalf("local recovery %q = %+v", query, recovered)
+		}
+	}
+	for _, query := range []string{"?stage=", "?stage=release", "?stage=execute&stage=plan", "?stage=%ZZ"} {
+		if err := client.Get(hosted, recoverPath+query, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatalf("invalid stage query %s: %v", query, err)
+		}
 	}
 	now = now.Add(config.Lease)
 	if _, err := eng.Tick(ctx); err != nil {
@@ -105,5 +119,21 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 	var previous flow.Run
 	if err := client.Get(ctx, "/v1/runs/"+brief.History.PreviousRun, &previous); err != nil || previous.ClosedReason != flow.CloseLeaseExpired || !strings.Contains(previous.LastNote, "remote task T1") {
 		t.Fatalf("previous run = %+v, %v", previous, err)
+	}
+	for _, step := range []struct {
+		path string
+		body any
+	}{
+		{"/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-2", Title: "Plan", Owner: "pat"}}}},
+		{"/v1/plan/claims", api.PlanClaimRequest{RunnerID: "builder", ItemID: "I2"}},
+		{"/v1/runs/R3/remote-task", json.RawMessage(recordBody)},
+	} {
+		if err := client.Post(hosted, step.path, "", step.body, nil); err != nil {
+			t.Fatalf("%s: %v", step.path, err)
+		}
+	}
+	var plans []flow.RecoverableRun
+	if err := client.Get(hosted, recoverPath+"?stage=plan", &plans); err != nil || len(plans) != 1 || plans[0].RunID != "R3" || plans[0].Stage != "plan" {
+		t.Fatalf("local plan recovery = %+v, %v", plans, err)
 	}
 }

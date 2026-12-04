@@ -150,7 +150,13 @@ func TestAmendFencingMCP(t *testing.T) {
 				t.Fatal("confirmation race did not replace revision")
 			}
 			args["revision"] = current
-			peer.ok(tool, args, nil)
+			var result struct {
+				Status string `json:"status"`
+			}
+			peer.ok(tool, args, &result)
+			if tool == "send_back_plan" && result.Status != "amend_declined" {
+				t.Fatalf("send_back_plan status = %q, want amend_declined", result.Status)
+			}
 		})
 	}
 }

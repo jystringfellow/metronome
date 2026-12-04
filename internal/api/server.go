@@ -177,7 +177,12 @@ func (req *HandoffRequest) UnmarshalJSON(data []byte) error {
 }
 
 type ItemOwnerRequest struct {
-	Owner string `json:"owner"`
+	Owner         string  `json:"owner"`
+	ExpectedOwner *string `json:"expected_owner,omitempty"`
+}
+
+type ReleaseDoneRequest struct {
+	ExpectedWait *flow.ReleaseWaitRef `json:"expected_wait,omitempty"`
 }
 
 func (req *ItemOwnerRequest) UnmarshalJSON(data []byte) error {
@@ -430,7 +435,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.TakeBack(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/owner", command(func(r *http.Request, c call, req ItemOwnerRequest) (flow.Result, error) {
-		return eng.SetOwner(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner)
+		return eng.SetOwnerIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner, req.ExpectedOwner)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/unassign", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.Unassign(r.Context(), c.actor, c.requestID, r.PathValue("id"))
@@ -457,8 +462,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
-	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return eng.ReleaseDone(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, req ReleaseDoneRequest) (flow.Result, error) {
+		return eng.ReleaseDoneIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ExpectedWait)
 	}))
 	mux.HandleFunc("POST /v1/flags", command(func(r *http.Request, c call, req FlagRequest) (flow.Result, error) {
 		return eng.RaiseFlag(r.Context(), c.actor, c.requestID, req.Subject, req.Ask, req.Question, req.Owner)

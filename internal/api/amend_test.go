@@ -22,6 +22,15 @@ func TestAmendClaimAndBrief(t *testing.T) {
 	const itemPath = "/v1/items/I1/plan/"
 	revision := board.Items[0].ProposalRevision
 	post(owner, itemPath+"approve", "approve", api.ApproveRequest{Revision: &revision}, nil)
+	for _, invalid := range []api.DecideRequest{
+		{Revision: &revision},
+		{Revision: &revision, Decisions: []flow.DecisionOverride{{Decision: 0, Answer: "JSON"}}},
+		{Revision: &revision, Decisions: []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}, {Decision: 2, Answer: "XML"}}},
+	} {
+		if err := owner.Post(t.Context(), itemPath+"decide", "", invalid, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatal(invalid, err)
+		}
+	}
 	request := api.DecideRequest{Revision: &revision, Decisions: []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}}}
 	if err := planner.Post(t.Context(), itemPath+"decide", "", request, nil); flow.CodeOf(err) != flow.CodeForbidden {
 		t.Fatal(err)

@@ -47,7 +47,10 @@ steps as typed tools to a local MCP client over stdio, using the CLI's server an
 lists open asks for the current actor, and `get_item` shows one item, its slices and their open asks in any session.
 
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
-planning a specified ready item without claiming it, drop planning items, sign off releases, and merge ready PRs.
+planning a specified ready item without claiming it, drop planning items, sign off releases, or merge ready PRs.
+You can also change an item's owner, assign or unassign a runner, ask a question on an item or slice, or finish
+a release directly by hand. Owner changes and direct release completion send `expected_owner` and `expected_wait`,
+respectively, so the tracker can reject a stale confirmation. Assignment and ask tools re-read before writing.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
 An owner can also send back an auto-approved plan before any slice is claimed or has a PR, unless an amend
 proposal is pending. A pending amend is approved or declined at its own revision without replacing the baseline.

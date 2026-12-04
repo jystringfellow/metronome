@@ -76,6 +76,16 @@ type ReleaseWait struct {
 	Text   string `json:"text"`
 }
 
+type ReleaseWaitRef struct {
+	Kind   string `json:"kind"`
+	RunID  string `json:"run_id,omitempty"`
+	FlagID string `json:"flag_id,omitempty"`
+}
+
+func (wait ReleaseWait) Ref() ReleaseWaitRef {
+	return ReleaseWaitRef{Kind: wait.Kind, RunID: wait.RunID, FlagID: wait.FlagID}
+}
+
 func (s *State) releaseWait(it *Item) *ReleaseWait {
 	if !it.HoldsRelease {
 		return nil
@@ -238,10 +248,11 @@ type ReleaseOutcome struct {
 }
 
 type releaseDone struct {
-	ItemID  string `json:"item_id"`
-	By      string `json:"by"`
-	RunID   string `json:"run_id,omitempty"`
-	Signoff string `json:"signoff,omitempty"`
+	ItemID       string          `json:"item_id"`
+	By           string          `json:"by"`
+	RunID        string          `json:"run_id,omitempty"`
+	Signoff      string          `json:"signoff,omitempty"`
+	ExpectedWait *ReleaseWaitRef `json:"expected_wait,omitempty"`
 }
 
 func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID string, report ReleaseReport) (Result, error) {
@@ -281,14 +292,14 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 		if flag.Ask != "" {
 			d.emit(EvFlagRaised, flag)
 		} else {
-			d.finishRelease(it, r.ID, "")
+			d.finishRelease(it, r.ID, "", nil)
 		}
 		return nil
 	})
 }
 
-func (d *decider) finishRelease(it *Item, runID, signoff string) {
-	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff})
+func (d *decider) finishRelease(it *Item, runID, signoff string, expected *ReleaseWaitRef) {
+	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff, ExpectedWait: expected})
 	d.fillReleaseSlot(it.Workstream)
 }
 

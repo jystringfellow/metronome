@@ -28,9 +28,13 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	confirmed := []string{"answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan", "finish_release", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "unassign_runner"}
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		if slices.Contains(confirmed, tool.Name) && (tool.Annotations == nil || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint) {
+			t.Errorf("%s must advertise destructiveHint: true", tool.Name)
+		}
 		switch tool.Name {
 		case "approve_plan":
 			schema, err := json.Marshal(tool.InputSchema)
@@ -47,7 +51,8 @@ func TestMCPWriteToolSurface(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_plan", "drop_work", "get_brief", "get_item", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "start_plan", "submit_work"}
+	want := append([]string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}, confirmed...)
+	slices.Sort(want)
 	if !slices.Equal(got, want) || peer.close() != 0 {
 		t.Fatal(got, peer.stderr.String())
 	}
@@ -505,7 +510,7 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 				}
 				before := engine.LastSeq()
 				peer := startMCPWith(t, env.deps(), mcpClientOptions{version: version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-					if variant == "not ready" || variant == "drop not planning" {
+					if variant == "not ready" || variant == "PR-backed" || variant == "drop not planning" {
 						t.Error("ineligible item opened a form")
 					}
 					for _, text := range formText {
@@ -697,17 +702,21 @@ func boardResponse(t *testing.T, board api.Board) *http.Response {
 
 func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"start status", "authored scope", "drop status", "drop run", "drop revision", "pending send-back revision"} {
+		for _, variant := range []string{"start status", "authored scope", "authored intake", "drop status", "drop run", "drop revision", "pending send-back revision"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
 				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
-				if variant == "authored scope" {
+				if strings.HasPrefix(variant, "authored") {
 					entry.Slices = specs
 				}
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
-				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				if variant == "authored intake" {
+					check(engine.IntakeBacklog(ctx, "operator", "", "default", []flow.BacklogItem{entry}))
+				} else {
+					check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				}
 				tool := "start_plan"
 				args := map[string]any{"item_id": "I1"}
 				if strings.HasPrefix(variant, "drop") || variant == "pending send-back revision" {
@@ -741,6 +750,9 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 					switch variant {
 					case "start status":
 						_, err = engine.StartPlan(ctx, "pat", "", "", "I1")
+					case "authored intake":
+						entry.PRs = []string{"acme/app#7"}
+						_, err = engine.IntakeBacklog(ctx, "operator", "intake-pr", "default", []flow.BacklogItem{entry})
 					case "drop status":
 						_, err = engine.DropPlan(ctx, "pat", "", "I1")
 					case "drop run":
@@ -759,6 +771,11 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 				assertToolError(t, result, err, "conflict", 409)
 				if !changed.Load() || engine.LastSeq() != afterChange.Load() {
 					t.Fatal("stale confirmation wrote or did not prompt")
+				}
+				if variant == "authored intake" {
+					if item := env.board().Items[0]; item.Status != flow.ItemReady || len(item.PRs) != 1 || len(item.Proposal) != 0 {
+						t.Fatal(item)
+					}
 				}
 				if strings.HasSuffix(variant, "revision") {
 					if item := env.board().Items[0]; item.ProposalRevision <= oldRevision || item.Status != flow.ItemPlanning || len(item.Proposal) != 1 {

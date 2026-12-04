@@ -262,8 +262,9 @@ conflicts. Approvals originally made without a revision still support revisionle
 An approval override that changes an affecting answer materialises the whole baseline, retains its Plan slot,
 and queues an amend holding only the union of affected positions. Other slices can be claimed immediately.
 After approval, the owner can record answers with `plan decide ITEM --revision N --decide K=TEXT` or
-`POST /v1/items/{id}/plan/decide`. This takes `decision_revision`, initially the approved plan revision and
-advanced on answer edits, not the baseline or amend proposal pin. Run tokens cannot decide. Stale edits conflict.
+`POST /v1/items/{id}/plan/decide`. Supply the displayed `decision_revision` as `revision`, with one or more
+numbered `decisions` entries. The decision pin starts at the approved plan revision and advances on answer
+edits, independently of the baseline and amend proposal pins. Run tokens cannot decide. Stale edits conflict.
 An unchanged or non-affecting answer needs no amend. If any affected slice is no longer replaceable, record
 the answer without amending those slices. Replacement requires a queued slice that has never been claimed
 (even by a dropped run) and has no PR or adopted work. Only future
@@ -284,6 +285,9 @@ baseline or superseded amend revision conflicts. A token-verified amend requires
 person request. Tokenless proposals follow the same separation as other planning proposals; an owner who
 proposed without a token can replace the pending patch using `plan propose ITEM --approver OTHER --slices FILE`.
 Only the named approver can approve that hand replacement, and the new revision supersedes the old one.
+An owner transfer passes approval and decline authority for a run proposal to the new owner, subject to
+the tokenless proposer restriction. A hand replacement keeps its named approver and leaves the approval
+ask in that person's inbox.
 Approval clears the holds and frees the slot. Decline keeps the holds and slot and requeues the amend with
 the reason. A dropped or expired amend run can be reclaimed; after the stall timeout or an answer-ask timeout,
 only the amend parks at the front of its queue, freeing Plan but keeping holds. A blocking ask suspends
@@ -562,10 +566,14 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
-- Hosted remote Execute dispatchers can record a resumable task and its private status command. On restart,
-  a matching dispatcher adopts live leases before claiming, without resubmitting work or issuing a new run
-  token. Unmatched runs expire normally. Replacing or removing a stored dispatcher releases its recorded
-  runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
+- Hosted remote Execute and Plan dispatchers can record a resumable task and its private status command. On restart,
+  a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
+  issuing a new run token. A resumed planning result is proposed on the original run with claimant provenance,
+  without automatic approval or an extra plan revision. The host status command has no run token and cannot ask
+  on the run; the remote agent can still ask with the original token. A superseded run cannot record a late result,
+  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
+  a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
+  close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
 - Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing
@@ -649,8 +657,9 @@ Behavior:
 `get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
 It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
-expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release` and
-`merge_pr`. A session with a runner, a run token, or a held run cannot use these writes. The MCP client
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
+`merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner` and `ask_question`.
+A session with a runner, a run token, or a held run cannot use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
@@ -661,8 +670,22 @@ For a pending plan, the owner or named approver can decline it with a reason, un
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
 The tool does not withdraw human-approved plans. `start_plan` names a ready
 item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
-sending the write to the tracker. Changed details require a new confirmation.
+sending the write to the tracker. Start also rechecks the backlog-authored slice specs, eligibility and current PR
+references. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+
+`change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
+on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
+when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
+open release run. It is distinct from the ask owner's `sign_off_release`. The release-done POST checks optional
+`expected_wait` against the current wait: `run` with `run_id`, `verify` with `flag_id`, or `unclaimed` with neither
+ID. A mismatch returns conflict without applying the action. A conditioned `release_done` event records the wait
+for replay matching. Omitting either precondition from its API command preserves the legacy behavior.
+
+`assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
+`ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
+recipient. These tools re-read the confirmed details, but their commands (like `start_plan`) have no matching
+tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.

@@ -6,10 +6,17 @@ import (
 )
 
 func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.SetOwnerIf(ctx, actor, requestID, itemID, owner, nil)
+}
+
+func (e *Engine) SetOwnerIf(ctx context.Context, actor, requestID, itemID, owner string, expected *string) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
+		}
+		if expected != nil && it.Owner != *expected {
+			return fail(CodeConflict, "the owner of %s changed: now %s, you confirmed %s", it.ID, it.Owner, *expected)
 		}
 		if it.Status == ItemDone || it.Status == ItemDropped {
 			return fail(CodeConflict, "item %s is %s; only open items can change owner", it.ID, it.Status)
@@ -31,6 +38,12 @@ func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner s
 		}
 		return nil
 	})
+	if expected == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvItemOwnerChanged}, func(payload itemOwnerChanged) bool {
+		return payload.ItemID == itemID && payload.Owner == owner && payload.Previous == *expected && !payload.Source && !payload.Driver
+	})
 }
 
 func (d *decider) changeOwner(it *Item, owner string, source, driver bool) {
@@ -38,6 +51,9 @@ func (d *decider) changeOwner(it *Item, owner string, source, driver bool) {
 	if owner != it.Owner {
 		p.Approver = it.Approver != "" && it.Approver == it.Owner
 		for _, f := range d.s.Flags {
+			if it.IsHandAmendApprovalAsk(f.Subject, f.Ask) {
+				continue
+			}
 			if !f.Closed && !d.closedFlags[f.ID] && f.Owner == it.Owner && d.s.subjectOnItem(f.Subject, it.ID) {
 				p.Flags = append(p.Flags, f.ID)
 			}
@@ -94,6 +110,9 @@ func (s *State) applyOwnerChange(p itemOwnerChanged) error {
 	it.OwnerDriven = it.OwnerDriven || p.Driver
 	if p.Approver {
 		it.Approver = p.Owner
+	}
+	if amend := it.Amend; amend != nil && amend.Source != proposalHand && amend.Approver == p.Previous {
+		amend.Approver = p.Owner
 	}
 	for _, id := range p.Flags {
 		s.Flags[id].Owner = p.Owner

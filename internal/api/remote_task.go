@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -44,7 +45,17 @@ func (s *server) registerRemoteTaskRoutes(mux *routeMux) {
 			writeError(w, remoteTaskForbidden())
 			return
 		}
-		writeJSON(w, http.StatusOK, s.eng.RecoverableRuns(*ref, r.Header.Get(HeaderActor), s.eng.Now()))
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		stages, present := query["stage"]
+		if err != nil || (present && (len(stages) != 1 || (stages[0] != "execute" && stages[0] != "plan"))) {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "stage must be execute or plan"})
+			return
+		}
+		stage := "execute"
+		if present {
+			stage = stages[0]
+		}
+		writeJSON(w, http.StatusOK, s.eng.RecoverableRuns(*ref, r.Header.Get(HeaderActor), stage, s.eng.Now()))
 	}))
 }
 
