@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -257,6 +258,7 @@ func runTeamRouteReport(ctx context.Context, notify *instance.TeamNotify, input 
 
 func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, page flow.TeamCandidates, teams map[string]instance.Team, pending *[]flow.TeamStageNotice) ([]string, error) {
 	staged := cfg.TeamStaged()
+	reader := newTeamReviewReader(ctx, local)
 	var carry []string
 	var batch teamNoticeBatch
 	var record api.TeamNotifyRecordRequest
@@ -311,7 +313,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		id := candidate.ID
 		receipt := flow.TeamNotice{PR: candidate.PR, Team: team.Name}
 		if staged {
-			stage = selectTeamStage(candidate, pr.Snapshot, cfg.TeamStages(team.Name), cfg.TeamNotify.PerHead, cfg.TeamNotify.StagesSince)
+			stage = reader.selectStage(ctx, candidate, pr.Snapshot, cfg.TeamStages(team.Name), cfg.TeamNotify.PerHead, cfg.TeamNotify.StagesSince)
 			if stage == "" {
 				continue
 			}
@@ -320,7 +322,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 				failedReads++
 				continue
 			}
-			if cfg.TeamNotify.PerHead && stage == flow.TeamStageChecksGreen {
+			if cfg.TeamNotify.PerHead && flow.TeamStagePerHead(stage) {
 				keyHead = head
 			}
 			id = flow.TeamNoticeID(strings.Join([]string{candidate.PR, team.Name, stage, keyHead}, "|"))
@@ -328,6 +330,9 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 			record.StageNotices = append(record.StageNotices, flow.TeamStageNotice{TeamNotice: receipt,
 				TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: head}})
 		} else {
+			if !reader.allowsNotice(ctx, candidate, &pr.Snapshot) {
+				continue
+			}
 			record.Notices = append(record.Notices, receipt)
 		}
 		batch.Notices = append(batch.Notices, teamNoticeInput{
@@ -378,9 +383,142 @@ func deliverTeamNotices(ctx context.Context, notify *instance.TeamNotify, batch 
 	return nil
 }
 
-func selectTeamStage(candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {
-	if pr.Draft {
+type teamReviewReader struct {
+	app         *app
+	permissions map[string]bool
+	board       func() *api.Board
+	evidence    *teamReviewEvidence
+}
+
+type teamReviewEvidence struct {
+	activity *github.ActivityRead
+	ready    *github.HumanReviewEvaluation
+}
+
+func newTeamReviewReader(ctx context.Context, local *app) teamReviewReader {
+	return teamReviewReader{app: local, permissions: map[string]bool{}, board: sync.OnceValue(func() *api.Board {
+		var board api.Board
+		if err := local.client.Get(ctx, "/v1/board", &board); err != nil {
+			return nil
+		}
+		return &board
+	})}
+}
+
+func (reader teamReviewReader) forSnapshot() teamReviewReader {
+	reader.evidence = &teamReviewEvidence{}
+	return reader
+}
+
+func (reader teamReviewReader) activity(ctx context.Context, pr *github.Snapshot) *github.ActivityRead {
+	if reader.evidence == nil {
+		return github.ReadReviewActivity(ctx, reader.app.reviews, pr)
+	}
+	if reader.evidence.activity == nil {
+		reader.evidence.activity = github.ReadReviewActivity(ctx, reader.app.reviews, pr)
+	}
+	return reader.evidence.activity
+}
+
+func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *github.Snapshot) (flow.Slice, flow.WorkstreamView, bool) {
+	board := reader.board()
+	if board != nil {
+		sliceIndex := slices.IndexFunc(board.Slices, func(sl flow.Slice) bool { return sl.ID == candidate.SliceID && sl.Workstream == candidate.Workstream })
+		streamIndex := slices.IndexFunc(board.Workstreams, func(ws flow.WorkstreamView) bool { return ws.Name == candidate.Workstream })
+		if sliceIndex >= 0 && streamIndex >= 0 {
+			sl := board.Slices[sliceIndex]
+			if sl.PR != nil && strings.EqualFold(sl.PR.Repo, pr.Repo) && sl.PR.Number == pr.Number && sl.PR.HeadSHA == pr.HeadSHA {
+				return sl, board.Workstreams[streamIndex], true
+			}
+		}
+	}
+	return flow.Slice{}, flow.WorkstreamView{}, false
+}
+
+func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {
+	stage, reach := teamStageReach(candidate, pr, stages)
+	if pr.State == github.PROpen && !pr.Draft && pr.HeadChecks == github.ChecksSuccess && candidate.Current &&
+		flow.ValidTeamNoticeHead(pr.HeadSHA) && slices.Contains(stages, flow.TeamStageReviewReady) && reader.app.reviews != nil &&
+		flow.TeamStageRank(stage) < flow.TeamStageRank(flow.TeamStageReviewReady) &&
+		teamStageOwed(candidate, pr, flow.TeamStageReviewReady, perHead) {
+		if reader.evidence == nil {
+			reader = reader.forSnapshot()
+		}
+		decision := reader.reviewReady(ctx, candidate, pr)
+		if decision.Readiness == github.ReadinessReady {
+			stage, reach = flow.TeamStageReviewReady, decision.ReachAt
+		}
+	}
+	if !slices.Contains(stages, stage) || flow.TeamStagePassed(candidate.FirstSeenAt, reach, since) || !teamStageOwed(candidate, pr, stage, perHead) ||
+		!reader.allowsNotice(ctx, candidate, &pr) {
 		return ""
+	}
+	return stage
+}
+
+func (reader teamReviewReader) reviewReady(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot) github.HumanReviewEvaluation {
+	if reader.evidence.ready != nil {
+		return *reader.evidence.ready
+	}
+	decision := new(github.HumanReviewEvaluation)
+	reader.evidence.ready = decision
+	sl, ws, ok := reader.reviewContext(candidate, &pr)
+	if !ok || sl.Status != flow.SliceInReview || len(ws.Review.RequiredAIReviewers) == 0 {
+		return *decision
+	}
+	observed := pr
+	observed.Repo = sl.PR.Repo
+	if checks, ok := reader.app.prs.(github.RequiredCheckReader); ok {
+		_ = checks.RequiredChecks(ctx, &observed)
+	}
+	merge := ws.Merge.Normalized()
+	if github.HumanReviewReadiness(ws.Review, merge, &observed, nil).Readiness != github.ReadinessNotReady {
+		read := reader.activity(ctx, &observed)
+		github.CompleteReviewSnapshot(ctx, reader.app.prs, &observed, read)
+		permission := github.CachedReviewPermission(ctx, reader.app.reviews, pr.Repo, reader.permissions)
+		*decision = github.EvaluateHumanReview(sl, ws.Review, merge, &observed, read, reader.app.now(), permission)
+	}
+	return *decision
+}
+
+func (reader teamReviewReader) allowsNotice(ctx context.Context, candidate flow.TeamCandidate, pr *github.Snapshot) bool {
+	if pr.State != github.PROpen {
+		return true
+	}
+	switch candidate.ReadyRequires {
+	case "", flow.ReadyRequiresChecks:
+		return true
+	case flow.ReadyRequiresCompleteActivity, flow.ReadyRequiresNoOpenThreads:
+	default:
+		return false
+	}
+	if reader.app.reviews == nil {
+		return false
+	}
+	var sl flow.Slice
+	var ws flow.WorkstreamView
+	if candidate.ReadyRequires == flow.ReadyRequiresNoOpenThreads {
+		var ok bool
+		sl, ws, ok = reader.reviewContext(candidate, pr)
+		if !ok {
+			return false
+		}
+	}
+	read := reader.activity(ctx, pr)
+	if candidate.ReadyRequires == flow.ReadyRequiresCompleteActivity {
+		result, _ := github.ReviewActivityComplete(pr, read)
+		return result.Readiness == github.ReadinessReady
+	}
+	permission := github.CachedReviewPermission(ctx, reader.app.reviews, pr.Repo, reader.permissions)
+	observed := *pr
+	observed.Repo = sl.PR.Repo
+	result, _ := github.ReviewSettled(ws.Review, sl, &observed, read, permission)
+	return result.Readiness == github.ReadinessReady
+}
+
+func teamStageReach(candidate flow.TeamCandidate, pr github.Snapshot, stages []string) (string, time.Time) {
+	if pr.Draft {
+		return "", time.Time{}
 	}
 	var stage string
 	var reach time.Time
@@ -403,20 +541,19 @@ func selectTeamStage(candidate flow.TeamCandidate, pr github.Snapshot, stages []
 		default:
 			stage = flow.TeamStageReady
 		}
-	default:
-		return ""
 	}
-	if !slices.Contains(stages, stage) || flow.TeamStagePassed(candidate.FirstSeenAt, reach, since) {
-		return ""
-	}
+	return stage, reach
+}
+
+func teamStageOwed(candidate flow.TeamCandidate, pr github.Snapshot, stage string, perHead bool) bool {
 	rank := flow.TeamStageRank(stage)
 	if stage == flow.TeamStageReady && candidate.LegacyReady {
-		return ""
+		return false
 	}
 	for _, ack := range candidate.Acks {
 		if (rank > 0 && flow.TeamStageRank(ack.Stage) > rank) || (ack.Stage == stage && ack.Counts(perHead, pr.HeadSHA)) {
-			return ""
+			return false
 		}
 	}
-	return stage
+	return true
 }

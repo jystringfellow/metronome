@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,9 +52,10 @@ type answerAskInput struct {
 	Answer string `json:"answer"`
 }
 
-type planInput struct {
-	ItemID   string `json:"item_id"`
-	Revision *int64 `json:"revision,omitempty"`
+type approvePlanInput struct {
+	ItemID    string                  `json:"item_id"`
+	Revision  *int64                  `json:"revision,omitempty"`
+	Decisions []flow.DecisionOverride `json:"decisions,omitempty" jsonschema:"answer overrides by 1-based decision number; cannot change answers that affect slices"`
 }
 
 type sendBackInput struct {
@@ -70,7 +72,13 @@ type askPin struct {
 type planPin struct {
 	ItemID   string
 	Revision int64
-	Tier     int
+}
+
+type approvalPin struct {
+	ItemID    string
+	Revision  int64
+	Tier      int
+	Overrides []flow.DecisionOverride
 }
 
 func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
@@ -159,16 +167,19 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 		return confirmation[askPin]{}, err
 	}
 	item := boardItem(board, flag.Subject.ID)
-	tool, _, revision := inboxTools(board, flag, item)
+	tool, otherTools, revision := inboxTools(board, flag, item)
 	switch tool {
 	case "":
 		return confirmation[askPin]{}, errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")
 	case "approve_plan":
-		return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan or send_back_plan")
+		if slices.Contains(otherTools, "send_back_plan") {
+			return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan or send_back_plan")
+		}
+		return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan")
 	case "merge_pr", "sign_off_release":
 		return confirmation[askPin]{}, fmt.Errorf("this ask cannot be answered directly; use %s", tool)
 	}
-	message := fmt.Sprintf("Answer ask %s?\nQuestion: %q", flag.ID, flag.Question)
+	message := fmt.Sprintf("Answer ask %s?\nQuestion: %q", flag.ID, inboxQuestion(flag, item, otherTools))
 	if revision != 0 {
 		slices, err := materialisedSlices(board, item, false)
 		if err != nil {
@@ -179,18 +190,41 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	return confirmation[askPin]{pin: askPin{Flag: flag, Revision: revision}, message: message, edit: "answer", value: input.Answer}, nil
 }
 
-func prepareApproval(ctx context.Context, client api.Client, _ string, input planInput) (confirmation[planPin], error) {
+func prepareApproval(ctx context.Context, client api.Client, _ string, input approvePlanInput) (confirmation[approvalPin], error) {
 	_, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
 	if err != nil {
-		return confirmation[planPin]{}, err
+		return confirmation[approvalPin]{}, err
 	}
 	if item.Status != flow.ItemPlanning || len(item.Proposal) == 0 || item.ProposalRevision <= 0 {
-		return confirmation[planPin]{}, fmt.Errorf("item %s has no pending plan to approve", item.ID)
+		return confirmation[approvalPin]{}, fmt.Errorf("item %s has no pending plan to approve", item.ID)
 	}
+	if err := flow.ValidateDecisionOverrides(item.ProposalDecisions, input.Decisions); err != nil {
+		return confirmation[approvalPin]{}, err
+	}
+	overrides := slices.Clone(input.Decisions)
+	slices.SortFunc(overrides, func(left, right flow.DecisionOverride) int { return cmp.Compare(left.Decision, right.Decision) })
 	var message strings.Builder
 	fmt.Fprintf(&message, "Approve plan for %q (%s)?\nRevision: %d\nTier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
 	writeProposedSlices(&message, item.Proposal)
-	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier}, message: message.String()}, nil
+	for index, decision := range item.ProposalDecisions {
+		fmt.Fprintf(&message, "\nDecision %d: %s\nAssumed: %s", index+1, decision.Question, decision.Assumed)
+		for _, override := range overrides {
+			if override.Decision == index+1 {
+				fmt.Fprintf(&message, "\nAnswer: %s", override.Answer)
+			}
+		}
+	}
+	return confirmation[approvalPin]{pin: approvalPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier, Overrides: overrides}, message: message.String()}, nil
+}
+
+func autoPlanSendBackSlices(board api.Board, item *flow.Item, actor string) (string, error) {
+	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
+		return "", errors.New("only the item owner can send back an executing, automatically approved plan")
+	}
+	if len(item.PlannedSlices) > 0 && item.Started == "" || item.ProposalSource == "backlog" {
+		return "", errors.New("an authored backlog plan cannot be sent back")
+	}
+	return materialisedSlices(board, item, true)
 }
 
 func prepareSendBack(ctx context.Context, client api.Client, actor string, input sendBackInput) (confirmation[planPin], error) {
@@ -201,10 +235,7 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 	if item.Status == flow.ItemPlanning && len(item.Proposal) != 0 {
 		return preparePendingSendBack(board.Proposals[item.ID], item, actor, input.Reason)
 	}
-	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
-		return confirmation[planPin]{}, errors.New("only the item owner can send back an executing, automatically approved plan")
-	}
-	slices, err := materialisedSlices(board, item, true)
+	slices, err := autoPlanSendBackSlices(board, item, actor)
 	if err != nil {
 		return confirmation[planPin]{}, err
 	}
@@ -212,18 +243,25 @@ func prepareSendBack(ctx context.Context, client api.Client, actor string, input
 	return confirmation[planPin]{pin: planPin{ItemID: item.ID, Revision: item.ProposalRevision}, message: message, edit: "reason", value: input.Reason}, nil
 }
 
-func preparePendingSendBack(proposal api.BoardProposal, item *flow.Item, actor, reason string) (confirmation[planPin], error) {
-	if item.ProposalRevision <= 0 {
-		return confirmation[planPin]{}, fmt.Errorf("item %s has no pending plan revision", item.ID)
+func pendingSendBackRefusal(proposal api.BoardProposal, item *flow.Item, actor string) error {
+	if item.Status != flow.ItemPlanning || len(item.Proposal) == 0 || item.ProposalRevision <= 0 {
+		return fmt.Errorf("item %s has no pending plan revision", item.ID)
 	}
 	if len(item.PlannedSlices) > 0 && item.Started == "" || proposal.Source == "backlog" {
-		return confirmation[planPin]{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("the plan for %s is the slices authored in its backlog item, so it cannot be declined or withdrawn; to change the plan, edit the backlog item", item.ID)}
+		return &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("the plan for %s is the slices authored in its backlog item, so it cannot be declined or withdrawn; to change the plan, edit the backlog item", item.ID)}
 	}
 	if proposal.Source == "hand" && proposal.HandProposer == actor || proposal.Source == "claimant" && item.ProposedBy == actor {
-		return confirmation[planPin]{}, &flow.Error{Code: flow.CodeForbidden, Message: fmt.Sprintf("%s proposed this plan and cannot decline it; ask another approver to decline it, or replace it with plan propose naming another approver", actor)}
+		return &flow.Error{Code: flow.CodeForbidden, Message: fmt.Sprintf("%s proposed this plan and cannot decline it; ask another approver to decline it, or replace it with plan propose naming another approver", actor)}
 	}
 	if actor != item.Owner && (item.Approver == "" || actor != item.Approver) {
-		return confirmation[planPin]{}, &flow.Error{Code: flow.CodeForbidden, Message: "only the item owner or the plan's named approver can decline it"}
+		return &flow.Error{Code: flow.CodeForbidden, Message: "only the item owner or the plan's named approver can decline it"}
+	}
+	return nil
+}
+
+func preparePendingSendBack(proposal api.BoardProposal, item *flow.Item, actor, reason string) (confirmation[planPin], error) {
+	if err := pendingSendBackRefusal(proposal, item, actor); err != nil {
+		return confirmation[planPin]{}, err
 	}
 	var message strings.Builder
 	fmt.Fprintf(&message, "Decline the pending plan for %q (%s)?\nRevision: %d\nPredicted tier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
@@ -235,6 +273,7 @@ type startPlanPin struct {
 	Target        api.PlanStartRequest
 	Started       string
 	EarlierWork   bool
+	PRs           []string
 	PlannedSlices []flow.SliceSpec
 }
 
@@ -253,6 +292,9 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	if item.Status != flow.ItemReady {
 		return confirmation[startPlanPin]{}, planStatusError(item, flow.ItemReady)
 	}
+	if len(item.PRs) > 0 && !item.EarlierWork {
+		return confirmation[startPlanPin]{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("item %s names PR %s; github poll adopts it rather than planning fresh work", item.ID, strings.Join(item.PRs, ", "))}
+	}
 	index := slices.IndexFunc(board.Workstreams, func(stream flow.WorkstreamView) bool { return stream.Name == item.Workstream })
 	if index < 0 {
 		return confirmation[startPlanPin]{}, fmt.Errorf("unknown workstream %s", item.Workstream)
@@ -267,7 +309,7 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	}
 	return confirmation[startPlanPin]{pin: startPlanPin{
 		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name}, Started: item.Started,
-		EarlierWork: item.EarlierWork, PlannedSlices: item.PlannedSlices,
+		EarlierWork: item.EarlierWork, PRs: item.PRs, PlannedSlices: item.PlannedSlices,
 	}, message: message.String()}, nil
 }
 
@@ -340,8 +382,10 @@ func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
 		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
+		flow.EvItemOwnerChanged: "owner_changed", flow.EvReleaseDone: "released",
+		flow.EvItemAssigned: "assigned", flow.EvItemUnassigned: "unassigned",
 	}
-	output := map[string]any{"changed": true, "events": newChange("", result).Events}
+	output := map[string]any{"changed": len(result.Events) != 0, "events": newChange("", result).Events}
 	for _, event := range result.Events {
 		if status, ok := primary[event.Type]; ok {
 			output["status"] = status
@@ -362,8 +406,8 @@ func commitSignoff(ctx context.Context, client api.Client, actor string, pin ask
 	return postInboxAction(ctx, client, "/v1/flags/"+url.PathEscape(pin.Flag.ID)+"/resolve", nonce, api.AnswerRequest{Answer: flow.SignoffAnswer, Owner: actor}, "signed_off")
 }
 
-func commitApproval(ctx context.Context, client api.Client, _ string, pin planPin, _, nonce string) (any, error) {
-	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/approve", nonce, api.ApproveRequest{Tier: &pin.Tier, Revision: &pin.Revision}, "approved")
+func commitApproval(ctx context.Context, client api.Client, _ string, pin approvalPin, _, nonce string) (any, error) {
+	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/approve", nonce, api.ApproveRequest{Tier: &pin.Tier, Revision: &pin.Revision, Decisions: pin.Overrides}, "approved")
 }
 
 func commitSendBack(ctx context.Context, client api.Client, _ string, pin planPin, reason, nonce string) (any, error) {

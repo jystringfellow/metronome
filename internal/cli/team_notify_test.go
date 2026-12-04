@@ -236,6 +236,8 @@ type teamNotifyFixture struct {
 	destinations map[string]instance.Team
 	recordCalls  int
 	endedCalls   int
+	boardReads   int
+	githubPosts  []string
 	failRecord   bool
 	onRecord     func(*http.Request)
 	loopContext  context.Context
@@ -245,6 +247,7 @@ type teamNotifyFixture struct {
 func newTeamNotifyFixture(t *testing.T, batch int) *teamNotifyFixture {
 	t.Helper()
 	fixture := &teamNotifyFixture{t: t, dir: t.TempDir(), now: time.Now().UTC(), flowConfig: flow.DefaultConfig()}
+	fixture.flowConfig.Operators = []string{"operator"}
 	fixture.source = &teamPRReads{prs: map[string]*github.PullRequest{}, fails: map[string]bool{}}
 	var err error
 	fixture.storage, err = store.OpenSQLite(t.Context(), filepath.Join(fixture.dir, "team.db"))
@@ -280,6 +283,12 @@ func (fixture *teamNotifyFixture) restart() {
 	httpClient := api.LocalHTTP(service)
 	local := httpClient.Transport
 	httpClient.Transport = teamNotifyTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/board" {
+			fixture.boardReads++
+		}
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/v1/github/") {
+			fixture.githubPosts = append(fixture.githubPosts, req.URL.Path)
+		}
 		if strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") {
 			body, err := req.GetBody()
 			if err != nil {
@@ -346,7 +355,7 @@ func (fixture *teamNotifyFixture) add(repo string, number int, draft bool, check
 func (fixture *teamNotifyFixture) addTo(workstream, repo string, number int, draft bool, checks github.Checks) *github.PullRequest {
 	fixture.t.Helper()
 	key := github.FormatPRRef(repo, number)
-	pr := &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Draft: draft, HeadChecks: checks, Number: number, HeadSHA: testTeamHead}, URL: "https://example.com/pull/" + key}
+	pr := &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Draft: draft, HeadChecks: checks, Repo: repo, Number: number, HeadSHA: testTeamHead}, URL: "https://example.com/pull/" + key}
 	fixture.source.prs[key] = pr
 	if _, err := fixture.engine.AdoptPR(fixture.t.Context(), "instance", "", flow.Adoption{
 		Workstream: workstream, Repo: repo, Number: number, HeadRepo: repo, Branch: fmt.Sprintf("example-%d", number), HeadSHA: testTeamHead, Author: "pat", Title: "Example PR",
@@ -402,7 +411,7 @@ func (fixture *teamNotifyFixture) round(loop supervise.Loop, wantErr error, want
 		idKey := notice.PR
 		if fixture.cfg.TeamStaged() {
 			keyHead := ""
-			if notice.Stage == "checks_green" && fixture.cfg.TeamNotify.PerHead {
+			if flow.TeamStagePerHead(notice.Stage) && fixture.cfg.TeamNotify.PerHead {
 				keyHead = notice.HeadSHA
 			}
 			idKey = strings.Join([]string{notice.PR, team.Name, notice.Stage, keyHead}, "|")
@@ -470,6 +479,362 @@ func (fixture *teamNotifyFixture) approve(key, head string) {
 	}
 }
 
+type teamReviewSource struct {
+	github.ReviewSource
+	activity               github.Activity
+	readErr, permissionErr error
+	reads                  int
+}
+
+func (source *teamReviewSource) Activity(context.Context, string, int) (*github.Activity, error) {
+	source.reads++
+	if source.readErr != nil {
+		return nil, source.readErr
+	}
+	return &source.activity, nil
+}
+
+func (source *teamReviewSource) CanWrite(context.Context, string, string) (bool, error) {
+	return source.permissionErr == nil, source.permissionErr
+}
+
+func (fixture *teamNotifyFixture) reviewReady() (*github.PullRequest, *teamReviewSource, string) {
+	fixture.t.Helper()
+	ctx := fixture.t.Context()
+	pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+	pr.Mergeable, pr.MergeState, pr.ChecksGreenAt = "MERGEABLE", "CLEAN", fixture.now.Add(time.Minute)
+	id := fixture.registered("acme/app#1").SliceID
+	check := func(_ flow.Result, err error) {
+		fixture.t.Helper()
+		if err != nil {
+			fixture.t.Fatal(err)
+		}
+	}
+	check(fixture.engine.ChecksCompleted(ctx, "instance", "", id, pr.HeadSHA, true))
+	check(fixture.engine.ReadyForReview(ctx, "instance", "", id))
+	check(fixture.engine.ReviewCommandsTracked(ctx, "instance", "", id, pr.Repo, pr.Number))
+	check(fixture.engine.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: new([]string{"ai"})}))
+	reviews := &teamReviewSource{activity: github.Activity{Viewer: "viewer", HeadSHA: pr.HeadSHA, Visibility: "PUBLIC",
+		ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "review", Author: github.Author{Login: "ai[bot]", Bot: true}, CreatedAt: fixture.now.Add(time.Minute)}, State: github.ReviewCommented, CommitSHA: pr.HeadSHA}}}}
+	fixture.app.reviews = reviews
+	fixture.now = fixture.now.Add(5 * time.Minute)
+	return pr, reviews, id
+}
+
+func TestTeamNotifyReviewReadyPollParity(t *testing.T) {
+	const key = "acme/app#1"
+	for _, test := range []struct {
+		name    string
+		want    github.Readiness
+		setting flow.PartialMergeSettings
+		edit    func(*github.PullRequest, *teamReviewSource, time.Time)
+	}{
+		{name: "ready", want: github.ReadinessReady},
+		{name: "conflict", want: github.ReadinessNotReady, edit: func(pr *github.PullRequest, _ *teamReviewSource, _ time.Time) { pr.Mergeable = "CONFLICTING" }},
+		{name: "behind until approved", want: github.ReadinessReady, edit: func(pr *github.PullRequest, _ *teamReviewSource, _ time.Time) { pr.MergeState = "BEHIND" }},
+		{name: "behind must update first", want: github.ReadinessNotReady, setting: flow.PartialMergeSettings{UpdateBehind: new("always")}, edit: func(pr *github.PullRequest, _ *teamReviewSource, _ time.Time) { pr.MergeState = "BEHIND" }},
+		{name: "truncated", want: github.ReadinessUnknown, edit: func(_ *github.PullRequest, reviews *teamReviewSource, _ time.Time) { reviews.activity.Truncated = true }},
+		{name: "truncated visible blocker", want: github.ReadinessNotReady, edit: func(_ *github.PullRequest, reviews *teamReviewSource, now time.Time) {
+			reviews.activity.Truncated = true
+			reviews.activity.Threads = []github.Thread{{ID: "thread", Comments: []github.Comment{{ID: "comment", Author: github.Author{Login: "ai[bot]"}, CreatedAt: now}}}}
+		}},
+		{name: "stale thread", want: github.ReadinessUnknown, edit: func(_ *github.PullRequest, reviews *teamReviewSource, now time.Time) {
+			reviews.activity.HeadSHA = testTeamNextHead
+			reviews.activity.Threads = []github.Thread{{ID: "thread", Comments: []github.Comment{{ID: "comment", Author: github.Author{Login: "ai[bot]"}, CreatedAt: now}}}}
+		}},
+		{name: "read failed", want: github.ReadinessUnknown, edit: func(_ *github.PullRequest, reviews *teamReviewSource, _ time.Time) {
+			reviews.readErr = errors.New("read unavailable")
+		}},
+		{name: "missing required review", want: github.ReadinessNotReady, edit: func(_ *github.PullRequest, reviews *teamReviewSource, _ time.Time) {
+			reviews.activity.ReviewBodies = nil
+		}},
+		{name: "empty required reviewers", want: github.ReadinessNotReady},
+		{name: "new head", want: github.ReadinessNotReady, edit: func(pr *github.PullRequest, reviews *teamReviewSource, _ time.Time) {
+			pr.HeadSHA, reviews.activity.HeadSHA = testTeamNextHead, testTeamNextHead
+		}},
+		{name: "changes requested", want: github.ReadinessNotReady, edit: func(pr *github.PullRequest, reviews *teamReviewSource, now time.Time) {
+			pr.Reviews = []github.Review{{ID: "request", State: github.ReviewChangesRequested, Author: "reviewer", CommitSHA: pr.HeadSHA, SubmittedAt: now}}
+			reviews.activity.ReviewBodies = append(reviews.activity.ReviewBodies, github.ReviewBody{Comment: github.Comment{
+				ID: "request", Body: "Please fix", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: now,
+			}, State: github.ReviewChangesRequested, CommitSHA: pr.HeadSHA})
+		}},
+		{name: "approval", want: github.ReadinessNotReady, edit: func(pr *github.PullRequest, _ *teamReviewSource, now time.Time) {
+			pr.Reviews = []github.Review{{ID: "approval", State: github.ReviewApproved, Author: "reviewer", CommitSHA: pr.HeadSHA, SubmittedAt: now}}
+		}},
+		{name: "fix command", want: github.ReadinessNotReady, edit: func(_ *github.PullRequest, reviews *teamReviewSource, now time.Time) {
+			reviews.activity.Conversation = []github.Comment{{ID: "command", Body: "/metronome fix", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: now}}
+		}},
+		{name: "stored fix command", want: github.ReadinessNotReady},
+		{name: "snapshot reviews incomplete", want: github.ReadinessUnknown, edit: func(pr *github.PullRequest, reviews *teamReviewSource, _ time.Time) {
+			pr.ReviewsIncomplete, reviews.activity.Truncated = true, true
+		}},
+		{name: "permission failed", want: github.ReadinessUnknown, edit: func(_ *github.PullRequest, reviews *teamReviewSource, now time.Time) {
+			reviews.activity.Conversation = []github.Comment{{ID: "command", Body: "/metronome fix", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: now}}
+			reviews.permissionErr = errors.New("permission unavailable")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			pr, reviews, id := fixture.reviewReady()
+			if test.edit != nil {
+				test.edit(pr, reviews, fixture.now)
+			}
+			switch test.name {
+			case "empty required reviewers":
+				if _, err := fixture.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: new([]string{})}); err != nil {
+					t.Fatal(err)
+				}
+			case "stored fix command":
+				if _, err := fixture.engine.ReviewCommandRecorded(t.Context(), "instance", "", id, flow.RecordedCommand{
+					Repo: pr.Repo, Number: pr.Number, HistoryCommand: flow.HistoryCommand{
+						CommandID: "command", EntryID: "command", Kind: "conversation", Author: "reviewer", CreatedAt: fixture.now, Text: "Fix this",
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.setting != (flow.PartialMergeSettings{}) {
+				if _, err := fixture.engine.SetMergeSettings(t.Context(), "operator", "", "default", test.setting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var sl flow.Slice
+			var ws flow.WorkstreamView
+			fixture.engine.View(func(state *flow.State) { sl, ws = state.SliceView(id), state.WorkstreamViews()[0] })
+			read := github.ReadReviewActivity(t.Context(), reviews, &pr.Snapshot)
+			decision := github.EvaluateHumanReview(sl, ws.Review, ws.Merge, &pr.Snapshot, read, fixture.now, github.CachedReviewPermission(t.Context(), reviews, pr.Repo, map[string]bool{}))
+			if decision.Readiness != test.want || decision.AskEligible {
+				t.Fatalf("read-only decision = %+v, want %d and no ask eligibility", decision, test.want)
+			}
+			fixture.cfg.TeamNotify.Stages = []string{"review_ready"}
+			if test.want == github.ReadinessReady {
+				fixture.stage(fixture.loop(), key, "review_ready")
+			} else {
+				fixture.round(fixture.loop(), nil)
+			}
+			if len(fixture.githubPosts) != 0 {
+				t.Fatalf("notifier posted GitHub events: %v", fixture.githubPosts)
+			}
+			client := *fixture.app.client
+			client.Actor = "github"
+			poll := github.Poller{Client: &client, Adopt: fixture.source, Reviews: reviews, Now: fixture.app.now}
+			if _, err := poll.Once(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(fixture.githubPosts, "/v1/github/human-review"); got != (test.want == github.ReadinessReady) {
+				t.Fatalf("poll posts = %v, want a raise only on Ready", fixture.githubPosts)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyReviewReadyIndependentOfAskDelivery(t *testing.T) {
+	for _, hasOwner := range []bool{true, false} {
+		t.Run(fmt.Sprintf("has owner %t", hasOwner), func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 2)
+			pr, reviews, id := fixture.reviewReady()
+			key := github.FormatPRRef(pr.Repo, pr.Number)
+			if !hasOwner {
+				itemID := fixture.registered(key).ItemID
+				fixture.engine.View(func(state *flow.State) { state.Items[itemID].Owner = "" })
+			}
+			client := *fixture.app.client
+			client.Actor = "github"
+			poll := github.Poller{Client: &client, Adopt: fixture.source, Reviews: reviews, Now: fixture.app.now}
+			res, err := poll.Once(t.Context())
+			if err != nil || len(res.Errors) > 0 {
+				t.Fatal(res, err)
+			}
+			fixture.engine.View(func(state *flow.State) {
+				if sl := state.SliceView(id); (len(sl.ReviewAsks) > 0) != hasOwner {
+					t.Fatal(sl.ReviewAsks)
+				}
+			})
+			fixture.githubPosts = nil
+			fixture.cfg.TeamNotify.Stages = []string{"review_ready"}
+			fixture.stage(fixture.loop(), key, "review_ready")
+			if len(fixture.githubPosts) != 0 {
+				t.Fatal(fixture.githubPosts)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyReviewReadyMatchesRepoRegardlessOfCase(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 2)
+	pr, _, id := fixture.reviewReady()
+	if _, err := fixture.engine.PROpened(t.Context(), "instance", "", id, "Acme/App", pr.Number, pr.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	fixture.cfg.TeamNotify.Stages = []string{"review_ready"}
+	fixture.stage(fixture.loop(), "acme/app#1", "review_ready")
+}
+
+func TestTeamNotifyReviewReadyCutoffAndJump(t *testing.T) {
+	const key = "acme/app#1"
+	for _, latest := range []string{"checks", "review", "thread reply", "missing timestamp"} {
+		for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+			t.Run(fmt.Sprintf("%s/%s", latest, offset), func(t *testing.T) {
+				fixture := newTeamNotifyFixture(t, 2)
+				pr, reviews, _ := fixture.reviewReady()
+				at := fixture.now
+				reviews.activity.Threads = []github.Thread{{Resolved: true, Comments: []github.Comment{
+					{CreatedAt: at.Add(-2 * time.Minute)}, {CreatedAt: at.Add(-time.Minute)},
+				}}}
+				switch latest {
+				case "checks":
+					pr.ChecksGreenAt = at
+				case "review":
+					reviews.activity.ReviewBodies[0].CreatedAt = at
+				case "thread reply":
+					reviews.activity.Threads[0].Comments[1].CreatedAt = at
+				case "missing timestamp":
+					reviews.activity.ReviewBodies[0].CreatedAt = time.Time{}
+					at = fixture.registered(key).FirstSeenAt
+				}
+				reviews.activity.ReviewBodies = append(reviews.activity.ReviewBodies, github.ReviewBody{
+					Comment: github.Comment{Author: github.Author{Login: "ai"}, CreatedAt: fixture.now.Add(time.Hour)},
+					State:   github.ReviewApproved, CommitSHA: testTeamNextHead,
+				})
+				fixture.cfg.TeamNotify.Stages = []string{"checks_green", "review_ready"}
+				fixture.cfg.TeamNotify.StagesSince = at.Add(offset)
+				if offset <= 0 {
+					fixture.stage(fixture.loop(), key, "review_ready")
+				} else {
+					fixture.round(fixture.loop(), nil)
+				}
+			})
+		}
+	}
+}
+
+func TestTeamNotifyReviewReadyThreadAndPerHead(t *testing.T) {
+	const key, thread = "acme/app#1", "example-private-thread"
+	fixture := newTeamNotifyFixture(t, 1)
+	pr, reviews, id := fixture.reviewReady()
+	fixture.cfg.TeamNotify.Stages, fixture.cfg.TeamNotify.ReportVersion = []string{"ready", "review_ready"}, 2
+	fixture.mode("v2")
+	fixture.thread(thread)
+	reviews.activity.Truncated = true
+	loop := fixture.loop()
+	if notice := fixture.stage(loop, key, "ready"); notice.Thread != "" {
+		t.Fatal(notice)
+	}
+	reviews.activity.Truncated = false
+	if notice := fixture.stage(loop, key, "review_ready"); notice.Thread != thread {
+		t.Fatal(notice)
+	}
+	fixture.cfg.TeamNotify.PerHead = true
+	fixture.restart()
+	fixture.app.reviews = reviews
+	loop = fixture.loop()
+	before := reviews.reads
+	fixture.round(loop, nil)
+	if reviews.reads != before {
+		t.Fatal("already-told head reread review activity")
+	}
+	pr.HeadSHA, reviews.activity.HeadSHA = testTeamNextHead, testTeamNextHead
+	fixture.round(loop, nil)
+	if reviews.reads != before {
+		t.Fatal("untracked head read review activity")
+	}
+	if _, err := fixture.engine.PROpened(t.Context(), "instance", "", id, pr.Repo, pr.Number, pr.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	fixture.round(loop, nil)
+	reviews.activity.ReviewBodies[0].CommitSHA = pr.HeadSHA
+	if notice := fixture.stage(loop, key, "review_ready"); notice.Thread != thread {
+		t.Fatal(notice)
+	}
+}
+
+func TestTeamNotifyReadyRequires(t *testing.T) {
+	const key = "acme/app#1"
+	for _, staged := range []bool{false, true} {
+		for _, policy := range []string{flow.ReadyRequiresChecks, flow.ReadyRequiresCompleteActivity, flow.ReadyRequiresNoOpenThreads} {
+			t.Run(fmt.Sprintf("%t/%s", staged, policy), func(t *testing.T) {
+				fixture := newTeamNotifyFixture(t, 3)
+				pr, reviews, _ := fixture.reviewReady()
+				pr.HeadChecks = github.ChecksFailure
+				if staged {
+					fixture.cfg.TeamNotify.ReportVersion = 2
+					fixture.mode("v2")
+				}
+				if _, err := fixture.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{ReadyRequires: &policy}); err != nil {
+					t.Fatal(err)
+				}
+				reviews.activity.Truncated = true
+				reviews.activity.Threads = []github.Thread{{ID: "thread", Outdated: true, Comments: []github.Comment{
+					{ID: "opener", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: fixture.now},
+				}}}
+				loop := fixture.loop()
+				wantReads := 0
+				if policy != flow.ReadyRequiresChecks {
+					fixture.round(loop, nil)
+					wantReads++
+					reviews.activity.Truncated = false
+				}
+				if policy == flow.ReadyRequiresNoOpenThreads {
+					fixture.round(loop, nil)
+					wantReads++
+					reviews.activity.Threads[0].Comments = append(reviews.activity.Threads[0].Comments, github.Comment{
+						ID: "reply", Author: github.Author{Login: "viewer"}, CreatedAt: fixture.now.Add(time.Second),
+					})
+				}
+				if staged {
+					fixture.stage(loop, key, "ready")
+				} else {
+					fixture.round(loop, nil, key)
+				}
+				if policy != flow.ReadyRequiresChecks {
+					wantReads++
+				}
+				if reviews.reads != wantReads || (policy == flow.ReadyRequiresChecks && fixture.boardReads != 0) {
+					t.Fatalf("reads = %d activity, %d board; want %d activity", reviews.reads, fixture.boardReads, wantReads)
+				}
+			})
+		}
+	}
+}
+
+func TestTeamNotifyNoOpenThreadsSkipsUnrecordedHead(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprint(staged), func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 3)
+			pr, reviews, _ := fixture.reviewReady()
+			pr.HeadSHA = strings.Repeat("b", 40)
+			reviews.activity.HeadSHA = pr.HeadSHA
+			if staged {
+				fixture.cfg.TeamNotify.ReportVersion = 2
+				fixture.mode("v2")
+			}
+			if _, err := fixture.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{ReadyRequires: new(flow.ReadyRequiresNoOpenThreads)}); err != nil {
+				t.Fatal(err)
+			}
+			fixture.round(fixture.loop(), nil)
+			if reviews.reads != 0 || fixture.boardReads != 1 {
+				t.Fatalf("activity reads = %d, board reads = %d; want 0 and 1", reviews.reads, fixture.boardReads)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyStrictPolicySharesReadAndSkipsEnds(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 3)
+	_, reviews, _ := fixture.reviewReady()
+	merged := fixture.add("acme/app", 2, false, github.ChecksNone)
+	closed := fixture.add("acme/app", 3, false, github.ChecksNone)
+	merged.State, closed.State = github.PRMerged, github.PRClosed
+	if _, err := fixture.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{ReadyRequires: new(flow.ReadyRequiresNoOpenThreads)}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.cfg.TeamNotify.Stages = []string{"review_ready", "merged", "closed"}
+	notices := fixture.round(fixture.loop(), nil, "acme/app#1", "acme/app#2", "acme/app#3")
+	if notices[0].Stage != "review_ready" || notices[1].Stage != "merged" || notices[2].Stage != "closed" || reviews.reads != 1 || fixture.boardReads != 1 {
+		t.Fatalf("notices = %+v, activity reads = %d, board reads = %d", notices, reviews.reads, fixture.boardReads)
+	}
+}
+
 func TestTeamNotifyLegacyWire(t *testing.T) {
 	fixture := newTeamNotifyFixture(t, 5)
 	fixture.now = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
@@ -527,10 +892,11 @@ func TestTeamNotifyStagePredicates(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			candidate := flow.TeamCandidate{Current: test.current, ApprovedSHA: testTeamHead, MergeAsk: &flow.TeamMergeAsk{Open: test.askOpen}}
 			pr := github.Snapshot{State: github.PROpen, HeadSHA: test.head, HeadChecks: test.checks, Mergeable: test.mergeable, MergeState: test.mergeState}
-			if got := selectTeamStage(candidate, pr, []string{"ready", "checks_green", "approved", "merge_ready"}, false, time.Time{}); got != test.want {
+			reader := teamReviewReader{}
+			if got := reader.selectStage(t.Context(), candidate, pr, []string{"ready", "checks_green", "approved", "merge_ready"}, false, time.Time{}); got != test.want {
 				t.Fatalf("stage = %q, want %q", got, test.want)
 			}
-			if got := selectTeamStage(candidate, pr, []string{"ready"}, false, time.Time{}); got != "ready" {
+			if got := reader.selectStage(t.Context(), candidate, pr, []string{"ready"}, false, time.Time{}); got != "ready" {
 				t.Fatalf("ready-only stage = %q, want ready", got)
 			}
 		})

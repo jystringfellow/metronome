@@ -28,12 +28,17 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	confirmed := []string{"answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan", "finish_release", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "unassign_runner"}
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		if slices.Contains(confirmed, tool.Name) && (tool.Annotations == nil || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint) {
+			t.Errorf("%s must advertise destructiveHint: true", tool.Name)
+		}
 	}
 	slices.Sort(got)
-	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_plan", "drop_work", "get_brief", "get_item", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "start_plan", "submit_work"}
+	want := append([]string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}, confirmed...)
+	slices.Sort(want)
 	if !slices.Equal(got, want) || peer.close() != 0 {
 		t.Fatal(got, peer.stderr.String())
 	}
@@ -206,7 +211,11 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(eng.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", planning.RunID, "I1", writeSpec))
+	var decisions []flow.PlanDecision
+	if tool == "notice" || tool == "notice_with_pr" {
+		decisions = []flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}
+	}
+	check(eng.ProposeRunPlan(flow.WithRunGrant(ctx, grant), "planner", "", planning.RunID, "I1", writeSpec, decisions))
 	if tool == "send_back_pr" || tool == "notice_with_pr" {
 		check(eng.PROpened(ctx, "github", "pr-opened", "I1.1", "acme/app", 7, "head"))
 	}
@@ -219,7 +228,11 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	if tool == "notice" || tool == "notice_with_pr" {
 		flag := e.board().Flags[0]
 		scenario.target, scenario.args, scenario.event, scenario.edit = flag.ID, map[string]any{"ask_id": flag.ID, "answer": "Draft"}, flow.EvFlagResolved, "answer"
-		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: %q\nAutomatically approved plan for \"Export\" (I1), revision %d, tier 2.", flag.ID, flag.Question, item.ProposalRevision) + materialised
+		question := flag.Question
+		if tool == "notice_with_pr" {
+			question = strings.Replace(question, "Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back I1 --reason TEXT.", "Answer to acknowledge.", 1)
+		}
+		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: %q\nAutomatically approved plan for \"Export\" (I1), revision %d, tier 2.", flag.ID, question, item.ProposalRevision) + materialised
 	} else {
 		scenario.target, scenario.args, scenario.event, scenario.edit = item.ID, map[string]any{"item_id": item.ID, "reason": "Draft", "revision": item.ProposalRevision}, flow.EvPlanSentBack, "reason"
 		scenario.msg = fmt.Sprintf("Send back the automatically approved plan for \"Export\" (I1)?\nRevision: %d\nTier: 2", item.ProposalRevision) + materialised
@@ -483,7 +496,7 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 				}
 				before := engine.LastSeq()
 				peer := startMCPWith(t, env.deps(), mcpClientOptions{version: version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-					if variant == "not ready" || variant == "drop not planning" {
+					if variant == "not ready" || variant == "PR-backed" || variant == "drop not planning" {
 						t.Error("ineligible item opened a form")
 					}
 					for _, text := range formText {
@@ -520,6 +533,66 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMCPInboxPendingSendBackEligibility(t *testing.T) {
+	for _, authored := range []bool{true, false} {
+		name := "hand proposal"
+		if authored {
+			name = "authored backlog"
+		}
+		t.Run(name, func(t *testing.T) {
+			env, engine := newWriteEnv(t)
+			entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
+			specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+			if authored {
+				entry.Slices = specs
+			}
+			result, err := engine.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{entry})
+			mustWrite(t, result, err)
+			forms := 0
+			peer := startMCPWith(t, env.deps(), mcpClientOptions{elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				forms++
+				return acceptMCP(ctx, request)
+			}}, mcpArgs("pat", "--write")...)
+			peer.ok("start_plan", map[string]any{"item_id": "I1"}, nil)
+			if !authored {
+				result, err := engine.ProposePlan(t.Context(), "planner", "", "I1", specs, "pat")
+				mustWrite(t, result, err)
+			}
+			var inbox struct {
+				Asks []struct {
+					ID         string   `json:"id"`
+					ItemID     string   `json:"item_id"`
+					Question   string   `json:"question"`
+					Tool       string   `json:"tool"`
+					OtherTools []string `json:"other_tools"`
+					Revision   int64    `json:"proposal_revision"`
+				}
+			}
+			peer.ok("my_inbox", nil, &inbox)
+			revision := env.board().Items[0].ProposalRevision
+			if len(inbox.Asks) != 1 || inbox.Asks[0].ItemID != "I1" || inbox.Asks[0].Tool != "approve_plan" ||
+				revision <= 0 || inbox.Asks[0].Revision != revision {
+				t.Fatalf("missing revision-pinned approval in inbox: %+v", inbox.Asks)
+			}
+			ask := inbox.Asks[0]
+			if slices.Contains(ask.OtherTools, "send_back_plan") == authored || strings.Contains(ask.Question, "plan send-back") == authored {
+				t.Errorf("unexpected send-back guidance for %s: %+v", name, ask)
+			}
+			message := peer.fails("answer_ask", map[string]any{"ask_id": ask.ID, "answer": "Approved"}, "use approve_plan")
+			if strings.Contains(message, "send_back_plan") == authored {
+				t.Errorf("unexpected answer_ask guidance for %s: %s", name, message)
+			}
+			if authored {
+				before := engine.LastSeq()
+				peer.fails("send_back_plan", map[string]any{"item_id": "I1", "reason": "Needs detail"}, "authored in its backlog item")
+				if forms != 1 || engine.LastSeq() != before {
+					t.Fatal("authored decline requested confirmation or appended events")
+				}
+			}
+		})
 	}
 }
 
@@ -615,17 +688,21 @@ func boardResponse(t *testing.T, board api.Board) *http.Response {
 
 func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"start status", "authored scope", "drop status", "drop run", "drop revision", "pending send-back revision"} {
+		for _, variant := range []string{"start status", "authored scope", "authored intake", "drop status", "drop run", "drop revision", "pending send-back revision"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
 				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
-				if variant == "authored scope" {
+				if strings.HasPrefix(variant, "authored") {
 					entry.Slices = specs
 				}
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
-				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				if variant == "authored intake" {
+					check(engine.IntakeBacklog(ctx, "operator", "", "default", []flow.BacklogItem{entry}))
+				} else {
+					check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				}
 				tool := "start_plan"
 				args := map[string]any{"item_id": "I1"}
 				if strings.HasPrefix(variant, "drop") || variant == "pending send-back revision" {
@@ -659,6 +736,9 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 					switch variant {
 					case "start status":
 						_, err = engine.StartPlan(ctx, "pat", "", "", "I1")
+					case "authored intake":
+						entry.PRs = []string{"acme/app#7"}
+						_, err = engine.IntakeBacklog(ctx, "operator", "intake-pr", "default", []flow.BacklogItem{entry})
 					case "drop status":
 						_, err = engine.DropPlan(ctx, "pat", "", "I1")
 					case "drop run":
@@ -677,6 +757,11 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 				assertToolError(t, result, err, "conflict", 409)
 				if !changed.Load() || engine.LastSeq() != afterChange.Load() {
 					t.Fatal("stale confirmation wrote or did not prompt")
+				}
+				if variant == "authored intake" {
+					if item := env.board().Items[0]; item.Status != flow.ItemReady || len(item.PRs) != 1 || len(item.Proposal) != 0 {
+						t.Fatal(item)
+					}
 				}
 				if strings.HasSuffix(variant, "revision") {
 					if item := env.board().Items[0]; item.ProposalRevision <= oldRevision || item.Status != flow.ItemPlanning || len(item.Proposal) != 1 {
@@ -1015,6 +1100,10 @@ func TestMCPInbox(t *testing.T) {
 					SliceID            string   `json:"slice_id"`
 					Other              []string `json:"other_tools"`
 					Revision           int64    `json:"proposal_revision"`
+					Decisions          []struct {
+						Question, Assumed, Answer string
+						AnsweredBy                string `json:"answered_by"`
+					}
 				}
 			}
 			peer.ok("my_inbox", nil, &output)
@@ -1027,6 +1116,7 @@ func TestMCPInbox(t *testing.T) {
 			tool := kind
 			var other []string
 			var revision int64
+			question := flag.Question
 			switch kind {
 			case "notice", "approve_plan":
 				other, revision = []string{"send_back_plan"}, board.Items[0].ProposalRevision
@@ -1035,6 +1125,12 @@ func TestMCPInbox(t *testing.T) {
 				}
 			case "notice_with_pr":
 				tool, revision = "answer_ask", board.Items[0].ProposalRevision
+				question = strings.Replace(question, "Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back I1 --reason TEXT.", "Answer to acknowledge.", 1)
+			}
+			if kind == "notice" || kind == "notice_with_pr" {
+				if len(ask.Decisions) != 1 || ask.Decisions[0].Question != "Which format?" || ask.Decisions[0].Assumed != "CSV" || ask.Decisions[0].Answer != "CSV" || ask.Decisions[0].AnsweredBy != "metronome" || !strings.Contains(ask.Question, "Which format?\n   Answer: CSV") {
+					t.Fatal(ask)
+				}
 			}
 			sliceID := ""
 			if kind == "merge_pr" || kind == "review" {
@@ -1044,7 +1140,7 @@ func TestMCPInbox(t *testing.T) {
 			if kind != "review" {
 				wantTool = &tool
 			}
-			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != flag.Question || !reflect.DeepEqual(ask.Tool, wantTool) || ask.Revision != revision ||
+			if ask.ID != flag.ID || ask.Type != string(flag.Ask) || ask.Subject != flag.Subject || ask.Question != question || !reflect.DeepEqual(ask.Tool, wantTool) || ask.Revision != revision ||
 				ask.ItemID != "I1" || ask.SliceID != sliceID || !reflect.DeepEqual(ask.Other, other) {
 				t.Fatal(ask, flag)
 			}

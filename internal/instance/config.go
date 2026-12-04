@@ -152,6 +152,7 @@ type ReviewConfig struct{ flow.PartialReviewSettings }
 
 func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		ReadyRequires       *string           `json:"ready_requires"`
 		ChangesRequested    *bool             `json:"changes_requested"`
 		Command             *string           `json:"fix_command"`
 		Quiet               *string           `json:"quiet_period"`
@@ -168,6 +169,7 @@ func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	partial := flow.PartialReviewSettings{
+		ReadyRequires:    wire.ReadyRequires,
 		ChangesRequested: wire.ChangesRequested, Command: wire.Command, TrustedBots: wire.TrustedBots,
 		RequiredAIReviewers: wire.RequiredAIReviewers, FallbackApprovers: wire.FallbackApprovers,
 		ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter,

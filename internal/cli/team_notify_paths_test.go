@@ -100,7 +100,7 @@ func (fixture *pathFixture) round(loop supervise.Loop, wantErr error, want ...st
 		for _, notice := range delivery.Notices {
 			tuple := notice.PR + "|" + notice.Team + "|" + notice.Stage
 			keyHead := ""
-			if fixture.cfg.TeamNotify.PerHead && notice.Stage == flow.TeamStageChecksGreen {
+			if fixture.cfg.TeamNotify.PerHead && flow.TeamStagePerHead(notice.Stage) {
 				keyHead = notice.HeadSHA
 			}
 			if notice.ID != flow.TeamNoticeID(tuple+"|"+keyHead) || strings.Contains(string(delivery.Payload), testRoutePath) {
@@ -197,6 +197,89 @@ func TestTeamNotifyPathsMultiTeamFallbackAndMarkerReplay(t *testing.T) {
 	if lookup := fixture.round(loop, nil); len(lookup.PRs) != 1 || lookup.PRs[0].Base != pr.BaseSHA || len(fixture.markers()) != 6 {
 		t.Fatalf("base-only edit was not routed: %+v", lookup)
 	}
+}
+
+func TestTeamNotifyPathsReviewReadyPerTeam(t *testing.T) {
+	const key = "acme/app#1"
+	fixture := newPathFixture(t, 5)
+	pr, reviews, id := fixture.reviewReady()
+	pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
+	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "review", Stages: []string{"review_ready"}})
+	fixture.cfg.TeamNotify.PerHead = true
+	first := fixture.registered(key).FirstSeenAt
+	cutoff := first.Add(time.Minute)
+	fixture.cfg.TeamNotify.StagesSince = cutoff
+	pr.ChecksGreenAt, reviews.activity.ReviewBodies[0].CreatedAt = first, first
+	fixture.report("", pathEntry(key, pathTeam("ready"), pathTeam("review")))
+	client := *fixture.app.client
+	client.Actor = "github"
+	poll := github.Poller{Client: &client, Adopt: fixture.source, Reviews: reviews, Now: fixture.app.now}
+	if result, err := poll.Once(t.Context()); err != nil || len(result.Errors) != 0 {
+		t.Fatal(result, err)
+	}
+	fixture.engine.View(func(state *flow.State) {
+		if len(state.SliceView(id).ReviewAsks) == 0 {
+			t.Fatal("poller did not raise a review ask")
+		}
+	})
+	fixture.githubPosts = nil
+	loop := fixture.loop()
+	fixture.round(loop, nil)
+	if lookup := fixture.round(loop, nil); len(lookup.PRs) != 0 {
+		t.Fatal("pre-cutoff review evidence triggered a reroute")
+	}
+
+	reviews.activity.ReviewBodies[0].CreatedAt = cutoff
+	fixture.round(loop, nil, key+"|review|review_ready")
+	fixture.cfg.TeamNotify.StagesSince = first
+	loop = fixture.loop()
+	fixture.round(loop, nil, key+"|ready|ready")
+	fixture.restart()
+	fixture.app.reviews = reviews
+	loop = fixture.loop()
+	before := reviews.reads
+	if lookup := fixture.round(loop, nil); len(lookup.PRs) != 0 || reviews.reads != before {
+		t.Fatal("replayed receipts did not settle the current head")
+	}
+
+	pr.State, pr.ClosedAt = github.PRClosed, fixture.now
+	fixture.round(loop, nil)
+	pr.State, pr.HeadSHA = github.PROpen, testTeamNextHead
+	reviews.activity.HeadSHA, reviews.activity.ReviewBodies[0].CommitSHA = pr.HeadSHA, pr.HeadSHA
+	if _, err := fixture.engine.PROpened(t.Context(), "instance", "", id, pr.Repo, pr.Number, pr.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	fixture.round(loop, nil, key+"|review|review_ready")
+	markers := fixture.markers()
+	if len(markers) != 2 || markers[1].Head != pr.HeadSHA || fixture.registered(key).EndState != "" || len(fixture.githubPosts) != 0 {
+		t.Fatalf("unexpected reopen state: markers=%+v end=%q posts=%v", markers, fixture.registered(key).EndState, fixture.githubPosts)
+	}
+}
+
+func TestTeamNotifyPathsReviewReadyUsesConfirmedSnapshot(t *testing.T) {
+	const key = "acme/app#1"
+	fixture := newPathFixture(t, 5)
+	pr, reviews, _ := fixture.reviewReady()
+	pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
+	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "first", Stages: []string{"review_ready"}}, instance.Team{Name: "second", Stages: []string{"review_ready"}})
+	fixture.report("", pathEntry(key, pathTeam("first"), pathTeam("second")))
+	reviews.activity.Truncated = true
+	loop := fixture.loop()
+	fixture.round(loop, nil)
+	if reviews.reads != 1 {
+		t.Fatalf("teams did not share activity for one snapshot: %d reads", reviews.reads)
+	}
+	reviews.activity.Truncated = false
+	fixture.onRead = func(string) error {
+		reviews.activity.Truncated = true
+		return nil
+	}
+	if lookup := fixture.round(loop, nil); len(lookup.PRs) != 1 || reviews.reads != 3 {
+		t.Fatalf("did not refresh review evidence after checking files: %d lookups, %d reads", len(lookup.PRs), reviews.reads)
+	}
+	fixture.onRead = nil
+	reviews.activity.Truncated = false
+	fixture.round(loop, nil, key+"|first|review_ready", key+"|second|review_ready")
 }
 
 func TestTeamNotifyPathsThreadsFollowEachTeamAfterRestart(t *testing.T) {
@@ -499,6 +582,49 @@ func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 	}
 	fixture.routeReport("ok")
 	fixture.round(loop, nil, "acme/app#6|example|ready")
+}
+
+func TestTeamNotifyLegacyCloseThenReopenWithRouting(t *testing.T) {
+	const key = "acme/app#1"
+	for _, mode := range []string{"repos", "paths"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newPathFixture(t, 5)
+			fixture.cfg.TeamNotify.RoutePaths = false
+			fixture.cfg.TeamNotify.RouteCommand = nil
+			fixture.cfg.TeamNotify.RouteSince = time.Time{}
+			pr := fixture.add("acme/app", 1, github.ChecksSuccess)
+			pr.State = github.PRClosed
+			fixture.round(fixture.loop(), nil)
+			if closed := fixture.registered(key); closed.EndState != "closed" || closed.Staged {
+				t.Fatalf("missing legacy close: %+v", closed)
+			}
+			fixture.restart()
+			fixture.configureRoute()
+			fixture.cfg.TeamNotify.RoutePaths = mode == "paths"
+			fixture.cfg.TeamNotify.Stages = []string{"ready", "merged"}
+			team := "example"
+			if mode == "paths" {
+				fixture.report("", pathEntry(key, pathTeam(team)))
+			} else {
+				team = "routed"
+				fixture.routeReport("ok", fixture.routeEntry("acme/app", time.Time{}))
+			}
+			loop := fixture.loop()
+			pr.State = github.PROpen
+			fixture.round(loop, nil, key+"|"+team+"|ready")
+			if end := fixture.registered(key).EndState; end != "" {
+				t.Fatalf("reopen left end state %q", end)
+			}
+			pr.State, pr.MergedAt = github.PRMerged, fixture.now
+			fixture.round(loop, nil, key+"|"+team+"|merged")
+			fixture.restart()
+			before := len(fixture.source.reads)
+			fixture.round(fixture.loop(), nil)
+			if len(fixture.source.reads) != before {
+				t.Fatal("settled merge remained in discovery after restart")
+			}
+		})
+	}
 }
 
 func TestTeamNotifyPathsClosedWatchAndFinalMergeStop(t *testing.T) {

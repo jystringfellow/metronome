@@ -24,6 +24,9 @@ Setting `team_notify.stages`, `per_head`, `stages_since`, `report_version: 2`, `
 or cutoff and shares the name space with repo teams.
 
 - To ping when a PR is opened for review, set `"stages":["ready"]`.
+- To ping when ready for human review, set `"stages":["review_ready"]` and configure the workstream's
+  `review.required_ai_reviewers`.
+- To send both, in thread, set `"stages":["ready","review_ready"]` and `"report_version":2`.
 - To tell the team when checks go green and again when the PR merges, set
   `"stages":["checks_green","merged"]`. Add `"per_head":true` to allow another checks notice on a new head.
 
@@ -34,6 +37,7 @@ optional `merged` and `closed` after them (in either order):
 | --- | --- | --- |
 | `ready` | The live PR is open and not a draft | Unknown |
 | `checks_green` | Ready and the live head's check rollup succeeds | Latest completion among the latest rollup runs; unknown if any time is missing |
+| `review_ready` | Green live rollup and the [human-review readiness gate](runners.md#human-review-readiness) is Ready for the current tracked PR and head | Latest of checks green, qualifying required-review submissions on the head, and all review thread comments, including replies and resolved threads |
 | `approved` | Ready and Metronome's current slice PR is approved on the live head | The `pr_approved` event for that approval |
 | `merge_ready` | Approved, with an open merge ask, green live checks, not conflicting, and neither dirty nor behind | When the merge ask was raised |
 | `merged`, `closed` | The live non-draft PR is merged or closed | GitHub's `mergedAt` or `closedAt` |
@@ -43,21 +47,34 @@ the merge ask after the engine's merge gates pass. The notice loop checks that t
 open, the live rollup is green and GitHub does not report a conflict, dirty state or behind state;
 it does not run the merge gate itself.
 The rollup uses `completedAt` for check runs and the reported timestamp for status contexts.
+`review_ready` never reaches with an empty required AI reviewer list or unknown review evidence. It does
+not depend on an existing review ask or on who could receive one. The notifier reads activity without
+recording poll commands, replies, or asks. When `checks_green` and `review_ready` first reach together,
+only `review_ready` is told if both are configured. If `review_ready` is unknown, a configured lower
+stage can still be told unless the workstream's activity policy holds it.
+
+The registered workstream's `review.ready_requires` applies to all non-terminal notices in both modes.
+The default `checks` adds no activity requirement and does not make `ready` wait for green checks.
+`complete_activity` holds until GitHub returns complete review activity on the live head with a known
+viewer. `no_open_threads` additionally holds for applicable pending replies and trusted unanswered review
+threads under the same rules as review admission, including outdated threads. Answered and resolved threads
+do not hold a notice. Neither option enables staged mode or delays `merged` and `closed` notices.
 
 The loop considers only the highest configured non-terminal stage that has been reached. It must
 not be passed, and the loop never fills in stages below the highest stage already told to that team.
-With `per_head`, the loop can repeat `checks_green` on a new head, but a previous `checks_green`
-receipt still blocks `ready` on every head, and a previous `approved` or `merge_ready` receipt
-still blocks `checks_green`. Each terminal stage can be told once per PR and team, independently
+With `per_head`, the loop can repeat `checks_green` and `review_ready` on a new head, but a receipt
+still blocks all lower stages on every head. Each terminal stage can be told once per PR and team, independently
 of the non-terminal floor. A terminal live read never yields a non-terminal notice.
 
 Use the nonzero RFC 3339 `stages_since` cutoff to skip stages reached before it. When the reach
-time is unknown, the fallback is the PR's first recording time. In particular, a pre-cutoff PR's
-`ready` stage is treated as passed even if it leaves draft after the cutoff. Passed stages do not
+time is unknown, the fallback is the PR's first recording time. `review_ready` time is a lower bound,
+not the time it became ready: a thread resolution or a base change can make the PR ready later. If any
+required timestamp is missing, use the first-recording fallback; having no threads is not missing a
+timestamp. A pre-cutoff PR's `ready` stage is treated as passed even if it leaves draft after the cutoff. Passed stages do not
 raise the floor. This is separate from the route's `since` cutoff, which still filters identities.
 
 The loop reads each candidate once per visit. It revisits open PRs while a configured receipt may
-still be owed (including for terminal stages or per-head checks). A closed PR stays in rotation while
+still be owed (including for terminal stages or per-head notices). A closed PR stays in rotation while
 a receipt is owed; stages other than `closed` require that the slice still names the PR, the slice
 hasn't merged, and the item hasn't been dropped. Closed drafts are never told `closed`. A live open
 read clears a closed end, including on the same head, and notices resume above the previous floor.
@@ -170,9 +187,9 @@ reported entry's optional `since` filters first registration; the file team uses
 Each selected team uses its named `teams[]` stage override, or the instance's stages. Malformed
 reports leave end/reopen state, markers, notices, carry and both cursors untouched.
 
-GitHub's [list-files endpoint](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
-supports 100 files per page and at most 3,000 total; Metronome reads at
-most three pages and keeps at most 300 filenames or 64 KiB for the encoded `paths` JSON array,
+Metronome requests 100 files per page from GitHub's
+[list-files endpoint](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files).
+It reads at most three pages and keeps at most 300 filenames or 64 KiB for the encoded `paths` JSON array,
 including escaping and separators. Paths are kept in GitHub's order without splitting a filename.
 `paths_truncated` means the list is a prefix: a router should not use the absence of a match as
 proof on that input. A page failure, missing revision metadata, or an incomplete list below
@@ -183,9 +200,10 @@ checks drive the notice. Metronome does not log or persist paths, route stdout o
 The loop stores a `pr_routed` marker with just `{pr,head,base,teams:[names]}` after a valid lookup.
 An empty `teams` list means evaluated with no eligible destination. The marker is not a receipt;
 it records all eligible teams, including teams whose notices have not fit in the batch. A visit
-with unchanged head and base and no reached stage owed for any marked team costs one normal PR
-read and no files or router call for that PR. Routing costs up to three file pages and one extra
-PR read aside from existing read retries. Mapping edits alone are not picked up on a settled
+with unchanged head and base and no reached stage owed for any marked team skips files and the
+router for that PR. Routing adds up to three file pages and one extra PR read to the normal visit.
+If stage evaluation needs review evidence, teams share that evidence for the same snapshot; the
+confirmation read after files starts a new evaluation. Mapping edits alone are not picked up on a settled
 revision; a new eligible stage or a revision change triggers lookup on a later visit.
 
 Discovery uses the earliest of `route_since` and the file teams' cutoffs, including for repos with
@@ -197,7 +215,7 @@ An ended PR needs a live read until its end revision has been routed and each ma
 matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
 falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
 satisfy `merged`. After `closed` is settled, the loop watches a current PR only if a team in the
-marker can still receive a later stage on reopen, repeat `checks_green` on a new head with
+marker can still receive a later stage on reopen, repeat `checks_green` or `review_ready` on a new head with
 `per_head`, or receive `merged`. An unrelated team's configuration does not keep the PR in the
 scan. A same-revision reopen with no stage owed needs only the normal PR read. A final settled
 merge leaves the scan, including after restart.
@@ -240,7 +258,7 @@ after the command exits. It contains a `notices` array, with one entry per issue
 
 `pr` is `owner/name#number` with a lowercase repo; the legacy `id` is `t-` plus the SHA-256 hex of `pr`.
 Stage notices add `stage` and `head_sha`. Their `id` hashes `pr|team|stage|key_head` with the same
-prefix; `key_head` is the live head for per-head `checks_green` and empty otherwise.
+prefix; `key_head` is the live head for per-head `checks_green` and `review_ready` and empty otherwise.
 `url` is from GitHub and `observed_at` is when Metronome read that PR. The workstream, item and
 slice fields identify the work associated with the PR. Channel and mention stay local to the
 trusted command and never go into API requests, events, health or logs. Metronome strips inherited

@@ -44,6 +44,7 @@ type RegisteredPR struct {
 const (
 	TeamStageReady       = "ready"
 	TeamStageChecksGreen = "checks_green"
+	TeamStageReviewReady = "review_ready"
 	TeamStageApproved    = "approved"
 	TeamStageMergeReady  = "merge_ready"
 	TeamStageMerged      = "merged"
@@ -56,15 +57,21 @@ func TeamStageRank(stage string) int {
 		return 1
 	case TeamStageChecksGreen:
 		return 2
-	case TeamStageApproved:
+	case TeamStageReviewReady:
 		return 3
-	case TeamStageMergeReady:
+	case TeamStageApproved:
 		return 4
+	case TeamStageMergeReady:
+		return 5
 	case TeamStageMerged, TeamStageClosed:
 		return 0
 	default:
 		return -1
 	}
+}
+
+func TeamStagePerHead(stage string) bool {
+	return stage == TeamStageChecksGreen || stage == TeamStageReviewReady
 }
 
 func ValidTeamStages(stages []string) bool {
@@ -216,31 +223,32 @@ func comparePRCursor(left, right PRCursor) int {
 }
 
 type TeamCandidate struct {
-	ID          string                    `json:"id"`
-	PR          string                    `json:"pr"`
-	Repo        string                    `json:"repo"`
-	Number      int                       `json:"number"`
-	FirstSeenAt time.Time                 `json:"first_seen_at"`
-	Workstream  string                    `json:"workstream"`
-	ItemID      string                    `json:"item_id"`
-	Ref         string                    `json:"ref"`
-	ItemTitle   string                    `json:"item_title"`
-	SliceID     string                    `json:"slice_id"`
-	SliceTitle  string                    `json:"slice_title"`
-	ApprovedSHA string                    `json:"approved_sha,omitempty"`
-	ApprovedAt  time.Time                 `json:"approved_at,omitzero"`
-	MergeAsk    *TeamMergeAsk             `json:"merge_ask,omitempty"`
-	Current     bool                      `json:"current,omitempty"`
-	SliceMerged bool                      `json:"slice_merged,omitempty"`
-	ItemDropped bool                      `json:"item_dropped,omitempty"`
-	Ended       *TeamCandidateEnd         `json:"ended,omitempty"`
-	Acks        []TeamStageAck            `json:"acks,omitempty"`
-	LegacyReady bool                      `json:"legacy_ready,omitempty"`
-	Routed      *PRRouted                 `json:"pr_routed,omitempty"`
-	TeamAcks    map[string][]TeamStageAck `json:"team_acks,omitempty"`
-	LegacyTeam  string                    `json:"legacy_team,omitempty"`
-	Thread      string                    `json:"thread,omitempty"`
-	TeamThreads map[string]string         `json:"team_threads,omitempty"`
+	ReadyRequires string                    `json:"ready_requires,omitempty"`
+	ID            string                    `json:"id"`
+	PR            string                    `json:"pr"`
+	Repo          string                    `json:"repo"`
+	Number        int                       `json:"number"`
+	FirstSeenAt   time.Time                 `json:"first_seen_at"`
+	Workstream    string                    `json:"workstream"`
+	ItemID        string                    `json:"item_id"`
+	Ref           string                    `json:"ref"`
+	ItemTitle     string                    `json:"item_title"`
+	SliceID       string                    `json:"slice_id"`
+	SliceTitle    string                    `json:"slice_title"`
+	ApprovedSHA   string                    `json:"approved_sha,omitempty"`
+	ApprovedAt    time.Time                 `json:"approved_at,omitzero"`
+	MergeAsk      *TeamMergeAsk             `json:"merge_ask,omitempty"`
+	Current       bool                      `json:"current,omitempty"`
+	SliceMerged   bool                      `json:"slice_merged,omitempty"`
+	ItemDropped   bool                      `json:"item_dropped,omitempty"`
+	Ended         *TeamCandidateEnd         `json:"ended,omitempty"`
+	Acks          []TeamStageAck            `json:"acks,omitempty"`
+	LegacyReady   bool                      `json:"legacy_ready,omitempty"`
+	Routed        *PRRouted                 `json:"pr_routed,omitempty"`
+	TeamAcks      map[string][]TeamStageAck `json:"team_acks,omitempty"`
+	LegacyTeam    string                    `json:"legacy_team,omitempty"`
+	Thread        string                    `json:"thread,omitempty"`
+	TeamThreads   map[string]string         `json:"team_threads,omitempty"`
 }
 
 type TeamMergeAsk struct {
@@ -261,7 +269,7 @@ type TeamStageAck struct {
 }
 
 func (a TeamStageAck) Counts(perHead bool, liveHead string) bool {
-	if a.Stage != TeamStageChecksGreen || !perHead {
+	if !TeamStagePerHead(a.Stage) || !perHead {
 		return true
 	}
 	if a.KeyHead != "" {
@@ -340,7 +348,7 @@ func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesP
 		}
 		rank := TeamStageRank(stage)
 		if rank > 0 {
-			if rank > floor || (rank == floor && stage == TeamStageChecksGreen && policy.PerHead) {
+			if rank > floor || (rank == floor && TeamStagePerHead(stage) && policy.PerHead) {
 				return true
 			}
 			continue
@@ -354,7 +362,7 @@ func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesP
 		if stage == TeamStageReady && TeamStagePassed(pr.FirstSeenAt, time.Time{}, policy.StagesSince) {
 			return false
 		}
-		return stage == TeamStageMerged || rank > floor || stage == TeamStageChecksGreen && rank == floor && policy.PerHead
+		return stage == TeamStageMerged || rank > floor || TeamStagePerHead(stage) && rank == floor && policy.PerHead
 	})
 }
 
@@ -384,7 +392,7 @@ func (s *State) watchClosedPathPR(pr RegisteredPR, policy TeamStagesPolicy) bool
 					continue
 				}
 				rank := TeamStageRank(stage)
-				if rank > floor || stage == TeamStageChecksGreen && rank == floor && policy.PerHead {
+				if rank > floor || TeamStagePerHead(stage) && rank == floor && policy.PerHead {
 					return true
 				}
 			}
@@ -599,6 +607,11 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 		}
 		candidate.ID, candidate.PR, candidate.Repo, candidate.Number = TeamNoticeID(key), key, pr.Repo, pr.Number
 		candidate.FirstSeenAt, candidate.Workstream, candidate.ItemID = pr.FirstSeenAt, pr.Workstream, pr.ItemID
+		if ws := s.Workstreams[pr.Workstream]; ws != nil {
+			if policy := ws.ReviewSettings().ReadyRequires; policy != ReadyRequiresChecks {
+				candidate.ReadyRequires = policy
+			}
+		}
 		candidate.SliceID, candidate.SliceTitle = pr.SliceID, pr.SliceTitle
 		if item := s.Items[pr.ItemID]; item != nil {
 			candidate.Ref, candidate.ItemTitle = item.Ref, item.Title
@@ -823,7 +836,7 @@ func (end prEnded) changes(pr RegisteredPR) bool {
 func (s *State) validStageNotice(notice TeamStageNotice) bool {
 	_, exists := s.prRegistry[notice.PR]
 	return exists && validTeamPRKey(notice.PR) && ValidWorkstreamName(notice.Team) && TeamStageRank(notice.Stage) >= 0 &&
-		ValidTeamNoticeHead(notice.Head) && (notice.KeyHead == "" || notice.Stage == TeamStageChecksGreen && notice.KeyHead == notice.Head) &&
+		ValidTeamNoticeHead(notice.Head) && (notice.KeyHead == "" || TeamStagePerHead(notice.Stage) && notice.KeyHead == notice.Head) &&
 		(notice.Thread == "" || ValidTeamThread(notice.Thread))
 }
 

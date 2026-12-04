@@ -527,13 +527,17 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 			approver = driver
 		}
 		if it.backlogAuthored() && !it.hasEarlierWork() {
-			d.proposePlan(it, it.PlannedSlices, approver, proposalBacklog, "")
+			d.proposePlan(it, it.PlannedSlices, nil, approver, proposalBacklog, "")
 		}
 		return nil
 	})
 }
 
 func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, approver string) (Result, error) {
+	return e.ProposePlanWithDecisions(ctx, actor, requestID, itemID, slices, nil, approver)
+}
+
+func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, decisions []PlanDecision, approver string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		it, err := d.planningItem(itemID)
 		if err != nil {
@@ -542,13 +546,16 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 		if err := d.validateProposal(it, slices); err != nil {
 			return err
 		}
+		if err := validateDecisions(decisions, len(slices)); err != nil {
+			return err
+		}
 		if approver == "" {
 			approver = it.Owner
 		}
 		if it.PlanRunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
 		}
-		d.proposePlan(it, slices, approver, proposalHand, "")
+		d.proposePlan(it, slices, decisions, approver, proposalHand, "")
 		return nil
 	})
 }
@@ -605,9 +612,9 @@ func validDetails(text string) bool {
 	}) < 0
 }
 
-func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, runID string) {
+func (d *decider) proposePlan(it *Item, slices []SliceSpec, decisions []PlanDecision, approver, source, runID string) {
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by a new proposal")
-	proposal := planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Approver: approver, Source: source}
+	proposal := planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Decisions: decisions, Approver: approver, Source: source}
 	if source == proposalRun {
 		proposal.RunnerID = d.s.Runs[runID].RunnerID
 	}
@@ -628,6 +635,10 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, approver, source, ru
 	}
 	if source != proposalBacklog && !it.backlogAuthored() && !(personalProposal && approver == d.actor) {
 		question += fmt.Sprintf(" Approve with: metronome plan approve %s. Decline with: metronome plan send-back %s --reason TEXT.", it.ID, it.ID)
+	}
+	if len(decisions) != 0 {
+		question += planDecisionText(decisions, false)
+		question += fmt.Sprintf("\nFor an override: metronome plan approve %s --revision N --decide K=TEXT (use the proposal revision from the board or my_inbox).", it.ID)
 	}
 	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, approver, question)
 }
@@ -695,8 +706,21 @@ func (e *Engine) ApprovePlan(ctx context.Context, actor, requestID, itemID strin
 }
 
 func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64) (Result, error) {
+	return e.ApprovePlanDecisions(ctx, actor, requestID, itemID, confirmedTier, revision, nil)
+}
+
+func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64, overrides []DecisionOverride) (Result, error) {
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
+	}
+	if len(overrides) > 0 && revision == nil {
+		return Result{}, fail(CodeInvalid, "decision overrides need the proposal revision")
+	}
+	overrides = sortDecisionOverrides(overrides)
+	for index := 1; index < len(overrides); index++ {
+		if overrides[index-1].Decision == overrides[index].Decision {
+			return Result{}, fail(CodeInvalid, "decision %d has more than one override", overrides[index].Decision)
+		}
 	}
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
@@ -705,7 +729,7 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 		}
 		if revision != nil && *revision > 0 && it.ApprovedRevision == *revision && it.PlanApprovedBy != "" {
 			if (actor == it.Owner || actor == it.PlanApprovedBy || (it.Approver != "" && actor == it.Approver)) &&
-				(confirmedTier == nil || *confirmedTier == it.ConfirmedTier) {
+				(confirmedTier == nil || *confirmedTier == it.ConfirmedTier) && slices.Equal(overrides, it.ApprovalOverrides) {
 				d.note("plan for %s is already approved at revision %d", itemID, *revision)
 				return nil
 			}
@@ -731,14 +755,25 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 			}
 			tier = *confirmedTier
 		}
-		d.approvePlan(it, tier, rev)
+		if err := ValidateDecisionOverrides(it.ProposalDecisions, overrides); err != nil {
+			return err
+		}
+		d.approvePlan(it, tier, rev, overrides)
 		return nil
 	})
 	if revision == nil {
+		if err == nil && res.Duplicate {
+			for _, event := range res.Events {
+				var payload planApproved
+				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && (payload.Revision != 0 || !slices.Equal(payload.Overrides, overrides)) {
+					return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+				}
+			}
+		}
 		return res, err
 	}
 	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanApproved}, func(payload planApproved) bool {
-		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
+		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision && slices.Equal(payload.Overrides, overrides)
 	})
 }
 
@@ -763,13 +798,13 @@ func (s *State) planApprovalRefusal(it *Item, actor string) error {
 	return nil
 }
 
-func (d *decider) approvePlan(it *Item, tier int, revision int64) {
+func (d *decider) approvePlan(it *Item, tier int, revision int64, overrides []DecisionOverride) {
 	ids := make([]string, len(it.Proposal))
 	for i := range it.Proposal {
 		ids[i] = fmt.Sprintf("%s.%d", it.ID, i+1)
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan approved")
-	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: revision})
+	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: revision, Overrides: overrides})
 }
 
 func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) (Result, error) {
@@ -884,7 +919,7 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 				return fail(CodeInvalid, "sign-off %s needs the answer %q; rejecting a reported release is not supported yet, so the ask stays open (finish by hand with release-done)", f.ID, SignoffAnswer)
 			}
 			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
-			d.finishRelease(it, it.LastReleaseRun, f.ID)
+			d.finishRelease(it, it.LastReleaseRun, f.ID, nil)
 			return nil
 		}
 	}
@@ -1512,10 +1547,20 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 }
 
 func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.ReleaseDoneIf(ctx, actor, requestID, itemID, nil)
+}
+
+func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID string, expected *ReleaseWaitRef) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
+		}
+		if expected != nil {
+			wait := d.s.releaseWait(it)
+			if wait == nil || wait.Ref() != *expected {
+				return fail(CodeConflict, "the release wait for %s changed", itemID)
+			}
 		}
 		if (it.Status == ItemExecuting || it.Status == ItemDone) && !it.needsRelease() {
 			return fail(CodeConflict, "item %s is at tier %d, so it has no release: it is done when its last slice merges (it is %s)", it.ID, it.ConfirmedTier, it.Status)
@@ -1532,8 +1577,14 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 			d.emit(EvRunClosed, runClosed{RunID: it.ReleaseRunID, Reason: CloseSuperseded})
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "release finished by hand")
-		d.finishRelease(it, "", "")
+		d.finishRelease(it, "", "", expected)
 		return nil
+	})
+	if expected == nil {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvReleaseDone}, func(payload releaseDone) bool {
+		return payload.ItemID == itemID && payload.ExpectedWait != nil && *payload.ExpectedWait == *expected
 	})
 }
 

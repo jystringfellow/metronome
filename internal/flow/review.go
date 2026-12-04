@@ -161,7 +161,14 @@ func (e *Engine) ReviewRepliesPosted(ctx context.Context, actor, requestID strin
 	})
 }
 
+const (
+	ReadyRequiresChecks           = "checks"
+	ReadyRequiresCompleteActivity = "complete_activity"
+	ReadyRequiresNoOpenThreads    = "no_open_threads"
+)
+
 type ReviewSettings struct {
+	ReadyRequires       string   `json:"ready_requires,omitempty"`
 	ChangesRequested    bool     `json:"changes_requested"`
 	Command             string   `json:"command"`
 	QuietSeconds        int      `json:"quiet_seconds"`
@@ -175,7 +182,7 @@ type ReviewSettings struct {
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
 func NormalizeBotLogin(login string) string {
@@ -209,6 +216,7 @@ func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
 }
 
 type PartialReviewSettings struct {
+	ReadyRequires       *string      `json:"ready_requires,omitempty"`
 	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
 	Command             *string      `json:"command,omitempty"`
 	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
@@ -268,6 +276,14 @@ func normalizeIdentities(values []string) ([]string, error) {
 }
 
 func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, error) {
+	if p.ReadyRequires != nil {
+		switch *p.ReadyRequires {
+		case ReadyRequiresChecks, ReadyRequiresCompleteActivity, ReadyRequiresNoOpenThreads:
+			settings.ReadyRequires = *p.ReadyRequires
+		default:
+			return settings, fail(CodeInvalid, "review ready_requires must be checks, complete_activity or no_open_threads")
+		}
+	}
 	if p.ChangesRequested != nil {
 		settings.ChangesRequested = *p.ChangesRequested
 	}

@@ -93,8 +93,9 @@ func (req *releaseReportRequest) UnmarshalJSON(data []byte) error {
 }
 
 type RunProposeRequest struct {
-	ItemID string           `json:"item_id"`
-	Slices []flow.SliceSpec `json:"slices"`
+	ItemID    string              `json:"item_id"`
+	Slices    []flow.SliceSpec    `json:"slices"`
+	Decisions []flow.PlanDecision `json:"decisions,omitempty"`
 }
 
 type ReposRequest struct {
@@ -102,14 +103,16 @@ type ReposRequest struct {
 }
 
 type ProposeRequest struct {
-	Slices   []flow.SliceSpec `json:"slices"`
-	Approver string           `json:"approver"`
+	Slices    []flow.SliceSpec    `json:"slices"`
+	Decisions []flow.PlanDecision `json:"decisions,omitempty"`
+	Approver  string              `json:"approver"`
 }
 
 type ApproveRequest struct {
-	Tier             *int   `json:"tier"`
-	Revision         *int64 `json:"revision,omitempty"`
-	ProposalRevision *int64 `json:"proposal_revision,omitempty"`
+	Tier             *int                    `json:"tier"`
+	Revision         *int64                  `json:"revision,omitempty"`
+	ProposalRevision *int64                  `json:"proposal_revision,omitempty"`
+	Decisions        []flow.DecisionOverride `json:"decisions,omitempty"`
 }
 
 func (req ApproveRequest) effectiveRevision() (*int64, error) {
@@ -169,7 +172,12 @@ func (req *HandoffRequest) UnmarshalJSON(data []byte) error {
 }
 
 type ItemOwnerRequest struct {
-	Owner string `json:"owner"`
+	Owner         string  `json:"owner"`
+	ExpectedOwner *string `json:"expected_owner,omitempty"`
+}
+
+type ReleaseDoneRequest struct {
+	ExpectedWait *flow.ReleaseWaitRef `json:"expected_wait,omitempty"`
 }
 
 func (req *ItemOwnerRequest) UnmarshalJSON(data []byte) error {
@@ -300,7 +308,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.ClaimPlan(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/propose", command(func(r *http.Request, c call, req RunProposeRequest) (flow.Result, error) {
-		return eng.ProposePlanForRun(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ItemID, req.Slices)
+		return eng.ProposeRunPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ItemID, req.Slices, req.Decisions)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/repos", command(func(r *http.Request, c call, req ReposRequest) (flow.Result, error) {
 		return eng.SetWorkstreamRepos(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Repos)
@@ -422,13 +430,13 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.TakeBack(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/owner", command(func(r *http.Request, c call, req ItemOwnerRequest) (flow.Result, error) {
-		return eng.SetOwner(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner)
+		return eng.SetOwnerIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner, req.ExpectedOwner)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/unassign", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.Unassign(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/propose", command(func(r *http.Request, c call, req ProposeRequest) (flow.Result, error) {
-		return eng.ProposePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Slices, req.Approver)
+		return eng.ProposePlanWithDecisions(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Slices, req.Decisions, req.Approver)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/approve", command(func(r *http.Request, c call, req ApproveRequest) (flow.Result, error) {
 		revision, err := req.effectiveRevision()
@@ -438,7 +446,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		if _, session := r.Context().Value(boardSessionKey{}).(boardSession); session && revision == nil {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "proposal_revision is required for board sessions"}
 		}
-		return eng.ApprovePlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier, revision)
+		return eng.ApprovePlanDecisions(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Tier, revision, req.Decisions)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
 		return eng.SendBackPlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.Revision)
@@ -446,8 +454,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
-	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return eng.ReleaseDone(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, req ReleaseDoneRequest) (flow.Result, error) {
+		return eng.ReleaseDoneIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ExpectedWait)
 	}))
 	mux.HandleFunc("POST /v1/flags", command(func(r *http.Request, c call, req FlagRequest) (flow.Result, error) {
 		return eng.RaiseFlag(r.Context(), c.actor, c.requestID, req.Subject, req.Ask, req.Question, req.Owner)

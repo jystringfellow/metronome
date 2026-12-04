@@ -91,9 +91,10 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		}
 		visits := make([]teamPathVisit, 0, len(page.Candidates))
 		input := teamRouteInput{}
+		reader := newTeamReviewReader(ctx, local)
 		for _, candidate := range page.Candidates {
 			delete(nextCarry, candidate.PR)
-			visit, routing, ok := readTeamPathVisit(ctx, local, files, cfg, candidate)
+			visit, routing, ok := readTeamPathVisit(ctx, reader, files, cfg, candidate)
 			if !ok {
 				continue
 			}
@@ -125,11 +126,12 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			prior := carry[obs.PR]
 			if visit.lookup {
 				destinations := pathDestinations(notify, visit.candidate, prRoutes, repoRoutes, fileTeams)
+				review := reader.forSnapshot()
 				marker := &flow.PRRouted{PR: obs.PR, Head: obs.Head, Base: obs.Base, Teams: make([]string, 0, len(destinations))}
 				obs.Routed = marker
 				for _, team := range destinations {
 					marker.Teams = append(marker.Teams, team.Name)
-					stage := pathTeamStage(cfg, visit.candidate, visit.pr, team.Name)
+					stage := pathTeamStage(ctx, review, cfg, visit.candidate, visit.pr, team.Name)
 					if stage == "" {
 						continue
 					}
@@ -231,14 +233,15 @@ func validPathPR(candidate flow.TeamCandidate, pr *github.PullRequest) bool {
 		(candidate.Ended == nil || candidate.Ended.State != flow.TeamStageMerged || pr.State == github.PRMerged)
 }
 
-func readTeamPathVisit(ctx context.Context, local *app, files github.ChangedFilesSource, cfg instance.Config, candidate flow.TeamCandidate) (teamPathVisit, teamRoutePR, bool) {
-	pr, err := local.pullRequests.PR(ctx, candidate.Repo, candidate.Number)
+func readTeamPathVisit(ctx context.Context, reader teamReviewReader, files github.ChangedFilesSource, cfg instance.Config, candidate flow.TeamCandidate) (teamPathVisit, teamRoutePR, bool) {
+	pr, err := reader.app.pullRequests.PR(ctx, candidate.Repo, candidate.Number)
 	if err != nil || !validPathPR(candidate, pr) {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
 	visit := teamPathVisit{candidate: candidate, pr: pr}
+	review := reader.forSnapshot()
 	if candidate.Routed.Matches(pr.HeadSHA, pr.BaseSHA) && !slices.ContainsFunc(candidate.Routed.Teams, func(team string) bool {
-		return pathTeamStage(cfg, candidate, pr, team) != ""
+		return pathTeamStage(ctx, review, cfg, candidate, pr, team) != ""
 	}) {
 		return visit, teamRoutePR{}, true
 	}
@@ -247,7 +250,7 @@ func readTeamPathVisit(ctx context.Context, local *app, files github.ChangedFile
 	if err != nil {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
-	final, err := local.pullRequests.PR(ctx, candidate.Repo, candidate.Number)
+	final, err := reader.app.pullRequests.PR(ctx, candidate.Repo, candidate.Number)
 	if err != nil || !validPathPR(candidate, final) || final.HeadSHA != head || final.BaseSHA != base {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
@@ -261,9 +264,9 @@ func readTeamPathVisit(ctx context.Context, local *app, files github.ChangedFile
 	return visit, teamRoutePR{PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, Head: final.HeadSHA, Base: final.BaseSHA, Paths: paths, PathsTruncated: truncated}, true
 }
 
-func pathTeamStage(cfg instance.Config, candidate flow.TeamCandidate, pr *github.PullRequest, team string) string {
+func pathTeamStage(ctx context.Context, reader teamReviewReader, cfg instance.Config, candidate flow.TeamCandidate, pr *github.PullRequest, team string) string {
 	candidate.Acks, candidate.LegacyReady = candidate.TeamAcks[team], candidate.LegacyTeam == team
-	return selectTeamStage(candidate, pr.Snapshot, cfg.TeamStages(team), cfg.TeamNotify.PerHead, cfg.TeamNotify.StagesSince)
+	return reader.selectStage(ctx, candidate, pr.Snapshot, cfg.TeamStages(team), cfg.TeamNotify.PerHead, cfg.TeamNotify.StagesSince)
 }
 
 func pathDestinations(notify *instance.TeamNotify, candidate flow.TeamCandidate, prRoutes map[string][]instance.RoutedTeam, repoRoutes map[string]instance.RoutedTeam, fileTeams map[string]instance.Team) []instance.Team {
@@ -304,7 +307,7 @@ func (visit teamPathVisit) observation() flow.PRRouteObservation {
 func (visit teamPathVisit) notice(local *app, team instance.Team, stage string, perHead bool) (teamNoticeInput, flow.TeamStageNotice) {
 	candidate, pr := visit.candidate, visit.pr
 	var keyHead string
-	if perHead && stage == flow.TeamStageChecksGreen {
+	if perHead && flow.TeamStagePerHead(stage) {
 		keyHead = pr.HeadSHA
 	}
 	id := flow.TeamNoticeID(strings.Join([]string{candidate.PR, team.Name, stage, keyHead}, "|"))

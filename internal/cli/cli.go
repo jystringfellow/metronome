@@ -72,6 +72,7 @@ Workstreams:
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
+  workstream set NAME --ready-requires checks|complete_activity|no_open_threads
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
@@ -98,7 +99,7 @@ Backlog and plan:
                          an item with backlog slices is proposed and its owner asked to approve
   plan propose ITEM --slices FILE [--approver WHO]
                          a slice may list "after": [N] positions that merge first and "after_items": [REF] items that must be done
-  plan approve ITEM [--tier N]
+  plan approve ITEM [--tier N] [--revision N] [--decide K=TEXT]…
   plan send-back ITEM --reason TEXT
                          decline a pending plan (owner or named approver; not whoever proposed it by hand or without a run token),
                          or withdraw an approved plan before any slice is claimed or has a PR
@@ -1070,27 +1071,49 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			if approverSet {
 				return usagef("--run cannot be combined with --approver")
 			}
-			specs, err := readPlan(*file)
+			plan, err := readPlan(*file)
 			if err != nil {
 				return err
 			}
-			if len(specs) == 0 {
+			if len(plan.Slices) == 0 {
 				return usagef("a plan needs at least one slice")
 			}
-			return a.post(useRunToken(ctx), "/v1/runs/"+*run+"/propose", api.RunProposeRequest{ItemID: fs.Arg(0), Slices: specs})
+			return a.post(useRunToken(ctx), "/v1/runs/"+*run+"/propose", api.RunProposeRequest{ItemID: fs.Arg(0), Slices: plan.Slices, Decisions: plan.Decisions})
 		}
-		var slices []flow.SliceSpec
-		if err := readJSON(*file, &slices); err != nil {
+		plan, err := readHandPlan(*file)
+		if err != nil {
 			return err
 		}
-		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/propose", api.ProposeRequest{Slices: slices, Approver: *approver})
+		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/propose", api.ProposeRequest{Slices: plan.Slices, Decisions: plan.Decisions, Approver: *approver})
 	case "approve":
 		fs := newFlags("plan approve")
 		tier := fs.Int("tier", -1, "")
+		revision := fs.Int64("revision", 0, "")
+		var overrides []flow.DecisionOverride
+		fs.Func("decide", "", func(value string) error {
+			key, answer, found := strings.Cut(value, "=")
+			position, err := strconv.Atoi(key)
+			if !found || err != nil || position < 1 {
+				return usagef("--decide requires K=TEXT with a positive decision number")
+			}
+			overrides = append(overrides, flow.DecisionOverride{Decision: position, Answer: answer})
+			return nil
+		})
 		if err := parse(fs, args, 1); err != nil {
 			return err
 		}
-		req := api.ApproveRequest{}
+		req := api.ApproveRequest{Decisions: overrides}
+		fs.Visit(func(option *flag.Flag) {
+			if option.Name == "revision" {
+				req.Revision = revision
+			}
+		})
+		if req.Revision != nil && *revision <= 0 {
+			return usagef("--revision must be positive")
+		}
+		if len(overrides) > 0 && req.Revision == nil {
+			return usagef("--decide requires --revision")
+		}
 		if *tier >= 0 {
 			req.Tier = tier
 		}
@@ -1197,6 +1220,7 @@ type brief struct {
 	api.Brief
 	runToken string
 	notes    []string
+	resumed  bool
 }
 
 type (
@@ -1306,6 +1330,7 @@ func (b brief) writeText(w io.Writer) error {
 			}
 		}
 	}
+	api.WriteDecisionsText(&text, b.Decisions)
 	writeHistoryText(&text, b.History)
 	_, err := io.WriteString(w, text.String())
 	return err
@@ -1753,7 +1778,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind}
-	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval, inherit *string
+	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
@@ -1772,6 +1797,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
 		trust = fs.String("trust", "", "")
+		readyRequires = fs.String("ready-requires", "", "")
 		for name := range reviewLists {
 			fs.String(name, "", "")
 		}
@@ -1870,6 +1896,8 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			settings.QuietSeconds = &seconds
 		} else if f.Name == "trust" {
 			settings.Trust = trust
+		} else if f.Name == "ready-requires" {
+			settings.ReadyRequires = readyRequires
 		} else if target := reviewLists[f.Name]; target != nil {
 			values := []string{}
 			if raw := f.Value.String(); raw != "" {
@@ -1989,6 +2017,10 @@ func readJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	return decodeJSON(path, data, v)
+}
+
+func decodeJSON(path string, data []byte, v any) error {
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
