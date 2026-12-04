@@ -167,25 +167,28 @@ func (fixture *pathFixture) markers() []flow.PRRouted {
 func TestTeamNotifyPathsMultiTeamFallbackAndMarkerReplay(t *testing.T) {
 	fixture := newPathFixture(t, 10)
 	const key = "acme/app#1"
+	fixture.cfg.Teams[0].Repos = []string{"acme/app", "acme/file"}
 	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "checks", Stages: []string{"checks_green"}})
 	fixture.cfg.TeamNotify.RouteSince = fixture.now.Add(time.Minute)
-	fixture.add("acme/app", 2, github.ChecksSuccess)
 	fixture.add("acme/app", 5, github.ChecksSuccess)
+	fixture.add("acme/file", 3, github.ChecksSuccess)
 	fixture.now = fixture.now.Add(time.Minute)
 	pr := fixture.add("acme/app", 1, github.ChecksSuccess)
-	fixture.add("acme/other", 3, github.ChecksSuccess)
+	fixture.add("acme/app", 2, github.ChecksSuccess)
 	fixture.add("acme/unmapped", 4, github.ChecksSuccess)
-	fixture.report(fixture.routeEntry("acme/other", time.Time{}), pathEntry(key,
+	fixture.report(fixture.routeEntry("acme/app", time.Time{}), pathEntry(key,
 		pathTeam("ready"), pathTeam("checks"), pathTeam("too-new", fixture.now.Add(time.Minute))),
 		pathEntry("acme/app#5", pathTeam("before-route-cutoff")))
 	loop := fixture.loop()
-	lookup := fixture.round(loop, nil, key+"|checks|checks_green", key+"|ready|ready", "acme/app#2|example|ready", "acme/other#3|routed|ready")
+	lookup := fixture.round(loop, nil, key+"|checks|checks_green", key+"|ready|ready", "acme/app#2|routed|ready", "acme/file#3|example|ready")
 	if len(lookup.PRs) != 5 || lookup.PRs[0].PR != key || lookup.PRs[0].Head != testTeamHead || lookup.PRs[0].Base != testTeamNextHead ||
 		!slices.Equal(lookup.PRs[0].Paths, []string{testRoutePath}) || lookup.PRs[0].PathsTruncated {
 		t.Fatalf("bad path payload: %+v", lookup.PRs)
 	}
 	if markers := fixture.markers(); len(markers) != 5 || !slices.Equal(markers[0].Teams, []string{"checks", "ready"}) ||
+		markers[1].PR != "acme/app#2" || !slices.Equal(markers[1].Teams, []string{"routed"}) ||
 		markers[2].PR != "acme/app#5" || markers[2].Teams == nil || len(markers[2].Teams) != 0 ||
+		markers[3].PR != "acme/file#3" || !slices.Equal(markers[3].Teams, []string{"example"}) ||
 		markers[4].Teams == nil || len(markers[4].Teams) != 0 {
 		t.Fatalf("unexpected markers: %+v", markers)
 	}
@@ -380,7 +383,8 @@ func TestTeamNotifyPathsRejectsRouteForUnconfirmedPR(t *testing.T) {
 		return nil
 	}
 	goodRoute := pathEntry(good, pathTeam("example"))
-	fixture.report("", goodRoute, pathEntry(changed, pathTeam(testRouteStdout)))
+	repoRoute := fixture.routeEntry("acme/app", time.Time{})
+	fixture.report(repoRoute, goodRoute, pathEntry(changed, pathTeam(testRouteStdout)))
 	loop := fixture.loop()
 	before := len(fixture.wire)
 	lookup := fixture.round(loop, teamRouteErrors.report)
@@ -392,7 +396,7 @@ func TestTeamNotifyPathsRejectsRouteForUnconfirmedPR(t *testing.T) {
 	}
 	failedQuery := slices.Clone(fixture.wire[before:])
 	before = len(fixture.wire)
-	fixture.report("", goodRoute)
+	fixture.report(repoRoute, goodRoute)
 	fixture.round(loop, nil, good+"|example|ready")
 	if !slices.Equal(fixture.wire[before:before+2], failedQuery) {
 		t.Fatal("invalid report changed the next query")
@@ -626,15 +630,16 @@ func TestTeamNotifyPathsInvalidReportDoesNotObserveOrAdvance(t *testing.T) {
 	if len(lookup.PRs) != 2 || lookup.PRs[0].PR != key || lookup.PRs[1].PR != closingKey {
 		t.Fatalf("unexpected lookup rows, including an already routed reopen: %+v", lookup.PRs)
 	}
-	if len(fixture.wire) != before+2 || len(fixture.markers()) != markers || fixture.registered(closingKey).EndState != "" || fixture.registered(reopeningKey).EndState != "closed" {
-		t.Fatalf("invalid report changed state: %v", fixture.wire[before:])
+	failedQuery := fixture.wire[before:]
+	if len(failedQuery) != 2 || !strings.HasPrefix(failedQuery[0], "/repos ") || !strings.HasPrefix(failedQuery[1], "/candidates ") ||
+		len(fixture.markers()) != markers || fixture.registered(closingKey).EndState != "" || fixture.registered(reopeningKey).EndState != "closed" {
+		t.Fatalf("invalid report changed state: %v", failedQuery)
 	}
 	repoQuery := fixture.repoRequests[len(fixture.repoRequests)-1]
 	query := fixture.requests[len(fixture.requests)-1]
 	if repoQuery.After != "acme/a199" || query.After == nil || query.After.Repo != "acme/app" || query.After.Number != 3 || !slices.Equal(query.Carry, []string{key}) {
 		t.Fatalf("expected advanced repo and PR cursors and spill in the invalid round: %+v %+v", repoQuery, query)
 	}
-	failedQuery := fixture.wire[before:]
 	before = len(fixture.wire)
 	fixture.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`, good,
 		pathEntry(closingKey, `{"team":"wrong","channel":"room","mention":"team","workstreams":["team"]}`))
