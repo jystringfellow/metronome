@@ -24,7 +24,7 @@ Metronome is a design and an early proof of concept.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
-- [docs/slack.md](docs/slack.md): verified Slack delivery of link-only proposal notices.
+- [docs/slack.md](docs/slack.md): verified Slack proposal notices and optional Socket Mode decisions.
 - [docs/team-notify.md](docs/team-notify.md): telling the repository's owning team about recorded PRs.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
@@ -305,6 +305,10 @@ When workstreams have `groups` configured, the finder rail organizes them into c
 the overview groups workstream cards by section, with each group link opening a scoped view of its workstreams.
 Capacity chips on each overview card and column show used/limit. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
+Execute and Review chips count slot holders, not cards. Below each chip, the split shows where holders' slice cards
+are, including holders with no slice card. Expand it to see the slices and open their items. A card hidden by a filter
+keeps its slot and is marked “hidden by filter” rather than counted as here. The header also notes cards that hold
+no slot in their own column, using a plain line instead of a list when usage is zero.
 Needs attention and Recent activity start collapsed with Show/Hide controls, and the workstream rail can be hidden on desktop.
 Item cards show PR check results and merge readiness as chips.
 Star workstreams for Favorites and enter your login, email or runner names in **Me** (shown as removable chips backed by a comma-separated list) to see work that needs

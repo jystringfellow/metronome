@@ -381,6 +381,123 @@ func TestBoardPageCapacity(t *testing.T) {
 	})()`)
 }
 
+func TestBoardPageSlotHolders(t *testing.T) {
+	boardBrowserPath(t)
+	snapshot := api.Board{
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-1", Title: "Running item"},
+			{ID: "I2", Workstream: "example", Status: flow.ItemExecuting, Ref: "EX-2", Title: "Submitted item", Labels: []string{"team"}},
+			{ID: "I3", Workstream: "example", Status: flow.ItemAwaitingRelease, Ref: "EX-3", Title: "Waiting item", Labels: []string{"team"}},
+			{ID: "I4", Workstream: "release", Status: flow.ItemReleasing, Ref: "EX-4", Title: "Releasing item", HoldsRelease: true},
+			{ID: "I5", Workstream: "stalled", Status: flow.ItemExecuting, Ref: "EX-5", Title: "Stalled item"},
+			{ID: "I6", Workstream: "siblings", Status: flow.ItemExecuting, Ref: "EX-6", Title: "Item with siblings", Labels: []string{"team"}},
+			{ID: "I7", Workstream: "siblings", Status: flow.ItemExecuting, Ref: "EX-7", Title: "Rework item"},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Title: "Running slice", Status: flow.SliceRunning, HoldsExecute: true, HoldsReview: true},
+			{ID: "I2.1", ItemID: "I2", Title: "Submitted slice", Status: flow.SliceSubmitted, HoldsExecute: true, HoldsReview: true},
+			{ID: "I3.1", ItemID: "I3", Title: "Merged slice", Status: flow.SliceMerged, HoldsReview: true},
+			{ID: "I4.1", ItemID: "I4", Title: "Approved release slice", Status: flow.SliceApproved},
+			{ID: "I5.1", ItemID: "I5", Title: "Stalled slice", Status: flow.SliceStalled, HoldsReview: true, Rework: true},
+			{ID: "I6.1", ItemID: "I6", Title: "Approved sibling", Status: flow.SliceApproved},
+			{ID: "I6.2", ItemID: "I6", Title: "Unapproved sibling", Status: flow.SlicePROpen, HoldsReview: true},
+			{ID: "I7.1", ItemID: "I7", Title: "Queued rework slice", Status: flow.SliceQueued, HoldsReview: true, Rework: true},
+		},
+	}
+	items := make(map[string]flow.Item)
+	usage := make(map[string]flow.StageUsage)
+	for _, item := range snapshot.Items {
+		items[item.ID] = item
+		if item.HoldsRelease {
+			usage[item.Workstream] = flow.StageUsage{Release: 1}
+		}
+	}
+	for _, slice := range snapshot.Slices {
+		stream := items[slice.ItemID].Workstream
+		used := usage[stream]
+		if slice.HoldsExecute {
+			used.Execute++
+		}
+		if slice.HoldsReview {
+			used.Review++
+		}
+		usage[stream] = used
+	}
+	for _, stream := range []string{"example", "release", "stalled", "siblings"} {
+		snapshot.Workstreams = append(snapshot.Workstreams, flow.WorkstreamView{Name: stream,
+			Limits: flow.StageLimits{Execute: 5, Review: 8, Release: 2}, Usage: usage[stream]})
+	}
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	const example = "/?workstream=example"
+	page.open(example)
+	page.reducedMotion(true)
+	textIs := func(selector, text string) string {
+		return fmt.Sprintf(`document.querySelector(%q)?.textContent === %q`, selector, text)
+	}
+	column := func(stage string) string { return fmt.Sprintf(`[data-stage=%q]`, stage) }
+	disclosure := func(stage string) string { return column(stage) + ` [data-slot-holders]` }
+	summary := func(stage string) string { return disclosure(stage) + ` button[aria-expanded]` }
+	type holder struct{ sliceID, itemID, title, location string }
+	running := holder{"I1.1", "I1", "Running slice", "here"}
+	submitted := holder{"I2.1", "I2", "Submitted slice", "in Review"}
+	merged := holder{"I3.1", "I3", "Merged slice", "with no slice card"}
+	checkHolders := func(stage, chip, split, path string, rows ...holder) {
+		page.waitFor(textIs(column(stage)+` [data-capacity]`, chip) + ` && ` + textIs(summary(stage), "Slot holders: "+split))
+		if string(page.eval(fmt.Sprintf(`document.querySelector(%q).getAttribute('aria-expanded') === 'false'`, summary(stage)))) == "true" {
+			page.click(summary(stage))
+		}
+		page.waitFor(fmt.Sprintf(`document.querySelector(%q).getAttribute('aria-expanded') === 'true' &&
+			document.querySelectorAll(%q).length === %d`, summary(stage), disclosure(stage)+` li`, len(rows)))
+		for _, row := range rows {
+			item := items[row.itemID]
+			link := fmt.Sprintf(`%s a[data-key=%q]`, disclosure(stage), "holder:"+stage+":"+row.sliceID)
+			page.check(fmt.Sprintf(`(() => {
+				const link = document.querySelector(%q);
+				return link?.textContent === %q && link.closest('li').textContent === %q;
+			})()`, link, item.Ref, strings.Join([]string{row.sliceID, row.title, item.Ref, row.location}, " · ")))
+			page.focus(link)
+			page.key("Enter")
+			page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"]')?.textContent.includes(%q) &&
+				location.pathname + location.search === %q`, item.Title, "/items/"+item.ID+strings.TrimPrefix(path, "/")))
+			page.key("Escape")
+			page.waitFor(fmt.Sprintf(`!document.querySelector('[role="dialog"]') && location.pathname + location.search === %q &&
+				document.activeElement === document.querySelector(%q)`, path, link))
+		}
+	}
+	page.waitFor(`document.querySelector('[data-stage="execute"] [data-id="I1.1"]') &&
+		document.querySelector('[data-stage="review"] [data-id="I2.1"]') && !document.querySelector('[data-id="I3.1"]') &&
+		document.querySelectorAll('[data-slot-holders] button[aria-expanded="false"]').length === 2`)
+	checkHolders("execute", "2/5", "1 here, 1 in Review", example, running, submitted)
+	running.location, submitted.location = "in Execute", "here"
+	checkHolders("review", "3/8", "1 here, 1 in Execute, 1 with no slice card", example, running, submitted, merged)
+
+	const filtered = example + "&label=team"
+	boardSetView(page, filtered)
+	page.waitFor(`!document.querySelector('[data-card="I1"]') && document.querySelector('[data-id="I2.1"]')`)
+	running.location = "in Execute (hidden by filter)"
+	checkHolders("review", "3/8", "1 here, 1 in Execute (hidden by filter), 1 with no slice card", filtered, running, submitted, merged)
+	submitted.location = "in Review"
+	checkHolders("execute", "2/5", "1 in Execute (hidden by filter), 1 in Review", filtered, running, submitted)
+
+	for _, test := range []struct{ stream, stage, chip, note, sliceID string }{
+		{"release", "review", "0/8", "1 card here holds no Review slot", "I4.1"},
+		{"stalled", "execute", "0/5", "1 card here holds no Execute slot", "I5.1"},
+	} {
+		boardSetView(page, "/?workstream="+test.stream)
+		stage := column(test.stage)
+		page.waitFor(textIs(stage+` [data-capacity]`, test.chip) + ` && ` + textIs(stage+` [data-slot-note]`, test.note))
+		page.check(fmt.Sprintf(`!document.querySelector(%q) && !!document.querySelector(%q)`, disclosure(test.stage),
+			fmt.Sprintf(`%s [data-id=%q]`, stage, test.sliceID)))
+	}
+
+	const siblings = "/?workstream=siblings"
+	boardSetView(page, siblings)
+	checkHolders("review", "2/8", "1 here, 1 in Execute’s Up next (not counted). 1 card here holds none", siblings,
+		holder{"I6.2", "I6", "Unapproved sibling", "here"}, holder{"I7.1", "I7", "Queued rework slice", "in Execute’s Up next (not counted)"})
+	page.check(textIs(column("execute")+` [data-capacity]`, "0/5") + ` && !document.querySelector('[data-stage="execute"] [data-slot-holders]') &&
+		!!document.querySelector('[data-stage="review"] [data-id="I6.1"]')`)
+}
+
 func boardBadgeBoard() api.Board {
 	now := time.Now()
 	merge := flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I5.2"}, Question: "Merge this change", Owner: "pat"}

@@ -123,6 +123,30 @@ export function scopedBoard(board: Board, selection: Selection, lookup: Lookup, 
     flags: board.flags.filter(flag => ids.has(subjectItem(flag.subject, lookup)?.id ?? '')) };
 }
 
+export function sliceColumn(slice: Slice): 'execute' | 'up-next' | 'review' | undefined {
+  if (['running', 'flagged', 'stalled'].includes(slice.status)) return 'execute';
+  if (slice.status === 'queued') return slice.holds_execute ? 'execute' : 'up-next';
+  if (['submitted', 'pr_open', 'in_review', 'approved'].includes(slice.status)) return 'review';
+}
+
+export function slotHolders(full: Board, board: Board, stage: 'execute' | 'review') {
+  const shown = new Set(board.slices.map(slice => slice.id));
+  const holders = [];
+  let uncounted = 0;
+  let hiddenUncounted = false;
+  for (const slice of full.slices) {
+    const column = sliceColumn(slice);
+    const hidden = !shown.has(slice.id);
+    if (stage === 'execute' ? slice.holds_execute : slice.holds_review) {
+      holders.push({ slice, column, hidden });
+    } else if (column === stage) {
+      uncounted++;
+      hiddenUncounted ||= hidden;
+    }
+  }
+  return { holders, uncounted, hiddenUncounted };
+}
+
 export function capacity(stream: Workstream | undefined, stage: Stage) {
   const key = stage.toLowerCase() as Lowercase<Stage>;
   return `${stream?.usage[key] ?? 0}/${stream?.limits[key] ?? 0}`;

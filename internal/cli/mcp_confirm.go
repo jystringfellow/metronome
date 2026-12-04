@@ -56,6 +56,9 @@ func (s *mcpSession) writeError(err error) (*mcp.CallToolResult, any, error) {
 	if (errors.As(err, &refusal) && refusal.Code == 409) || (errors.As(err, &detail) && detail.Code == flow.CodeConflict) {
 		return s.failCode("conflict", 409, err)
 	}
+	if (refusal != nil && refusal.Code == 403) || flow.CodeOf(err) == flow.CodeForbidden {
+		return s.failCode("forbidden", 403, err)
+	}
 	return s.fail(err)
 }
 
