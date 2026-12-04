@@ -1251,6 +1251,11 @@ func (s *State) apply(e Event) error {
 			if p.Permission && p.BaseSHA != "" {
 				sl.PermissionReworkBases = append(sl.PermissionReworkBases, p.BaseSHA)
 				sl.BranchUpdate = nil
+			} else if attempt := sl.BranchUpdate; p.Reason == ResumeBranchUpdateFailed && attempt != nil &&
+				attempt.Seq == p.Attempt && attempt.HeadSHA == p.HeadSHA && attempt.BaseSHA == p.BaseSHA {
+				resolved := *attempt
+				resolved.Resolved = true
+				sl.BranchUpdate = &resolved
 			}
 			sl.clearKeptApproval()
 			if p.Reason == ResumeChecksFailedAfterApproval && sl.PR.ApprovedSHA != "" {

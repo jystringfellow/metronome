@@ -221,10 +221,15 @@ Legacy hosted media queries still follow the browser's preference. Hosted themes
   With `merge.on_behind: update`, `merge.update_behind` defaults to `approved`: the tracker allows a
   branch update only after approval. `always` also allows updates before approval. In `approved` mode a
   mergeable BEHIND PR can be ready for human review but is not ready to merge. Red checks after approval
-  take precedence over branch updates. The poller records each update by PR head, observed base head and
-  attempt ordinal; if the base read fails it checks for an existing attempt at that head alone. GitHub's
-  request guards the PR head, not the observed base. A 422 queues rework; accepted or unknown results
-  wait for the head to move, then normally rework after 15 minutes without assuming acceptance. A permission 403
+  take precedence over branch updates. The poller reads the PR's base branch name and its live tip via
+  `git/ref/heads/{base}` and records each update by PR head, observed base tip and attempt ordinal. If the
+  read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
+  guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
+  matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
+  15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
+  rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
+  or matches the recorded base. A different known base can get a fresh attempt. A permission 403
   names the documented Contents write requirement and checks for workflow changes. It queues rework at
   most once per observed base head per slice, even across new PR heads and restarts. Repeat permission
   refusals and permission refusals with no observed base are recorded without changing the slice's status.
