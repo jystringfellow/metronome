@@ -141,12 +141,20 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 		return runResult{leftOpen: true}, nil
 	}
 	path := "/v1/runs/" + record.RunID
-	var runBrief brief
-	if err := a.client.Get(ctx, path+"/brief", &runBrief.Brief); err != nil {
+	runBrief := brief{resumed: true}
+	var plan api.PlanningBrief
+	var destination any = &runBrief.Brief
+	if record.Stage == "plan" {
+		destination = &plan
+	}
+	if err := a.client.Get(ctx, path+"/brief", destination); err != nil {
 		if serviceStopping(ctx) && errors.Is(err, ctx.Err()) {
 			return runResult{leftOpen: true}, nil
 		}
 		return result, err
+	}
+	if record.Stage == "plan" {
+		runBrief.Brief = api.PlanBriefClaim(plan.Claim).WithPlan(plan)
 	}
 	files, env, cleanup, err := a.prepareRun(runBrief, options)
 	if err != nil {
@@ -155,11 +163,15 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 	defer cleanup()
 	defer a.finishRunPR(ctx, runBrief, options, files, &result, &runErr)
 	note := "resumed polling remote task " + record.Task + " after service restart"
+	task := remoteTask{Task: record.Task, Status: record.Status}
 	var renewed flow.Result
 	if err := a.client.Post(ctx, path+"/heartbeat", "", api.ReportRequest{Note: note}, &renewed); err != nil {
 		if serviceStopping(ctx) && errors.Is(err, ctx.Err()) {
 			result.leftOpen = true
 			return result, nil
+		}
+		if flow.CodeOf(err) == flow.CodeConflict {
+			return result, a.remoteAlreadyClosed(ctx, runBrief, options.runner, task.displayRef(), "", renewal{until: record.LeaseUntil}, err)
 		}
 		return result, err
 	}
@@ -167,7 +179,6 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
 	fmt.Fprintln(a.errOut, "metronome run: "+note)
 	monitor := a.startRenewal(ctx, record.RunID, options.every, heartbeatDeadline(renewed, record.LeaseUntil), true)
-	task := remoteTask{Task: record.Task, Status: record.Status}
 	runErr = a.finishRemoteTask(ctx, runBrief, options.runner, files.branch, env, options.poll, nil, task, true, remoteOutcome{}, monitor, &result)
 	return result, runErr
 }
@@ -378,11 +389,11 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		} else {
 			reason = exitStatus(code).Error()
 		}
-		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, result, filepath.Join(files.dir, "replies.json")); err != nil && code == 0 {
+		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, result, "", filepath.Join(files.dir, "replies.json")); err != nil && code == 0 {
 			code = 1
 		}
 	} else if (b.Plan != nil || b.Release != nil) && code == 0 {
-		if err := a.remoteAlreadyClosed(ctx, b, runner, "", branchPath, lease); err != nil {
+		if err := a.remoteAlreadyClosed(ctx, b, runner, "", branchPath, lease, nil); err != nil {
 			code = 1
 		}
 	}
@@ -661,7 +672,7 @@ func readReplies(path string) ([]flow.ReviewReply, error) {
 	return replies, nil
 }
 
-func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, result *runResult, replyPaths ...string) error {
+func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, result *runResult, remoteRef string, replyPaths ...string) error {
 	if !a.group {
 		select {
 		case <-signals:
@@ -701,15 +712,15 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	} else if b.Plan != nil {
 		operation = newRunClose(b.Claim.RunID, "", reason)
 		if branch != "" {
-			specs, err := readPlan(branch)
+			plan, err := readPlan(branch)
 			if os.IsNotExist(err) {
 				err = nil
 			}
 			if err != nil {
 				replyErr = err
 				a.reportPlanFailure(ctx, b.Claim.RunID, err)
-			} else if len(specs) > 0 {
-				operation = runClose{runID: b.Claim.RunID, action: "propose", target: b.Claim.ItemID, wanted: "propose plan", message: "proposed plan for " + b.Claim.ItemID, body: api.RunProposeRequest{ItemID: b.Claim.ItemID, Slices: specs}}
+			} else if len(plan.Slices) > 0 {
+				operation = runClose{runID: b.Claim.RunID, action: "propose", target: b.Claim.ItemID, wanted: "propose plan", message: "proposed plan for " + b.Claim.ItemID, body: api.RunProposeRequest{ItemID: b.Claim.ItemID, Slices: plan.Slices, Decisions: plan.Decisions}}
 			} else {
 				branch = ""
 			}
@@ -734,13 +745,15 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	}
 	attemptCtx := ctx
 	if operation.action == "propose" && oidc.SecureURL(a.client.BaseURL) {
-		if b.runToken == "" {
+		if b.runToken == "" && !b.resumed {
 			err := fmt.Errorf("planning claim %s did not return a run token; no proposal sent", b.Claim.RunID)
 			a.recoverPlan(b, runner, branch, err.Error())
 			_ = a.closeRun(ctx, b.Claim.RunID, "", "missing planning run token")
 			return err
 		}
-		attemptCtx = withHeldRunToken(ctx, b.runToken)
+		if b.runToken != "" {
+			attemptCtx = withHeldRunToken(ctx, b.runToken)
+		}
 	} else if operation.action == "release-report" && b.runToken != "" && oidc.SecureURL(a.client.BaseURL) {
 		attemptCtx = withHeldRunToken(ctx, b.runToken)
 	}
@@ -784,6 +797,14 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				var run flow.Run
 				readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run)
 				stopRead()
+				if readErr == nil && remoteRef != "" {
+					switch run.ClosedReason {
+					case flow.CloseSuperseded:
+						return a.remoteUncollected(remoteRef)
+					case flow.CloseFlagged:
+						return nil
+					}
+				}
 				if readErr == nil && run.ClosedReason == flow.CloseLeaseExpired {
 					a.reportExpired(b, runner, branch, run.LeaseUntil)
 					if branch == "" && operation.action != "release-report" {

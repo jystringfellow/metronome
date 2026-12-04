@@ -1279,7 +1279,7 @@ func TestRunPlanningCloseGiveUpAndExpiryPreservePlan(t *testing.T) {
 	for _, test := range []struct {
 		name, plan        string
 		expire, reachable bool
-	}{{"give up", plan, false, false}, {"expire while unreachable", plan, true, false}, {"expired by service", plan, true, true}, {"empty give up", "", false, false}} {
+	}{{"give up", plan, false, false}, {"expire while unreachable", plan, true, false}, {"expired by service", plan, true, true}, {"recover decisions object", decisionPlan, true, true}, {"empty give up", "", false, false}} {
 		t.Run(test.name, func(t *testing.T) {
 			clock := newRunClock()
 			e := newEnvWithClock(t, store.NewMemory(), clock)
@@ -1340,6 +1340,18 @@ func TestRunPlanningCloseGiveUpAndExpiryPreservePlan(t *testing.T) {
 			paths, err := filepath.Glob(filepath.Join(e.dir, "metronome-run-*"))
 			if err != nil || len(paths) != 0 {
 				t.Fatal(paths, err)
+			}
+			if test.plan == decisionPlan {
+				e.http.Transport = original
+				brief := decodeBrief(t, e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1", "--json"))
+				runID, ok := brief["claim"]["run_id"].(string)
+				if !ok || runID == "" || runID == "R1" {
+					t.Fatal(brief)
+				}
+				e.ok("planner", "plan", "propose", "I1", "--run", runID, "--slices", copies[0])
+				if item := e.board().Items[0]; item.ProposalRun != runID || len(item.ProposalDecisions) != 2 || item.ProposalDecisions[1].Assumed != "CSV" {
+					t.Fatal(item)
+				}
 			}
 		})
 	}

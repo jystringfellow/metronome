@@ -135,6 +135,232 @@ func TestServeResumesRemoteRun(t *testing.T) {
 	}
 }
 
+func remotePlanRestartConfig(dir, resumable string) map[string]any {
+	status := []string{"sh", "-ec", `
+		if [ -f "$1/restarted" ]; then : > "$1/resumed-status"; fi
+		test "$METRONOME_TASK:$METRONOME_STAGE:$METRONOME_ITEM_ID" = T1:plan:I1
+		test "$METRONOME_PLAN_FILE" = "${METRONOME_BRIEF%/*}/plan.json"
+		test -z "${METRONOME_BRANCH_FILE+x}${METRONOME_REPLIES_FILE+x}"
+		test -z "${METRONOME_SLACK_BOT_TOKEN+x}"
+		if [ ! -f "$1/restarted" ]; then
+			printf '%s' "${METRONOME_BRIEF%/*}" > "$1/submit-dir"
+			: > "$1/status-blocked"
+			exec sleep 60
+		fi
+		test -z "${METRONOME_RUN_TOKEN+x}"
+		test "${METRONOME_BRIEF%/*}" != "$(cat "$1/submit-dir")"
+		cp "$METRONOME_BRIEF" "$1/resumed-brief.tmp"
+		mv "$1/resumed-brief.tmp" "$1/resumed-brief"
+		if [ -f "$1/block-resumed" ]; then exec sleep 60; fi
+		while [ ! -f "$1/R1.done" ]; do sleep 0.01; done
+		printf '%s\n' '[{"title":"Example slice","repo":"acme/app"}]' > "$METRONOME_PLAN_FILE"
+		printf '%s\n' succeeded`, "sh", dir}
+	data := remoteRestartConfig(dir, "config", "10ms", resumable, 1, status)
+	workstream := data["workstreams"].([]any)[0].(map[string]any)
+	workstream["plan_gate"] = map[string]any{"approval": "never"}
+	dispatcher := remoteRestartDispatcher(data)
+	dispatcher["stage"], dispatcher["max_failures"], dispatcher["every"] = "plan", 1, "1h"
+	command := dispatcher["command"].([]string)
+	command[2] = `if [ -f "$1/ask" ]; then (umask 077; printf '%s' "$METRONOME_RUN_TOKEN" > "$1/original-token"); fi; ` + command[2]
+	return data
+}
+
+func remoteRestartDispatcher(data map[string]any) map[string]any {
+	return data["workstreams"].([]any)[0].(map[string]any)["dispatch"].([]any)[0].(map[string]any)
+}
+
+func remotePlanPost(t *testing.T, client api.Client, path string, body any) {
+	t.Helper()
+	if err := client.Post(t.Context(), path, "", body, nil); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+}
+
+func seedRemotePlanRestart(t *testing.T, client api.Client) {
+	t.Helper()
+	remotePlanPost(t, client, "/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{{
+		Ref: "ACME-1", Title: "Example plan", Owner: "owner", PredictedTier: new(1),
+	}}})
+}
+
+func TestServeRemotePlanRestart(t *testing.T) {
+	for _, outcome := range []string{"propose", "ask", "replace", "replace-during-renewal", "drop", "decline", "send-back", "superseded-offline", "execute-dispatcher"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-token")
+			dir := t.TempDir()
+			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			data := remotePlanRestartConfig(dir, "true")
+			if outcome == "ask" {
+				writeServeConfig(t, filepath.Join(dir, "ask"), "")
+			}
+			blocked := outcome == "ask" || outcome == "replace-during-renewal"
+			if blocked {
+				writeServeConfig(t, filepath.Join(dir, "block-resumed"), "")
+				remoteRestartDispatcher(data)["every"] = "30ms"
+			}
+			client, firstLog, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			seedRemotePlanRestart(t, client)
+			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
+			if outcome != "execute-dispatcher" {
+				runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
+			}
+			stop()
+			if !strings.Contains(firstLog.String(), "left run R1 open") {
+				t.Fatal(firstLog.String())
+			}
+			if outcome == "superseded-offline" {
+				client, _, stop = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "true", 1, nil), cli.Deps{})
+				remotePlanPost(t, client, "/v1/items/I1/plan/drop", struct{}{})
+				if run := remoteRestartRun(t, client, "R1"); run.ClosedReason != flow.CloseSuperseded {
+					t.Fatalf("offline run = %+v", run)
+				}
+				stop()
+			}
+			if outcome == "execute-dispatcher" {
+				remoteRestartDispatcher(data)["stage"] = "execute"
+			}
+			writeServeConfig(t, filepath.Join(dir, "restarted"), "")
+			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-token")
+			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			if outcome == "execute-dispatcher" || outcome == "superseded-offline" {
+				waitFor(t, func() bool {
+					var board api.Board
+					return client.Get(t.Context(), "/v1/board", &board) == nil && len(board.Loops) == 1 &&
+						(strings.Contains(board.Loops[0].Summary, "paused") || strings.Contains(log.String(), "no work ("))
+				})
+				stop()
+				if fileExists(filepath.Join(dir, "resumed-status")) || strings.Contains(log.String(), "resumed polling") {
+					t.Fatalf("unexpected adoption: %s", log.String())
+				}
+				return
+			}
+			briefPath := filepath.Join(dir, "resumed-brief")
+			waitFor(t, func() bool { return fileExists(briefPath) })
+			assertResumedPlanningBrief(t, briefPath)
+			if run := remoteRestartRun(t, client, "R1"); run.Closed || (!blocked && !strings.Contains(run.LastNote, "resumed polling remote task T1")) {
+				t.Fatalf("resumed run = %+v", run)
+			}
+
+			wantReason, wantProposals, wantFlags := flow.CloseSuperseded, 0, 0
+			switch outcome {
+			case "propose":
+				wantReason, wantProposals = flow.CloseProposed, 1
+			case "ask":
+				wantReason, wantFlags = flow.CloseFlagged, 1
+				token, err := os.ReadFile(filepath.Join(dir, "original-token"))
+				if err != nil || len(token) == 0 {
+					t.Fatal("submit did not receive its run token")
+				}
+				agent := api.Client{BaseURL: client.BaseURL, Token: func(context.Context) (string, error) { return string(token), nil }}
+				remotePlanPost(t, agent, "/v1/runs/R1/flag", api.FlagRequest{Ask: flow.AskAnswer, Question: "Which format?"})
+			case "drop":
+				remotePlanPost(t, client, "/v1/items/I1/plan/drop", struct{}{})
+			default:
+				writer := client
+				writer.Actor = "editor"
+				remotePlanPost(t, writer, "/v1/items/I1/plan/propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Replacement", Repo: "acme/app"}}})
+				if outcome == "send-back" {
+					remotePlanPost(t, client, "/v1/items/I1/plan/approve", api.ApproveRequest{})
+				}
+				if outcome == "decline" || outcome == "send-back" {
+					remotePlanPost(t, client, "/v1/items/I1/plan/send-back", api.SendBackRequest{Reason: "Use the other format"})
+				}
+			}
+			if !blocked {
+				writeServeConfig(t, filepath.Join(dir, "R1.done"), "")
+			}
+			wantLog := "run R1 " + wantReason
+			if wantReason == flow.CloseSuperseded {
+				wantLog = "after 1 consecutive failed runs; last: R1 (superseded"
+			}
+			waitFor(t, func() bool { return strings.Contains(log.String(), wantLog) })
+			if diagnostic := strings.Contains(log.String(), `result from remote task "T1" was not collected`); diagnostic != (wantReason == flow.CloseSuperseded) {
+				t.Fatal(log.String())
+			}
+			if run := remoteRestartRun(t, client, "R1"); run.ClosedReason != wantReason {
+				t.Fatalf("completed run = %+v", run)
+			}
+			assertRemotePlanEvents(t, client, dir, wantProposals, wantFlags)
+		})
+	}
+}
+
+func assertResumedPlanningBrief(t *testing.T, path string) {
+	t.Helper()
+	var resumed struct {
+		Claim      api.BriefClaim         `json:"claim"`
+		Item       api.PlanningItem       `json:"item"`
+		Workstream api.PlanningWorkstream `json:"workstream"`
+		History    *flow.PlanHistory      `json:"history"`
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &resumed); err != nil || resumed.Claim.Stage != "plan" || resumed.Claim.RunID != "R1" || resumed.Claim.ItemID != "I1" || resumed.Item.Title != "Example plan" || resumed.Workstream.Name != "default" || resumed.History == nil {
+		t.Fatalf("resumed planning brief = %+v, %v", resumed, err)
+	}
+	if resumed.Item.TierDefaulted || resumed.Item.PredictedTier != 1 {
+		t.Fatalf("expected an explicit tier 1 in the resumed brief, got tier %d (defaulted: %t)", resumed.Item.PredictedTier, resumed.Item.TierDefaulted)
+	}
+}
+
+func assertRemotePlanEvents(t *testing.T, client api.Client, dir string, wantProposals, wantFlags int) {
+	t.Helper()
+	if data, err := os.ReadFile(filepath.Join(dir, "submits")); err != nil || string(data) != "R1\n" {
+		t.Fatalf("submits = %q, %v", data, err)
+	}
+	claims, recorded, renewals, proposals, flags := 0, 0, 0, 0, 0
+	var revision int64
+	for _, event := range remoteRestartEvents(t, client) {
+		var payload struct {
+			RunID  string `json:"run_id"`
+			Source string `json:"source"`
+		}
+		if err := json.Unmarshal(event.Data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		switch event.Type {
+		case flow.EvPlanClaimed:
+			claims++
+		case flow.EvRemoteTaskRecorded:
+			if payload.RunID == "R1" {
+				recorded++
+			}
+		case flow.EvRunTokenIssued, flow.EvPlanAutoApproved, flow.EvSliceClaimed, flow.EvReleaseClaimed:
+			t.Fatalf("unexpected %s", event.Type)
+		case flow.EvHeartbeat:
+			if payload.RunID == "R1" && strings.Contains(string(event.Data), "resumed polling remote task T1") {
+				renewals++
+			}
+		case flow.EvPlanProposed:
+			if payload.RunID == "R1" {
+				proposals++
+				revision = event.Seq
+				if event.Actor != "builder" || payload.Source != "claimant" {
+					t.Fatalf("unexpected proposal provenance: %s %s", event.Actor, payload.Source)
+				}
+			}
+		case flow.EvFlagRaised:
+			if event.Actor == "builder" && (wantProposals == 0 || strings.Contains(string(event.Data), `"ask":"answer"`)) {
+				flags++
+			}
+		}
+	}
+	if claims != 1 || recorded != 1 || renewals != 1 || proposals != wantProposals || flags != wantFlags {
+		t.Fatalf("plan claims=%d records=%d resume renewals=%d proposals=%d asks=%d", claims, recorded, renewals, proposals, flags)
+	}
+	if revision != 0 {
+		var board api.Board
+		if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+			t.Fatal(err)
+		}
+		if len(board.Items) != 1 || board.Items[0].ProposalRevision != revision || board.Items[0].ApprovedRevision != 0 || board.Items[0].Status != flow.ItemPlanning || len(board.Slices) != 0 {
+			t.Fatalf("resumed proposal not pending at its event revision %d: %+v", revision, board.Items)
+		}
+	}
+}
+
 func assertRemoteRestartSubmitted(t *testing.T, client api.Client, dir, origin string) {
 	t.Helper()
 	waitFor(t, func() bool { return remoteRestartRun(t, client, "R1").Closed })
@@ -358,6 +584,62 @@ func TestServeRemoteNonResumableDropsOnShutdown(t *testing.T) {
 			for _, event := range remoteRestartEvents(t, client) {
 				if event.Type == flow.EvRemoteTaskRecorded {
 					t.Fatal("unrecorded task was persisted")
+				}
+			}
+		})
+	}
+}
+
+func TestServeRemotePlanNonResumableDropsOnShutdown(t *testing.T) {
+	for _, refusal := range []string{"opt-out", "credential-task", "credential-argv", "directory-task", "directory-argv"} {
+		t.Run(refusal, func(t *testing.T) {
+			dir := t.TempDir()
+			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			data := remotePlanRestartConfig(dir, "")
+			ref, private := "T1", ""
+			if refusal != "opt-out" {
+				status, err := json.Marshal([]string{"sh", "-ec", `
+					test "$METRONOME_STAGE" = plan
+					if [ -n "${3-}" ]; then private=$3; else private=$METRONOME_TASK; fi
+					printf '%s' "$private" > "$1/private-ref"
+					: > "$1/status-blocked"
+					exec sleep 60`, "sh", dir, refusal})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasSuffix(refusal, "task") {
+					ref = "[REDACTED]"
+				}
+				remoteRestartDispatcher(data)["command"] = []string{"sh", "-ec", `
+					private=$3
+					case "$1" in directory-*) private=${METRONOME_BRIEF%/*};; esac
+					case "$1" in
+						*-task) printf '{"task":"%s","status":%s],"resumable":true}\n' "$private" "$2";;
+						*-argv) printf '{"task":"T1","status":%s,"%s"],"resumable":true}\n' "$2" "$private";;
+					esac`, "sh", refusal, strings.TrimSuffix(string(status), "]"), "ghp_" + strings.Repeat("a", 36)}
+			}
+			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			seedRemotePlanRestart(t, client)
+			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
+			stop()
+			if refusal != "opt-out" {
+				value, err := os.ReadFile(filepath.Join(dir, "private-ref"))
+				private = string(value)
+				if err != nil || private == "" || !strings.Contains(log.String(), "remote task is not resumable") {
+					t.Fatal("valid submit should poll but refuse persistence")
+				}
+			}
+			client, _, _ = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "true", 1, nil), cli.Deps{})
+			run := remoteRestartRun(t, client, "R1")
+			if run.ClosedReason != flow.CloseReleased || !strings.Contains(run.LastNote, "stopped waiting for remote task "+ref) {
+				t.Fatal("unrecorded planning run did not drop with the expected task reference")
+			}
+			if private != "" && (strings.Contains(log.String(), private) || strings.Contains(run.LastNote, private)) {
+				t.Fatal("refused task data leaked into a diagnostic")
+			}
+			for _, event := range remoteRestartEvents(t, client) {
+				if event.Type == flow.EvRemoteTaskRecorded || (private != "" && strings.Contains(string(event.Data), private)) {
+					t.Fatal("refused task data was persisted")
 				}
 			}
 		})

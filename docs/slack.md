@@ -12,7 +12,7 @@ the Slack method references before running the test:
 | Method | Access to check |
 | --- | --- |
 | [`auth.test`](https://docs.slack.dev/reference/methods/auth.test/) | Bot token for the workspace |
-| [`users.lookupByEmail`](https://docs.slack.dev/reference/methods/users.lookupByEmail/) | `users:read.email` |
+| [`users.lookupByEmail`](https://docs.slack.dev/reference/methods/users.lookupByEmail/) | [`users:read.email`](https://docs.slack.dev/reference/scopes/users.read.email/) together with `users:read` |
 | [`conversations.open`](https://docs.slack.dev/reference/methods/conversations.open/) | `im:write` for a one-person DM |
 | [`chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage/), [`chat.update`](https://docs.slack.dev/reference/methods/chat.update/) | `chat:write` |
 
@@ -54,9 +54,10 @@ user IDs, or the token. A recipient must have the same `team_id` as `auth.test` 
 already lowercase `profile.email` as the input, with an address domain in `email_domains`. Slack must
 return `is_email_confirmed: true` and explicit false values for `deleted`, `is_bot`, `is_restricted` and
 `is_ultra_restricted` in its [user object](https://docs.slack.dev/reference/objects/user-object/).
-A positive `is_stranger` or `is_app_user` also denies the check. A scope grant,
-successful lookup, or the OIDC claim is not proof of Slack email confirmation. If the confirmation flag
-or other required field is missing, neither the diagnostic nor the sender opens a DM. For rollout,
+A true value for any of `is_external`, `is_stranger`, `is_workflow_bot` or `is_app_user` also denies
+delivery. These supplemental flags can be absent; their absence does not establish workspace membership.
+A scope grant, successful lookup, or the OIDC claim is not proof of Slack email confirmation. If the
+confirmation flag or another required field is missing, neither the diagnostic nor the sender opens a DM. For rollout,
 the maintainer records the sanitized `slack check` output from a real test workspace in the PR
 description, not the raw Slack response.
 

@@ -104,7 +104,9 @@ func (s *server) showProposal(w http.ResponseWriter, r *http.Request) {
 			if !view.Redacted && view.Status == "pending" {
 				view.Target = &proposalTarget{Question: st.Flags[p.FlagID].Question}
 				if p.Kind == flow.ProposalPlanApprove {
-					view.Target.Slices = st.Items[p.ItemID].Proposal
+					item := st.Items[p.ItemID]
+					view.Target.Slices = item.Proposal
+					view.Target.Decisions = item.ProposalDecisions
 				}
 			}
 		}
@@ -117,8 +119,9 @@ func (s *server) showProposal(w http.ResponseWriter, r *http.Request) {
 }
 
 type proposalTarget struct {
-	Question string           `json:"question"`
-	Slices   []flow.SliceSpec `json:"slices,omitempty"`
+	Question  string              `json:"question"`
+	Slices    []flow.SliceSpec    `json:"slices,omitempty"`
+	Decisions []flow.PlanDecision `json:"decisions,omitempty"`
 }
 
 func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) error {

@@ -11,13 +11,16 @@ export type Loop = { workstream?: string; kind: string; target?: string; stage?:
 export type ItemDependency = { ref: string; status: string; waiting: boolean; reason?: string };
 export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag_id?: string; owner?: string; text: string };
 type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[] };
+export type PlanDecision = { question: string; options?: string[]; assumed: string; affects?: number[] };
+export type DecisionAnswer = { question: string; assumed: string; answer: string; answered_by: string; answered_at: string; affects?: number[] };
 export type Item = {
   id: string; workstream: string; ref: string; title: string; owner: string;
   status: string; intent?: string; details?: string; rank: number; front?: boolean; holds_release?: boolean;
   labels?: string[]; assignment?: { runner: string; by?: string; at?: string }; claimed_by?: string; approver?: string;
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;
-  proposal?: ProposedSlice[]; proposed_by?: string; proposal_runner?: string;
+  proposal?: ProposedSlice[]; proposed_by?: string; proposal_runner?: string; proposal_revision?: number;
+  proposal_decisions?: PlanDecision[]; decisions?: DecisionAnswer[];
   planned_slices?: { title: string }[]; plan_approved_by?: string; started?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
   earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
@@ -58,7 +61,7 @@ export type PendingAction = {
   id: string; kind: 'answer' | 'plan_approve'; flag_id: string; item_id: string; addressee: string;
   status: string; stale_reason?: string; redacted?: boolean; plan_seq?: number; note?: string;
   args?: { answer?: string; tier?: number };
-  target?: { question: string; slices?: { title: string; repo: string; criteria?: string[]; notes?: string; approvers?: string[]; after?: number[]; after_items?: string[] }[] };
+  target?: { question: string; slices?: { title: string; repo: string; criteria?: string[]; notes?: string; approvers?: string[]; after?: number[]; after_items?: string[] }[]; decisions?: PlanDecision[] };
 };
 type SignInReason = 'expired' | 'revoked' | 'signed-out';
 type Auth = { state: 'none' } | { state: 'anonymous'; browserSessions: boolean } |

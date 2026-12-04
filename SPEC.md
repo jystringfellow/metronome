@@ -35,13 +35,20 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: turn intent into executable pieces.
 - Skills: /refine asks open questions and proposes a risk tier. /slice splits the item into one-session tasks. /spec writes acceptance criteria and a release hypothesis (what should change, measured how).
 - Context: intent.md, AGENTS.md and architecture notes, dependency map.
-- Exit gate: a human approves the plan and confirms the predicted tier. Slices are independent where possible.
+- Exit gate: a human approves the plan and confirms the predicted tier, or the workstream's plan gate approves
+  a qualifying run-token proposal automatically. Slices are independent where possible.
+- A proposal can carry up to 10 open decisions alongside its slices. Each has a question, an assumed answer,
+  optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
+  on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
+  Ask and stop when there is no sensible default; otherwise include the assumption in the proposal.
 
 ### 2.3 Execute
 
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.
 - Context: approved plan, AGENTS.md and repo skills, tool access and sandbox, work claimed through the claim protocol.
+- The execution brief has a top-level `decisions` list, empty when there are none, with approved answers
+  snapshotted at slice claim. Follow them like answered asks, subject to authored guidance and higher-priority rules.
 - Exit gate: runner self-checks pass. A draft PR links back to the work item and plan.
 
 ### 2.4 Test
@@ -158,6 +165,8 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
+  their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -238,6 +247,22 @@ The board turns off transitions and animations when the browser prefers reduced 
   - Parked: an ask or a stall timed out. Frees every slot it holds and returns to the front of its stage's queue with handoff notes.
 
 Backward transitions (Decided). Rework outranks new pulls for the next free Execute slot (Default, watch for starvation of new work).
+
+Plan approval records each assumed answer with the approver's identity and the approval time. The approval
+ask, MCP `my_inbox` and the board show the assumptions. Action-proposal confirmation accepts the assumptions
+and records the confirmer; it does not take overrides. An automatic approval records them as the plan gate
+actor and lists the questions and answers in its verify notice.
+
+For an override, use `metronome plan approve ITEM --revision N --decide K=TEXT` (repeat `--decide` as needed),
+or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revision to the approval API.
+MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
+assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
+an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
+duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
+conflicts. Approvals originally made without a revision still support revisionless retries.
+
+In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
+Send the plan back with the reason instead; automatic amendment is not part of this slice.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -354,12 +379,19 @@ Humans are a flag and an inbox, not a stage.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
   The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
   non-draft PR once and ends are final. Configuring `stages`, `per_head`, `stages_since`, or per-team stages
-  opts into staged notices: `ready < checks_green < approved < merge_ready`, plus the independent terminal
+  opts into staged notices: `ready < checks_green < review_ready < approved < merge_ready`, plus the independent terminal
   stages `merged` and `closed`. Teams can override stages by name, including stage-only entries for command
   routes. Only the highest configured non-terminal stage reached is considered. `per_head` permits
-  repeating `checks_green` on a new head without lowering the team's told floor across heads.
-  The cutoff uses check completion, approval event,
+  repeating `checks_green` and `review_ready` on a new head without lowering the team's told floor across heads.
+  `review_ready` requires a green live rollup and shares the poller's current-head human-review readiness
+  decision, not its ask delivery conditions. An empty required AI reviewer list or unknown evidence never
+  reaches it. Its cutoff evidence is the latest check completion, qualifying current-head required review,
+  or review thread comment (a lower bound). The cutoff for other stages uses check completion, approval event,
   merge ask or GitHub end time as appropriate; missing times (including all `ready` times) use first recording.
+  The registered workstream's `review.ready_requires` adds an independent gate for all non-terminal notices
+  in both modes: `checks` (default, no additional activity gate), `complete_activity` (complete current-head
+  activity), or `no_open_threads` (also satisfies the review admission thread and pending-reply rules).
+  This setting neither enables staged mode nor delays terminal notices.
   A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
   Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
   A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
@@ -410,9 +442,11 @@ for permissions and audit visibility.
 An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
 changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
 already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
-member of the bot's workspace. OIDC verification does not substitute for Slack verification. With Slack
+member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
+even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
 configured and authentication enabled, a single supervised sender posts generic link-only DMs opening the
-pinned proposal on the board. The sender records a workspace, channel, message timestamp and rendered
+pinned proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation
+will accept. The sender records a workspace, channel, message timestamp and rendered
 source revision in the event log, then edits that message from the recorded decision and any linked result.
 It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
 Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
@@ -511,10 +545,14 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
-- Hosted remote Execute dispatchers can record a resumable task and its private status command. On restart,
-  a matching dispatcher adopts live leases before claiming, without resubmitting work or issuing a new run
-  token. Unmatched runs expire normally. Replacing or removing a stored dispatcher releases its recorded
-  runs in the tracker transaction and names the remote task in each close note; it does not cancel the task.
+- Hosted remote Execute and Plan dispatchers can record a resumable task and its private status command. On restart,
+  a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
+  issuing a new run token. A resumed planning result is proposed on the original run with claimant provenance,
+  without automatic approval or an extra plan revision. The host status command has no run token and cannot ask
+  on the run; the remote agent can still ask with the original token. A superseded run cannot record a late result,
+  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
+  a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
+  close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
 - Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing
@@ -595,8 +633,8 @@ Behavior:
   writes and rules still decide approvals; the person's own local MCP session can ask them to confirm
   inbox actions, not grant them new privileges.
 
-`get_item` reads one item by ID with its slices and their open asks. It and `my_inbox` are available on
-every local stdio MCP session. `my_inbox` lists human review asks without an action
+`get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
+It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release` and
 `merge_pr`. A session with a runner, a run token, or a held run cannot use these writes. The MCP client
@@ -604,9 +642,11 @@ must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
 and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
-if no slice has been claimed or has a PR. The verify notice can still be answered if it is open.
+for the item owner, unless the plan was authored in the backlog or a slice has been claimed or has a PR.
+The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
-plan was authored in the backlog. The tool does not withdraw human-approved plans. `start_plan` names a ready
+plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
+The tool does not withdraw human-approved plans. `start_plan` names a ready
 item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
 sending the write to the tracker. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.

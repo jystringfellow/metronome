@@ -238,6 +238,37 @@ func TestBoardPageSlackProposalLink(t *testing.T) {
 	}
 }
 
+func TestBoardPageSlackPlanApprovalShowsAssumptions(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, false, true)
+	page, ctx := fixture.page, t.Context()
+	ok := boardRequireResult(t)
+	ok(fixture.eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Pinned slice", Repo: "example/app"}},
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "JSON only"}}, "pat"))
+	proposed, err := fixture.eng.ProposeAction(flow.WithAuth(ctx, fixture.issuer.URL, "bot-sub"), "bot", "draft", flow.ProposalRequest{
+		Kind: flow.ProposalPlanApprove, ItemID: "I1", Args: json.RawMessage(`{"tier":2}`),
+	})
+	ok(proposed, err)
+	selector := "?proposal=" + proposed.ProposalID
+	page.navigate("/" + selector)
+	fixture.signInAndWait(`document.body.textContent.includes('Assumed: JSON only')`)
+	page.check(`location.search === ` + strconv.Quote(selector) + ` && document.body.textContent.includes('Which format?') &&
+		document.body.textContent.includes('Pinned slice') && document.body.textContent.includes('Proposed tier: 2')`)
+	page.waitFor(`(() => {
+		const button = Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Confirm');
+		if (!button || button.disabled) return false;
+		button.click();
+		return true;
+	})()`)
+	page.waitFor(`document.body.textContent.includes('Status: confirmed')`)
+	fixture.eng.View(func(state *flow.State) {
+		answers := state.Items["I1"].Decisions
+		if len(answers) != 1 || answers[0].Answer != "JSON only" || answers[0].AnsweredBy != "pat" {
+			t.Errorf("recorded answers = %+v", answers)
+		}
+	})
+}
+
 func TestBoardPageSlackProposalWithoutControls(t *testing.T) {
 	boardBrowserPath(t)
 	for _, test := range []struct {
@@ -519,6 +550,24 @@ func TestBoardPageSessionMine(t *testing.T) {
 	checkMine(`.my-work [data-card]`)
 	boardSetView(page, "/?filter=mine&workstream=default")
 	checkMine(`#lanes [data-card][data-kind="item"]`)
+}
+
+func TestBoardPageSessionApproveDecisions(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false)
+	boardRequireResult(t)(fixture.eng.ProposePlanWithDecisions(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "example/app"}},
+		[]flow.PlanDecision{{Question: "Which format?", Options: []string{"CSV", "JSON"}, Assumed: "CSV", Affects: []int{1}}}, "pat"))
+	page := fixture.page
+	page.open("/")
+	fixture.signIn()
+	fixture.item("I1", "approve")
+	pending := boardDialogSection("Decisions (assumed answers)")
+	page.check(pending + `?.textContent.includes('Which format?') && ` + pending + `?.textContent.includes('JSON') && ` +
+		pending + `?.textContent.includes('Assumed: CSV') && !` + pending + `?.querySelector('input, select, textarea, button') && ` +
+		actionButton("approve") + `.textContent.includes('and assumed answers') && ` + actionButton("send-back"))
+	page.click(actionSelector("approve"))
+	recorded := boardDialogSection("Decisions")
+	page.waitFor(recorded + `?.textContent.includes('Answer: CSV') && ` + recorded + `?.textContent.includes('Answered by pat') && !` + pending)
 }
 
 func TestBoardPageSessionApprove(t *testing.T) {

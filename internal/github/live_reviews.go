@@ -28,7 +28,7 @@ func (l LiveReviews) LiveReviewEntries(ctx context.Context, scope flow.ReviewSco
 	for _, id := range scope.Owned {
 		owned[id] = true
 	}
-	canWrite := cachedCanWrite(ctx, l.Source, scope.Repo, map[string]bool{})
+	canWrite := CachedReviewPermission(ctx, l.Source, scope.Repo, map[string]bool{})
 	entries, _, err := collectReviewEntries(sl, scope.Settings, activity, canWrite, reviewEntryScope{
 		owned: owned, head: scope.HeadSHA, cutoff: scope.Cutoff,
 	})

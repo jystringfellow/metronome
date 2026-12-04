@@ -100,6 +100,13 @@ export function ProposalPanel({ id, actor, active, updated, refresh, expired }: 
                 {slice.after?.length || slice.after_items?.length ?
                   <Typography>After: {[...(slice.after ?? []), ...(slice.after_items ?? [])].join(', ')}</Typography> : null}
               </li>)}</ol>}
+              {proposal.target?.decisions?.length ? <>
+                <Typography component="h2" variant="subtitle1">Assumed answers accepted on confirmation</Typography>
+                <ol>{proposal.target.decisions.map((decision, index) => <li key={index}>
+                  <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
+                  <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>
+                </li>)}</ol>
+              </> : null}
               {proposal.note && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{proposal.note}</Typography>}
               {failure && <Alert severity="warning">{failure}</Alert>}
               {canDecide && <Stack direction="row" spacing={1}>

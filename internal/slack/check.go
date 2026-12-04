@@ -14,10 +14,12 @@ type user struct {
 	EmailConfirmed  *bool  `json:"is_email_confirmed"`
 	Deleted         *bool  `json:"deleted"`
 	Bot             *bool  `json:"is_bot"`
+	WorkflowBot     *bool  `json:"is_workflow_bot"`
 	AppUser         *bool  `json:"is_app_user"`
 	Restricted      *bool  `json:"is_restricted"`
 	UltraRestricted *bool  `json:"is_ultra_restricted"`
-	External        *bool  `json:"is_stranger"`
+	External        *bool  `json:"is_external"`
+	Stranger        *bool  `json:"is_stranger"`
 	Profile         struct {
 		Email string `json:"email"`
 	} `json:"profile"`
@@ -79,7 +81,10 @@ func checkUser(report func(string), member *user, email, team string) string {
 	for _, flag := range []struct {
 		name  string
 		value *bool
-	}{{"is_stranger", member.External}, {"is_app_user", member.AppUser}} {
+	}{
+		{"is_external", member.External}, {"is_stranger", member.Stranger},
+		{"is_workflow_bot", member.WorkflowBot}, {"is_app_user", member.AppUser},
+	} {
 		if flag.value == nil {
 			report("user." + flag.name + ": missing (supplemental)")
 		} else {

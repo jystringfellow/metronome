@@ -17,11 +17,15 @@ import (
 
 type reviewPollTransport struct {
 	http.RoundTripper
-	requests   []github.Action
-	beforePost func()
+	requests      []github.Action
+	beforePost    func()
+	rejectCapture bool
 }
 
 func (transport *reviewPollTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if transport.rejectCapture && req.Method == http.MethodPost && req.URL.Path == "/v1/github/review-commands-tracked" {
+		return nil, errors.New("cannot capture commands")
+	}
 	if event, ok := strings.CutPrefix(req.URL.Path, "/v1/github/human-review"); ok && req.Method == http.MethodPost {
 		action := github.Action{Event: "human-review" + event, RequestID: req.Header.Get(api.HeaderRequestID)}
 		if err := json.NewDecoder(req.Body).Decode(&action.Request); err != nil {
@@ -246,6 +250,20 @@ func TestHumanReviewPollDoesNotRaise(t *testing.T) {
 				t.Fatal(res, requests, sl)
 			}
 		})
+	}
+}
+
+func TestHumanReviewPollRequiresSuccessfulCapture(t *testing.T) {
+	fixture := newReviewPollFixture(t, []string{"ai"}, nil)
+	fixture.transport.rejectCapture = true
+	result, requests, sl := fixture.poll()
+	if len(result.Errors) == 0 || len(requests) != 0 || len(sl.ReviewAsks) != 0 {
+		t.Fatal(result, requests, sl.ReviewAsks)
+	}
+	fixture.transport.rejectCapture = false
+	result, requests, sl = fixture.poll()
+	if len(result.Errors) != 0 || len(requests) != 1 || requests[0].Event != "human-review" || len(sl.ReviewAsks) != 1 {
+		t.Fatal(result, requests, sl.ReviewAsks)
 	}
 }
 

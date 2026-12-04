@@ -172,19 +172,21 @@ const (
 )
 
 type planProposed struct {
-	RunID    string      `json:"run_id,omitempty"`
-	RunnerID string      `json:"runner_id,omitempty"`
-	ItemID   string      `json:"item_id"`
-	Slices   []SliceSpec `json:"slices"`
-	Approver string      `json:"approver"`
-	Source   string      `json:"source,omitempty"`
+	RunID     string         `json:"run_id,omitempty"`
+	RunnerID  string         `json:"runner_id,omitempty"`
+	ItemID    string         `json:"item_id"`
+	Slices    []SliceSpec    `json:"slices"`
+	Decisions []PlanDecision `json:"decisions,omitempty"`
+	Approver  string         `json:"approver"`
+	Source    string         `json:"source,omitempty"`
 }
 
 type planApproved struct {
-	Revision      int64    `json:"revision,omitempty"`
-	ItemID        string   `json:"item_id"`
-	ConfirmedTier int      `json:"confirmed_tier"`
-	SliceIDs      []string `json:"slice_ids"`
+	Revision      int64              `json:"revision,omitempty"`
+	ItemID        string             `json:"item_id"`
+	ConfirmedTier int                `json:"confirmed_tier"`
+	SliceIDs      []string           `json:"slice_ids"`
+	Overrides     []DecisionOverride `json:"overrides,omitempty"`
 }
 
 type flagRaised struct {
@@ -431,6 +433,9 @@ func (s *State) apply(e Event) error {
 		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
+		if p.Settings.ReadyRequires == "" {
+			p.Settings.ReadyRequires = ReadyRequiresChecks
+		}
 		if p.Settings.RequiredAIReviewers == nil {
 			p.Settings.RequiredAIReviewers = []string{}
 		}
@@ -651,8 +656,10 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
+		it.ProposalDecisions = p.Decisions
 		it.ProposalRevision = e.Seq
 		it.ApprovedRevision = 0
+		it.ApprovalOverrides = nil
 		it.ProposalFlag = ""
 		it.PlanStalledAt = time.Time{}
 		it.ProposalRun, it.ProposedBy = p.RunID, ""
@@ -690,6 +697,8 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
 		it.PlanApprovedBy = e.Actor
 		it.ApprovedRevision = it.ProposalRevision
+		it.ApprovalOverrides = p.Overrides
+		it.Decisions = answerDecisions(it.ProposalDecisions, p.Overrides, e.Actor, e.At)
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
 		for i, spec := range it.Proposal {
@@ -714,6 +723,7 @@ func (s *State) apply(e Event) error {
 			it.Slices = append(it.Slices, id)
 		}
 		it.Proposal = nil
+		it.ProposalDecisions = nil
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 	case EvPlanAutoApproved:
 		var p planAutoApproved
@@ -742,7 +752,9 @@ func (s *State) apply(e Event) error {
 			return fmt.Errorf("decline for %s requires a pending plan", it.ID)
 		}
 		it.Proposal = nil
+		it.ProposalDecisions = nil
 		it.ApprovedRevision = 0
+		it.ApprovalOverrides = nil
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.ProposedBy, it.ProposalRun = "", ""
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
@@ -787,6 +799,7 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.ApprovedRevision = 0
+		it.ApprovalOverrides = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -809,7 +822,9 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Front, it.Proposal = ItemReady, false, true, nil
+		it.ProposalDecisions = nil
 		it.ApprovedRevision = 0
+		it.ApprovalOverrides = nil
 		it.resetPRCheck()
 		if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged && it.PlanStalledAt.IsZero() {
 			it.PlanResume = ResumeAskTimedOut

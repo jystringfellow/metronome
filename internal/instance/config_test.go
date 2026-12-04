@@ -141,7 +141,8 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 		{"after terminal", repo, `,"stages":["closed","ready"]`, "team_notify: stages"},
 		{"unknown", repo, `,"stages":["example"]`, "team_notify: stages"},
 		{"checks_failed", repo, `,"stages":["checks_failed"]`, "team_notify: stages"},
-		{"review_ready", strings.ReplaceAll(repo, "approved", "review_ready"), "", "teams: stages"},
+		{"review_ready order", strings.ReplaceAll(repo, `"approved"`, `"review_ready","checks_green"`), "", "teams: stages"},
+		{"review_ready duplicate", repo, `,"stages":["review_ready","review_ready"]`, "team_notify: stages"},
 		{"not bool", repo, `,"per_head":"true"`, "per_head"},
 		{"null bool", repo, `,"per_head":null`, "per_head"},
 		{"zero cutoff", repo, `,"stages_since":"0001-01-01T00:00:00Z"`, "stages_since"},
@@ -157,6 +158,9 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, test.want)
 			}
 		})
+	}
+	if _, err := parse(strings.ReplaceAll(repo, `"approved"`, `"review_ready"`), `,"stages":["checks_green","review_ready","approved"],"per_head":true`); err != nil {
+		t.Fatal(err)
 	}
 	for _, test := range []struct{ suffix, fallback string }{
 		{``, "ready"},
@@ -1122,7 +1126,13 @@ func TestReviewConfig(t *testing.T) {
 	if err != nil || cleared.Workstreams[0].Review.ReplyFooter == nil || *cleared.Workstreams[0].Review.ReplyFooter != "" {
 		t.Fatal(cleared, err)
 	}
-	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"required_ai_reviewers":["!bad"]}`, `{"fallback_approvers":[" pat"]}`, `{"fallback_approvers":[""]}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
+	for _, policy := range []string{flow.ReadyRequiresChecks, flow.ReadyRequiresCompleteActivity, flow.ReadyRequiresNoOpenThreads} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"ready_requires":"` + policy + `"}}]}`))
+		if err != nil || cfg.Workstreams[0].Review.ReadyRequires == nil || *cfg.Workstreams[0].Review.ReadyRequires != policy {
+			t.Fatal(policy, cfg, err)
+		}
+	}
+	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"required_ai_reviewers":["!bad"]}`, `{"fallback_approvers":[" pat"]}`, `{"fallback_approvers":[""]}`, `{"ready_requires":"invalid"}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
 		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}

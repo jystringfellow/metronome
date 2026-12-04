@@ -587,6 +587,8 @@ func TestBoardPagePlanGatePR(t *testing.T) {
 			page.waitFor(boardDialogSection("Asks") + `?.textContent.includes('pat · verify · I1')`)
 			page.check(noBoardWrites + ` && ` + boardDialogSection("Plan approval") + `?.textContent.includes('Approved automatically') &&
 				` + boardDialogSection("Asks") + `?.textContent.includes('Answer to acknowledge') &&
+				` + boardDialogSection("Asks") + `?.textContent.includes('Answer: CSV') &&
+				` + boardDialogSection("Decisions") + `?.textContent.includes('Answered by metronome') &&
 				!document.querySelector('[role="dialog"]').textContent.includes('metronome plan send-back I1')`)
 		})
 	}
