@@ -238,13 +238,14 @@ type heartbeat struct {
 }
 
 type runClosed struct {
-	Note      string `json:"note,omitempty"`
-	RunID     string `json:"run_id"`
-	Reason    string `json:"reason"`
-	Branch    string `json:"branch,omitempty"`
-	Via       string `json:"via,omitempty"`
-	ItemID    string `json:"item_id,omitempty"`
-	HandoffID string `json:"handoff_id,omitempty"`
+	Request   *handoffRequestRef `json:"request,omitempty"`
+	Note      string             `json:"note,omitempty"`
+	RunID     string             `json:"run_id"`
+	Reason    string             `json:"reason"`
+	Branch    string             `json:"branch,omitempty"`
+	Via       string             `json:"via,omitempty"`
+	ItemID    string             `json:"item_id,omitempty"`
+	HandoffID string             `json:"handoff_id,omitempty"`
 }
 
 type sliceRef struct {

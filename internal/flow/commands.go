@@ -419,9 +419,7 @@ func (d *decider) noteBacklogDifferences(it *Item, bi BacklogItem) {
 	if bi.PredictedTier != nil {
 		tier = *bi.PredictedTier
 	}
-	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, func(left, right SliceSpec) bool {
-		return left.Notes == right.Notes && left.Title == right.Title && left.Repo == right.Repo && slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) && slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
-	})
+	sameSlices := slices.EqualFunc(it.PlannedSlices, bi.Slices, equalSliceSpec)
 	if it.Value != bi.Value || it.PredictedTier != tier || it.TierDefaulted != (bi.PredictedTier == nil) || !sameSlices {
 		d.note("%s (%s): the source changed value, tier or slices; intake updates only rank, title, intent and labels, plus PR references, after and owner", it.Ref, it.ID)
 	}
@@ -466,6 +464,28 @@ func (d *decider) directlyAdopted(it *Item) bool {
 }
 
 func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, itemID string) (Result, error) {
+	return e.StartPlanExpected(ctx, actor, requestID, workstream, itemID, nil)
+}
+
+type PlanStartAuthored struct {
+	Propose bool        `json:"propose"`
+	Slices  []SliceSpec `json:"slices,omitempty"`
+}
+
+func (scope PlanStartAuthored) equal(other PlanStartAuthored) bool {
+	return scope.Propose == other.Propose && slices.EqualFunc(scope.Slices, other.Slices, equalSliceSpec)
+}
+
+func equalSliceSpec(left, right SliceSpec) bool {
+	return left.Title == right.Title && left.Repo == right.Repo && left.Notes == right.Notes &&
+		slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) &&
+		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
+}
+
+func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, expected *PlanStartAuthored) (Result, error) {
+	if expected != nil && strings.TrimSpace(itemID) == "" {
+		return Result{}, fail(CodeInvalid, "a conditioned plan start requires an item ID")
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		if workstream != "" && d.s.Workstreams[workstream] == nil {
 			return errUnknown("workstream", workstream)
@@ -520,14 +540,21 @@ func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, it
 				return err
 			}
 		}
+		var authored PlanStartAuthored
+		if it.backlogAuthored() && !it.hasEarlierWork() {
+			authored = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}
+		}
+		if expected != nil && !expected.equal(authored) {
+			return fail(CodeConflict, "backlog-authored proposal scope changed; confirm the plan start again")
+		}
 		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		approver := it.Owner
 		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
 			d.changeOwner(it, driver, false, true)
 			approver = driver
 		}
-		if it.backlogAuthored() && !it.hasEarlierWork() {
-			d.proposePlan(it, it.PlannedSlices, nil, approver, proposalBacklog, "")
+		if authored.Propose {
+			d.proposePlan(it, authored.Slices, nil, approver, proposalBacklog, "")
 		}
 		return nil
 	})
