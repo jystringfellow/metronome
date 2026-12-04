@@ -797,6 +797,7 @@ func (s *State) apply(e Event) error {
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
+		it.Decisions = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -809,6 +810,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.ProposalDecisions = nil
 		it.PlanApprovedBy = ""
 		it.ApprovedRevision = 0
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""

@@ -765,7 +765,7 @@ func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, ite
 		if err == nil && res.Duplicate {
 			for _, event := range res.Events {
 				var payload planApproved
-				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && (payload.Revision != 0 || !slices.Equal(payload.Overrides, overrides)) {
+				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && !slices.Equal(payload.Overrides, overrides) {
 					return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
 				}
 			}

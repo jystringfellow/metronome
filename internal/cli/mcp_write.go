@@ -207,10 +207,10 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input app
 	fmt.Fprintf(&message, "Approve plan for %q (%s)?\nRevision: %d\nTier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
 	writeProposedSlices(&message, item.Proposal)
 	for index, decision := range item.ProposalDecisions {
-		fmt.Fprintf(&message, "\nDecision %d: %s\nAssumed: %s", index+1, decision.Question, decision.Assumed)
+		fmt.Fprintf(&message, "\nDecision %d: %q\nAssumed: %q", index+1, decision.Question, decision.Assumed)
 		for _, override := range overrides {
 			if override.Decision == index+1 {
-				fmt.Fprintf(&message, "\nAnswer: %s", override.Answer)
+				fmt.Fprintf(&message, "\nAnswer: %q", override.Answer)
 			}
 		}
 	}
