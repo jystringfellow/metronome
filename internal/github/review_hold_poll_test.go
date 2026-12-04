@@ -183,9 +183,10 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 		{name: "held fetch failed", errors: 1, lookups: 1, configure: func(test *commandPoll, lookup *reviewHoldLookup) {
 			test.poller.Source, lookup.err = fakeGitHub{}, errors.New("held PR lookup failed")
 		}},
-		{name: "look up closed held PR behind unrelated closed snapshot", reason: "PR closed", lookups: 1, configure: func(test *commandPoll, lookup *reviewHoldLookup) {
+		{name: "look up closed held PR behind unrelated merged snapshot", reason: "PR closed", lookups: 1, configure: func(test *commandPoll, lookup *reviewHoldLookup) {
 			lookup.pr = &github.PullRequest{Snapshot: *test.snap}
-			lookup.pr.State, test.snap.State, test.snap.Number = github.PRClosed, github.PRClosed, 8
+			lookup.pr.State = github.PRClosed
+			test.snap.State, test.snap.Number, test.snap.HeadSHA, test.snap.MergedBy = github.PRMerged, 8, "head-b", "merger"
 		}},
 		{name: "newer draft replaces closed held PR", action: "pr-opened", configure: func(test *commandPoll, lookup *reviewHoldLookup) {
 			lookup.pr = &github.PullRequest{Snapshot: *test.snap}
@@ -222,8 +223,13 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 			if current.ReviewHold != nil || current.ReviewHoldGen != original.ReviewHoldGen+1 || len(out.Held) != 0 {
 				t.Fatal(out, current)
 			}
-			if tt.action == "pr-opened" && (current.PR.Number != 8 || len(test.engine.EventsAfter(before, 0)) != 1) ||
-				tt.action == "merged" && current.Status != flow.SliceMerged {
+			if tt.action == "pr-opened" {
+				events := test.engine.EventsAfter(before, 0)
+				if current.PR.Number != 8 || len(events) != 1 || events[0].Type != flow.EvPROpened {
+					t.Fatal(out, current, events)
+				}
+			}
+			if tt.action == "merged" && current.Status != flow.SliceMerged {
 				t.Fatal(out, current)
 			}
 			if tt.reason == "" {
@@ -243,23 +249,36 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 }
 
 func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
-	for _, admission := range []bool{false, true} {
+	for _, scenario := range []struct {
+		name           string
+		admission      bool
+		bumpDuringRead bool
+	}{
+		{name: "hold during activity read", bumpDuringRead: true},
+		{name: "admission during activity read", admission: true, bumpDuringRead: true},
+		{name: "admission before POST", admission: true},
+	} {
 		path := "/v1/github/review-hold"
-		if admission {
+		conflict := "review hold target or generation changed"
+		if scenario.admission {
 			path = "/v1/github/ready-for-review"
+			conflict = flow.ReviewHoldGenerationConflict
 		}
-		t.Run(path, func(t *testing.T) {
+		t.Run(scenario.name, func(t *testing.T) {
 			test := newCommandPoll(t, false)
 			original := test.startReviewHold()
+			before := test.engine.LastSeq()
 			bump := func() {
 				req := flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: original.ID, Repo: "acme/app", Number: 7, Head: "head-a", Gen: original.ReviewHoldGen}, Kind: "unknown", Reason: "viewer unknown"}
 				result, err := test.engine.RecordReviewHold(t.Context(), "github", "", req)
 				must(t, result, err)
 			}
-			if admission {
+			if scenario.admission {
 				test.reviews.activity.Threads = nil
 			} else {
 				test.reviews.activity.Threads[0].Line++
+			}
+			if scenario.bumpDuringRead {
 				test.reviews.head = func() string {
 					bump()
 					return test.snap.HeadSHA
@@ -270,7 +289,7 @@ func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
 				if request.URL.Path != path {
 					return
 				}
-				if admission {
+				if !scenario.bumpDuringRead {
 					bump()
 				}
 				seen = true
@@ -287,18 +306,21 @@ func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 				gen := fence.Gen
-				if admission {
+				if scenario.admission {
 					gen = fence.AdmissionGen
 				}
-				if gen == nil || *gen != original.ReviewHoldGen || slice(t, test.engine).ReviewHoldGen != original.ReviewHoldGen+1 {
-					t.Fatalf("sent generation %v, original %d", gen, original.ReviewHoldGen)
+				if gen == nil {
+					t.Fatal("missing generation fence")
+				}
+				if current := slice(t, test.engine); *gen != original.ReviewHoldGen || current.ReviewHoldGen != original.ReviewHoldGen+1 {
+					t.Fatalf("sent generation %d, original %d, current %d", *gen, original.ReviewHoldGen, current.ReviewHoldGen)
 				}
 			}
 			out := test.poll()
 			current := slice(t, test.engine)
-			if !seen || len(out.Holds) != 0 || !strings.Contains(strings.Join(out.Notes, "\n"), "generation changed") &&
-				!strings.Contains(strings.Join(out.Notes, "\n"), "review hold changed") || current.Status != flow.SlicePROpen ||
-				current.Version != original.Version || current.ReviewHold.Kind != "unknown" {
+			if !seen || len(out.Holds) != 0 || !strings.Contains(strings.Join(out.Notes, "\n"), conflict) ||
+				test.engine.LastSeq() != before+1 || current.Status != flow.SlicePROpen ||
+				current.Version != original.Version || current.ReviewHold == nil || current.ReviewHold.Kind != "unknown" {
 				t.Fatal(out, current)
 			}
 			test.before = nil
