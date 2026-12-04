@@ -23,7 +23,8 @@ Put the bot token in `METRONOME_SLACK_BOT_TOKEN` and the app token in `METRONOME
 the operator's secret store, not in JSON or the command line. `slack check` and `serve` capture and unset
 both; logging and health redaction retain the exact secrets. The runner, manager, intake, publisher,
 notify, browser, `az`, and `gh` launchers strip both independently. With only the bot token, `serve`
-continues to send link-only notices.
+continues to send link-only notices. Slack does not support `--secret-file` delivery for its tokens;
+`--secret-files-only` rejects either direct token, so do not use that mode with a Slack block.
 
 Configure the instance:
 

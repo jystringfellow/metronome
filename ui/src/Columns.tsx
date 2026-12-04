@@ -3,7 +3,7 @@ import { useContext } from 'react';
 import { stages, type Ask, type Board, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, validRepo, type Lookup, type Stage } from './derive';
-import { emptyStage, workstreamLoops } from './Health';
+import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
 import { proposalText } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
@@ -32,10 +32,11 @@ export function RunView({ run, state, now, leaseSeconds, full }: {
   const expired = lease === 'lease-expired';
   const countdown = expired ? `expired ${duration(-left)} ago · stale` :
     `${duration(Math.ceil(left))} left${lease === 'lease-expiring' ? ' · expiring' : ''}`;
+  const wrapChip = { height: 'auto', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25, lineHeight: 1.3 } };
   return <Stack gap={0.5} mt={1}>
     <Stack direction="row" gap={0.75} flexWrap="wrap">
-      <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" />
-      <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" />
+      <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" sx={wrapChip} />
+      <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" sx={wrapChip} />
       {expired && <Chip data-tone="danger" label="Stale lease" size="small" />}
     </Stack>
     {full && run.started_at && <Typography color="text.secondary">Started <RelativeTime at={run.started_at} /></Typography>}
@@ -213,7 +214,7 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       <AccordionDetails sx={{ pt: 0 }}><Stack spacing={1}>{cards(entries)}</Stack></AccordionDetails>
     </Accordion>;
   }
-  return <Stack id="columns" direction="row" gap={2} sx={{ overflowX: 'auto', pb: 2,
+  return <Stack id="columns" direction="row" gap={1.5} sx={{ overflowX: 'auto', pb: 2,
     '@media (max-width: 767px)': { flexDirection: 'column' } }}>
     {stages.map((stage, index) => {
       const key = stage.toLowerCase() as Lowercase<typeof stage>;
@@ -223,13 +224,16 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       const [allPrimary, allSecondary] = totals[index];
       const shown = stage === 'Ready' ? primary.slice(0, 20) : primary;
       return <Paper key={stage} data-stage={key} role="group" aria-label={`${stage}: ${used} of ${limit} used`}
-        elevation={0} sx={{ flex: '1 0 220px', minWidth: 0, p: 1.5, bgcolor: theme => theme.palette.surface2,
+        elevation={0} sx={{ flex: '1 1 180px', minWidth: 175, p: 1.5, bgcolor: theme => theme.palette.surface2,
           border: '1px solid var(--border)',
-          '@media (max-width: 767px)': { flexBasis: 'auto' } }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
-          <Typography id={`stage-${key}`} component="h2" variant="h6" sx={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text)' }}>
-            {stage}
-          </Typography>
+          '@media (max-width: 767px)': { flexBasis: 'auto', minWidth: 0 } }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" gap={0.5} pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
+          <Stack direction="row" alignItems="center" gap={0.25} minWidth={0}>
+            <Typography id={`stage-${key}`} component="h2" variant="h6" sx={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text)' }}>
+              {stage}
+            </Typography>
+            <StageHealthDot stage={stage} loops={loops} />
+          </Stack>
           <CapacityChip stream={workstream} stage={stage} />
         </Stack>
         <Stack spacing={1} mt={1.25}>

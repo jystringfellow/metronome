@@ -48,4 +48,13 @@ func TestSlackCommandDisabledWithoutEffectiveAuth(t *testing.T) {
 			}
 		})
 	}
+	t.Run("legacy bot-only serve", func(t *testing.T) {
+		t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+		t.Setenv("METRONOME_SLACK_APP_TOKEN", "")
+		var diagnostics strings.Builder
+		args := []string{"serve", "--config", path, "--db", filepath.Join(t.TempDir(), "test.db"), "--addr", "no-port"}
+		if code := Run(t.Context(), args, io.Discard, &diagnostics); code != 1 || !strings.Contains(diagnostics.String(), "missing port in address") {
+			t.Fatalf("bot-only configuration did not reach the listener: exit %d: %s", code, diagnostics.String())
+		}
+	})
 }

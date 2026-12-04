@@ -14,14 +14,17 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
+func TestServeRedactsSlackTokensAfterUnsetAlongsideFileSecret(t *testing.T) {
 	const token = "slack-token-sentinel"
 	const appToken = "slack"
+	const fileToken = "example-file-secret"
+	clearSecretTestEnv(t)
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", token)
 	t.Setenv("METRONOME_SLACK_APP_TOKEN", appToken)
+	writeSecretTestFile(t, "GH_TOKEN", fileToken)
 	var logs bytes.Buffer
 	app := &app{errOut: &logs, now: time.Now}
-	if err := app.serve(t.Context(), []string{"--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil {
+	if err := app.serve(t.Context(), []string{"--secret-file", "GH_TOKEN", "--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil {
 		t.Fatal("serve unexpectedly accepted a missing configuration file")
 	}
 	if _, found := os.LookupEnv("METRONOME_SLACK_BOT_TOKEN"); found {
@@ -33,7 +36,9 @@ func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
 	health := supervise.NewHealth(time.Now, app.redact)
 	supervise.Run(t.Context(), []supervise.Loop{{
 		Name: "example", Redact: app.redact, Every: time.Minute,
-		Round: func(context.Context) error { return errors.New("diagnostic: " + token + "/" + appToken) },
+		Round: func(context.Context) error {
+			return errors.New("diagnostic: " + token + "/" + appToken + "/" + fileToken)
+		},
 	}}, supervise.Options{
 		Health: health, Err: &logs,
 		Wait: func(context.Context, time.Duration) error { return context.Canceled },
@@ -43,8 +48,9 @@ func TestServeRetainsSlackTokenRedactionAfterUnset(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, result := range []string{string(report), logs.String()} {
-		if strings.Contains(result, token) || strings.Contains(result, appToken) || !strings.Contains(result, "diagnostic: [redacted]/[redacted]") {
-			t.Fatal("supervised health or log did not redact the captured Slack token")
+		if strings.Contains(result, token) || strings.Contains(result, appToken) || strings.Contains(result, fileToken) ||
+			!strings.Contains(result, "diagnostic: [redacted]/[redacted]/[redacted]") {
+			t.Fatal("supervised health or log did not redact the Slack and file tokens")
 		}
 	}
 }

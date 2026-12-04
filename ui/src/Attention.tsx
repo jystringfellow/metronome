@@ -1,51 +1,77 @@
-import { Box, Chip, Link, Paper, Stack, Typography } from '@mui/material';
+import { Box, Button, Chip, Link, Paper, Stack, Typography } from '@mui/material';
+import { useState } from 'react';
 import type { Board, Item } from './api';
 import { leaseState, subjectItem, type Lookup } from './derive';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
-export type AttentionRow = { item?: Item; key: string; text: string };
+export type AttentionKind = 'ask' | 'lease' | 'slice' | 'reviewer';
+export type AttentionRow = { item?: Item; key: string; kind: AttentionKind; text: string };
 
 export function attentionRows(board: Board, lookup: Lookup, now: number): AttentionRow[] {
   const rows: AttentionRow[] = [];
-  function add(item: Item | undefined, key: string, text: string) {
-    if (item) rows.push({ item, key, text });
+  function add(item: Item | undefined, key: string, kind: AttentionKind, text: string) {
+    if (item) rows.push({ item, key, kind, text });
   }
   for (const ask of board.flags) {
     const item = subjectItem(ask.subject, lookup);
     const pr = (ask.ask === 'merge' || ask.ask === 'review') && lookup.slices.get(ask.subject.id)?.pr;
     const readiness = ask.ask === 'merge' ? 'ready to merge' : 'ready for human review';
     const action = item?.release_signoff === ask.id ? 'sign-off' : ask.ask === 'approve' ? 'approval' : 'an answer';
-    add(item, `flag:${ask.id}`, pr ? `${ask.owner} · ${ask.subject.id} ${readiness} ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
+    add(item, `flag:${ask.id}`, 'ask', pr ? `${ask.owner} · ${ask.subject.id} ${readiness} ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
   }
   for (const run of [...board.runs, ...(board.plan_runs ?? []), ...(board.release_runs ?? [])]) {
     const { state } = leaseState(run, now, board.lease_seconds);
-    if (state) add(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id), `lease:${run.id}`,
+    if (state) add(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id), `lease:${run.id}`, 'lease',
       `${run.id} · ${state === 'lease-expired' ? 'stale lease' : 'lease expiring soon'}`);
   }
   for (const slice of board.slices.filter(slice => slice.status !== 'merged')) {
     if (slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
-      add(lookup.items.get(slice.item_id), `slice:${slice.id}`, `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
+      add(lookup.items.get(slice.item_id), `slice:${slice.id}`, 'slice', `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
     }
   }
   for (const [name, used] of Object.entries(board.usage?.per_approver ?? {})) {
     const limit = board.limits?.per_approver ?? 0;
-    if (used > limit) rows.push({ key: `reviewer:${name}`, text: `${name} · over reviewer cap (${used}/${limit})` });
+    if (used > limit) rows.push({ key: `reviewer:${name}`, kind: 'reviewer', text: `${name} · over reviewer cap (${used}/${limit})` });
   }
   return rows;
 }
 
+export function attentionSummary(rows: AttentionRow[]): string {
+  if (!rows.length) return 'nothing waiting';
+  const counts: Record<AttentionKind, number> = { ask: 0, lease: 0, slice: 0, reviewer: 0 };
+  for (const row of rows) counts[row.kind]++;
+  const parts: string[] = [];
+  if (counts.ask) parts.push(`${counts.ask} ${counts.ask === 1 ? 'ask' : 'asks'}`);
+  if (counts.lease) parts.push(`${counts.lease} ${counts.lease === 1 ? 'lease' : 'leases'}`);
+  if (counts.slice) parts.push(`${counts.slice} ${counts.slice === 1 ? 'blocked slice' : 'blocked slices'}`);
+  if (counts.reviewer) parts.push(`${counts.reviewer} over cap`);
+  return parts.join(' · ');
+}
+
 export function Attention({ board, lookup, selection, now }: { board: Board; lookup: Lookup; selection: Selection; now: number }) {
+  const [open, setOpen] = useState(false);
   const rows = attentionRows(board, lookup, now);
   return <Box id="attention">{!!rows.length && <Paper component="section" variant="outlined"
-    sx={{ p: 2, borderColor: 'var(--focus)', bgcolor: 'var(--surface)' }}>
-    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} mb={1}>
-      <Typography component="h2" variant="h6" sx={{ textTransform: 'uppercase', fontSize: '0.75rem', letterSpacing: '0.06em', color: 'var(--accent-text)' }}>
-        Needs attention · {rows.length}
-      </Typography>
-      <Chip size="small" data-tone="warn" label={`${rows.length} waiting`} />
+    sx={{ px: 2, py: 1.25, borderColor: 'var(--focus)', bgcolor: 'var(--surface)' }}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+      <Stack direction="row" alignItems="center" gap={1} minWidth={0} flex={1}>
+        <Box component="span" aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'var(--focus)', flex: 'none' }} />
+        <Typography component="h2" variant="h6" sx={{ textTransform: 'uppercase', fontSize: '0.75rem', letterSpacing: '0.06em', color: 'var(--accent-text)', flex: 'none' }}>
+          Needs attention · {rows.length}
+        </Typography>
+        {!open && <Typography variant="body2" color="text.secondary" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {rows[0].text}{rows.length > 1 ? ` (+${rows.length - 1} more)` : ''}
+        </Typography>}
+      </Stack>
+      <Stack direction="row" alignItems="center" gap={1}>
+        <Chip size="small" data-tone="warn" label={`${rows.length} waiting`} />
+        <Button data-key="attention:toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide' : 'Show'}
+        </Button>
+      </Stack>
     </Stack>
-    <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+    {open && <Box component="ul" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
       {rows.map(({ item, key, text }) => <Box component="li" key={key} sx={{
         display: 'flex', alignItems: 'center', gap: 1, pt: 0.75, borderTop: '1px solid var(--border)',
         '&:first-of-type': { pt: 0, borderTop: 0 },
@@ -55,6 +81,6 @@ export function Attention({ board, lookup, selection, now }: { board: Board; loo
           selection={{ ...selection, workstream: item.workstream, item: item.id }}>{text}</BoardLink> :
           <Link href="#reviewers" underline="hover">{text}</Link>}
       </Box>)}
-    </Box>
+    </Box>}
   </Paper>}</Box>;
 }
