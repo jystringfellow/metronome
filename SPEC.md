@@ -440,8 +440,10 @@ records and pending proposals whose pins are not on the board. See [proposed act
 for permissions and audit visibility.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
-(no serve flag). The server checks startup readiness, run-token and trusted local requests first,
-then disabled board mode and public reads. Enabled session routes and marked POSTs require the
+(no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
+path, query, fragment or user info. Omit default ports; other ports must be decimal from 1 to 65535
+without leading zeros. An empty port is invalid. The server checks startup readiness, run-token and
+trusted local requests first, then disabled board mode and public reads. Enabled session routes and marked POSTs require the
 configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
@@ -451,6 +453,22 @@ the existing command rules. Plan approval requires the displayed proposal revisi
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
+before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
+
+Pending device flows are capped at 4 per client IP and 64 per replica, including discovery and
+uncollected completions. IPv6 keys use the full address, IPv4-mapped addresses use the equivalent IPv4
+address, and missing or invalid peers share one bucket. Pending flows expire at the earliest of
+`auth.board_sign_in_timeout` from registration (15m by default; 1m–1h in whole seconds), issuer expiry,
+and idle time of the greater of 60 seconds or three times the current issuer polling interval, including
+`slow_down`. Only a live unfinished browser poll renews idle time. Expiry removes the slot and cancels
+issuer work without waiting for another browser request.
+
+`auth.trusted_proxies` opts in to `X-Forwarded-For` from listed direct peers solely for rate-limit keying.
+Walk the ordered chain from right to left, skip trusted CIDRs and use the first untrusted IP. A malformed
+hop encountered during the walk or a chain with no untrusted IP falls back to the peer. Forwarded
+headers are untrusted everywhere else, including for identity, authorization and origin checks.
+Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry

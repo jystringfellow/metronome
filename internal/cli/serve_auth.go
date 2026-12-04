@@ -68,11 +68,13 @@ func (a *app) serviceAuth(ctx context.Context, cfg *instance.Auth) api.AuthOptio
 		fmt.Fprintf(a.errOut, "auth: OIDC issuer %s, audience %s, actor claim %s\n", cfg.Issuer, cfg.Audience, cfg.ActorClaim)
 	}
 	return api.AuthOptions{
-		Authenticator:  oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, Mapping: oidc.Mapping{Claim: cfg.ActorClaim, Domain: cfg.ActorDomain}}},
-		Config:         api.AuthConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
-		AnonymousReads: cfg.AnonymousReads,
-		BoardOrigin:    cfg.BoardOrigin,
-		Context:        ctx,
-		Now:            a.now,
+		Authenticator:      oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, Mapping: oidc.Mapping{Claim: cfg.ActorClaim, Domain: cfg.ActorDomain}}},
+		Config:             api.AuthConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
+		AnonymousReads:     cfg.AnonymousReads,
+		BoardOrigin:        cfg.BoardOrigin,
+		BoardSignInTimeout: cfg.BoardSignInDuration(),
+		TrustedProxies:     cfg.TrustedProxyPrefixes(),
+		Context:            ctx,
+		Now:                a.now,
 	}
 }

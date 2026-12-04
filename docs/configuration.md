@@ -111,9 +111,15 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
   fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
-  requires `client_id`. It must be the external HTTPS origin (HTTP only on loopback), with no path,
-  even `/`, query, fragment or user info. It is instance-file only; there is no `--auth-board-origin`
-  serve flag. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  requires `client_id`. It must be the exact external HTTPS origin (HTTP only on loopback), with a
+  lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
+  HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's
+  trailing colon. `board_sign_in_timeout` limits pending device sign-in from registration; it defaults
+  to `15m` and accepts whole-second durations from `1m` through `1h`. `trusted_proxies` is an optional
+  list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
+  peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
+  supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
+  only, with no serve flags. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. See [authentication](authentication.md#board-sign-in).
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using

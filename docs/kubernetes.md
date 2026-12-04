@@ -152,11 +152,17 @@ session and proxy identity headers are not Metronome credentials.
 
 To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
 HTTPS origin, not the internal service address. The chart runs one replica: a pod restart drops
-board sessions, so users must sign in again. Enable the setting on staging first. Use the real
-ingress to verify device sign-in, a revision-pinned approval and its audit identity, and a CLI bearer
-command. Rehearse rollback by removing `auth.board_origin` and restarting: `/v1/session/*` must
-return `404` and the board and CLI must load as before. Enable production only after staging and
-review gates pass.
+board sessions, so users must sign in again. When `authProxy.enabled` and `config.auth.board_origin`
+are set, the chart defaults `config.auth.trusted_proxies` to `["127.0.0.1/32", "::1/128"]` unless
+you supply a list. An explicit `[]` opts out. Add ingress CIDRs only if those actual infrastructure
+hops appear in the sanitized `X-Forwarded-For` chain and can be trusted to preserve it; see the
+[proxy-chain contract](authentication.md#board-sign-in). Rate-limit `POST /v1/session/start` at the ingress.
+
+Enable the setting on staging first. Use the real ingress to verify that two clients land in separate
+sign-in buckets, and check device sign-in, a revision-pinned approval and its audit identity, and a CLI
+bearer command. Rehearse rollback by removing `config.auth.board_origin`, `config.auth.board_sign_in_timeout`
+and `config.auth.trusted_proxies` and redeploying: `/v1/session/*` must return `404` and the board and
+CLI must load as before. Enable production only after staging and review gates pass.
 For auth-off deployments, follow the [trusted actor header requirements](authentication.md#workstream-management).
 
 The optional sidecar is proxy-neutral. Supply a pinned proxy image that accepts the configured arguments

@@ -1,4 +1,8 @@
 {{- $config := deepCopy .Values.config -}}
+{{- $auth := get $config "auth" | default dict -}}
+{{- if and .Values.authProxy.enabled (get $auth "board_origin") (not (hasKey $auth "trusted_proxies")) -}}
+{{- $_ := set $auth "trusted_proxies" (list "127.0.0.1/32" "::1/128") -}}
+{{- end -}}
 {{- if .Values.branding.existingConfigMap -}}
 {{- $brand := $config.branding | default dict -}}
 {{- range $field, $key := .Values.branding.files -}}

@@ -36,6 +36,7 @@ type Issuer struct {
 	Kid     atomic.Pointer[string]
 	Device  func(url.Values) map[string]any
 	Token   func(url.Values) map[string]any
+	Hook    func(*http.Request)
 }
 
 func New(t testing.TB) *Issuer {
@@ -44,6 +45,9 @@ func New(t testing.TB) *Issuer {
 	i.Rotate("first")
 	rsaKey, ec := keys()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.Hook != nil {
+			i.Hook(r)
+		}
 		var response any
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
