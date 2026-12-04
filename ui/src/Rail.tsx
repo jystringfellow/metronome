@@ -1,4 +1,4 @@
-import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
+import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Chip, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
 import { createContext, useContext, useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
 import type { Board, Item, Workstream } from './api';
 import { active } from './derive';
@@ -23,6 +23,9 @@ export function Star({ name, preferences }: { name: string; preferences: Prefere
 
 export type StreamCount = { ws: Workstream; activeCount: number; mineCount: number; runs: number; asks: number };
 export const hasIdentity = (value: string) => value.split(',').some(name => name.trim());
+function identityTokens(value: string) {
+  return value.split(',').map(name => name.trim()).filter(Boolean);
+}
 export function EmptyFinder({ filter, identity, query, focusMe, surface }: {
   filter?: Filter; identity: string; query: string; focusMe: () => void; surface: string;
 }) {
@@ -41,12 +44,19 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
 }) {
   const [identity, setIdentity] = useState(preferences.identity);
   useEffect(() => setIdentity(preferences.identity), [preferences.identity]);
-  function save() {
+  function save(nextValue = identity) {
     if (actor !== undefined) return;
-    const trimmed = identity.trim();
+    const trimmed = nextValue.trim();
     setIdentity(trimmed);
     if (trimmed !== preferences.identity) preferences.setIdentity(trimmed);
   }
+  function removeIdentity(index: number) {
+    if (actor !== undefined) return;
+    const remaining = identityTokens(identity).filter((_, position) => position !== index).join(', ');
+    setIdentity(remaining);
+    preferences.setIdentity(remaining);
+  }
+  const meTokens = identityTokens(actor ?? identity);
   const counts = new Map<string, number>();
   for (const item of labelsFrom.filter(active)) {
     for (const label of item.labels ?? []) counts.set(label, (counts.get(label) ?? 0) + 1);
@@ -54,17 +64,32 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
   const labels = [...counts].sort(([left, count], [right, other]) => other - count || left.localeCompare(right));
   if (selection.label && !counts.has(selection.label)) labels.unshift([selection.label, 0]);
   const labelLink = ([label, count]: [string, number]) => <BoardLink key={label} data-key={`label:${label}`}
+    underline="none"
+    sx={{
+      px: 1, py: 0.375, borderRadius: 'var(--radius-s)', fontSize: '0.8125rem', color: 'var(--muted)',
+      fontVariantNumeric: 'tabular-nums',
+      '&:hover': { bgcolor: 'var(--surface-2)', color: 'var(--text)' },
+      '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)', fontWeight: 600 },
+    }}
     selection={{ ...selection, item: undefined, label }} aria-current={selection.label === label ? 'page' : undefined}>{label} · {count}</BoardLink>;
   return <Drawer variant={narrow ? 'temporary' : 'permanent'} open={!narrow || shown} onClose={close}
     slotProps={{ transition: { onEnter: opened } }}
-    ModalProps={{ disableAutoFocus: true }} sx={{ flex: '0 0 256px', '& .MuiDrawer-paper': {
-      width: 256, position: narrow ? 'fixed' : 'relative', overflowWrap: 'anywhere',
+    ModalProps={{ disableAutoFocus: true }} sx={{ flex: '0 0 264px', '& .MuiDrawer-paper': {
+      width: 264, position: narrow ? 'fixed' : 'relative', overflowWrap: 'anywhere',
+      bgcolor: 'var(--surface)', borderRight: '1px solid var(--border)',
     } }}>
     <Stack component="nav" aria-label="Workstream finder" id="rail" spacing={2} p={2}>
       <TextField id="search" label="Search" size="small" value={query} onChange={event => setQuery(event.target.value)}
         slotProps={{ htmlInput: { 'aria-label': 'Find a workstream or item' } }} />
-      <Stack direction="row" gap={1} id="tabs">
+      <Stack direction="row" gap={0.75} id="tabs">
         {(['all', 'favorites', 'mine'] as const).map(filter => <BoardLink key={filter} data-key={`tab:${filter}`}
+          underline="none"
+          sx={{
+            px: 1.25, py: 0.5, borderRadius: '8px', fontSize: '0.8125rem', fontWeight: 600,
+            border: '1px solid var(--border)', color: 'var(--muted)',
+            '&:hover': { borderColor: 'var(--text)', color: 'var(--text)' },
+            '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)', borderColor: 'var(--focus)' },
+          }}
           selection={{ ...selection, workstream: explicitWorkstream, filter, item: undefined }}
           aria-current={(selection.filter ?? 'all') === filter ? 'page' : undefined}>{filter[0].toUpperCase() + filter.slice(1)}</BoardLink>)}
       </Stack>
@@ -72,13 +97,20 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
         {streams.map(({ ws, activeCount, mineCount }) => {
           const loops = workstreamLoops(board, ws.name);
           return <Box key={ws.name}>
-            <Stack direction="row" alignItems="center" gap={1}>
-              <BoardLink data-key={`ws:${ws.name}`} className="finder-link"
+            <Stack direction="row" alignItems="center" gap={0.75}>
+              <BoardLink data-key={`ws:${ws.name}`} className="finder-link mono" underline="none"
                 selection={{ ...selection, workstream: ws.name, item: undefined }}
-                sx={{ px: 0.5, '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' } }}
+                sx={{
+                  flex: 1, minWidth: 0, px: 1, py: 0.5, borderRadius: '8px', fontSize: '0.875rem', fontWeight: 600,
+                  color: 'var(--text)',
+                  '&:hover': { bgcolor: 'var(--surface-2)' },
+                  '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' },
+                }}
                 aria-current={selection.workstream === ws.name ? 'page' : undefined}
                 aria-describedby={loops.length ? `finder-health-${ws.name}` : undefined}>{ws.name}</BoardLink>
-              <Typography variant="caption" color="text.secondary">{selection.filter === 'mine' ? `${mineCount} mine` : activeCount}</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                {selection.filter === 'mine' ? `${mineCount} mine` : activeCount}
+              </Typography>
               <Star name={ws.name} preferences={preferences} />
             </Stack>
             <FinderHealth name={ws.name} loops={loops} />
@@ -86,24 +118,39 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
         })}
         {!streams.length && <EmptyFinder filter={selection.filter} identity={actor ?? preferences.identity}
           query={query} focusMe={focusMe} surface="finder" />}
-        {!!matches.length && <Stack className="search-results" spacing={0.5}>
-          <Typography component="h3" variant="subtitle2">Matching items</Typography>
-          {matches.map(item => <BoardLink key={item.id} className="finder-link" data-key={`search:${item.id}`}
+        {!!matches.length && <Stack className="search-results" spacing={0.5} sx={{ pt: 1, borderTop: '1px solid var(--border)' }}>
+          <Typography component="h3" variant="subtitle2" sx={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)' }}>
+            Matching items
+          </Typography>
+          {matches.map(item => <BoardLink key={item.id} className="finder-link" data-key={`search:${item.id}`} underline="hover"
             selection={{ ...selection, workstream: item.workstream, item: item.id }}>{item.ref} {item.title}</BoardLink>)}
         </Stack>}
       </Stack>
-      <TextField id="me" label="Me" size="small" value={actor ?? identity} helperText={actor !== undefined ?
-        'Signed-in board identity. Mine includes items you own or are assigned to.' : 'Your names: login, email or runner names, separated by commas. Kept in this browser.'}
-        autoComplete="off" slotProps={{ htmlInput: { spellCheck: false, readOnly: actor !== undefined } }}
-        onChange={event => setIdentity(event.target.value)} onBlur={save}
-        onKeyDown={event => { if (event.key === 'Enter') save(); }} />
-      {!!labels.length && <Stack id="labels" spacing={0.5}>
-        <BoardLink data-key="label:" selection={{ ...selection, item: undefined, label: undefined }}
+      <Stack spacing={0.75}>
+        <TextField id="me" label="Me" size="small" value={actor ?? identity} helperText={actor !== undefined ?
+          'Signed-in board identity. Mine includes items you own or are assigned to.' : 'Your names: login, email or runner names, separated by commas. Kept in this browser.'}
+          autoComplete="off" slotProps={{ htmlInput: { spellCheck: false, readOnly: actor !== undefined } }}
+          onChange={event => setIdentity(event.target.value)} onBlur={() => save()}
+          onKeyDown={event => { if (event.key === 'Enter') save(); }} />
+        {meTokens.length > 0 && <Stack id="me-chips" direction="row" flexWrap="wrap" gap={0.5}>
+          {meTokens.map((token, index) => <Chip key={`${token}:${index}`} size="small" data-tone="info" label={token}
+            onDelete={actor === undefined ? () => removeIdentity(index) : undefined} />)}
+        </Stack>}
+      </Stack>
+      {!!labels.length && <Stack id="labels" spacing={0.5} sx={{ pt: 1, borderTop: '1px solid var(--border)' }}>
+        <BoardLink data-key="label:" underline="none"
+          sx={{
+            px: 1, py: 0.375, borderRadius: 'var(--radius-s)', fontSize: '0.8125rem', color: 'var(--muted)',
+            '&:hover': { bgcolor: 'var(--surface-2)', color: 'var(--text)' },
+            '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)', fontWeight: 600 },
+          }}
+          selection={{ ...selection, item: undefined, label: undefined }}
           aria-current={!selection.label ? 'page' : undefined}>Any label</BoardLink>
         {labels.slice(0, 12).map(labelLink)}
-        {labels.length > 12 && <Accordion defaultExpanded={labels.slice(12).some(([label]) => label === selection.label)}>
-          <AccordionSummary>{labels.length - 12} more labels</AccordionSummary>
-          <AccordionDetails><Stack>{labels.slice(12).map(labelLink)}</Stack></AccordionDetails>
+        {labels.length > 12 && <Accordion disableGutters elevation={0} defaultExpanded={labels.slice(12).some(([label]) => label === selection.label)}
+          sx={{ bgcolor: 'transparent', border: '1px dashed var(--border)', borderRadius: '8px', '&::before': { display: 'none' } }}>
+          <AccordionSummary sx={{ minHeight: 36, fontSize: '0.8125rem', color: 'var(--muted)' }}>{labels.length - 12} more labels</AccordionSummary>
+          <AccordionDetails sx={{ pt: 0 }}><Stack spacing={0.5}>{labels.slice(12).map(labelLink)}</Stack></AccordionDetails>
         </Accordion>}
       </Stack>}
     </Stack>

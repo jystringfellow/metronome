@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -18,6 +19,12 @@ type forbiddenInboxTransport struct{ t *testing.T }
 func (transport forbiddenInboxTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	transport.t.Fatalf("held run reached tracker: %s %s", request.Method, request.URL.Path)
 	return nil, nil
+}
+
+func TestMCPRecordIDSegmentRejectsInvalidUTF8(t *testing.T) {
+	if segment, err := mcpRecordIDSegment("\xff", "proposal_id"); segment != "" || err == nil {
+		t.Fatalf("invalid UTF-8 returned segment %q, error %v", segment, err)
+	}
 }
 
 func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
@@ -40,9 +47,20 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	check(confirmedTool(session, "approve_plan", prepareApproval, commitApproval)(ctx, request, approvePlanInput{}))
 	check(confirmedTool(session, "send_back_plan", prepareSendBack, commitSendBack)(ctx, request, sendBackInput{ItemID: "I1"}))
 	check(session.startPlan(ctx, request, itemInput{ItemID: "I1"}))
+	check(session.handOff(ctx, request, handOffInput{From: "laptop", To: "cloud"}))
+	check(session.takeBackHandoff(ctx, request, takeBackInput{HandoffID: "H1"}))
 	check(confirmedTool(session, "drop_plan", prepareDropPlan, commitDropPlan)(ctx, request, itemInput{ItemID: "I1"}))
 	check(confirmedTool(session, "sign_off_release", prepareSignoff, commitSignoff)(ctx, request, inboxAskInput{}))
 	check(confirmedTool(session, "merge_pr", session.prepareMerge, session.commitMerge)(ctx, request, mergeInput{}))
+	check(verifiedConfirmedTool(session, "propose_action", prepareProposeAction, commitProposeAction)(ctx, request, proposeActionInput{}))
+	check(verifiedConfirmedTool(session, "confirm_proposal", prepareConfirmProposal, commitConfirmProposal)(ctx, request, proposalIDInput{}))
+	for _, op := range []string{"decline", "withdraw"} {
+		check(verifiedConfirmedTool(session, op+"_proposal", prepareCloseProposal(op), commitCloseProposal(op))(ctx, request, closeProposalInput{}))
+	}
+	check(verifiedConfirmedTool(session, "add_rule", prepareAddRule, commitAddRule)(ctx, request, addRuleInput{}))
+	for _, op := range []string{"remove", "share", "unshare", "copy"} {
+		check(verifiedConfirmedTool(session, op+"_rule", prepareRuleAction(op), commitRuleAction(op))(ctx, request, ruleIDInput{}))
+	}
 	check(confirmedTool(session, "change_owner", prepareChangeOwner, commitChangeOwner)(ctx, request, changeOwnerInput{}))
 	check(confirmedTool(session, "finish_release", prepareFinishRelease, commitFinishRelease)(ctx, request, itemInput{}))
 	check(confirmedTool(session, "assign_runner", prepareAssignRunner, commitAssignment)(ctx, request, assignRunnerInput{}))
@@ -57,8 +75,10 @@ func TestMCPCommitResult(t *testing.T) {
 	}{
 		{"plan_declined", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvPlanDeclined}},
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
+		{"planning_started", []string{flow.EvPlanStarted, flow.EvItemOwnerChanged, flow.EvActionClosed}},
 		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},
 		{"sent_back", []string{flow.EvPlanSentBack}},
+		{"owner_changed", []string{flow.EvItemOwnerChanged, flow.EvActionClosed}},
 		{"owner_changed", []string{flow.EvActionClosed, flow.EvItemOwnerChanged}},
 		{"released", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvReleaseDone}},
 		{"assigned", []string{flow.EvItemAssigned}},
@@ -70,7 +90,11 @@ func TestMCPCommitResult(t *testing.T) {
 				var events []mcpEvent
 				for index, kind := range test.types {
 					seq := int64(index + 1)
-					result.Events = append(result.Events, flow.Event{Seq: seq, Type: kind})
+					event := flow.Event{Seq: seq, Type: kind}
+					if kind == flow.EvActionClosed {
+						event.Data = json.RawMessage(`{"proposal_id":"P1","status":"stale"}`)
+					}
+					result.Events = append(result.Events, event)
 					events = append(events, mcpEvent{Seq: seq, Type: kind})
 				}
 				want := map[string]any{"changed": true, "status": test.status, "events": events}
@@ -80,6 +104,65 @@ func TestMCPCommitResult(t *testing.T) {
 				if got := mcpCommitResult(result); !reflect.DeepEqual(got, want) {
 					t.Fatalf("got %+v, want %+v", got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestMCPCommitRecordResults(t *testing.T) {
+	for _, test := range []struct{ event, data, idField, id, status string }{
+		{flow.EvActionProposed, `{"proposal_id":"P1"}`, "proposal_id", "P1", "proposed"},
+		{flow.EvActionConfirmed, `{"proposal_id":"P1"}`, "proposal_id", "P1", "confirmed"},
+		{flow.EvActionClosed, `{"proposal_id":"P1","status":"withdrawn"}`, "proposal_id", "P1", "withdrawn"},
+		{flow.EvRuleAdded, `{"rule_id":"N2","copied_from":{"rule_id":"N1"}}`, "rule_id", "N2", "added"},
+		{flow.EvRuleRemoved, `{"rule_id":"N1"}`, "rule_id", "N1", "removed"},
+		{flow.EvRuleShared, `{"rule_id":"N1"}`, "rule_id", "N1", "shared"},
+		{flow.EvRuleUnshared, `{"rule_id":"N1"}`, "rule_id", "N1", "unshared"},
+	} {
+		t.Run(test.event, func(t *testing.T) {
+			result := flow.Result{Duplicate: true, Events: []flow.Event{{Seq: 2, Type: test.event, Data: json.RawMessage(test.data)}}}
+			if test.event == flow.EvActionConfirmed {
+				result.Events = append([]flow.Event{{Seq: 1, Type: flow.EvFlagResolved}, {Type: flow.EvActionClosed, Data: json.RawMessage(`{"proposal_id":"P2","status":"stale"}`)}}, result.Events...)
+			}
+			output := mcpCommitResult(result)
+			if output[test.idField] != test.id || output["status"] != test.status || output["changed"] != true || output["duplicate"] != true ||
+				!reflect.DeepEqual(output["events"], newChange("", result).Events) {
+				t.Fatalf("unexpected result: %+v", output)
+			}
+		})
+	}
+	for _, primary := range []struct{ event, status string }{{flow.EvItemOwnerChanged, "owner_changed"}, {flow.EvPlanDropped, "dropped"}} {
+		result := flow.Result{Events: []flow.Event{
+			{Type: flow.EvActionClosed, Data: json.RawMessage(`{"proposal_id":"P2","status":"stale"}`)},
+			{Type: primary.event},
+		}}
+		if got := mcpCommitResult(result); got["status"] != primary.status || got["proposal_id"] != nil {
+			t.Fatalf("side-effect close changed the result: %+v", got)
+		}
+	}
+}
+
+func TestMCPHandoffCommitStatus(t *testing.T) {
+	release := flow.Event{Type: flow.EvRunClosed, Data: json.RawMessage(`{"via":"handoff"}`)}
+	expiry := flow.Event{Type: flow.EvRunClosed, Data: json.RawMessage(`{"reason":"lease_expired"}`)}
+	move := flow.Event{Type: flow.EvItemHandedOff}
+	restore := flow.Event{Type: flow.EvItemHandoffTakenBack}
+	for _, test := range []struct {
+		name, status string
+		events       []flow.Event
+	}{
+		{"release only", "runs_released", []flow.Event{release}},
+		{"mixed release first", "handed_off", []flow.Event{release, move}},
+		{"mixed move first", "handed_off", []flow.Event{move, release}},
+		{"take back", "taken_back", []flow.Event{restore}},
+		{"unrelated close", "", []flow.Event{expiry}},
+		{"no events", "", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := mcpCommitResult(flow.Result{Events: test.events})
+			status, _ := got["status"].(string)
+			if status != test.status || got["changed"] != (len(test.events) > 0) {
+				t.Fatal(got)
 			}
 		})
 	}

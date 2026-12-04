@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 var (
@@ -20,6 +21,26 @@ func globalEnvSecret(value string) bool {
 	return len(value) >= minSecretLength && strings.TrimSpace(value) != ""
 }
 
+func (a *app) takeSlackTokens() (bot, application string, err error) {
+	a.envSecrets = a.environmentSecrets()
+	take := func(name string) (string, error) {
+		value := os.Getenv(name)
+		if strings.TrimSpace(value) == "" {
+			value = ""
+		} else {
+			a.envSecrets = append(a.envSecrets, value)
+		}
+		return value, os.Unsetenv(name)
+	}
+	bot, botErr := take(processenv.SlackBotToken)
+	application, appErr := take(processenv.SlackAppToken)
+	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	if botErr != nil {
+		return "", "", botErr
+	}
+	return bot, application, appErr
+}
+
 func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
 	tokens := map[string]string{}
 	for _, profile := range profiles {
@@ -30,13 +51,15 @@ func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecret
 		if _, seen := tokens[name]; seen {
 			continue
 		}
-		value := os.Getenv(name)
+		value := a.secretLookup(name)
 		tokens[name] = value
 		if globalEnvSecret(value) {
 			a.envSecrets = append(a.envSecrets, value)
 			*connectorSecrets = append(*connectorSecrets, value)
 		}
-		_ = os.Unsetenv(name)
+		if _, delivered := a.fileSecrets[name]; !delivered {
+			_ = os.Unsetenv(name)
+		}
 	}
 	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
 	return tokens
@@ -61,10 +84,14 @@ func environmentSecrets(environ []string) []string {
 }
 
 func redactSecrets(value string, secrets []string) string {
+	var replacements []string
 	for _, secret := range secrets {
 		if secret != "" && strings.Contains(value, secret) {
-			value = strings.ReplaceAll(value, secret, "[redacted]")
+			replacements = append(replacements, secret, "[redacted]")
 		}
+	}
+	if len(replacements) != 0 {
+		value = strings.NewReplacer(replacements...).Replace(value)
 	}
 	if strings.Contains(value, "://") {
 		value = urlPassword.ReplaceAllString(value, "${1}[redacted]@")

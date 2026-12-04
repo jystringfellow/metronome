@@ -1,7 +1,7 @@
 import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { stages, useBoard, type Item, type Workstream } from './api';
-import { Attention } from './Attention';
+import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
 import { active, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
@@ -12,7 +12,9 @@ import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open,
 import { boardURL, useRoute, type Selection } from './route';
 import { boardPost, requestID, responseMessage } from './session';
 import { SignIn } from './SignIn';
+import { ProposalPanel } from './ProposalPanel';
 import { usePreferences } from './storage';
+import { ThemeModeContext } from './theme';
 
 const instanceName = document.querySelector<HTMLMetaElement>('meta[name="application-name"]')?.content || 'Metronome';
 
@@ -39,9 +41,34 @@ function Capacity({ stream }: { stream: Workstream }) {
   </Stack>;
 }
 
+function SummaryTile({ label, value, note, highlight }: { label: string; value: string | number; note: string; highlight?: boolean }) {
+  return <Paper variant="outlined" className={highlight ? 'tile needs' : 'tile'} sx={{
+    flex: '1 1 180px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 0.25,
+    px: 2,
+    py: 1.75,
+    bgcolor: 'var(--surface)',
+    borderColor: highlight ? 'var(--focus)' : 'var(--border)',
+  }}>
+    <Typography component="span" sx={{ color: 'var(--muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 600 }}>
+      {label}
+    </Typography>
+    <Typography component="span" sx={{
+      fontSize: '1.75rem', lineHeight: 1.2, fontWeight: 700, fontVariantNumeric: 'tabular-nums',
+      color: highlight ? 'var(--accent-text)' : 'var(--text)',
+    }}>
+      {value}
+    </Typography>
+    <Typography component="span" sx={{ color: 'var(--muted)', fontSize: '0.8125rem' }}>{note}</Typography>
+  </Paper>;
+}
+
 function Activity({ events, lookup, selection, mine, favorites }: {
   events: BoardEvent[]; lookup: Lookup; selection: Selection; mine: Set<string>; favorites: Set<string>;
 }) {
+  const [open, setOpen] = useState(false);
   let unplaced = 0;
   const entries = [];
   for (const event of events.slice().reverse()) {
@@ -56,12 +83,35 @@ function Activity({ events, lookup, selection, mine, favorites }: {
     if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream ?? '')) continue;
     if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
   }
-  return <Box component="section" id="events">
-    <Typography component="h2" variant="h6">Recent activity</Typography>
-    {entries.length ? <ol>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup }} />)}</ol> :
-      <Typography color="text.secondary">No matching events</Typography>}
-    {!!unplaced && <Typography color="text.secondary">{unplaced} recent events could not be placed in this view</Typography>}
-  </Box>;
+  const hasContent = entries.length > 0 || unplaced > 0;
+  return <Paper component="section" id="events" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: 'var(--border)' }}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"
+      sx={hasContent ? { cursor: 'pointer' } : undefined}
+      onClick={hasContent ? event => {
+        if (event.target instanceof Element && event.target.closest('a, button')) return;
+        setOpen(!open);
+      } : undefined}>
+      <Stack direction="row" alignItems="baseline" gap={1.25} flexWrap="wrap">
+        <Typography component="h2" variant="h6">Recent activity</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+          {entries.length ? <>{entries.length} {entries.length === 1 ? 'event' : 'events'} · latest <RelativeTime at={entries[0].event.at} /></> : 'No matching events'}
+        </Typography>
+      </Stack>
+      {hasContent && <Button data-key="events:toggle" aria-expanded={open} aria-controls="events-list"
+        aria-label={open ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setOpen(!open)}>
+        {open ? 'Hide' : 'Show'}
+      </Button>}
+    </Stack>
+    {open && <Box id="events-list" mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
+      {entries.length ? <Box component="ol" sx={{
+        m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.875rem',
+        '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' },
+        '& > li:first-of-type': { pt: 0, borderTop: 0 },
+      }}>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup }} />)}</Box> :
+        <Typography color="text.secondary">No matching events</Typography>}
+      {!!unplaced && <Typography color="text.secondary" mt={1}>{unplaced} recent events could not be placed in this view</Typography>}
+    </Box>}
+  </Paper>;
 }
 
 function visible(root: ParentNode, selector: string) {
@@ -74,6 +124,14 @@ export function App() {
   const preferences = usePreferences();
   const narrow = useMediaQuery('(max-width: 767px)');
   const [railOpen, setRailOpen] = useState(false);
+  const [desktopRailOpen, setDesktopRailOpen] = useState(() => {
+    try { return localStorage.getItem('metronome.rail') !== 'hidden'; } catch { return true; }
+  });
+  function toggleDesktopRail() {
+    const next = !desktopRailOpen;
+    setDesktopRailOpen(next);
+    try { localStorage.setItem('metronome.rail', next ? 'shown' : 'hidden'); } catch {}
+  }
   const [query, setQuery] = useState('');
   const focusTarget = useRef('');
   const previousItem = useRef<{ id: string; card?: string }>(null);
@@ -125,7 +183,15 @@ export function App() {
     if (target) target.focus();
     else {
       focusTarget.current = selector;
-      setRailOpen(true);
+      if (narrow) setRailOpen(true);
+      else {
+        setDesktopRailOpen(true);
+        try { localStorage.setItem('metronome.rail', 'shown'); } catch {}
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>(focusTarget.current || '#search')?.focus();
+          focusTarget.current = '';
+        });
+      }
     }
   }
   useLayoutEffect(() => {
@@ -187,7 +253,7 @@ export function App() {
     }
     document.addEventListener('keydown', keyboard);
     return () => document.removeEventListener('keydown', keyboard);
-  }, [route.item]);
+  }, [route.item, narrow]);
 
   const open: Open = (event, url, key) => {
     if (!plainClick(event)) return;
@@ -250,87 +316,154 @@ export function App() {
   const now = snapshot?.now ?? Date.now();
   const changes = snapshot?.changes;
 
+  const { mode, toggle: toggleTheme } = useContext(ThemeModeContext);
+  const nextMode = mode === 'dark' ? 'light' : 'dark';
+  const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now) : [];
+  const totalRuns = streams.reduce((sum, entry) => sum + entry.runs, 0);
+  const totalReady = streams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
+  const totalReview = streams.reduce((sum, entry) => sum + entry.ws.usage.review, 0);
+  const approverCap = board?.limits?.per_approver ?? 0;
+  const approverEntries = Object.entries(board?.usage?.per_approver ?? {}).sort();
+  const anyOverCap = approverEntries.some(([, used]) => used > approverCap);
+  const approverLine = approverEntries.map(([name, used]) => `${name} ${used}/${approverCap}${used > approverCap ? ' over cap' : ''}`).join(' · ');
+
   return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
     <AppBar position="static" color="default" elevation={0}>
-      <Toolbar sx={{ gap: 2, flexWrap: 'wrap', py: 1 }}><Brand home={home} />
-        <Typography id="host" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{location.host}</Typography>
-        {auth.state === 'signed-in' && <Chip data-auth="signed-in" label={`Signed in as ${auth.actor}`} />}
-        {auth.state === 'session' && <><Chip data-auth="session" label={`Signed in as ${auth.actor}`} />
-          <Button onClick={signOut} disabled={signingOut}>Sign out</Button></>}
-        {auth.state === 'anonymous' && <Chip data-auth="anonymous" label="Anonymous · read-only" />}
-        {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
-          <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut} />}
-        {connection && <Typography id="live" data-live={connection === 'Live' || undefined} color="text.secondary">{connection}</Typography>}
+      <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 1.25, px: { xs: 2, md: 3 }, justifyContent: 'space-between' }}>
+        <Stack direction="row" gap={1.5} alignItems="center" flexWrap="wrap">
+          <Brand home={home} />
+          <Typography id="host" variant="caption" color="text.secondary" className="mono" sx={{ overflowWrap: 'anywhere' }}>{location.host}</Typography>
+        </Stack>
+        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+          {connection && <Stack direction="row" alignItems="center" gap={0.75} sx={{
+            px: 1.5, py: 0.5, border: '1px solid var(--border)', borderRadius: '999px', bgcolor: 'var(--surface)',
+          }}>
+            <Box component="span" aria-hidden="true" sx={{
+              width: 8, height: 8, borderRadius: '50%',
+              bgcolor: connection === 'Live' ? 'var(--ok)' : 'var(--warn)',
+            }} />
+            <Typography id="live" data-live={connection === 'Live' || undefined} variant="body2" color="text.secondary">{connection}</Typography>
+          </Stack>}
+          {auth.state === 'signed-in' && <Chip size="small" data-auth="signed-in" label={`Signed in as ${auth.actor}`} />}
+          {auth.state === 'session' && <><Chip size="small" data-auth="session" label={`Signed in as ${auth.actor}`} />
+            <Button onClick={signOut} disabled={signingOut}>Sign out</Button></>}
+          {auth.state === 'anonymous' && <Chip size="small" data-auth="anonymous" label="Anonymous · read-only" />}
+          {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
+            <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut} />}
+          {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle-desktop" aria-expanded={desktopRailOpen} onClick={toggleDesktopRail}>
+            {desktopRailOpen ? 'Hide rail' : 'Workstreams'}
+          </Button>}
+          <Button id="mode" onClick={toggleTheme} aria-label={`Switch to ${nextMode} mode`}>
+            {nextMode === 'light' ? 'Light' : 'Dark'}
+          </Button>
+        </Stack>
       </Toolbar>
     </AppBar>
     <Stack direction="row" alignItems="flex-start">
-      {!signedOut && board && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
+      {route.proposal === undefined && !signedOut && board && (narrow || desktopRailOpen) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
-        {narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
+        {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
+        {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
+          actor={actor} active={!signingOut} updated={snapshot?.updated} refresh={() => { void controls.current?.refresh(true); }}
+          expired={() => controls.current?.requireSignIn('expired')} />}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
           Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
             auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
             'This board needs an authenticating proxy that adds a bearer; reload after signing in.'}
-        </Alert> : <>
-          <Stack direction="row" alignItems="center" gap={1}>
-            <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700}>{selected?.name ?? 'Workstream overview'}</Typography>
-            {selected && <Star name={selected.name} preferences={preferences} />}
+        </Alert> : route.proposal === undefined && <>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+            <Stack direction="row" alignItems="center" gap={1}>
+              <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected ? 'mono' : undefined}>
+                {selected?.name ?? 'Workstream overview'}
+              </Typography>
+              {selected && <Star name={selected.name} preferences={preferences} />}
+            </Stack>
+            {selected && board && full && <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
+              <Typography variant="body2" color="text.secondary">
+                Plan gate: {planGateText(selected.plan_gate)} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped · {full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown
+              </Typography>
+              <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
+            </Stack>}
           </Stack>
           {preferences.failed && <Alert severity="warning">Favorites and identity are not saved in this browser.</Alert>}
           {!board && !error && <CircularProgress aria-label="Loading board" />}
           {error && <Alert role="status" severity="warning">{snapshot ? `Not updated since ${snapshot.updated.toLocaleTimeString()}` : 'Not yet updated'}: {error}</Alert>}
           {board && full && scoped && lookup && <>
+            {!selected && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
+              <SummaryTile label="Workstreams" value={streams.length}
+                note={`of ${board.workstreams.length} total`} />
+              <SummaryTile label="Needs attention" value={attention.length} highlight={attention.length > 0}
+                note={attentionSummary(attention)} />
+              <SummaryTile label="Running" value={totalRuns}
+                note={`${totalReady} ready across view`} />
+              <SummaryTile label="In review" value={totalReview} highlight={anyOverCap}
+                note={approverLine || `approver cap ${approverCap}`} />
+            </Stack>}
             {route.label && !full.items.some(entry => entry.labels?.includes(route.label!)) && <Alert severity="warning">
               No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
             </Alert>}
             <Attention board={scoped} {...{ lookup, selection, now }} />
             <Box id="lanes">
-              {selected ? <Stack spacing={2}>
+              {selected ? <Stack spacing={1.5}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
-                <Capacity stream={selected} />
-                <Typography color="text.secondary">Plan gate: {planGateText(selected.plan_gate)}</Typography>
-                <Typography color="text.secondary">{full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped · {full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown</Typography>
-                <LastActivity event={snapshot.events.activity.get(selected.name)} lookup={lookup} />
-                <WorkstreamHealth board={board} name={selected.name} />
+                <WorkstreamHealth key={selected.name} board={board} name={selected.name} />
                 <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
               </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
                 selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>
                 {myWork.length > 0 && <Box component="section" className="my-work">
-                  <Typography component="h2" variant="h6">My work</Typography>
+                  <Typography component="h2" variant="h6" mb={1}>My work</Typography>
                   <Stack spacing={1}>{myWork.map(entry => <ItemCard key={entry.id} item={entry} {...{ lookup, selection, changes }} />)}</Stack>
                 </Box>}
-                {streams.length ? <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px, 100%), 1fr))' }}>
-                  {streams.map(({ ws, asks, runs, mineCount }) => <Paper component="section" className="overview-card" data-workstream={ws.name} key={ws.name} sx={{ p: 2 }}>
-                    <Stack direction="row" alignItems="center" gap={1}><Typography component="h2" variant="h6"><BoardLink
-                      selection={{ ...selection, workstream: ws.name, item: undefined }} data-key={`overview:${ws.name}`}>{ws.name}</BoardLink></Typography>
-                      <Star name={ws.name} preferences={preferences} /></Stack>
+                {streams.length ? <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))' }}>
+                  {streams.map(({ ws, asks, runs, mineCount }) => <Paper component="section" variant="outlined" className="overview-card" data-workstream={ws.name} key={ws.name}
+                    sx={{ p: 2, bgcolor: 'var(--surface)', borderColor: asks > 0 ? 'var(--focus)' : 'var(--border)', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+                      <Stack direction="row" alignItems="center" gap={1} minWidth={0}>
+                        <Box component="span" aria-hidden="true" sx={{
+                          width: 9, height: 9, borderRadius: '50%', flex: 'none',
+                          bgcolor: runs > 0 ? 'var(--ok)' : asks > 0 ? 'var(--focus)' : 'var(--muted)',
+                        }} />
+                        <Typography component="h2" variant="h6" className="mono">
+                          <BoardLink underline="hover" selection={{ ...selection, workstream: ws.name, item: undefined }} data-key={`overview:${ws.name}`}>{ws.name}</BoardLink>
+                        </Typography>
+                      </Stack>
+                      <Star name={ws.name} preferences={preferences} />
+                    </Stack>
                     <Capacity stream={ws} />
-                    <Typography color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
-                    <Typography color="text.secondary">{ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{identity ? ` · ${mineCount} mine` : ''}</Typography>
-                    <LastActivity event={snapshot.events.activity.get(ws.name)} lookup={lookup} />
+                    <Typography variant="body2" color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{identity ? ` · ${mineCount} mine` : ''}
+                    </Typography>
+                    <Box sx={{ pt: 1, borderTop: '1px solid var(--border)' }}>
+                      <LastActivity event={snapshot.events.activity.get(ws.name)} lookup={lookup} />
+                    </Box>
                   </Paper>)}
                 </Box> : <EmptyFinder {...empty} surface="overview" />}
               </Stack>}
             </Box>
-            <Box component="section" id="reviewers">
-              <Typography component="h2" variant="h6">Per approver (cap {board.limits?.per_approver ?? 0})</Typography>
-              <Typography color="text.secondary">{Object.entries(board.usage?.per_approver ?? {}).sort().map(([name, count]) =>
-                `${name} ${count}/${board.limits?.per_approver ?? 0}${count > (board.limits?.per_approver ?? 0) ? ' over cap' : ''}`).join(' · ') || 'No PRs in review'}</Typography>
-            </Box>
+            <Paper component="section" id="reviewers" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: anyOverCap ? 'var(--warn)' : 'var(--border)' }}>
+              <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+                <Typography component="h2" variant="h6">Per approver (cap {approverCap})</Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {approverLine || 'No PRs in review'}
+                </Typography>
+              </Stack>
+            </Paper>
             <Activity events={snapshot.events.recent} favorites={preferences.favorites} {...{ lookup, selection, mine }} />
           </>}
         </>}
         {!error && !signedOut && !!changes?.size && <Typography role="status" color="text.secondary">
           {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
         </Typography>}
-        <Typography id="updated" variant="caption" color="text.secondary">{snapshot ? `Last updated ${snapshot.updated.toLocaleTimeString()}` :
-          signedOut ? 'Not yet updated' : ''}</Typography>
+        <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)' }}>
+          {snapshot ? `Last updated ${snapshot.updated.toLocaleTimeString()}` : signedOut ? 'Not yet updated' : ''}
+        </Typography>
       </Stack>
     </Stack>
-    {!signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
+    {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
       events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut ? undefined : {
         actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
         expired: () => controls.current?.requireSignIn('expired'), checkSession: async () => { await controls.current?.checkSession(); },

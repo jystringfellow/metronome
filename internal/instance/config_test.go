@@ -3,6 +3,7 @@ package instance
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,7 +19,19 @@ import (
 func TestBoardOriginConfig(t *testing.T) {
 	for _, test := range []struct{ origin, client, invalid string }{
 		{"https://board.example.com", "board", ""},
+		{"https://board.example.com:8443", "board", ""},
 		{"http://127.0.0.1:8080", "board", ""},
+		{"http://[::1]", "board", ""},
+		{"https://Board.example.com", "board", "lowercase host"},
+		{"https://board.example.com:443", "board", "omit the scheme's default port"},
+		{"https://board.example.com:0443", "board", "omit the scheme's default port"},
+		{"http://127.0.0.1:80", "board", "omit the scheme's default port"},
+		{"http://127.0.0.1:00080", "board", "omit the scheme's default port"},
+		{"http://[::1]:80", "board", "omit the scheme's default port"},
+		{"https://board.example.com:08443", "board", "without leading zeros"},
+		{"https://board.example.com:70000", "board", "1–65535"},
+		{"https://board.example.com:0", "board", "1–65535"},
+		{"https://board.example.com:", "board", "remove the trailing colon"},
 		{"https://board.example.com", "", "requires client_id"},
 		{"http://board.example.com", "board", "must be an HTTPS origin"},
 		{"ftp://board.example.com", "board", "must be an HTTPS origin"},
@@ -32,11 +45,81 @@ func TestBoardOriginConfig(t *testing.T) {
 			config := fmt.Sprintf(`{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":%q,"board_origin":%q}}`, test.client, test.origin)
 			cfg, err := Parse(strings.NewReader(config))
 			if test.invalid != "" {
-				if err == nil || !strings.Contains(err.Error(), test.invalid) {
+				if err == nil || !strings.Contains(err.Error(), "board_origin") || !strings.Contains(err.Error(), test.invalid) {
 					t.Fatalf("got %v, want %q", err, test.invalid)
 				}
 			} else if err != nil || cfg.Auth == nil || cfg.Auth.BoardOrigin != test.origin {
 				t.Fatalf("unexpected auth config: %+v, %v", cfg.Auth, err)
+			}
+		})
+	}
+}
+
+func loadBoardAuth(t *testing.T, origin bool, fields string) (Config, error) {
+	t.Helper()
+	if origin {
+		fields += `,"board_origin":"https://board.example.com"`
+	}
+	path := filepath.Join(t.TempDir(), "instance.json")
+	config := `{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":"board"` + fields + `}}`
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path)
+}
+
+func TestBoardSignInTimeoutConfig(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 15 * time.Minute}, {`"1m"`, time.Minute}, {`"15m"`, 15 * time.Minute}, {`"1h"`, time.Hour},
+		{`"59s"`, 0}, {`"61m"`, 0}, {`"1m30.5s"`, 0}, {`"-1m"`, 0}, {`"invalid"`, 0}, {`""`, 0}, {`null`, 0}, {`60`, 0},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			fields := ""
+			if test.value != "" {
+				fields = `,"board_sign_in_timeout":` + test.value
+			}
+			cfg, err := loadBoardAuth(t, true, fields)
+			if test.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "board_sign_in_timeout must be a whole-second duration from 1m to 1h") {
+					t.Fatalf("expected timeout validation, got %v", err)
+				}
+			} else if err != nil || cfg.Auth.BoardSignInDuration() != test.want {
+				t.Fatalf("expected %v, got %+v, %v", test.want, cfg.Auth, err)
+			}
+			if test.value != "" {
+				if _, err := loadBoardAuth(t, false, fields); err == nil || !strings.Contains(err.Error(), "board_sign_in_timeout requires board_origin") {
+					t.Fatalf("expected missing origin error, got %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestTrustedProxiesConfig(t *testing.T) {
+	for _, test := range []struct {
+		value   string
+		origin  bool
+		want    []netip.Prefix
+		invalid string
+	}{
+		{`["127.0.0.1/32","::1/128","10.0.0.0/8"]`, true, []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("10.0.0.0/8")}, ""},
+		{`[]`, true, nil, ""}, {`[]`, false, nil, ""},
+		{`["127.0.0.1"]`, true, nil, "CIDR network"}, {`["10.0.0.1/8"]`, true, nil, "CIDR network"},
+		{`["::ffff:10.0.0.0/104"]`, true, nil, "CIDR network"}, {`[""]`, true, nil, "CIDR network"},
+		{`["::1/128","0:0:0:0:0:0:0:1/128"]`, true, nil, "duplicate network"},
+		{`["10.0.0.0/99"]`, true, nil, "CIDR network"}, {`["127.0.0.1/32"]`, false, nil, "requires board_origin"},
+	} {
+		t.Run(fmt.Sprintf("%t/%s", test.origin, test.value), func(t *testing.T) {
+			cfg, err := loadBoardAuth(t, test.origin, `,"trusted_proxies":`+test.value)
+			if test.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), "trusted_proxies") || !strings.Contains(err.Error(), test.invalid) {
+					t.Fatalf("expected trusted_proxies %q error, got %v", test.invalid, err)
+				}
+			} else if err != nil || !slices.Equal(cfg.Auth.TrustedProxyPrefixes(), test.want) {
+				t.Fatalf("expected %v, got %+v, %v", test.want, cfg.Auth, err)
 			}
 		})
 	}
@@ -1129,11 +1212,11 @@ func TestDispatcherConfig(t *testing.T) {
 	if got.Actor != "pat" || !got.Assigned || got.Concurrency != 1 || got.MaxFailures != 3 || got.Stage != "execute" || got.Interval() != 5*time.Minute || got.Idle != "30s" || got.MaxIdle != "5m" {
 		t.Fatal(got)
 	}
-	release, err := parse(base + `,"stage":"release"}`)
-	if err != nil || release.Workstreams[0].Dispatch[0].Stage != "release" {
+	release, err := parse(base + `,"stage":"release","remote":true}`)
+	if err != nil || release.Workstreams[0].Dispatch[0].Stage != "release" || !release.Workstreams[0].Dispatch[0].Remote {
 		t.Fatal(release, err)
 	}
-	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"release","open_pr":true`, `"stage":"release","remote":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
+	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"release","open_pr":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
 		if _, err := parse(base + "," + extra + "}"); err == nil {
 			t.Fatal(extra)
 		}

@@ -1558,11 +1558,15 @@ func checkTeamNotifyCommandEnv(fixture *teamNotifyFixture) {
 		fixture.t.Setenv(name+"_FILE", "example-unused-path")
 	}
 	fixture.t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-value")
+	fixture.t.Setenv("METRONOME_SLACK_APP_TOKEN", "example-slack-app-value")
+	fixture.t.Setenv("METRONOME_SLACK_APP_TOKEN_EXTRA", "example-keep-value")
 	wrap := func(args []string) []string {
 		return append([]string{"sh", "-ec", `
 			test "$EXAMPLE_ADAPTER_TOKEN" = example-adapter-value
 			test -z "${EXAMPLE_ADAPTER_TOKEN_FILE+x}${GH_TOKEN+x}${GH_TOKEN_FILE+x}"
 			test -z "${METRONOME_DB+x}${METRONOME_DB_FILE+x}${METRONOME_SLACK_BOT_TOKEN+x}"
+			test -z "${METRONOME_SLACK_APP_TOKEN+x}"
+			test "$METRONOME_SLACK_APP_TOKEN_EXTRA" = example-keep-value
 			exec "$@"
 		`, "team-adapter"}, args...)
 	}

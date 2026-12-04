@@ -71,11 +71,6 @@ func TestDispatchProfileUsage(t *testing.T) {
 	})
 	execute := map[string]any{"command": []string{"true"}}
 	invalid := e.file("bad.json", map[string]any{"version": 2})
-	invalidRelease := e.file("bad-release.json", map[string]any{
-		"version": 1, "runner": "laptop", "stages": map[string]any{
-			"plan": execute, "execute": execute, "release": map[string]any{"command": []string{"true"}, "remote": true},
-		},
-	})
 	valid := profileFile(e, map[string]any{"execute": execute})
 	for _, mode := range []string{"", "Exit", "stop"} {
 		path := e.file("bad-stop.json", map[string]any{
@@ -97,7 +92,6 @@ func TestDispatchProfileUsage(t *testing.T) {
 		{[]string{"--request-id", "example", "dispatch", "--profile", valid}, "generates its own request IDs"},
 		{[]string{"dispatch", "--profile", filepath.Join(e.dir, "missing.json")}, "missing.json"},
 		{[]string{"dispatch", "--profile", invalid}, "version must be 1"},
-		{[]string{"dispatch", "--profile", invalidRelease}, "stage release: remote is not supported for stage release"},
 	} {
 		if out, code := e.run("pat", tc.args...); code != 2 || !strings.Contains(out, tc.want) {
 			t.Fatalf("%v: exit %d: %s", tc.args, code, out)
@@ -133,6 +127,7 @@ func TestDispatchProfileRunsStages(t *testing.T) {
 			stages := map[string]any{}
 			wantExecute := flow.SliceQueued
 			if tc.execute {
+				e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 				e.ok("pat@example.com", "assign", executeID, "--runner", "laptop")
 				wantExecute = flow.SliceSubmitted
 				stages["execute"] = map[string]any{
@@ -157,21 +152,31 @@ printf 'plan stderr ready\nplan stderr tail' >&2`, "sh", planID, profilePlan},
 			}
 			if tc.release {
 				prepareProfileRelease(e, releaseID)
-				stages["release"] = map[string]any{
-					"workstream": "default",
-					"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = release
+				status := []string{"sh", "-ec", `test "$METRONOME_STAGE" = release
 test "$METRONOME_ITEM_ID" = "$1"
 test -z "$METRONOME_BRANCH_FILE"
 grep -q 'acme/app' "$METRONOME_BRIEF"
 grep -q "$2" "$METRONOME_BRIEF"
 printf '%s\n' '{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}' > "$METRONOME_RELEASE_FILE"
-printf 'release child\n'
-printf 'release stderr ready\nrelease stderr tail' >&2`, "sh", releaseID, releaseTestCommit},
+printf 'succeeded\n'
+printf 'release stderr ready\nrelease stderr tail' >&2`, "sh", releaseID, releaseTestCommit}
+				payload, err := json.Marshal(map[string]any{"task": "T1", "status": status})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stages["release"] = map[string]any{
+					"workstream": "default", "remote": true, "poll": "10ms",
+					"command": []string{"sh", "-ec", `printf '%s\n' "$1"`, "sh", string(payload)},
 				}
 			}
 			var out, errOut bytes.Buffer
 			deps := e.deps()
-			deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+			deps.Wait = func(_ context.Context, delay time.Duration) error {
+				if delay == 10*time.Millisecond {
+					return nil
+				}
+				return context.Canceled
+			}
 			code := cli.RunWithDeps(t.Context(), as("sam", "dispatch", "--profile="+profileFile(e, stages)), &out, &errOut, deps)
 			if code != 0 {
 				t.Fatalf("exit %d:\n%s%s", code, out.String(), errOut.String())
@@ -234,7 +239,7 @@ func assertProfileStage(t *testing.T, out, errOut, stage, subject, reason string
 	}
 	if !ok || !strings.HasPrefix(claim, runID+" claimed "+subject+" ") ||
 		!strings.Contains(errOut, stage+": metronome dispatch: run "+runID+" "+reason+"\n") ||
-		!strings.Contains(out, prefix+stage+" child\n") ||
+		(stage != "release" && !strings.Contains(out, prefix+stage+" child\n")) ||
 		!strings.HasSuffix(strings.Join(stderr, "\n"), stage+" stderr ready\n"+stage+" stderr tail\n"+closeMessage) {
 		t.Fatalf("missing prefixed output for %s:\n%s%s", stage, out, errOut)
 	}

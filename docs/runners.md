@@ -203,6 +203,9 @@ metronome unassign I1
 An assignment covers planning and all existing and future slices of the item, including rework. The board
 shows the runner and who assigned it. With sign-in on, the assigner is the mapped sign-in identity (for
 example, `pat@example.com`); otherwise it is the request actor (`--as`, `METRONOME_ACTOR` or `$USER`).
+Only the item owner, an owner of its workstream, or an instance operator can assign or unassign it.
+Workstream members will also be eligible once #233 lands. Run tokens are refused. Assign requires an
+open item; authorized people can unassign a closed item too.
 
 With the workstream setting `owner_on_claim: driver`, a planning claim that takes a source-owned item out
 of Ready can make its eligible assigner the owner. For unassigned work it can make the signed-in claimant
@@ -268,6 +271,28 @@ back. Take-back restores only assignments still marked with that handoff and ski
 closed items. It does not close destination claims or reclaim work for the source runner. Neither
 command accepts run tokens. Requests through the engine's execute path cannot reuse a handoff's
 request ID for another operation or use another operation's request ID for a handoff.
+
+To preview without writing, use the signed-in endpoints `GET /v1/handoffs/preview` (query parameters
+`from`, `to`, optional `workstream` and boolean `release_running`) and
+`GET /v1/handoffs/{id}/take-back/preview`. The first returns moves with current assignments, runs to
+release and skips; the second returns restore targets (including unassigned) and skips. Preview takes
+no note, does not run lease housekeeping or consume a request ID, and is not available to run tokens.
+Take-back preview requires the same permission as take-back itself.
+
+Send `expected: {"items":[...],"runs":[...]}` to `POST /v1/handoffs`, or `expected: {"items":[...]}` to
+`POST /v1/handoffs/{id}/take-back`, to require exactly the previewed IDs (in any order). The tracker
+compares them after housekeeping and returns 409 without handoff changes on a mismatch. Housekeeping
+can still record an expired lease. Omitting `expected` keeps the unconditioned behavior, including
+empty-body take-back.
+
+An `item_handed_off` payload identifies the item and new handoff, source and destination runners,
+workstream filter, note and previous assignment. A handoff `run_closed` payload identifies the run and
+item with `reason: released`, `via: handoff` and the associated handoff ID if any. A release-only batch
+can reference an existing handoff but does not create one. On conditioned handoffs, both payloads
+include `request` with `from`, `to`, `workstream`, `note`, `release_running` and the sorted `expected`
+IDs. This binds a retry to the original arguments and full committed set, not the current state.
+An unconditioned handoff or take-back stores no `request` object; a conditioned take-back retry checks
+the handoff ID and restored item IDs from its events.
 
 ## Plan gate
 
@@ -337,10 +362,13 @@ or records approval only if checks are green on the current snapshot head, even 
 
 Drafts are skipped by these policies, and unknown mergeability is retried next round. Red checks after approval
 are handled before reading the base for a branch update. The poller records a rerun attempt at most once per
-head and records each update attempt before calling GitHub. A different PR head or known base head allows a new
-update attempt, with a new ordinal even when a base returns to an earlier SHA. If the base cannot be read, the
-poller notes the failure, records checks as usual, and checks for an earlier attempt by PR head alone. The base
-is the one Metronome observed; the update itself only guards against the PR head changing.
+head and records each update attempt before calling GitHub. The poller reads the PR's base branch name and
+then its live tip via `git/ref/heads/{base}`. If either read fails, it notes the failure, records checks as
+usual, and matches earlier attempts by PR head alone rather than using the PR's reported base SHA. A new PR
+head or a different known base normally allows a new attempt, with a new ordinal even when a base returns to
+an earlier SHA. An in-flight, unrefused attempt recorded without a base matches any base at the same PR head
+until rework or refusal resolves the wait, or the PR head moves. The update itself only guards against the PR
+head changing.
 
 - A successful update request (HTTP 202) waits for the head to move. HTTP 422 queues rework immediately.
 - A permission HTTP 403 records GitHub's message and names Contents write as the documented requirement to
@@ -349,8 +377,11 @@ is the one Metronome observed; the update itself only guards against the PR head
   the note says that Metronome could not check. It does not claim which grants are missing.
 - A 403 whose message says “rate limit,” HTTP 429, server errors, and transport failures have unknown outcomes.
   The poller notes the unknown outcome without recording acceptance or immediately queuing rework. If the PR
-  is still behind at the same attempt after 15 minutes, rework says the head did not move after the request,
-  not that GitHub accepted it. An unchanged rerun result also queues rework after 15 minutes. Pending checks wait.
+  is still behind at the same attempt after 15 minutes, the timeout uses the attempt's original base
+  (even if empty) and ordinal, and says the head did not move, not that GitHub accepted the request.
+  After timeout rework or a confirmed 422, same-head resubmission still suppresses retries and duplicate
+  timeouts while the base is unreadable or unchanged; a different known base permits a fresh attempt.
+  An unchanged rerun result also queues rework after 15 minutes. Pending checks wait.
 
 Permission refusals queue rework at most once per observed base head per slice, even after resubmission or a
 tracker restart. A slice resubmitted after permission rework can try again, even at the same head and base.
@@ -935,8 +966,10 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override answers and are pinned with the revision after display. A changed answer that affects slices is refused before confirmation. |
 | `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. For an automatically approved plan, the inbox offers send-back and the tool asks for confirmation only for the owner of a plan not authored in the backlog, before any slice is claimed or has a PR. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Does not claim a run. |
+| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
+| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
+| `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 | `change_owner` | The current and new owner, plus board-visible asks that move. Pending proposals on them close as stale. |
@@ -944,18 +977,39 @@ specific item before managing its plan:
 | `assign_runner` | The item, its status, current runner and assigner, and the new runner. |
 | `unassign_runner` | The item, its status, and the runner assignment to clear. |
 | `ask_question` | The item or slice, ask type (`decide`, `answer`, `approve` or `verify`), recipient (default: item owner), and editable question. |
+| `propose_action` | An answer or plan approval to draft, with the resolved target, arguments and note. |
+| `confirm_proposal` | The pending proposal and its pinned question or plan revision, tier, slices and assumed decision answers. To override decision answers, use direct `approve_plan` instead. |
+| `decline_proposal`, `withdraw_proposal` | The proposal ID and an editable reason. |
+| `add_rule` | The workstream, trigger and approver filter. |
+| `remove_rule`, `share_rule`, `unshare_rule`, `copy_rule` | The workstream and rule ID, with settings if the rule is visible to you. |
+
+`--write` also adds these read-only tools:
+
+| Tool | What you see |
+| --- | --- |
+| `list_proposals` | Proposals you are a party to, or all proposals with non-party records redacted if you are an operator and set `all: true`. |
+| `get_proposal` | A proposal by ID, subject to tracker visibility. |
+| `list_rules` | Your rules in the named workstream, or the live shared rules with `shared: true`. |
+
+All [proposed action](proposals.md) and [personal rule](notify.md#personal-rules) tools need verified sign-in;
+`--write`, a trusted-local request or an actor header is not a verified sign-in.
 
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
+The handoff tools re-read the [handoff previews](#hand-off-to-another-runner) and send the confirmed
+sets as `expected`, so a change between the final read and the write also requires a new confirmation.
 
-Owner and direct release completion also check `expected_owner` or `expected_wait` at the tracker. For
-assignment, asking a question and starting a plan, the confirmation re-read is not atomic with the write.
+Owner changes and direct release completion also check `expected_owner` or `expected_wait` at the tracker.
+Plan start checks `expected_authored` there, pinning the ordered backlog-authored slices or explicitly
+pinning no proposal. Assignment and question writes only re-read the confirmed details before writing.
 Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
 or a running slice. Release reports and other fact-recording commands remain CLI-only.
 
 Confirmation protects against an agent acting through someone else's MCP client. It does not protect
 against a client the agent controls: an agent that can drive the client's form can confirm its own actions.
+Confirming in your own client grants no new permission. The form only permits sending an API call;
+the tracker separately decides whether the signed-in actor may apply a proposal or change a rule.
 
 `merge_pr` uses the person's cached `gh` login for `GH_HOST` (or `github.com`), never the host in an ask's
 link. It does not check that the GitHub account matches the tracker actor who owns the merge ask. This is
@@ -988,8 +1042,9 @@ with the wrapper's credentials.
 After hosted remote recovery, the host status command gets no run token. The remote agent can still
 use the original token it received at submit to ask on the same open run.
 
-Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` and get
-`METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and publish get no run token.
+Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN`,
+`METRONOME_SLACK_BOT_TOKEN` or `METRONOME_SLACK_APP_TOKEN` and get `METRONOME_CREDENTIALS=none` to skip
+the person's cache. Intake and publish get no run token.
 This default is not a sandbox: a same-user process can still read the user's configuration
 directory. See [authentication](authentication.md#run-tokens).
 
@@ -1006,8 +1061,8 @@ limits simultaneous runs in this process, not tracker-wide capacity. The tracker
 claim. There are no `--slice`, `--item` or global `--request-id` overrides. Each run has its own brief and
 files but **not its own checkout**: allocate a separate workspace per run ID before editing concurrently.
 Children have null stdin, separate process groups and output prefixed by run ID; dispatch status is on stderr.
-The usual lease (`--every 5m`) and close semantics apply. Where supported, `--remote` polls every 30s
-by default, and `--open-pr` is for execute runs only. Release dispatch is local and does not open PRs.
+The usual lease (`--every 5m`) and close semantics apply. `--remote` polls every 30s by default for
+execute, plan, and release. `--open-pr` is for execute runs only.
 
 On no work, no capacity, a conflict or a transient error, wait between half and all of `--idle` (30s),
 doubling the window up to `--max-idle` (5m). Completing a child can wake the wait; a claim resets the window.
@@ -1028,13 +1083,13 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
-It leaves recorded resumable remote execute and planning runs open for the next service to adopt.
+It leaves recorded resumable remote execute, planning, and release runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
 --runner RUNNER` (on one shell line), `dispatcher set WS NAME`, `dispatcher list WS --json`, or
 `dispatcher remove WS NAME`. `--stage` accepts `plan`, `execute` or `release`, with the same restrictions
-as standalone dispatch: release is local only, and `--open-pr` requires execute. Add and set use the same
+as standalone dispatch: remote polling is available for every stage, and `--open-pr` requires execute. Add and set use the same
 assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
 registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
@@ -1106,7 +1161,7 @@ If no stage names a workstream, dispatch skips the lookup.
 | `idle`, `max_idle` | Initial and maximum backoff windows. Defaults `30s` and `5m`. |
 | `max_failures` | Stop this stage after this many consecutive failures. Default `3`. |
 | `every` | Lease renewal interval. Default `5m`. |
-| `remote`, `poll` | Not for release. Remote mode defaults to `false`. `poll` requires `remote` and defaults to `30s` in that mode. |
+| `remote`, `poll` | Remote mode defaults to `false`. `poll` requires `remote` and defaults to `30s` in that mode. |
 | `open_pr`, `pr_base`, `draft` | Execute only. `open_pr` defaults to `false`; `pr_base` (repository default if empty) and `draft` (default `false`) apply only with `open_pr`. |
 
 Each dispatcher prefixes its output with its stage, then the run ID for child output (for example
@@ -1180,12 +1235,13 @@ using each brief comment ID at most once; see [review comments](#review-comments
 
 The [release brief](#release-work) contains `claim`, `item` (owner, confirmed tier, intent, details, criteria and
 labels), `prs` (repository, number, URL, merge commit and merge time), and `history` (earlier attempts
-and resolved failure asks). The command runs locally and gets `METRONOME_STAGE=release`,
+and resolved failure asks). The command gets `METRONOME_STAGE=release`,
 `METRONOME_ITEM_ID`, and `METRONOME_RELEASE_FILE` alongside `METRONOME_BRIEF`. It gets no branch,
 replies, plan or summary file.
 
 Write one `{"outcome":"released","summary":"…","evidence":"…"}` or `{"outcome":"failed","reason":"…"}`
-object to `METRONOME_RELEASE_FILE` and exit zero. Either recorded outcome counts as dispatch success.
+object to `METRONOME_RELEASE_FILE` and exit zero. In remote mode the status adapter writes the file
+before returning `succeeded`. Either recorded outcome counts as dispatch success.
 A nonzero exit or an empty or invalid file drops the run. A `released` report for tier 2 or 3 raises
 a verify ask for the item owner. Runners must not sign off or use `metronome release-done`.
 
@@ -1238,12 +1294,13 @@ to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference i
 directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
 send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
 
-Hosted remote execute and planning dispatchers can opt in to restart recovery with the JSON literal
+Hosted remote execute, planning, and release dispatchers can opt in to restart recovery with the JSON literal
 `"resumable":true`. Omitting it or using any other value, including `"true"`, keeps the usual drop
-on shutdown. Standalone wrappers do not record recovery information, and release dispatchers are local only.
+on shutdown. Standalone wrappers do not record recovery information.
 The service stores the task reference and status arguments before polling. The status command must be able to
 run from a fresh run directory with the rebuilt stage-specific brief and current dispatcher environment. Use
-the new `$METRONOME_BRANCH_FILE` for a shipped branch or `$METRONOME_PLAN_FILE` for a plan. Do not embed temporary
+the new `$METRONOME_BRANCH_FILE` for a shipped branch, `$METRONOME_PLAN_FILE` for a plan, or
+`$METRONOME_RELEASE_FILE` for a release report. Do not embed temporary
 run paths in the task reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
 event log and backups contain the private arguments, but API event views and command results omit them.
 If recovery is refused because the task reference contains a credential or run directory, wrapper
@@ -1271,6 +1328,7 @@ For each status call, exit zero and write one line:
 | `running` | Keep polling; any reason is ignored. | — |
 | `succeeded` (execute) | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
 | `succeeded` (plan) | Propose the plan from the host plan file; drop if empty or invalid. After restart, propose as the original claimant without automatic approval. | 0 on successful close; 1 for an invalid plan |
+| `succeeded` (release) | Record `released` or `failed` from the host release file on the current release run. Drop with `invalid release report` if the file is empty or invalid. After restart, report on the original run as the claimant. | 0 for either recorded outcome; 1 for an invalid report |
 | `failed REASON` | Record the failure and drop. | 1 |
 | `cancelled REASON` | Record the cancellation and drop. | 1 |
 
@@ -1421,8 +1479,8 @@ slices that would change if the answer changed. Omit it when changing the answer
 Approval accepts the assumptions by default. The board displays them read-only. To override an answer, use
 `metronome plan approve I1 --revision N --decide K=TEXT`, repeating `--decide` as needed. Get `N` from the board
 or `my_inbox`; `K` is the 1-based decision number. The API takes `revision` and `decisions` entries with
-`decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts. In this
-slice a changed answer with `affects` also conflicts without changing the pending plan; use
+`decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts.
+A changed answer with `affects` also conflicts without changing the pending plan or its revision; use
 `metronome plan send-back I1 --reason TEXT` and explain what needs to change instead. Then claim planning
 again with `metronome next --stage plan --runner laptop --item I1`, revise the plan, and run
 `metronome plan propose I1 --run NEW --slices plan.json` using the new claim's run ID in place of `NEW`.
@@ -1432,6 +1490,7 @@ again with `metronome next --stage plan --runner laptop --item I1`, revise the p
 ```sh
 metronome next --stage release --runner releaser --workstream example --json
 metronome run --stage release --runner releaser --item I1 -- ./watch-deploy
+metronome run --stage release --runner releaser --remote --poll 10s -- ./submit-release
 ```
 
 An item must hold a Release slot and have all slices merged. Use `--item I1` to choose an item,
@@ -1458,8 +1517,10 @@ Write exactly one of these reports to the release file and exit zero:
 ```
 
 Either recorded outcome counts as a successful dispatch operation; the release itself may still have
-failed. A nonzero exit or an empty or invalid file drops the run. `--remote` and `--open-pr` are not
-available for release. To report under a standalone claim, use:
+failed. A nonzero exit or an empty or invalid file drops the run. In [remote mode](#run-on-a-remote-execution-platform),
+the status adapter writes the report to the current `METRONOME_RELEASE_FILE` before printing `succeeded`.
+The platform statuses `failed REASON` and `cancelled REASON` instead drop the run and count as dispatch
+failures, even if the adapter wrote a report. Release does not support `--open-pr`. To report under a standalone claim, use:
 
 ```sh
 metronome release report --run R7 --outcome released --summary "Deployment verified" --evidence https://example.com/deployments/42
@@ -1467,6 +1528,7 @@ metronome release report --run R7 --outcome failed --reason "Deployment did not 
 ```
 
 The wrapper sends `release report` with the fresh claim token on HTTPS or loopback when available.
+After hosted recovery it reports as the original claimant, without a run token or a new claim.
 For tiers 2 and 3 a successful report creates a verify ask in the owner's `inbox`. The owner uses
 `metronome answer FLAG "Signed off"` in a separate request without a run token. The owner may have
 launched the runner for a token-verified or historical run report. For a new report made without a
@@ -1490,15 +1552,22 @@ explicitly claim the item with `--item` to supersede the failure ask. Neither as
 or expiring a release claim returns the item to the queue without freeing its slot. Automatic claims
 prioritize retries after an answered failure ask or a first drop or lease expiry. After two drops
 or lease expiries without a report, the item goes behind other eligible release work until its next
-report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
-merge to finish by hand and close any open release run and item asks.
+report. `--item` can still claim it. After all the PRs merge, `metronome release-done ITEM` finishes by
+hand and closes any open release run and item asks. If the ask linked by `Item.ReleaseSignoff` is open,
+only that ask's owner or an instance operator may finish by hand. Otherwise the item owner, named
+approver, or an instance operator may finish, even while a release run is open. Generic `AskVerify`
+flags raised manually or through a run neither confer nor block this authority. Run tokens are refused.
+The run's history records that it was superseded, not a deployment report. A late platform result cannot create a report
+or an ask; a run superseded while the service was down is not polled after restart.
 
 Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
 ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,
 `{"kind":"verify","flag_id":"F3"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
-the tracker returns 409 and does not finish the release. The `release_done` event records the condition
-when supplied so an exact retry can return the original result. Omitting `expected_wait`, including a
-bodyless request or `{}`, retains the original behavior.
+the tracker returns 409 and does not finish the release. On a fresh POST the tracker checks authority
+first: an unauthorized actor gets 403 without processing lease expiry or checking the release state
+or wait. MCP can return 409 before it sends the POST if the target is stale or is not ready to finish.
+The `release_done` event records the condition when supplied so an exact same-actor retry can return
+the original result. A bodyless request or `{}` omits the wait check, not the authorization check.
 
 When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
 line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an

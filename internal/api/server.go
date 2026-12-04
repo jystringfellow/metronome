@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -46,6 +47,7 @@ type BoardProposal struct {
 	Source       string `json:"source"`
 	HandProposer string `json:"hand_proposer,omitempty"`
 	Revision     int64  `json:"revision"`
+	FlagID       string `json:"flag_id,omitempty"`
 }
 
 type BacklogRequest struct {
@@ -68,8 +70,9 @@ type PublisherAdvanceRequest struct {
 }
 
 type PlanStartRequest struct {
-	Workstream string `json:"workstream"`
-	ItemID     string `json:"item_id"`
+	Workstream       string                  `json:"workstream"`
+	ItemID           string                  `json:"item_id"`
+	ExpectedAuthored *flow.PlanStartAuthored `json:"expected_authored,omitempty"`
 }
 
 type PlanClaimRequest struct {
@@ -154,11 +157,16 @@ type AssignRequest struct {
 }
 
 type HandoffRequest struct {
-	From           string `json:"from"`
-	To             string `json:"to"`
-	Workstream     string `json:"workstream,omitempty"`
-	Note           string `json:"note,omitempty"`
-	ReleaseRunning bool   `json:"release_running,omitempty"`
+	From           string                `json:"from"`
+	To             string                `json:"to"`
+	Workstream     string                `json:"workstream,omitempty"`
+	Note           string                `json:"note,omitempty"`
+	ReleaseRunning bool                  `json:"release_running,omitempty"`
+	Expected       *flow.HandoffExpected `json:"expected,omitempty"`
+}
+
+type TakeBackRequest struct {
+	Expected *flow.TakeBackExpected `json:"expected,omitempty"`
 }
 
 func (req *HandoffRequest) UnmarshalJSON(data []byte) error {
@@ -415,19 +423,21 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
-		return eng.StartPlan(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID)
+		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.ExpectedAuthored)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
 		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
 	}))
+	mux.HandleFunc("GET /v1/handoffs/preview", s.handoffPreview)
+	mux.HandleFunc("GET /v1/handoffs/{id}/take-back/preview", s.takeBackPreview)
 	mux.HandleFunc("POST /v1/handoffs", command(func(r *http.Request, c call, req HandoffRequest) (flow.Result, error) {
 		if flow.HoldsRunToken(req.Note) || githubapp.Redact(req.Note) != req.Note {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "handoff note must not contain credentials"}
 		}
-		return eng.HandOff(r.Context(), c.actor, c.requestID, req.From, req.To, req.Workstream, req.Note, req.ReleaseRunning)
+		return eng.HandOffExpected(r.Context(), c.actor, c.requestID, req.From, req.To, req.Workstream, req.Note, req.ReleaseRunning, req.Expected)
 	}))
-	mux.HandleFunc("POST /v1/handoffs/{id}/take-back", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return eng.TakeBack(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	mux.HandleFunc("POST /v1/handoffs/{id}/take-back", command(func(r *http.Request, c call, req TakeBackRequest) (flow.Result, error) {
+		return eng.TakeBackExpected(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Expected)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/owner", command(func(r *http.Request, c call, req ItemOwnerRequest) (flow.Result, error) {
 		return eng.SetOwnerIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Owner, req.ExpectedOwner)
@@ -565,6 +575,18 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	return mux
 }
 
+func rejectReservedRequestID(w http.ResponseWriter, r *http.Request) bool {
+	for _, value := range r.Header.Values(HeaderRequestID) {
+		for key := range strings.SplitSeq(value, ",") {
+			if strings.HasPrefix(strings.TrimSpace(key), "slack:") {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "reserved idempotency key"})
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type call struct {
 	actor     string
 	requestID string
@@ -648,6 +670,37 @@ func decodeCommand[T any](fn func(r *http.Request, c call, req T) (flow.Result, 
 	}
 }
 
+func (s *server) handoffPreview(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid handoff preview query"})
+		return
+	}
+	var releaseRunning bool
+	if query.Has("release_running") {
+		releaseRunning, err = strconv.ParseBool(query.Get("release_running"))
+		if err != nil || len(query["release_running"]) != 1 {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "release_running must be a boolean"})
+			return
+		}
+	}
+	preview, err := s.eng.PreviewHandoff(r.Context(), r.Header.Get(HeaderActor), query.Get("from"), query.Get("to"), query.Get("workstream"), releaseRunning)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *server) takeBackPreview(w http.ResponseWriter, r *http.Request) {
+	preview, err := s.eng.PreviewTakeBack(r.Context(), r.Header.Get(HeaderActor), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("workstream")
 	var label string
@@ -684,7 +737,11 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 				if b.Proposals == nil {
 					b.Proposals = make(map[string]BoardProposal)
 				}
-				b.Proposals[it.ID] = BoardProposal{Source: it.ProposalSource, HandProposer: it.HandProposer, Revision: it.ProposalRevision}
+				proposal := BoardProposal{Source: it.ProposalSource, HandProposer: it.HandProposer, Revision: it.ProposalRevision}
+				if flag := st.Flags[it.ProposalFlag]; flag != nil && !flag.Closed {
+					proposal.FlagID = flag.ID
+				}
+				b.Proposals[it.ID] = proposal
 			}
 		}
 		for _, sl := range st.Slices {

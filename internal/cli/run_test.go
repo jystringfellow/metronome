@@ -327,13 +327,11 @@ func TestRunReleaseDropsOnEmptyInvalidOrNonzeroExit(t *testing.T) {
 	}
 }
 
-func TestReleaseWrappersRefuseExecuteAndRemoteOptions(t *testing.T) {
+func TestReleaseWrappersRefuseOpenPR(t *testing.T) {
 	e := newEnv(t)
 	for _, command := range []string{"run", "dispatch"} {
-		for _, opt := range []string{"--open-pr", "--remote"} {
-			if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", opt, "--", "true"); code != 2 {
-				t.Fatal(command, opt, code, out)
-			}
+		if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", "--open-pr", "--", "true"); code != 2 {
+			t.Fatal(command, code, out)
 		}
 	}
 }
@@ -563,6 +561,7 @@ func TestRunAssignedUsesCapturedAssigner(t *testing.T) {
 				e = newBriefEnv(t)
 			}
 			e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 			e.ok("pat@example.com", "assign", "I1", "--runner", "platform")
 			stdout, stderr, code := e.runOutput("sam", "run", "--stage", stage, "--runner", "platform", "--assigned", "--", "sh", "-ec",
 				`printf '%s\n' "$METRONOME_RUN_AS"; cat "$METRONOME_BRIEF"; `+output)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,9 @@ import (
 )
 
 const (
-	pendingLimit = 64
-	sessionLimit = 1024
+	pendingLimit     = 64
+	pendingPerClient = 4
+	sessionLimit     = 1024
 )
 
 type boardSessionKey struct{}
@@ -30,10 +32,116 @@ type boardSession struct {
 }
 
 type pendingFlow struct {
-	deadline time.Time
+	client   netip.Addr
+	hard     time.Time
+	issuer   time.Time
+	lastSeen time.Time
+	interval time.Duration
 	cancel   context.CancelFunc
+	stop     chan struct{}
+	poke     chan struct{}
 	done     bool
 	session  boardSession
+}
+
+func (p *pendingFlow) due() time.Time {
+	due := p.lastSeen.Add(max(time.Minute, 3*p.interval))
+	if p.hard.Before(due) {
+		due = p.hard
+	}
+	if !p.issuer.IsZero() && p.issuer.Before(due) {
+		due = p.issuer
+	}
+	return due
+}
+
+func (p *pendingFlow) rearmOnChange(previous time.Time) {
+	if p.due().Equal(previous) {
+		return
+	}
+	select {
+	case p.poke <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) removePending(key [sha256.Size]byte, pending *pendingFlow) {
+	if s.pending[key] == pending {
+		delete(s.pending, key)
+		pending.cancel()
+		close(pending.stop)
+	}
+}
+
+func (s *Service) watchPending(parent context.Context, key [sha256.Size]byte, pending *pendingFlow) {
+	for {
+		s.mu.Lock()
+		if s.pending[key] != pending {
+			s.mu.Unlock()
+			return
+		}
+		select {
+		case <-pending.poke:
+		default:
+		}
+		remaining := pending.due().Sub(s.boardNow())
+		if remaining <= 0 || parent.Err() != nil {
+			s.removePending(key, pending)
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+		var timer *time.Timer
+		var alarm <-chan time.Time
+		if s.auth.After != nil {
+			alarm = s.auth.After(remaining)
+		} else {
+			timer = time.NewTimer(remaining)
+			alarm = timer.C
+		}
+		select {
+		case <-alarm:
+		case <-pending.poke:
+		case <-pending.stop:
+		case <-parent.Done():
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
+func (s *Service) signInClient(r *http.Request) netip.Addr {
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	peer := remote.Addr().WithZone("").Unmap()
+	trusted := func(addr netip.Addr) bool {
+		for _, prefix := range s.auth.TrustedProxies {
+			if prefix.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	if trusted(peer) {
+		lines := r.Header.Values("X-Forwarded-For")
+		for line := len(lines) - 1; line >= 0; line-- {
+			hops := strings.Split(lines[line], ",")
+			for hop := len(hops) - 1; hop >= 0; hop-- {
+				addr, err := netip.ParseAddr(strings.TrimSpace(hops[hop]))
+				if err != nil {
+					return peer
+				}
+				addr = addr.WithZone("").Unmap()
+				if !trusted(addr) {
+					return addr
+				}
+			}
+		}
+	}
+	return peer
 }
 
 type boardSessions struct {
@@ -102,6 +210,8 @@ func boardAction(r *http.Request) bool {
 		return action == "plan/approve" || action == "plan/send-back" || action == "assign" || action == "unassign"
 	case "flags":
 		return action == "resolve"
+	case "proposals":
+		return action == "confirm" || action == "decline"
 	default:
 		return false
 	}
@@ -115,7 +225,8 @@ func boardRead(r *http.Request) bool {
 	case "/v1/whoami", "/v1/board", "/v1/events", "/v1/workstreams":
 		return true
 	}
-	return false
+	id, ok := strings.CutPrefix(r.URL.Path, "/v1/proposals/")
+	return ok && id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 }
 
 func boardFingerprint(r *http.Request, req any) (string, error) {
@@ -224,43 +335,68 @@ func (s *Service) sessionRoute(w http.ResponseWriter, r *http.Request, eng *flow
 }
 
 func (s *Service) startSession(w http.ResponseWriter, r *http.Request) {
-	id := newBoardID()
-	key := boardID(id)
+	client := s.signInClient(r)
 	parent := s.auth.Context
 	if parent == nil {
 		parent = context.Background()
 	}
 	s.mu.Lock()
 	now := s.boardNow()
+	clientCount := 0
 	for key, pending := range s.pending {
-		if !pending.deadline.IsZero() && !now.Before(pending.deadline) {
-			pending.cancel()
-			delete(s.pending, key)
+		if !now.Before(pending.due()) {
+			s.removePending(key, pending)
+		} else if pending.client == client {
+			clientCount++
 		}
 	}
-	if len(s.pending) >= pendingLimit {
+	if len(s.pending) >= pendingLimit || clientCount >= pendingPerClient {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusTooManyRequests, flow.Error{Code: "rate_limited", Message: "too many sign-ins in progress"})
 		return
 	}
-	ctx, cancel := context.WithCancel(parent)
-	pending := &pendingFlow{cancel: cancel}
+	id := newBoardID()
+	key := boardID(id)
+	ctx, cancel := context.WithTimeout(parent, s.auth.BoardSignInTimeout)
+	pending := &pendingFlow{
+		client: client, hard: now.Add(s.auth.BoardSignInTimeout), lastSeen: now, interval: 5 * time.Second,
+		cancel: cancel, stop: make(chan struct{}), poke: make(chan struct{}, 1),
+	}
 	if s.pending == nil {
 		s.pending = make(map[[sha256.Size]byte]*pendingFlow)
 	}
 	s.pending[key] = pending
 	s.mu.Unlock()
+	go s.watchPending(parent, key, pending)
 	abandon := func() {
-		cancel()
 		s.mu.Lock()
-		delete(s.pending, key)
+		s.removePending(key, pending)
 		s.mu.Unlock()
 	}
+	workAllowed := func() bool {
+		if s.pending[key] != pending {
+			return false
+		}
+		if ctx.Err() != nil || !s.boardNow().Before(pending.due()) {
+			s.removePending(key, pending)
+			return false
+		}
+		return true
+	}
 
-	discovery, err := oidc.Discover(r.Context(), s.auth.Config.Issuer)
+	discoverCtx, cancelDiscovery := context.WithCancel(ctx)
+	detach := context.AfterFunc(r.Context(), cancelDiscovery)
+	discovery, err := oidc.Discover(discoverCtx, s.auth.Config.Issuer)
+	detach()
+	cancelDiscovery()
 	if err != nil {
 		abandon()
 		issuerFailure(w, err)
+		return
+	}
+	if r.Context().Err() != nil {
+		abandon()
+		issuerFailure(w, context.Canceled)
 		return
 	}
 	type startResult struct {
@@ -272,51 +408,115 @@ func (s *Service) startSession(w http.ResponseWriter, r *http.Request) {
 	if wait == nil {
 		wait = waitForDevicePoll
 	}
+	recordWait := func(waitCtx context.Context, interval time.Duration) error {
+		s.mu.Lock()
+		allowed := workAllowed()
+		if allowed && pending.interval != interval {
+			oldDue := pending.due()
+			pending.interval = interval
+			pending.rearmOnChange(oldDue)
+		}
+		s.mu.Unlock()
+		if !allowed {
+			return context.Canceled
+		}
+		if err := wait(waitCtx, interval); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		allowed = workAllowed()
+		s.mu.Unlock()
+		if !allowed {
+			return context.Canceled
+		}
+		return nil
+	}
 	go func() {
 		defer cancel()
+		s.mu.Lock()
+		allowed := workAllowed()
+		s.mu.Unlock()
+		if !allowed {
+			started <- startResult{err: context.Canceled}
+			return
+		}
 		shown := false
 		tokens, err := oidc.DeviceFlow(ctx, discovery, s.auth.Config.ClientID, s.auth.Config.Scopes, func(device oidc.Device) {
-			shown = true
 			s.mu.Lock()
-			pending.deadline = s.boardNow().Add(time.Duration(device.Expires) * time.Second)
+			if workAllowed() {
+				shown = true
+				oldDue := pending.due()
+				pending.issuer = s.boardNow().Add(time.Duration(device.Expires) * time.Second)
+				if device.Interval <= 0 {
+					device.Interval = 5
+				}
+				pending.interval = time.Duration(device.Interval) * time.Second
+				pending.rearmOnChange(oldDue)
+				started <- startResult{device: device}
+			}
 			s.mu.Unlock()
-			started <- startResult{device: device}
-		}, wait)
+		}, recordWait)
 		if !shown {
 			started <- startResult{err: err}
 			return
 		}
 		var session boardSession
-		if err == nil {
+		s.mu.Lock()
+		allowed = workAllowed()
+		s.mu.Unlock()
+		if err == nil && allowed {
 			raw := tokens.Selected(s.auth.Config.CLIToken)
 			if identity, err := s.auth.Authenticator.Authenticate(ctx, raw); err == nil {
 				session = boardSession{Identity: identity, Expires: oidc.Expiry(raw).UTC()}
 			}
 		}
 		s.mu.Lock()
-		pending.session, pending.done = session, true
+		if workAllowed() {
+			pending.session, pending.done = session, true
+		}
 		s.mu.Unlock()
 	}()
+	var info startResult
 	select {
-	case info := <-started:
-		if info.err != nil {
+	case info = <-started:
+	case <-ctx.Done():
+		select {
+		case info = <-started:
+		default:
 			abandon()
-			issuerFailure(w, info.err)
+			issuerFailure(w, ctx.Err())
 			return
 		}
-		device := info.device
-		if device.Interval <= 0 {
-			device.Interval = 5
-		}
-		response := map[string]any{"user_code": device.UserCode, "verification_uri": device.URI, "expires_in": device.Expires, "interval": device.Interval}
-		if oidc.SecureURL(device.Complete) {
-			response["verification_uri_complete"] = device.Complete
-		}
-		s.boardCookie(w, true, id)
-		writeJSON(w, http.StatusOK, response)
 	case <-r.Context().Done():
 		abandon()
+		return
 	}
+	if info.err != nil {
+		abandon()
+		issuerFailure(w, info.err)
+		return
+	}
+	device := info.device
+	s.mu.Lock()
+	now = s.boardNow()
+	expires := min(device.Expires, int64(pending.hard.Sub(now)/time.Second))
+	workErr := ctx.Err()
+	valid := s.pending[key] == pending && now.Before(pending.due()) && expires > 0 && parent.Err() == nil &&
+		r.Context().Err() == nil && (workErr == nil || pending.done && workErr == context.Canceled)
+	if !valid {
+		s.removePending(key, pending)
+	}
+	s.mu.Unlock()
+	if !valid {
+		issuerFailure(w, context.Canceled)
+		return
+	}
+	response := map[string]any{"user_code": device.UserCode, "verification_uri": device.URI, "expires_in": expires, "interval": device.Interval}
+	if oidc.SecureURL(device.Complete) {
+		response["verification_uri_complete"] = device.Complete
+	}
+	s.boardCookie(w, true, id)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func waitForDevicePoll(ctx context.Context, duration time.Duration) error {
@@ -350,14 +550,16 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	now := s.boardNow()
 	var session boardSession
 	if pending != nil {
-		expired := !now.Before(pending.deadline)
+		expired := !now.Before(pending.due())
 		if !expired && !pending.done {
+			oldDue := pending.due()
+			pending.lastSeen = now
+			pending.rearmOnChange(oldDue)
 			s.mu.Unlock()
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 			return
 		}
-		delete(s.pending, key)
-		pending.cancel()
+		s.removePending(key, pending)
 		if !expired {
 			session = pending.session
 		}
@@ -376,6 +578,11 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	s.mu.Lock()
 	if s.sessions == nil {
 		s.sessions = make(map[[sha256.Size]byte]boardSession)
+	}
+	for _, cookie := range r.Cookies() {
+		if cookie.Name == s.boardCookieName(false) {
+			delete(s.sessions, boardID(cookie.Value))
+		}
 	}
 	if len(s.sessions) >= sessionLimit {
 		var oldestKey [sha256.Size]byte

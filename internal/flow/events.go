@@ -55,6 +55,7 @@ const (
 	EvActionProposed          = "action_proposed"
 	EvActionConfirmed         = "action_confirmed"
 	EvActionClosed            = "action_closed"
+	EvSlackDelivery           = "slack_delivery"
 	EvFlagResolved            = "flag_resolved"
 	EvFlagTimedOut            = "flag_timed_out"
 	EvSliceClaimed            = "slice_claimed"
@@ -239,13 +240,14 @@ type heartbeat struct {
 }
 
 type runClosed struct {
-	Note      string `json:"note,omitempty"`
-	RunID     string `json:"run_id"`
-	Reason    string `json:"reason"`
-	Branch    string `json:"branch,omitempty"`
-	Via       string `json:"via,omitempty"`
-	ItemID    string `json:"item_id,omitempty"`
-	HandoffID string `json:"handoff_id,omitempty"`
+	Request   *handoffRequestRef `json:"request,omitempty"`
+	Note      string             `json:"note,omitempty"`
+	RunID     string             `json:"run_id"`
+	Reason    string             `json:"reason"`
+	Branch    string             `json:"branch,omitempty"`
+	Via       string             `json:"via,omitempty"`
+	ItemID    string             `json:"item_id,omitempty"`
+	HandoffID string             `json:"handoff_id,omitempty"`
 }
 
 type sliceRef struct {
@@ -320,6 +322,8 @@ func (s *State) apply(e Event) error {
 		return nil
 	case EvActionProposed, EvActionConfirmed, EvActionClosed:
 		return s.applyProposal(e)
+	case EvSlackDelivery:
+		return s.applySlackDelivery(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
@@ -370,6 +374,7 @@ func (s *State) apply(e Event) error {
 			return fail(CodeConflict, "item %s is not ready", it.ID)
 		}
 		it.Status, it.ConfirmedTier, it.PredictedTier, it.Front = ItemExecuting, p.ConfirmedTier, p.ConfirmedTier, false
+		it.tierConfirmed = !it.TierDefaulted && !p.TierDefaulted
 		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
@@ -699,6 +704,7 @@ func (s *State) apply(e Event) error {
 		it.Decisions = answerDecisions(it.ProposalDecisions, p.Overrides, e.Actor, e.At)
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
+		it.tierConfirmed = true
 		for i, spec := range it.Proposal {
 			if i >= len(p.SliceIDs) {
 				return fmt.Errorf("plan approval for %s is missing slice %d", it.ID, i+1)
@@ -795,9 +801,11 @@ func (s *State) apply(e Event) error {
 		}
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
+		it.tierConfirmed = false
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
+		it.Decisions = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
@@ -810,6 +818,7 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
+		it.ProposalDecisions = nil
 		it.PlanApprovedBy = ""
 		it.ApprovedRevision = 0
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
@@ -867,6 +876,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("flag", p.FlagID)
 		}
 		f.Closed, f.Outcome, f.Answer = true, "resolved", p.Answer
+		f.closedRevision = e.Seq
 		f.AnsweredBy, f.AnsweredAt = e.Actor, e.At
 		f.resolution = p.Resolution
 		if f.Subject.Kind == SubjectSlice {
@@ -898,6 +908,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("flag", p.FlagID)
 		}
 		f.Closed, f.Outcome = true, "timed_out"
+		f.closedRevision = e.Seq
 	case EvWorkstreamReposSet:
 		var p workstreamRepos
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1249,6 +1260,11 @@ func (s *State) apply(e Event) error {
 			if p.Permission && p.BaseSHA != "" {
 				sl.PermissionReworkBases = append(sl.PermissionReworkBases, p.BaseSHA)
 				sl.BranchUpdate = nil
+			} else if attempt := sl.BranchUpdate; p.Reason == ResumeBranchUpdateFailed && attempt != nil &&
+				attempt.Seq == p.Attempt && attempt.HeadSHA == p.HeadSHA && attempt.BaseSHA == p.BaseSHA {
+				resolved := *attempt
+				resolved.Resolved = true
+				sl.BranchUpdate = &resolved
 			}
 			sl.clearKeptApproval()
 			if p.Reason == ResumeChecksFailedAfterApproval && sl.PR.ApprovedSHA != "" {

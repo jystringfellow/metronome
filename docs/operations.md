@@ -35,9 +35,9 @@ stop the upgraded service and restore a pre-upgrade backup before starting the o
 the loop from configuration does not remove events already written.
 
 An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
-hosted remote execute and planning dispatchers. To roll back across that event boundary, restore a
-pre-upgrade backup before starting the older binary. Binaries that only recover execute tasks won't
-adopt recorded planning runs; drain them before rolling back if their results must be collected.
+hosted remote execute, planning, and release dispatchers. To roll back across that event boundary, restore a
+pre-upgrade backup before starting the older binary. A binary that does not support recovery for a stage
+will not adopt its recorded runs; drain those runs before rolling back if their results must be collected.
 Older binaries ignore the optional `dispatcher` on claims and `note` on run closures.
 
 `workstream_dispatcher_paused` and `workstream_dispatcher_resumed` are also forward-only. To roll back

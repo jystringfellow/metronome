@@ -62,7 +62,10 @@ func (requests *boardRequests) apiPosts() []browserPost {
 	return append([]browserPost(nil), requests.posts...)
 }
 
-var boardActionPath = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve)$`)
+var (
+	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
+	boardProposalPath = regexp.MustCompile(`^/v1/proposals/P[1-9][0-9]*$`)
+)
 
 func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ...bool) (http.Handler, *boardRequests) {
 	t.Helper()
@@ -72,6 +75,7 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 		allowed := path == "/" || strings.HasPrefix(path, "/items/") || strings.HasPrefix(path, "/assets/") ||
 			strings.HasPrefix(path, "/brand/") || path == "/favicon.svg" ||
 			(path == "/v1/whoami" || path == "/v1/board" || path == "/v1/auth/config") && r.URL.RawQuery == "" ||
+			len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" && boardProposalPath.MatchString(path) ||
 			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
 		post := r.Method == http.MethodPost && len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" &&
 			(path == sessionStart || path == sessionPoll || path == sessionSignOut || boardActionPath.MatchString(path))
@@ -162,6 +166,8 @@ func TestBoardPageViews(t *testing.T) {
 	page.open("/")
 	page.eval(`localStorage.setItem('metronome.me', 'sam, Lee'); localStorage.setItem('metronome.favorites', '["team"]'); true`)
 	page.open("/")
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.querySelector('#attention ul')`)
 	page.check(`document.querySelectorAll('#workstreams .finder-link').length === 5 &&
 		document.querySelector('#me').value === 'sam, Lee' &&
 		document.querySelectorAll('.overview-card .last-activity time').length === 5 &&
@@ -169,6 +175,8 @@ func TestBoardPageViews(t *testing.T) {
 		[...document.querySelectorAll('#attention a')].some(link => link.textContent.includes('stale lease') && link.href.includes('workstream=team'))`)
 	page.open("/items/I1?workstream=example")
 	page.waitFor(boardDialogOpen)
+	page.eval(`document.querySelector('[data-key="attention:toggle"]')?.click()`)
+	page.waitFor(`document.querySelector('#attention ul')`)
 	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').textContent.includes('Which format?') &&
 		/lee · F\d+ needs an answer/.test(document.querySelector('#attention').textContent)`)
 	boardSetView(page, "/items/I2?workstream=team")
@@ -401,6 +409,7 @@ func TestBoardPage(t *testing.T) {
 		return count
 	}
 	boardReads := countBoardReads()
+	page.click(`[data-key="events:toggle"]`)
 	boardRefresh(page)
 	page.waitFor(`document.querySelector('[data-id="I3"]')?.textContent.includes('Owner: lee (was pat)') &&
 		document.querySelector('[data-id="I3"]').closest('article').classList.contains('changed') &&
@@ -485,6 +494,7 @@ func TestBoardPageOwnerHandoff(t *testing.T) {
 	items[0].Owner = "sam"
 	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
 	boardRefresh(page)
+	page.eval(`document.querySelector('[data-key="events:toggle"]')?.click()`)
 	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Owner: sam (was lee)') &&
 		document.querySelector('#events').innerText.includes('from lee to sam')`)
 	page.waitFor(`document.querySelector('#columns [data-card="I1"]')?.textContent.includes('Owner: sam (was lee)') &&
@@ -743,6 +753,8 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 		[...document.querySelectorAll('.my-work article [data-tone="ok"]')].filter(chip => chip.textContent === 'Ready to merge').length === 2`)
 	boardSetView(page, "/?workstream=default&filter=mine")
 	page.waitFor(`document.getElementById('card-slice-I1.1')`)
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.querySelector('#attention ul')`)
 	page.check(`['I1.1', 'I1.2'].every(id => document.getElementById('card-slice-' + id).innerText.includes('Ready to merge')) &&
 		['merger · I1.1 ready to merge acme/app#7', 'merger · I1.2 ready to merge acme/app#8']
 			.every(text => document.querySelector('#attention').innerText.includes(text))`)

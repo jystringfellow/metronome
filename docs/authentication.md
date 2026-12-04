@@ -22,6 +22,12 @@ failures do not affect sign-in. If no browser opens, use the printed link and co
 on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
 
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
+With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
+`email_verified: true`; missing claims, `false`, strings, and other types are refused. This applies to
+CLI bearer verification and board sign-in and does not lowercase or otherwise change the mapped actor.
+Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery,
+decisions and diagnostics](slack.md) require this setting and `actor_claim: "email"`, and separately
+check Slack's own confirmation field. An auth-off instance cannot send notices or accept Slack decisions.
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.
@@ -38,10 +44,11 @@ workstream reads public to anyone who can reach the API, including audit subject
 A supplied bearer must still be valid. Leave anonymous reads disabled unless that data should be
 visible or an authenticating proxy and network controls restrict all access to those routes.
 
-[Proposed actions](proposals.md) require a verified OIDC bearer, including for list and show. With OIDC
-enabled, a missing or invalid bearer returns 401; with authentication off, through trusted local transport,
-or with a valid run token, these routes return 403. The actor header is not proof of identity. Confirmation
-uses the addressee's verified bearer and compares the mapped actor name to the pinned addressee, so the
+[Proposed actions](proposals.md) require a verified OIDC identity. The CLI and other direct API clients
+use a bearer; board sessions can read, confirm, and decline individual proposals. With OIDC enabled,
+missing or invalid credentials return 401; with authentication off, through trusted local transport, or
+with a valid run token, these routes return 403. The actor header is not proof of identity. Confirmation
+compares the verified actor name to the pinned addressee, so the
 actor claim must be stable, unique across accepted issuers, and provider-controlled. A bot signed in with
 its own identity can still answer asks directly where the direct command permits it.
 The CLI previews the pinned target and asks before posting (unless you pass `--yes`), and refuses to
@@ -64,11 +71,13 @@ device sign-in. Metronome validates bearers itself and does not trust proxy iden
 ## Board sign-in
 
 Set `auth.board_origin` to the board's exact public origin (for example `https://board.example.com`,
-without a trailing slash) and configure the OIDC `client_id` for device sign-in. With no board origin,
-the session endpoints are unavailable and the board's existing read authentication is unchanged.
+with a lowercase host, no trailing slash, and no explicit default port) and configure the OIDC
+`client_id` for device sign-in. With no board origin, the session endpoints are unavailable and the board's
+existing read authentication is unchanged.
 After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` once per page and
-offers **Sign in** only if `browser_sessions` is enabled. With auth off or a proxy bearer, the board stays
-read-only and uses local Me for Mine.
+offers **Sign in** only if `browser_sessions` is true. That field is true only when OIDC auth is on
+and `board_origin` is set; `/v1/auth/config` is unavailable when auth is off. With auth off or a proxy
+bearer, the board stays read-only and uses local Me for Mine.
 
 The board sign-in API uses device codes. `POST /v1/session/start` returns the verification URL and user
 code. After signing in at the issuer, poll `POST /v1/session/poll` at the returned interval until it
@@ -79,16 +88,38 @@ The board shows the user code, verification URL, and a complete verification lin
 provides one. After sign-in, Me shows the session actor, and Mine matches that actor exactly against an
 item's owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
 
+A replica holds at most 64 pending flows, with at most 4 per client IP, including flows in discovery
+or finished but not yet collected. `POST /v1/session/start` returns `429` at either cap; rate-limit that
+route at the ingress as well. A pending flow expires at the earliest of the issuer's deadline, the
+configured `auth.board_sign_in_timeout` measured from registration (15 minutes by default), or idle
+time of the greater of 60 seconds or three times the current issuer interval, including `slow_down`.
+Only polls of a live unfinished flow renew its idle deadline. Start reports the lesser of the issuer's
+lifetime and the whole seconds left under the configured timeout.
+
+By default the direct peer's IP is the client key. For a proxy deployment, list only proxy CIDRs that
+reliably supply a sanitized, ordered `X-Forwarded-For` chain in `auth.trusted_proxies`. Strip or overwrite
+client-supplied forwarding data at the trust boundary and preserve hop order through trusted proxies.
+Metronome only reads the chain from a listed direct peer. It scans from right to left, skips trusted hops,
+and takes the first untrusted IP. An invalid hop encountered during that walk, an absent header, or an
+all-trusted chain falls back to the direct peer. `Forwarded` is ignored. If an untrusted caller can affect
+the selected hop, one client can spread across buckets; if requests key on a shared proxy, all clients
+can share a single bucket of 4. Forwarded IPs affect only rate-limit keying, never identity, authorization
+or origin checks.
+
 The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
 it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
 expiry, or at the next request after the actor loses their last eligible role. Sessions use one
 replica's memory, so a restart requires another sign-in. No refresh token is kept. `POST
 /v1/session/sign-out` ends the local session without revoking the provider token.
+A successful re-sign-in replaces all existing local sessions identified by session cookies on the
+completing poll. Pending, expired, denied or ineligible attempts leave those sessions intact.
 The board pauses updates when `session_expires` is reached, when a request returns `401`, or when the server
 revokes the session. Signing in again resumes polling without reloading. **Sign out** removes board actions
 and restores local Me wherever anonymous reads are allowed.
 
-Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events` and `/v1/workstreams`. They can approve or
+Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events`, `/v1/workstreams` and individual proposals at
+`/v1/proposals/{id}` subject to proposal visibility. Only the addressee can confirm or decline a pending
+proposal using a board session. Sessions can also approve or
 send back plans, assign or unassign items, and answer flags, subject to existing command permissions.
 Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origin` equal to
 `auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an
@@ -102,8 +133,9 @@ A matching retry returns the previous events; reusing the key for a different ac
 Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` unchanged on `/v1/`. Metronome
 does not trust proxy identity or forwarded-origin headers, and refuses an actor header that conflicts
 with a board write's signed-in actor. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
-Roll out to staging first. To roll back, unset `auth.board_origin`, restart, and verify that the board
-again uses the configured anonymous or bearer read mode with no browser sign-in or actions.
+Roll out to staging first. To roll back, remove `auth.board_origin`, `auth.board_sign_in_timeout` and
+`auth.trusted_proxies`, restart, and verify `/v1/session/*` returns `404` and the board and CLI still
+use the configured read mode, with no browser sign-in or actions.
 
 ## Workstream management
 

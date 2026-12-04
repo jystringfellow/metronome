@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"time"
 
@@ -55,6 +56,24 @@ func (s *mcpSession) writeError(err error) (*mcp.CallToolResult, any, error) {
 	if (errors.As(err, &refusal) && refusal.Code == 409) || (errors.As(err, &detail) && detail.Code == flow.CodeConflict) {
 		return s.failCode("conflict", 409, err)
 	}
+	if (refusal != nil && refusal.Code == 403) || flow.CodeOf(err) == flow.CodeForbidden {
+		return s.failCode("forbidden", 403, err)
+	}
+	return s.fail(err)
+}
+
+func (s *mcpSession) verifiedToolError(err error) (*mcp.CallToolResult, any, error) {
+	var refusal *api.StatusError
+	var detail *flow.Error
+	if errors.As(err, &refusal) {
+		if errors.As(err, &detail) {
+			return s.failCode(string(detail.Code), refusal.Code, errors.New(detail.Message))
+		}
+		return s.failCode("tracker_error", refusal.Code, err)
+	}
+	if errors.As(err, &detail) && detail.Code == flow.CodeConflict {
+		return s.failCode("conflict", http.StatusConflict, errors.New(detail.Message))
+	}
 	return s.fail(err)
 }
 
@@ -99,14 +118,36 @@ func confirmedTool[Input, Pin any](s *mcpSession, name string,
 	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
 	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
 ) mcp.ToolHandlerFor[Input, any] {
+	return confirmedToolWithPolicy(s, name, prepare, commit, false)
+}
+
+func verifiedConfirmedTool[Input, Pin any](s *mcpSession, name string,
+	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
+	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
+) mcp.ToolHandlerFor[Input, any] {
+	return confirmedToolWithPolicy(s, name, prepare, commit, true)
+}
+
+func confirmedWriteTool(name, description string) *mcp.Tool {
+	destructive := true
+	return &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}
+}
+
+func confirmedToolWithPolicy[Input, Pin any](s *mcpSession, name string,
+	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
+	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
+	protected bool,
+) mcp.ToolHandlerFor[Input, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, input Input) (*mcp.CallToolResult, any, error) {
 		client, err := s.writeGuard(ctx)
 		if err != nil {
 			return s.fail(err)
 		}
 		caps := req.ClientCapabilities()
-		if caps == nil || caps.Elicitation == nil || (caps.Elicitation.Form == nil && caps.Elicitation.URL != nil) {
-			return s.fail(errors.New("this MCP client cannot ask you to confirm; use the metronome CLI or the board"))
+		canConfirm := caps != nil && caps.Elicitation != nil && (caps.Elicitation.Form != nil || caps.Elicitation.URL == nil)
+		noForm := errors.New("this MCP client cannot ask you to confirm; use the metronome CLI or the board")
+		if !protected && !canConfirm {
+			return s.fail(noForm)
 		}
 		args, err := json.Marshal(input)
 		if err != nil {
@@ -123,8 +164,21 @@ func confirmedTool[Input, Pin any](s *mcpSession, name string,
 				return s.invalidConfirmation()
 			}
 		}
+		var current confirmation[Pin]
+		if protected && (reply == nil || (reply.Action == "accept" && reply.Content["confirm"] == true)) {
+			current, err = prepare(ctx, client, "", input)
+			if err != nil {
+				return s.verifiedToolError(err)
+			}
+		}
+		if !canConfirm {
+			return s.fail(noForm)
+		}
 		actor, err := inboxActor(ctx, client)
 		if err != nil {
+			if protected {
+				return s.verifiedToolError(err)
+			}
 			return s.fail(err)
 		}
 		if reply != nil {
@@ -144,12 +198,14 @@ func confirmedTool[Input, Pin any](s *mcpSession, name string,
 				return s.invalidConfirmation()
 			}
 		}
-		current, err := prepare(ctx, client, actor, input)
-		if err != nil {
-			if reply != nil {
-				return s.failCode("conflict", 409, fmt.Errorf("cannot apply the confirmed action: %w", err))
+		if !protected {
+			current, err = prepare(ctx, client, actor, input)
+			if err != nil {
+				if reply != nil {
+					return s.failCode("conflict", 409, fmt.Errorf("cannot apply the confirmed action: %w", err))
+				}
+				return s.writeError(err)
 			}
-			return s.writeError(err)
 		}
 		if reply == nil {
 			properties := map[string]confirmProperty{"confirm": {Type: "boolean", Title: "Confirm"}}
@@ -181,6 +237,9 @@ func confirmedTool[Input, Pin any](s *mcpSession, name string,
 		}
 		result, err := commit(ctx, client, actor, current.pin, value, nonce)
 		if err != nil {
+			if protected {
+				return s.verifiedToolError(err)
+			}
 			return s.writeError(err)
 		}
 		return s.reply(result)

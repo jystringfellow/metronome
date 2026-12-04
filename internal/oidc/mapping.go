@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -14,9 +15,15 @@ type Identity struct {
 	Subject string `json:"subject"`
 }
 
-type Mapping struct{ Claim, Domain string }
+type Mapping struct {
+	Claim, Domain        string
+	RequireEmailVerified bool
+}
 
 func (m Mapping) Identity(c Claims) (Identity, error) {
+	if m.RequireEmailVerified && !bytes.Equal(bytes.TrimSpace(c["email_verified"]), []byte("true")) {
+		return Identity{}, errors.New("email is not verified")
+	}
 	actor := c.text(m.Claim)
 	if m.Domain != "" {
 		at := strings.LastIndexByte(actor, '@')

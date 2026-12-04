@@ -13,6 +13,15 @@ the Deployment's port 7340 locally and request http://localhost:7340/readyz inst
 Check http://localhost:7340/readyz and open http://localhost:7340/ for the board.
 WARNING: The board and API have no built-in authentication. Keep the Service private.
 {{- end }}
+{{- if or .Values.secretFiles .Values.database.postgres.asFile }}
+
+Secret file mode projects existing Secret keys under /run/metronome/secrets and sets only their path
+variables. Restart the pod after rotating credentials. Upgrade to an image supporting --secret-files-only
+and --secret-file: set image.tag or replace the image.digest pin (digest overrides tag). Older images
+exit nonzero before serving. File mode refuses Metronome's legacy secret env settings, credential-like
+extraEnv entries and conflicting names. It does not inspect external environment injection, referenced
+Secret contents, neutral credential names or authProxy, and does not isolate readable mounted files.
+{{- end }}
 {{- if eq .Values.database.type "sqlite" }}
 
 For an online SQLite backup (copy the result off the persistent volume):

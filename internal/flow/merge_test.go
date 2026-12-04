@@ -103,6 +103,127 @@ func TestLegacyBranchUpdateAndReworkReplay(t *testing.T) {
 	})
 }
 
+func TestBranchUpdateMatchesObservedBase(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		attempt *flow.HeadAttempt
+		matches []string
+	}{
+		{"no attempt", nil, nil},
+		{"different head", &flow.HeadAttempt{HeadSHA: "other"}, nil},
+		{"known base", &flow.HeadAttempt{HeadSHA: "head", BaseSHA: "B1"}, []string{"", "B1"}},
+		{"in flight", &flow.HeadAttempt{HeadSHA: "head"}, []string{"", "B1", "B2"}},
+		{"refused", &flow.HeadAttempt{HeadSHA: "head", Refused: true}, []string{""}},
+		{"resolved", &flow.HeadAttempt{HeadSHA: "head", Resolved: true}, []string{""}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, base := range []string{"", "B1", "B2"} {
+				if got, want := test.attempt.MatchesUpdate("head", base), slices.Contains(test.matches, base); got != want {
+					t.Fatalf("MatchesUpdate at %q = %t, want %t", base, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestEmptyBaseBranchUpdateResolution(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		outcome flow.ReworkOutcome
+	}{
+		{"timeout", flow.ReworkOutcome{Attempt: 1, TimedOut: true}},
+		{"confirmed 422", flow.ReworkOutcome{Attempt: 1}},
+		{"legacy", flow.ReworkOutcome{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			id := h.claimAndApprove()
+			head := h.slice(id).PR.HeadSHA
+			h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head, "", test.outcome.Attempt))
+			next := test.outcome.Attempt + 1
+			_, err := h.eng.BranchUpdateRequested(ctx(), "github", "premature", id, head, "B1", next)
+			wantCode(t, err, flow.CodeConflict)
+			before := h.slice(id).BranchUpdate
+			var prior *flow.HeadAttempt
+			h.eng.View(func(state *flow.State) { prior = state.Slices[id].BranchUpdate })
+			rework := func(request string) (flow.Result, error) {
+				return h.eng.PRRework(ctx(), "github", request, id, head, flow.ResumeBranchUpdateFailed, test.name, test.outcome)
+			}
+			original := h.ok(rework("outcome"))
+			want := *before
+			want.Resolved = true
+			if prior.Resolved || before.Resolved || *h.slice(id).BranchUpdate != want {
+				t.Fatal("expected copy-on-write resolution")
+			}
+			h.eng = h.reload()
+			if after := h.slice(id); after.Status != flow.SliceQueued || *after.BranchUpdate != want || after.BranchUpdates != test.outcome.Attempt {
+				t.Fatal(after)
+			}
+			if claimed := h.claimAndApprove(); claimed != id {
+				t.Fatalf("claimed %s, want %s", claimed, id)
+			}
+			if duplicate := h.ok(rework("outcome")); !duplicate.Duplicate || !reflect.DeepEqual(duplicate.Events, original.Events) {
+				t.Fatal(duplicate)
+			}
+			_, err = rework("different-outcome")
+			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.BranchUpdateRequested(ctx(), "github", "no-base", id, head, "", next)
+			wantCode(t, err, flow.CodeConflict)
+			h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "known-base", id, head, "B1", next))
+			_, err = h.eng.BranchUpdateRequested(ctx(), "github", "repeat", id, head, "B1", next+1)
+			wantCode(t, err, flow.CodeConflict)
+		})
+	}
+}
+
+func TestBranchUpdateResolutionReplayBinding(t *testing.T) {
+	for _, test := range []struct {
+		name, reason, head, base string
+		seq                      int
+		resolved                 bool
+	}{
+		{"legacy", flow.ResumeBranchUpdateFailed, "same", "", 0, true},
+		{"reason", flow.ResumeConflictsWithBase, "same", "", 0, false},
+		{"head", flow.ResumeBranchUpdateFailed, "other", "", 0, false},
+		{"base", flow.ResumeBranchUpdateFailed, "same", "B1", 0, false},
+		{"ordinal", flow.ResumeBranchUpdateFailed, "same", "", 1, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			id := h.claimAndApprove()
+			appendHistoricalSettings(t, h, flow.EvBranchUpdateRequested, map[string]string{"slice_id": id, "head_sha": "same"})
+			appendHistoricalSettings(t, h, flow.EvPRReworkRequested, map[string]any{
+				"slice_id": id, "head_sha": test.head, "base_sha": test.base, "reason": test.reason, "attempt": test.seq,
+			})
+			h.eng = h.reload()
+			if attempt := h.slice(id).BranchUpdate; attempt == nil || attempt.Resolved != test.resolved {
+				t.Fatalf("attempt = %+v; resolved should be %t", attempt, test.resolved)
+			}
+		})
+	}
+}
+
+func TestEmptyBasePermissionRefusalAllowsKnownBase(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claimAndApprove()
+	head := h.slice(id).PR.HeadSHA
+	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "update", id, head, "", 1))
+	outcome := flow.ReworkOutcome{Attempt: 1, Permission: true}
+	wantEventTypes(t, h.ok(h.eng.PRRework(ctx(), "github", "refused", id, head, flow.ResumeBranchUpdateFailed, "permission", outcome)), flow.EvBranchUpdateRefused)
+	if sl := h.slice(id); sl.Status != flow.SliceApproved || !sl.BranchUpdate.Refused || sl.BranchUpdate.Resolved || len(sl.PermissionReworkBases) != 0 {
+		t.Fatal(sl)
+	}
+	_, err := h.eng.BranchUpdateRequested(ctx(), "github", "no-base", id, head, "", 2)
+	wantCode(t, err, flow.CodeConflict)
+	h.ok(h.eng.BranchUpdateRequested(ctx(), "github", "known-base", id, head, "B1", 2))
+}
+
 func queueApprovalRework(h *harness, id, request string) string {
 	h.t.Helper()
 	head := h.slice(id).PR.HeadSHA

@@ -177,6 +177,10 @@ func (fixture *boardSessionBrowser) propose(title, approver string) {
 }
 
 func (fixture *boardSessionBrowser) signIn() {
+	fixture.signInAndWait(`document.querySelector('#me')?.readOnly && document.querySelector('#live')?.textContent === 'Live'`)
+}
+
+func (fixture *boardSessionBrowser) signInAndWait(ready string) {
 	page := fixture.page
 	page.waitFor(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Sign in')`)
 	page.eval(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Sign in').click()`)
@@ -187,7 +191,141 @@ func (fixture *boardSessionBrowser) signIn() {
 	} else {
 		page.check(`document.querySelectorAll('[data-device-code] a').length === 1`)
 	}
-	page.waitFor(sessionUI + ` && document.querySelector('#me')?.readOnly && document.querySelector('#live')?.textContent === 'Live'`)
+	page.waitFor(sessionUI + ` && (` + ready + `)`)
+}
+
+func TestBoardPageSlackProposalLink(t *testing.T) {
+	boardBrowserPath(t)
+	for _, action := range []string{"Confirm", "Decline"} {
+		t.Run(action, func(t *testing.T) {
+			fixture := newBoardSessionBrowser(t, false, true)
+			page := fixture.page
+			ctx := t.Context()
+			ok := boardRequireResult(t)
+			ok(fixture.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+			result, err := fixture.eng.ProposeAction(flow.WithAuth(ctx, fixture.issuer.URL, "bot-sub"), "bot", "draft", flow.ProposalRequest{
+				Kind: flow.ProposalAnswer, FlagID: "F2", Args: json.RawMessage(`{"answer":"Private draft answer"}`),
+			})
+			ok(result, err)
+			path := "/v1/proposals/" + result.ProposalID
+			selector := "?proposal=" + result.ProposalID
+			button := `Array.from(document.querySelectorAll('button')).find(button => button.textContent === ` + strconv.Quote(action) + `)`
+			page.navigate("/" + selector)
+			page.waitFor(requiredUI)
+			page.check(`!document.body.textContent.includes('Private draft answer') && !(` + button + `)`)
+			for _, read := range fixture.requests.apiReads() {
+				if read.Path == path {
+					t.Fatal("signed-out browser fetched the proposal")
+				}
+			}
+			page.eval(`Object.defineProperty(document, 'hidden', {value: true})`)
+			fixture.signInAndWait(`document.querySelector('#updated')?.textContent.startsWith('Last updated ') &&
+				document.body.textContent.includes('Private draft answer')`)
+			page.check(`location.search === ` + strconv.Quote(selector) + ` && document.body.textContent.includes('Pinned question')`)
+			page.waitFor(`(() => {
+				const target = ` + button + `;
+				if (!target || target.disabled) return false;
+				target.click();
+				return true;
+			})()`)
+			done := strings.TrimSuffix(strings.ToLower(action), "e") + "ed"
+			page.waitFor(`document.body.textContent.includes(` + strconv.Quote("Status: "+done) + `) && !(` + button + `)`)
+			posts := fixture.requests.apiPosts()
+			if len(posts) == 0 || posts[len(posts)-1].Path != path+"/"+strings.ToLower(action) || posts[len(posts)-1].Status != 200 {
+				t.Fatalf("missing explicit proposal decision: %+v", posts)
+			}
+		})
+	}
+}
+
+func TestBoardPageSlackPlanApprovalShowsAssumptions(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, false, true)
+	page, ctx := fixture.page, t.Context()
+	ok := boardRequireResult(t)
+	ok(fixture.eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Pinned slice", Repo: "example/app"}},
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "JSON only"}}, "pat"))
+	proposed, err := fixture.eng.ProposeAction(flow.WithAuth(ctx, fixture.issuer.URL, "bot-sub"), "bot", "draft", flow.ProposalRequest{
+		Kind: flow.ProposalPlanApprove, ItemID: "I1", Args: json.RawMessage(`{"tier":2}`),
+	})
+	ok(proposed, err)
+	selector := "?proposal=" + proposed.ProposalID
+	page.navigate("/" + selector)
+	fixture.signInAndWait(`document.body.textContent.includes('Assumed: JSON only')`)
+	page.check(`location.search === ` + strconv.Quote(selector) + ` && document.body.textContent.includes('Which format?') &&
+		document.body.textContent.includes('Pinned slice') && document.body.textContent.includes('Proposed tier: 2')`)
+	page.waitFor(`(() => {
+		const button = Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Confirm');
+		if (!button || button.disabled) return false;
+		button.click();
+		return true;
+	})()`)
+	page.waitFor(`document.body.textContent.includes('Status: confirmed')`)
+	fixture.eng.View(func(state *flow.State) {
+		answers := state.Items["I1"].Decisions
+		if len(answers) != 1 || answers[0].Answer != "JSON only" || answers[0].AnsweredBy != "pat" {
+			t.Errorf("recorded answers = %+v", answers)
+		}
+	})
+}
+
+func TestBoardPageSlackProposalWithoutControls(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct {
+		name, actor, expected string
+		stale                 bool
+	}{
+		{name: "wrong actor", actor: "lee", expected: "Proposal is unavailable to this account."},
+		{name: "stale", actor: "pat", expected: "Status: stale", stale: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newBoardSessionBrowser(t, false, true)
+			page, ctx := fixture.page, t.Context()
+			ok := boardRequireResult(t)
+			ok(fixture.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", test.actor))
+			proposed, err := fixture.eng.ProposeAction(flow.WithAuth(ctx, fixture.issuer.URL, "bot-sub"), "bot", "draft", flow.ProposalRequest{
+				Kind: flow.ProposalAnswer, FlagID: "F2", Args: json.RawMessage(`{"answer":"Private draft answer"}`),
+			})
+			ok(proposed, err)
+			path := "/v1/proposals/" + proposed.ProposalID
+			if test.stale {
+				ok(fixture.eng.ResolveFlag(ctx, "pat", "", "F2", "Answered elsewhere"))
+			} else {
+				notFound := browserErrorEntry{path, http.StatusNotFound}
+				page.allowErrors(notFound)
+				page.allowOptionalErrors(notFound)
+			}
+			page.navigate("/?proposal=" + proposed.ProposalID)
+			statusShown := `document.body.textContent.includes(` + strconv.Quote(test.expected) + `)`
+			fixture.signInAndWait(statusShown)
+			if !test.stale {
+				page.waitFor(`document.querySelector('#updated')?.textContent.startsWith('Last updated ')`)
+				page.eval(`performance.mark('proposal-refresh'); true`)
+				boardRefresh(page)
+				page.waitFor(statusShown + ` && performance.getEntriesByName(location.origin + ` + strconv.Quote(path) + `, 'resource')
+					.some(entry => entry.startTime >= performance.getEntriesByName('proposal-refresh', 'mark')[0].startTime)`)
+				reads := 0
+				for _, read := range fixture.requests.apiReads() {
+					if read.Path == path {
+						reads++
+						if read.Status != http.StatusNotFound {
+							t.Errorf("wrong actor read %s: status %d, want 404", path, read.Status)
+						}
+					}
+				}
+				if reads < 2 {
+					t.Errorf("wrong actor read %s %d times, want at least two reads across refresh", path, reads)
+				}
+				page.check(`!document.body.textContent.includes('Private draft answer')`)
+			}
+			page.check(`!Array.from(document.querySelectorAll('button')).some(button => ['Confirm','Decline'].includes(button.textContent))`)
+			for _, post := range fixture.requests.apiPosts() {
+				if strings.HasPrefix(post.Path, path+"/") {
+					t.Errorf("unexpected proposal decision: %+v", post.browserRequest)
+				}
+			}
+		})
+	}
 }
 
 func (fixture *boardSessionBrowser) item(id, action string) {
@@ -234,6 +372,8 @@ func (fixture *boardSessionBrowser) noEventsSince(before int64) {
 func (fixture *boardSessionBrowser) checkPolling() {
 	t, page := fixture.t, fixture.page
 	boardSetView(page, "/?workstream=default")
+	page.waitFor(`document.querySelector('[data-key="events:toggle"]')`)
+	page.click(`[data-key="events:toggle"]`)
 	question := fmt.Sprintf("Resumed activity at event %d", fixture.eng.LastSeq())
 	boardRequireResult(t)(fixture.eng.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, question, "pat"))
 	page.waitFor(`document.querySelector('#events')?.textContent.includes(` + strconv.Quote(question) + `)`)
@@ -395,7 +535,7 @@ func TestBoardPageSessionMine(t *testing.T) {
 	ok := boardRequireResult(t)
 	ok(fixture.eng.Assign(ctx, "lee", "", "I2", "pat"))
 	ok(fixture.eng.Assign(ctx, "pat", "", "I3", "lee"))
-	ok(fixture.eng.Assign(ctx, "lee", "", "I4", "PAT"))
+	ok(fixture.eng.Assign(ctx, "PAT", "", "I4", "PAT"))
 	ok(fixture.eng.Assign(ctx, "lee", "", "I5", "pat,lee"))
 	ok(fixture.eng.StartPlan(ctx, "lee", "", "default", "I6"))
 	ok(fixture.eng.ProposePlan(ctx, "planner", "", "I6", []flow.SliceSpec{{Title: "A slice", Repo: "example/app"}}, "pat"))

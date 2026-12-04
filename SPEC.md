@@ -79,10 +79,16 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   item ID. This applies to scheduled, explicit, and pre-command ticks, and to items already waiting even
   if the current policy is `none`. Lowering a limit never revokes a slot. At runtime, an explicit increase,
   including one from clearing an override, fills in the settings command's commit.
-  Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
+  Once all PRs merge, a local or remote runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
-  leases leave the item holding its slot. A person can still record completion with `release-done`.
+  leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
+  reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
+  as a dispatch failure. Manual `release-done` is allowed only for the owner of the open ask linked by
+  `Item.ReleaseSignoff` or an instance operator. Without an open linked sign-off, the item owner, named
+  approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
+  supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
+  block permission to finish by hand. Run tokens cannot finish a release by hand.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
@@ -130,12 +136,29 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
-The board shows each stage's used/limit as a chip on the overview, workstream header and column, without usage pips.
+The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
+Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
+are: here, in the other column, in Execute's Up next, or with no slice card. Expand the split for slice IDs, titles,
+locations and item links. Filters do not change reservation totals: a hidden card retains its location with a
+“hidden by filter” mark, not “here,” and its item link still works. The header also notes primary cards that hold no
+slot in their column, qualifying that count if some are filtered out. At zero usage this note is a plain line with
+no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The board turns off transitions and animations when the browser prefers reduced motion.
+Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
+The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
+that choice, including on reload. The switch labels the mode it will select.
+Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
+Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
+[scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
+Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
+Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
+column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
+failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
+shows removable chips backed by its comma-separated `metronome.me` value.
 
 ## 4. Work model and backward transitions
 
@@ -165,6 +188,8 @@ The board turns off transitions and animations when the browser prefers reduced 
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
+  their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -184,8 +209,9 @@ The board turns off transitions and animations when the browser prefers reduced 
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets the captured token before starting loops and gives it
-  only to the matching stored Notion children. Stored loops do not start unless the token is nonblank and at
+  environment name at the operator level. The server unsets a directly supplied token before starting loops;
+  a file-delivered token never enters its environment. Both go only to the matching stored Notion children.
+  Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
@@ -215,10 +241,15 @@ The board turns off transitions and animations when the browser prefers reduced 
   With `merge.on_behind: update`, `merge.update_behind` defaults to `approved`: the tracker allows a
   branch update only after approval. `always` also allows updates before approval. In `approved` mode a
   mergeable BEHIND PR can be ready for human review but is not ready to merge. Red checks after approval
-  take precedence over branch updates. The poller records each update by PR head, observed base head and
-  attempt ordinal; if the base read fails it checks for an existing attempt at that head alone. GitHub's
-  request guards the PR head, not the observed base. A 422 queues rework; accepted or unknown results
-  wait for the head to move, then normally rework after 15 minutes without assuming acceptance. A permission 403
+  take precedence over branch updates. The poller reads the PR's base branch name and its live tip via
+  `git/ref/heads/{base}` and records each update by PR head, observed base tip and attempt ordinal. If the
+  read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
+  guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
+  matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
+  15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
+  rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
+  or matches the recorded base. A different known base can get a fresh attempt. A permission 403
   names the documented Contents write requirement and checks for workflow changes. It queues rework at
   most once per observed base head per slice, even across new PR heads and restarts. Repeat permission
   refusals and permission refusals with no observed base are recorded without changing the slice's status.
@@ -256,11 +287,12 @@ or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revis
 MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
 assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
 an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
-duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
-conflicts. Approvals originally made without a revision still support revisionless retries.
+duplicate; changing the overrides, including adding or removing one, or dropping the revision from an override-carrying retry conflicts.
+Override-free command replays still support revisionless retries, subject to existing request-identity checks
+(board sessions still require a proposal revision and match the signed-in request fingerprint).
 
-In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
-Send the plan back with the reason instead; automatic amendment is not part of this slice.
+Changing an answer that affects any slices conflicts without changing the proposal or its revision.
+Send the plan back with the reason instead.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -268,11 +300,12 @@ Send the plan back with the reason instead; automatic amendment is not part of t
   proposer is also the owner and sole approver, they can replace the proposal with `plan propose`, naming another approver.
   A decline leaves the item in Plan with its slot. The owner or recorded approver can withdraw a person-approved
   plan; only the owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
-  and no slice has a PR. Withdrawal returns the item to Plan or to the front of Ready if Plan is full.
+  and no slice has a PR. Withdrawal clears recorded decisions and returns the item to Plan or to the front of
+  Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
   block send-back on started items. The next planner receives the reason, and later run proposals require
-  human approval. Dropping the plan frees its slot.
+  human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
   the next step for an open ask. If withdrawal is unavailable, an open automatic-approval notice in the
   dialog only asks for acknowledgement; the stored notice is unchanged.
@@ -462,18 +495,64 @@ before confirming and requires `y` or `yes` on a terminal, or `--yes` to skip th
 records and pending proposals whose pins are not on the board. See [proposed actions](docs/proposals.md)
 for permissions and audit visibility.
 
+An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
+already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
+even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
+configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
+proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation will
+accept. An optional Slack app token enables Socket Mode. Only new pending DMs posted after the first
+`hello` can carry buttons, and only when the maximum of the item's predicted and confirmed tiers and any
+pinned proposal tier is known and below 3. A defaulted tier requires recorded confirmation, including an
+explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remain link-only.
+
+The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
+the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
+can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
+must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
+the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
+the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.
+
+Socket Mode acknowledges the envelope before a bounded worker tries to commit. ACK is not a decision: after
+a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
+automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
+decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
+starting with `slack:` are reserved at the HTTP and MCP boundaries.
+
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
-(no serve flag). The server checks startup readiness, run-token and trusted local requests first,
-then disabled board mode and public reads. Enabled session routes and marked POSTs require the
+(no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
+path, query, fragment or user info. Omit default ports; other ports must be decimal from 1 to 65535
+without leading zeros. An empty port is invalid. The server checks startup readiness, run-token and
+trusted local requests first, then disabled board mode and public reads. Enabled session routes and marked POSTs require the
 configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
 Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
 and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
-the existing command rules. Plan approval requires the displayed proposal revision. Event-writing
+the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
+only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
+displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
+before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
+
+Pending device flows are capped at 4 per client IP and 64 per replica, including discovery and
+uncollected completions. IPv6 keys use the full address, IPv4-mapped addresses use the equivalent IPv4
+address, and missing or invalid peers share one bucket. Pending flows expire at the earliest of
+`auth.board_sign_in_timeout` from registration (15m by default; 1m–1h in whole seconds), issuer expiry,
+and idle time of the greater of 60 seconds or three times the current issuer polling interval, including
+`slow_down`. Only a live unfinished browser poll renews idle time. Expiry removes the slot and cancels
+issuer work without waiting for another browser request.
+
+`auth.trusted_proxies` opts in to `X-Forwarded-For` from listed direct peers solely for rate-limit keying.
+Walk the ordered chain from right to left, skip trusted CIDRs and use the first untrusted IP. A malformed
+hop encountered during the walk or a chain with no untrusted IP falls back to the peer. Forwarded
+headers are untrusted everywhere else, including for identity, authorization and origin checks.
+Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -553,11 +632,14 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
-- Hosted remote Execute and Plan dispatchers can record a resumable task and its private status command. On restart,
+- Hosted remote Execute, Plan, and Release dispatchers can record a task and its private status command when
+  submit opts in with the JSON boolean `"resumable":true`. On restart,
   a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
   issuing a new run token. A resumed planning result is proposed on the original run with claimant provenance,
-  without automatic approval or an extra plan revision. The host status command has no run token and cannot ask
-  on the run; the remote agent can still ask with the original token. A superseded run cannot record a late result,
+  without automatic approval or an extra plan revision. A resumed release result uses the original run and
+  claimant provenance; a sign-off owner must be distinct from the claimant and reporter. The host status
+  command has no run token and cannot ask on the run; the remote agent can still ask with the original token.
+  A superseded run cannot record a late result,
   and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
   a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
   close note; it does not cancel the task.
@@ -628,6 +710,24 @@ invoked as Metronome's own binary, or through a paired-source GitHub connector, 
 `github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
+**Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
+without changing the process environment or trimming the bytes. The base must be an uppercase identifier
+without the `_FILE` suffix; reserved process names are refused except the four GitHub CLI token names,
+`METRONOME_DB` and the GitHub App private key. Duplicate declarations, direct definitions of the same name,
+missing paths, unreadable files and files containing NUL or outside 1 byte to 1 MiB fail before App or store
+setup. Restart to rotate credentials. The overlay respects existing child credential filters; the DB and
+App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
+go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
+environment values under known credential names, the `--db-env` name, configured connector credential names
+and secret-pattern names, except declared paths and the native App key path. Slack's required bot token
+and optional app token are direct environment values; Slack cannot be configured in file-only mode.
+Generated paths cannot double as connector credential names. This keeps the values out of initial
+container/PID 1 environment, but does not
+isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
+mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
+Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
+
 ## 10. Local connector and tool adapters
 
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
@@ -645,7 +745,8 @@ Behavior:
 It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
-`merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner` and `ask_question`.
+`merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
+`hand_off` and `take_back_handoff`.
 A session with a runner, a run token, or a held run cannot use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
@@ -655,23 +756,34 @@ for the item owner, unless the plan was authored in the backlog or a slice has b
 The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
-The tool does not withdraw human-approved plans. `start_plan` names a ready
-item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
-sending the write to the tracker. Start also rechecks the backlog-authored slice specs, eligibility and current PR
-references. Changed details require a new confirmation.
+The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
+requested overrides at the pinned revision. `start_plan` names a ready item explicitly and never claims a run;
+omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. `drop_plan` drops a
+planning item. Both re-read the shown details before sending the write to the tracker. Start also rechecks the
+backlog-authored slice specs, eligibility and current PR references. The tracker checks whether start would
+propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown. Changed
+details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
+`hand_off` requires an explicit source and destination. It validates the note before requesting a preview
+and shows every move and run release plus any skips; releasing a claim does not stop its local process.
+`take_back_handoff` shows every restore target, including unassigned. Both re-read the signed-in preview
+before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
 `change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
 on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
-when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
-open release run. It is distinct from the ask owner's `sign_off_release`. The release-done POST checks optional
+when the caller used to own the item. `finish_release` is direct by-hand completion under the rules in §2.6,
+not the ask owner's `sign_off_release`. On a fresh release-done POST the tracker checks authority before any
+implicit tick and before release-state or wait conflicts; an unauthorized actor gets 403 with no appended events.
+MCP can return 409 before posting if the target is stale or is not ready to finish. The POST checks optional
 `expected_wait` against the current wait: `run` with `run_id`, `verify` with `flag_id`, or `unclaimed` with neither
-ID. A mismatch returns conflict without applying the action. A conditioned `release_done` event records the wait
-for replay matching. Omitting either precondition from its API command preserves the legacy behavior.
+ID. A mismatch returns 409 without finishing the release. A conditioned `release_done` event records the wait
+for exact same-actor replay. Omitting either precondition from its API command skips that condition, not authorization.
 
 `assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
+The tracker allows the item owner, workstream owners, and instance operators to assign open items and unassign
+items of any status. Workstream members will be eligible once #233 lands. Run tokens are refused.
 `ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
-recipient. These tools re-read the confirmed details, but their commands (like `start_plan`) have no matching
+recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
@@ -679,10 +791,15 @@ person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an 
 Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
 the tracker directly; its usual GitHub observation records the result.
 
-Confirmation inside the local MCP client remains local to that client. An agent acting from another channel
-can instead use [proposed actions](docs/proposals.md): the agent signs in with its own identity and proposes,
-and the addressee signs in separately to confirm through Metronome. Trusted-local requests and scoped run
-tokens cannot use this tracker-checked channel. This does not change permissions on direct commands.
+With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
+form-confirmed `propose_action`, `confirm_proposal`, `decline_proposal`, `withdraw_proposal`, `add_rule`,
+`remove_rule`, `share_rule`, `unshare_rule` and `copy_rule`. Trusted-local requests and scoped run tokens
+cannot use these tools. Confirmation in the person's own MCP client grants no new permission: it only lets
+the client submit the request. For [proposed actions](docs/proposals.md), the tracker separately decides
+whether the signed-in actor may apply the pinned action. An agent acting from another channel signs in as
+itself to propose, and the addressee signs in separately to confirm. Read visibility is not close authority.
+Confirming a plan approval proposal displays and records the pinned plan's assumed decision answers, without overrides.
+For [personal rules](docs/notify.md#personal-rules), the tracker still enforces ownership and copy eligibility.
 
 Adapter anatomy:
 
@@ -720,6 +837,17 @@ Rules:
   Ready, Planning and Executing items by changing assignments, and take-back restores the earlier assignments.
   With `--release-running`, the person's source claims go through the normal release path: released execution
   slices stall and, if not reclaimed, park while keeping their branches.
+- Signed-in people can preview either decision without writing or running housekeeping: use
+  `GET /v1/handoffs/preview?from=&to=&workstream=&release_running=` (no note) or
+  `GET /v1/handoffs/{id}/take-back/preview`. The previews list candidates and skips, apply the same
+  selection and permissions as the writes, and reject run tokens.
+- On `POST /v1/handoffs`, optional `expected` pins the item and run ID sets; on
+  `POST /v1/handoffs/{id}/take-back` it pins the item set. After housekeeping the tracker returns 409
+  if the set differs, without committing any handoff changes. Housekeeping events are independent.
+  A conditioned handoff stores its normalized arguments and expected IDs on each handoff event,
+  including run releases. A conditioned retry must match the recorded request and full event set;
+  a conditioned take-back retry must match the original handoff ID and restored set. Release-only
+  handoffs create no handoff ID. Omitting `expected` keeps the CLI write behavior.
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items

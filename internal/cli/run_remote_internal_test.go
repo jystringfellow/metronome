@@ -211,7 +211,7 @@ func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
 	}
 }
 
-func TestRemoteRecordRequiresHostedExecuteOrPlan(t *testing.T) {
+func TestRemoteRecordRequiresHostedDispatcher(t *testing.T) {
 	local := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{
 		Transport: closeSignalTransport(func(*http.Request) (*http.Response, error) {
 			t.Error("run outside hosted execution tried to record")
@@ -227,9 +227,6 @@ func TestRemoteRecordRequiresHostedExecuteOrPlan(t *testing.T) {
 	if local.recordRemoteTask(t.Context(), brief{}, &task, "/tmp/run") {
 		t.Fatal("standalone dispatcher recorded")
 	}
-	if local.recordRemoteTask(hosted, brief{Brief: api.Brief{Release: &api.ReleaseBrief{}}}, &task, "/tmp/run") {
-		t.Fatal("release claim recorded")
-	}
 	local.errOut = io.Discard
 	local.client.HTTP.Transport = closeSignalTransport(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/runs/R1/remote-task" {
@@ -240,5 +237,9 @@ func TestRemoteRecordRequiresHostedExecuteOrPlan(t *testing.T) {
 	plan := api.PlanBriefClaim(flow.PlanClaim{RunID: "R1"}).WithPlan(api.PlanningBrief{})
 	if !local.recordRemoteTask(hosted, brief{Brief: plan}, &task, "/tmp/run") {
 		t.Fatal("hosted plan did not record")
+	}
+	release := api.ReleaseBriefClaim(flow.ReleaseClaim{RunID: "R1"}).WithRelease(api.ReleaseBrief{})
+	if !local.recordRemoteTask(hosted, brief{Brief: release}, &task, "/tmp/run") {
+		t.Fatal("hosted release did not record")
 	}
 }

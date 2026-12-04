@@ -399,7 +399,8 @@ func TestLoopManagementValidatesDefinitions(t *testing.T) {
 		{base + "/sources", `{"name":"alpha","command":"example"}`},
 		{base + "/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
 		{base + "/dispatchers", `{"name":"remote","command":"example","runner":"example","remote":true}`},
-		{base + "/dispatchers", `{"name":"release","command":"example","runner":"example","stage":"release"}`},
+		{base + "/dispatchers", `{"name":"release","command":"example","runner":"example","stage":"release","remote":true}`},
+		{base + "/dispatchers/remote", `{"stage":"release"}`},
 	} {
 		if rec := post(setup.path, setup.body); rec.Code != http.StatusOK {
 			t.Fatalf("setup %s: %d: %s", setup.path, rec.Code, rec.Body)
@@ -413,9 +414,7 @@ func TestLoopManagementValidatesDefinitions(t *testing.T) {
 		{"dispatcher add", "/dispatchers", `{"name":"new","command":["printf"],"runner":"example"}`, raw},
 		{"dispatcher set", "/dispatchers/beta", `{"command":["printf"]}`, raw},
 		{"nested parameter", "/dispatchers", `{"name":"new","command":"example","runner":"example","params":{"command":[1]}}`, "invalid or unknown management fields"},
-		{"release with remote", "/dispatchers", `{"name":"new","command":"example","runner":"example","stage":"release","remote":true}`, "remote is not supported for stage release"},
 		{"release with open PR", "/dispatchers", `{"name":"new","command":"example","runner":"example","stage":"release","open_pr":true}`, "open-pr requires stage execute"},
-		{"remote changed to release", "/dispatchers/remote", `{"stage":"release"}`, "remote is not supported for stage release"},
 		{"open PR added to release", "/dispatchers/release", `{"open_pr":true}`, "open-pr requires stage execute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -437,8 +436,8 @@ func TestLoopManagementValidatesDefinitions(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &dispatchers); rec.Code != http.StatusOK || err != nil {
 		t.Fatalf("list dispatchers: %d: %s (%v)", rec.Code, rec.Body, err)
 	}
-	if len(dispatchers) != 3 || dispatchers[1].Name != "release" || dispatchers[1].Stage != "release" || dispatchers[1].OpenPR ||
-		dispatchers[2].Name != "remote" || dispatchers[2].Stage != "execute" || !dispatchers[2].Remote {
+	if len(dispatchers) != 3 || dispatchers[1].Name != "release" || dispatchers[1].Stage != "release" || !dispatchers[1].Remote || dispatchers[1].OpenPR ||
+		dispatchers[2].Name != "remote" || dispatchers[2].Stage != "release" || !dispatchers[2].Remote {
 		t.Fatalf("unexpected stored dispatchers: %+v", dispatchers)
 	}
 }
@@ -453,6 +452,9 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	cfg := flow.DefaultConfig()
 	eng, err := flow.NewEngine(t.Context(), cfg, st, func() time.Time { return now })
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SeedOwners(t.Context(), "operator", map[string][]string{"default": {"pat@example.com"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{
@@ -565,6 +567,7 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/items/I1/assign", `{"runner":"example"}`, 403},
 		{"POST", "/v1/items/I1/owner", `{"owner":"sam"}`, 403},
 		{"POST", "/v1/items/I1/unassign", "", 403},
+		{"POST", "/v1/items/I1/release-done", "", 403},
 		{"POST", "/v1/items/I1/plan/approve", "", 403},
 		{"POST", "/v1/items/I1/plan/drop", "", 403},
 		{"POST", "/v1/workstreams/default/limits", "", 403},
@@ -859,7 +862,8 @@ func TestAssignmentActorByteLimitAtAuthAndWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}); err != nil {
+	actor := strings.Repeat("\u00e9", 128)
+	if _, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: actor}}); err != nil {
 		t.Fatal(err)
 	}
 	issuer := oidctest.New(t)
@@ -879,7 +883,6 @@ func TestAssignmentActorByteLimitAtAuthAndWrite(t *testing.T) {
 		return rec.Body.String()
 	}
 	path, body := "/v1/items/I1/assign", `{"runner":"platform"}`
-	actor := strings.Repeat("\u00e9", 128)
 	before := eng.LastSeq()
 	for _, tc := range []struct {
 		actor string
@@ -901,6 +904,83 @@ func TestAssignmentActorByteLimitAtAuthAndWrite(t *testing.T) {
 			t.Fatalf("assignment: %+v", a)
 		}
 	})
+}
+
+func TestAssignmentHTTPAuthorizationAndReplay(t *testing.T) {
+	for _, actor := range []string{"pat", "stream-owner", "operator"} {
+		t.Run(actor, func(t *testing.T) {
+			ctx := t.Context()
+			var offset atomic.Int64
+			cfg := operatedConfig()
+			storage := store.NewMemory()
+			engine, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			must := boardRequireResult(t)
+			must(engine.AddOwner(ctx, "operator", "", "default", "stream-owner"))
+			must(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{
+				{Ref: "ACME-1", Title: "Export", Owner: "pat"}, {Ref: "ACME-2", Title: "Import", Owner: "pat"}, {Ref: "ACME-3", Title: "Report", Owner: "pat"},
+			}))
+			must(engine.RaiseFlag(ctx, "outsider", "flag", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify?", "outsider"))
+			claim, err := engine.ClaimPlan(ctx, actor, "", "planner", "", "I2")
+			must(claim, err)
+			if claim.RunToken == "" {
+				t.Fatal("missing run token")
+			}
+			service := api.NewService()
+			service.Ready(engine, storage)
+			server := httptest.NewServer(service)
+			defer server.Close()
+			allowed := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: actor}
+			outsider := allowed
+			outsider.Actor = "outsider"
+			token := allowed
+			token.Actor = ""
+			token.Token = func(context.Context) (string, error) { return claim.RunToken, nil }
+			const base = "/v1/items/I1/"
+			assign := api.AssignRequest{Runner: "runner"}
+			before := engine.LastSeq()
+			wantItemWriteForbidden(t, engine, before, token.Post(ctx, base+"assign", "", assign, nil))
+			wantItemWriteForbidden(t, engine, before, token.Post(ctx, base+"unassign", "", nil, nil))
+			offset.Store(int64(cfg.Lease + time.Second))
+			wantItemWriteForbidden(t, engine, before, outsider.Post(ctx, base+"unassign", "", nil, nil))
+			for _, command := range []struct {
+				route string
+				body  any
+			}{{"assign", assign}, {"unassign", nil}} {
+				path := base + command.route
+				before = engine.LastSeq()
+				wantItemWriteForbidden(t, engine, before, outsider.Post(ctx, path, "", command.body, nil))
+				wantItemWriteForbidden(t, engine, before, outsider.Post(ctx, path, "flag", command.body, nil))
+				var first, retry flow.Result
+				if err := allowed.Post(ctx, path, command.route, command.body, &first); err != nil || len(first.Events) != 1 {
+					t.Fatal(first, err)
+				}
+				before = engine.LastSeq()
+				wantItemWriteForbidden(t, engine, before, outsider.Post(ctx, path, command.route, command.body, &retry))
+				if retry.Duplicate || len(retry.Events) != 0 {
+					t.Fatal(retry)
+				}
+				if err := allowed.Post(ctx, path, command.route, command.body, &retry); err != nil || !retry.Duplicate || engine.LastSeq() != before {
+					t.Fatal(retry, err)
+				}
+			}
+			if err := allowed.Post(ctx, base+"assign", "", assign, nil); err != nil {
+				t.Fatal(err)
+			}
+			must(engine.StartPlan(ctx, "pat", "", "", "I1"))
+			must(engine.DropPlan(ctx, "pat", "", "I1"))
+			claim, err = engine.ClaimPlan(ctx, actor, "", "planner", "", "I3")
+			must(claim, err)
+			before = engine.LastSeq()
+			wantItemWriteForbidden(t, engine, before, outsider.Post(ctx, base+"unassign", "", nil, nil))
+			wantItemWriteForbidden(t, engine, before, token.Post(ctx, base+"unassign", "", nil, nil))
+			if err := allowed.Post(ctx, base+"unassign", "", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestAnonymousBoardAndLocalCalls(t *testing.T) {

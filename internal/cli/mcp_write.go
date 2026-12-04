@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -91,6 +92,8 @@ func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{Name: "send_back_plan", Description: "Decline a pending plan or send back an automatically approved plan before any slice is claimed or has a PR, after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "send_back_plan", prepareSendBack, commitSendBack))
 	mcp.AddTool(server, &mcp.Tool{Name: "start_plan", Description: "Start planning an explicit ready item after the person confirms, without claiming a run.", Annotations: annotations}, s.startPlan)
+	mcp.AddTool(server, &mcp.Tool{Name: "hand_off", Description: "Move your work to another runner and optionally release your source runs after confirmation.", Annotations: annotations}, s.handOff)
+	mcp.AddTool(server, &mcp.Tool{Name: "take_back_handoff", Description: "Restore assignments from a handoff after confirmation.", Annotations: annotations}, s.takeBackHandoff)
 	mcp.AddTool(server, &mcp.Tool{Name: "drop_plan", Description: "Drop a planning item after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "drop_plan", prepareDropPlan, commitDropPlan))
 	mcp.AddTool(server, &mcp.Tool{Name: "sign_off_release", Description: "Sign off the release named by an open ask after the person confirms.", Annotations: annotations},
@@ -207,10 +210,10 @@ func prepareApproval(ctx context.Context, client api.Client, _ string, input app
 	fmt.Fprintf(&message, "Approve plan for %q (%s)?\nRevision: %d\nTier: %d", item.Title, item.ID, item.ProposalRevision, item.PredictedTier)
 	writeProposedSlices(&message, item.Proposal)
 	for index, decision := range item.ProposalDecisions {
-		fmt.Fprintf(&message, "\nDecision %d: %s\nAssumed: %s", index+1, decision.Question, decision.Assumed)
+		fmt.Fprintf(&message, "\nDecision %d: %q\nAssumed: %q", index+1, decision.Question, decision.Assumed)
 		for _, override := range overrides {
 			if override.Decision == index+1 {
-				fmt.Fprintf(&message, "\nAnswer: %s", override.Answer)
+				fmt.Fprintf(&message, "\nAnswer: %q", override.Answer)
 			}
 		}
 	}
@@ -303,12 +306,14 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	var message strings.Builder
 	fmt.Fprintf(&message, "Start planning %q (%s)?\nRef: %s\nWorkstream: %s\nOwner: %s\nPredicted tier: %d\nPlan usage: %d/%d",
 		item.Title, item.ID, item.Ref, stream.Name, item.Owner, item.PredictedTier, stream.Usage.Plan, stream.Limits.Plan)
+	authored := &flow.PlanStartAuthored{}
 	if len(item.PlannedSlices) > 0 && item.Started == "" && !item.EarlierWork {
+		authored.Propose, authored.Slices = true, item.PlannedSlices
 		message.WriteString("\nStarting this item also proposes its backlog-authored slices:")
 		writeProposedSlices(&message, item.PlannedSlices)
 	}
 	return confirmation[startPlanPin]{pin: startPlanPin{
-		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name}, Started: item.Started,
+		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name, ExpectedAuthored: authored}, Started: item.Started,
 		EarlierWork: item.EarlierWork, PRs: item.PRs, PlannedSlices: item.PlannedSlices,
 	}, message: message.String()}, nil
 }
@@ -372,24 +377,80 @@ func postInboxAction(ctx context.Context, client api.Client, path, nonce string,
 	if err := client.Post(ctx, path, "mcp-confirm:"+nonce, payload, &result); err != nil {
 		return nil, err
 	}
-	if status == "" {
-		return mcpCommitResult(result), nil
+	output := mcpCommitResult(result)
+	if status != "" {
+		output["status"] = status
 	}
-	return map[string]any{"changed": true, "events": newChange("", result).Events, "status": status}, nil
+	return output, nil
+}
+
+func postMCPRecord(ctx context.Context, client api.Client, path, nonce string, payload any, eventType, idField, noChangeID string) (any, error) {
+	var result flow.Result
+	if err := client.Post(ctx, path, "mcp-confirm:"+nonce, payload, &result); err != nil {
+		return nil, err
+	}
+	output := mcpCommitResult(result)
+	switch {
+	case len(result.Events) == 0 && noChangeID != "":
+		output[idField] = noChangeID
+		output["status"] = "no_change"
+	case !slices.ContainsFunc(result.Events, func(event flow.Event) bool { return event.Type == eventType }) || output[idField] == nil:
+		return nil, fmt.Errorf("server did not return %s in %s", idField, eventType)
+	}
+	return output, nil
 }
 
 func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
 		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
+		flow.EvItemHandedOff: "handed_off", flow.EvItemHandoffTakenBack: "taken_back",
 		flow.EvItemOwnerChanged: "owner_changed", flow.EvReleaseDone: "released",
 		flow.EvItemAssigned: "assigned", flow.EvItemUnassigned: "unassigned",
+		flow.EvActionProposed: "proposed", flow.EvActionConfirmed: "confirmed",
+		flow.EvRuleAdded: "added", flow.EvRuleRemoved: "removed", flow.EvRuleShared: "shared", flow.EvRuleUnshared: "unshared",
+	}
+	var primaryStatus string
+	for _, event := range result.Events {
+		if status, ok := primary[event.Type]; ok && (primaryStatus == "" || event.Type == flow.EvActionConfirmed) {
+			primaryStatus = status
+		}
 	}
 	output := map[string]any{"changed": len(result.Events) != 0, "events": newChange("", result).Events}
+	if primaryStatus != "" {
+		output["status"] = primaryStatus
+	}
 	for _, event := range result.Events {
-		if status, ok := primary[event.Type]; ok {
-			output["status"] = status
-			break
+		if event.Type == flow.EvActionClosed && primaryStatus != "" {
+			continue
+		}
+		switch event.Type {
+		case flow.EvActionProposed, flow.EvActionConfirmed, flow.EvActionClosed,
+			flow.EvRuleAdded, flow.EvRuleRemoved, flow.EvRuleShared, flow.EvRuleUnshared:
+			var record struct {
+				ProposalID string `json:"proposal_id"`
+				RuleID     string `json:"rule_id"`
+				Status     string `json:"status"`
+			}
+			if json.Unmarshal(event.Data, &record) == nil {
+				if record.ProposalID != "" {
+					output["proposal_id"] = record.ProposalID
+				}
+				if record.RuleID != "" {
+					output["rule_id"] = record.RuleID
+				}
+				if event.Type == flow.EvActionClosed {
+					output["status"] = record.Status
+				}
+			}
+		}
+		if event.Type == flow.EvRunClosed && primaryStatus == "" {
+			var data struct {
+				Via string `json:"via"`
+			}
+			if json.Unmarshal(event.Data, &data) == nil && data.Via == "handoff" {
+				output["status"] = "runs_released"
+			}
 		}
 	}
 	if result.Duplicate {

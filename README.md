@@ -24,6 +24,7 @@ Metronome is a design and an early proof of concept.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
+- [docs/slack.md](docs/slack.md): verified Slack proposal notices and optional Socket Mode decisions.
 - [docs/team-notify.md](docs/team-notify.md): telling the repository's owning team about recorded PRs.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
@@ -47,12 +48,20 @@ lists open asks for the current actor, and `get_item` shows one item, its slices
 
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
 planning a specified ready item without claiming it, drop planning items, sign off releases, or merge ready PRs.
+Plan start checks the confirmed backlog-authored proposal scope at write time, including when no proposal was shown.
 You can also change an item's owner, assign or unassign a runner, ask a question on an item or slice, or finish
 a release directly by hand. Owner changes and direct release completion send `expected_owner` and `expected_wait`,
 respectively, so the tracker can reject a stale confirmation. Assignment and ask tools re-read before writing.
+`hand_off` and `take_back_handoff` use the signed-in `GET /v1/handoffs/preview` and
+`GET /v1/handoffs/{id}/take-back/preview` routes. They send the confirmed IDs as `expected`; the tracker
+rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
-An owner can also send back an auto-approved plan before any slice is claimed or has a PR.
+An owner can also send back an auto-approved plan that was not authored in the backlog, before any slice is
+claimed or has a PR.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
+With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
+them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client
+grants no new permission: it lets the client send the request, and the tracker decides whether you can act.
 Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
@@ -286,16 +295,21 @@ claimant can propose through the run, and a different actor must approve.
 While `serve` runs, open <http://127.0.0.1:7340/> for the read-only board. Search for a workstream or item,
 check workstream capacity and recent activity, then open a workstream to see cards in Ready, Plan, Execute,
 Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
-The finder and workstream view show supervised loop health, so an empty column can distinguish missing
-work from a failing loop.
+The finder, column headers and collapsible workstream health pill show supervised loop health, so an empty column can distinguish missing
+work from a failing loop (the pill auto-expands when any loop is failing or stopped).
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
-Capacity chips on each overview card, workstream header and column show used/limit. Over limit uses the danger
+Capacity chips on each overview card and column show used/limit. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
+Execute and Review chips count slot holders, not cards. Below each chip, the split shows where holders' slice cards
+are, including holders with no slice card. Expand it to see the slices and open their items. A card hidden by a filter
+keeps its slot and is marked “hidden by filter” rather than counted as here. The header also notes cards that hold
+no slot in their own column, using a plain line instead of a list when usage is zero.
+Needs attention and Recent activity start collapsed with Show/Hide controls, and the workstream rail can be hidden on desktop.
 Item cards show PR check results and merge readiness as chips.
-Star workstreams for Favorites and enter your login, email or runner names in **Me** to see work that needs
-you. Stars and identity stay in your browser and do not authenticate you.
+Star workstreams for Favorites and enter your login, email or runner names in **Me** (shown as removable chips backed by a comma-separated list) to see work that needs
+you. Stars, identity, rail state and theme mode stay in your browser and do not authenticate you.
 
-The board follows the system light or dark theme, stacks columns on small screens and pauses live refreshes
+The board follows the system light or dark theme (with a header Light/Dark switch), stacks columns on small screens and pauses live refreshes
 when hidden. It turns off transitions and animations when the browser prefers reduced motion.
 Press `/` to search, use the arrow keys to move between search results or board cards, and press
 Escape to close item details. It ships inside the binary and works with anonymous reads where enabled.

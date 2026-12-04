@@ -3,11 +3,13 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -36,22 +38,25 @@ const (
 )
 
 type boardFixture struct {
-	t        *testing.T
-	issuer   *oidctest.Issuer
-	options  api.AuthOptions
-	cfg      flow.Config
-	eng      *flow.Engine
-	storage  *store.Memory
-	origin   string
-	backend  atomic.Pointer[api.Service]
-	hosted   *http.Client
-	now      func() time.Time
-	offset   atomic.Int64
-	waiting  chan time.Duration
-	advance  chan struct{}
-	result   atomic.Pointer[map[string]any]
-	complete atomic.Pointer[string]
-	interval atomic.Int64
+	t          *testing.T
+	issuer     *oidctest.Issuer
+	options    api.AuthOptions
+	cfg        flow.Config
+	eng        *flow.Engine
+	storage    *store.Memory
+	origin     string
+	backend    atomic.Pointer[api.Service]
+	hosted     *http.Client
+	now        func() time.Time
+	offset     atomic.Int64
+	waiting    chan time.Duration
+	advance    chan struct{}
+	result     atomic.Pointer[map[string]any]
+	complete   atomic.Pointer[string]
+	interval   atomic.Int64
+	expires    atomic.Int64
+	tokens     atomic.Int64
+	issuerHook atomic.Pointer[func(*http.Request)]
 }
 
 func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
@@ -116,10 +121,19 @@ func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
 			t.Error("wrong device flow client")
 		}
 		return map[string]any{"device_code": "example-device", "user_code": "EXAMPLE", "verification_uri": f.issuer.URL + "/verify",
-			"verification_uri_complete": *f.complete.Load(), "expires_in": 600, "interval": f.interval.Load()}
+			"verification_uri_complete": *f.complete.Load(), "expires_in": f.expires.Load(), "interval": f.interval.Load()}
 	}
+	f.expires.Store(600)
 	f.complete.Store(new(f.issuer.URL + "/verify?code=EXAMPLE"))
 	f.tokenResult(map[string]any{"error": "authorization_pending"})
+	f.issuer.Hook = func(r *http.Request) {
+		if r.URL.Path == "/token" {
+			f.tokens.Add(1)
+		}
+		if hook := f.issuerHook.Load(); hook != nil {
+			(*hook)(r)
+		}
+	}
 	f.issuer.Token = func(form url.Values) map[string]any {
 		if form.Get("device_code") != "example-device" {
 			t.Error("wrong device code sent to issuer")
@@ -181,6 +195,8 @@ type boardRequest struct {
 	method, path, origin, authorization, actor, body, key string
 	marked, local                                         bool
 	cookies                                               []*http.Cookie
+	remote                                                string
+	headers                                               http.Header
 }
 
 type boardResponse struct {
@@ -195,6 +211,11 @@ func (f *boardFixture) request(call boardRequest) boardResponse {
 	request, err := http.NewRequestWithContext(f.t.Context(), call.method, f.origin+call.path, strings.NewReader(call.body))
 	if err != nil {
 		f.t.Fatal(err)
+	}
+	for name, values := range call.headers {
+		for _, value := range values {
+			request.Header.Add(name, value)
+		}
 	}
 	if call.marked {
 		request.Header.Set("X-Metronome-Board", "1")
@@ -224,6 +245,7 @@ func (f *boardFixture) request(call boardRequest) boardResponse {
 	case call.local:
 		response, err = api.LocalHTTP(f.backend.Load()).Do(request)
 	default:
+		request.RemoteAddr = call.remote
 		recorder := httptest.NewRecorder()
 		f.backend.Load().ServeHTTP(recorder, request)
 		response = recorder.Result()
@@ -279,13 +301,13 @@ func (f *boardFixture) started(stale ...*http.Cookie) boardResponse {
 	return response
 }
 
-func (f *boardFixture) finish(pending *http.Cookie, result map[string]any) boardResponse {
+func (f *boardFixture) finish(pending *http.Cookie, result map[string]any, old ...*http.Cookie) boardResponse {
 	f.t.Helper()
 	f.tokenResult(result)
 	f.advance <- struct{}{}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		response := f.request(f.marked(sessionPoll, pending))
+		response := f.request(f.marked(sessionPoll, append([]*http.Cookie{pending}, old...)...))
 		if response.status != 202 {
 			return response
 		}
@@ -305,6 +327,115 @@ func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *htt
 		f.t.Fatalf("unexpected identity: %+v", id)
 	}
 	return response.cookies[1]
+}
+
+func TestBoardSessionProposalDecisionAndSlackReceiptReplay(t *testing.T) {
+	for _, action := range []string{"confirm", "decline"} {
+		t.Run(action, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			ctx := t.Context()
+			ok := boardRequireResult(t)
+			ok(f.eng.AddOwner(ctx, "operator", "", "default", "pat"))
+			ok(f.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Export", Owner: "pat"}}))
+			ok(f.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+			proposed, err := f.eng.ProposeAction(flow.WithAuth(ctx, f.issuer.URL, "bot-sub"), "bot", "propose", flow.ProposalRequest{
+				Kind: flow.ProposalAnswer, FlagID: "F1", Args: json.RawMessage(`{"answer":"Draft answer"}`),
+			})
+			ok(proposed, err)
+			id := proposed.ProposalID
+			pending, _ := f.eng.SlackProposal(id)
+			receipt := flow.SlackReceipt{Team: "TSECRET", Channel: "DSECRET", TS: "123.001", Revision: pending.Revision}
+			ok(f.eng.RecordSlackDelivery(ctx, id, false, receipt))
+			path := "/v1/proposals/" + id
+			read := boardRequest{method: "GET", path: path}
+			f.request(read).check(t, 401)
+			other := f.signIn("operator", "operator-sub", time.Hour)
+			read.cookies = []*http.Cookie{other}
+			redacted := f.request(read)
+			redacted.check(t, 200)
+			if strings.Contains(string(redacted.data), "Draft answer") || strings.Contains(string(redacted.data), "Pinned question") {
+				t.Fatal("non-party read exposed a preview")
+			}
+			wrongActor := f.marked(path+"/"+action, other)
+			wrongActor.key, wrongActor.body = "wrong-actor", "{}"
+			f.request(wrongActor).check(t, 403)
+			signed := f.signIn("pat", "pat-sub", time.Hour)
+			read.cookies = []*http.Cookie{signed}
+			shown := f.request(read)
+			shown.check(t, 200)
+			if !strings.Contains(string(shown.data), "Draft answer") || !strings.Contains(string(shown.data), "Pinned question") {
+				t.Fatalf("missing pinned preview: %s", shown.data)
+			}
+			post := f.marked(path+"/"+action, signed)
+			post.key, post.body, post.origin = "board-decision", "{}", "https://other.example.com"
+			f.request(post).check(t, 403)
+			post.origin = f.origin
+			f.request(post).check(t, 200)
+			seq := f.eng.LastSeq()
+			replay := f.request(post)
+			replay.check(t, 200)
+			if !boardDecode[flow.Result](t, replay).Duplicate || f.eng.LastSeq() != seq {
+				t.Fatalf("ordinary HTTP key did not deduplicate: %s", replay.data)
+			}
+			events := f.request(boardRequest{method: "GET", path: "/v1/events", cookies: []*http.Cookie{signed}})
+			events.check(t, 200)
+			for _, secret := range []string{receipt.Team, receipt.Channel, receipt.TS, "slack:post:"} {
+				if strings.Contains(string(events.data), secret) {
+					t.Fatalf("event feed exposed Slack receipt: %s", events.data)
+				}
+			}
+			reopened, err := flow.NewEngine(ctx, f.cfg, f.storage, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decided, _ := reopened.SlackProposal(id)
+			if decided.Receipt != receipt || decided.Revision <= receipt.Revision || decided.Status != strings.TrimSuffix(action, "e")+"ed" || decided.Applied != (action == "confirm") {
+				t.Fatalf("replayed view: %+v", decided)
+			}
+			duplicate, err := reopened.RecordSlackDelivery(ctx, id, false, receipt)
+			ok(duplicate, err)
+			if !duplicate.Duplicate || reopened.LastSeq() != seq {
+				t.Fatal("internal Slack key did not deduplicate")
+			}
+			receipt.Channel = "DOTHER"
+			if _, err := reopened.RecordSlackDelivery(ctx, id, false, receipt); err == nil {
+				t.Fatal("mismatched receipt accepted as duplicate")
+			}
+		})
+	}
+}
+
+func TestSlackDecisionAuditOnlyVisibleToProposalParties(t *testing.T) {
+	f := newBoardFixture(t, false)
+	ctx := t.Context()
+	ok := boardRequireResult(t)
+	tier := 0
+	ok(f.eng.AddOwner(ctx, "operator", "", "default", "pat"))
+	ok(f.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Export", Owner: "pat", PredictedTier: &tier}}))
+	ok(f.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+	proposed, err := f.eng.ProposeAction(flow.WithAuth(ctx, f.issuer.URL, "bot-sub"), "bot", "propose", flow.ProposalRequest{
+		Kind: flow.ProposalAnswer, FlagID: "F1", Args: json.RawMessage(`{"answer":"Draft answer"}`),
+	})
+	ok(proposed, err)
+	id := proposed.ProposalID
+	pending, _ := f.eng.SlackProposal(id)
+	receipt := flow.SlackReceipt{Team: "TSECRET", Recipient: "USECRET", Channel: "DSECRET", TS: "123.001", Buttons: true, Revision: pending.Revision}
+	ok(f.eng.RecordSlackDelivery(ctx, id, false, receipt))
+	ok(f.eng.ConfirmAction(flow.WithSlackDecision(ctx, flow.SlackDecision{Team: receipt.Team, User: receipt.Recipient, Channel: receipt.Channel, TS: receipt.TS}), "pat", "slack:"+id+":confirm", id))
+	for _, actor := range []string{"operator", "pat"} {
+		cookie := f.signIn(actor, actor+"-sub", time.Hour)
+		response := f.request(boardRequest{method: "GET", path: "/v1/events", cookies: []*http.Cookie{cookie}})
+		response.check(t, 200)
+		payload := string(response.data)
+		if strings.Contains(payload, receipt.Channel) || strings.Contains(payload, receipt.TS) {
+			t.Fatal("the event feed exposed a routing receipt")
+		}
+		for _, field := range []string{receipt.Team, receipt.Recipient, `"via":"slack"`, "Draft answer"} {
+			if strings.Contains(payload, field) != (actor == "pat") {
+				t.Fatalf("incorrect audit visibility for %s: %s", actor, field)
+			}
+		}
+	}
 }
 
 func TestOwnerOnClaimBoardSessionAssignment(t *testing.T) {
@@ -535,6 +666,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
 			}
 			allowed := map[string]bool{"GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
+				"GET /v1/proposals/{id}": true, "POST /v1/proposals/{id}/confirm": true, "POST /v1/proposals/{id}/decline": true,
 				"POST /v1/items/{id}/assign": true, "POST /v1/items/{id}/unassign": true, "POST /v1/items/{id}/plan/approve": true,
 				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true}
 			wildcard := regexp.MustCompile(`\{[^}]+\}`)
@@ -551,6 +683,8 @@ func TestBoardSessionRequestTable(t *testing.T) {
 						message = "only available in-process"
 					}
 					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: message})
+				case pattern == "GET /v1/proposals/{id}":
+					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 404})
 				case method == "GET":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 200})
 				}
@@ -583,6 +717,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 			)
 			f.use(legacy, false)
 			run(
+				row{name: "auth on without origin", request: read("/v1/auth/config"), status: 200, message: `"browser_sessions":false`},
 				row{name: "R4 disabled route", request: f.marked(sessionSignOut, stale), status: 404},
 				row{name: "R4 disabled write", request: approve, status: 403, message: "board actions need board sign-in"},
 				row{name: "R4 cookie ignored", request: read("/v1/board", beforeRestart), status: 200},
@@ -711,13 +846,481 @@ func TestBoardPendingCapAndLoopbackCookies(t *testing.T) {
 	f.origin = "http://127.0.0.1:9000"
 	f.options.BoardOrigin = f.origin
 	f.use(f.options, false)
-	for range 64 {
-		f.request(f.marked(sessionStart)).check(t, 200, "metronome-pending")
+	start := f.marked(sessionStart)
+	for index := range 64 {
+		start.remote = fmt.Sprintf("192.0.2.%d:1234", index+1)
+		f.request(start).check(t, 200, "metronome-pending")
 		f.waitForIssuer()
 	}
-	f.request(f.marked(sessionStart)).check(t, 429)
+	start.remote = "192.0.2.65:1234"
+	assertBoardRateLimited(t, f.request(start))
 	f.offset.Add(int64(10 * time.Minute))
-	f.request(f.marked(sessionStart)).check(t, 200, "metronome-pending")
+	f.request(start).check(t, 200, "metronome-pending")
+}
+
+func assertBoardRateLimited(t *testing.T, response boardResponse) {
+	t.Helper()
+	response.check(t, 429)
+	if code := boardDecode[flow.Error](t, response).Code; code != "rate_limited" {
+		t.Fatalf("unexpected rate limit code: %q", code)
+	}
+}
+
+func TestBoardPendingPerClient(t *testing.T) {
+	for _, test := range []struct{ name, remote, same, other string }{
+		{"IPv4", "192.0.2.1:1234", "192.0.2.1:5678", "192.0.2.2:1234"},
+		{"IPv6 per address", "[2001:db8::1]:1234", "[2001:db8::1%eth0]:9876", "[2001:db8::2]:1234"},
+		{"mapped IPv4", "[::ffff:192.0.2.1]:1234", "192.0.2.1:1234", "192.0.2.2:1234"},
+		{"unknown peer", "", "not-an-address", "192.0.2.1:1234"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			start := f.marked(sessionStart)
+			start.remote = test.remote
+			for range 4 {
+				f.request(start).check(t, 200, pendingCookie)
+			}
+			assertBoardRateLimited(t, f.request(start))
+			start.remote = test.same
+			assertBoardRateLimited(t, f.request(start))
+			start.remote = test.other
+			f.request(start).check(t, 200, pendingCookie)
+		})
+	}
+}
+
+func TestBoardForwardedForBuckets(t *testing.T) {
+	loopback := netip.MustParsePrefix("127.0.0.1/32")
+	internal := netip.MustParsePrefix("10.0.0.0/8")
+	for _, test := range []struct {
+		name    string
+		trusted []netip.Prefix
+	}{
+		{"not configured", nil}, {"peer not trusted", []netip.Prefix{internal}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			f.options.TrustedProxies = test.trusted
+			f.use(f.options, false)
+			start := f.marked(sessionStart)
+			start.remote = "127.0.0.1:1234"
+			for index := range 5 {
+				start.headers = http.Header{"X-Forwarded-For": {fmt.Sprintf("198.51.100.%d", index+1)}}
+				if index < 4 {
+					f.request(start).check(t, 200, pendingCookie)
+				} else {
+					assertBoardRateLimited(t, f.request(start))
+				}
+			}
+		})
+	}
+	for _, prefixes := range [][]netip.Prefix{{loopback}, {loopback, internal}} {
+		t.Run(fmt.Sprint(prefixes), func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			f.options.TrustedProxies = prefixes
+			f.use(f.options, false)
+			start := f.marked(sessionStart)
+			start.remote = "127.0.0.1:1234"
+			start.headers = http.Header{"X-Forwarded-For": {"198.51.100.7"}}
+			for range 4 {
+				f.request(start).check(t, 200, pendingCookie)
+			}
+			start.headers["X-Forwarded-For"] = []string{"198.51.100.8"}
+			f.request(start).check(t, 200, pendingCookie)
+			chains := [][]string{{"203.0.113.1, 198.51.100.7"}, {"203.0.113.2, 198.51.100.7"}, {"203.0.113.3", "198.51.100.7"}}
+			if len(prefixes) > 1 {
+				chains = append(chains, []string{"203.0.113.4, 198.51.100.7, 10.0.0.9"})
+			}
+			for _, chain := range chains {
+				start.headers["X-Forwarded-For"] = chain
+				assertBoardRateLimited(t, f.request(start))
+			}
+		})
+	}
+	t.Run("fall back to peer", func(t *testing.T) {
+		f := newBoardFixture(t, false)
+		f.options.TrustedProxies = []netip.Prefix{loopback, internal}
+		f.use(f.options, false)
+		start := f.marked(sessionStart)
+		start.remote = "127.0.0.1:1234"
+		for range 4 {
+			f.request(start).check(t, 200, pendingCookie)
+		}
+		for _, chain := range []string{"198.51.100.9, not-an-ip", "198.51.100.9, 10.0.0.9:1234", "10.0.0.9"} {
+			start.headers = http.Header{"X-Forwarded-For": {chain}}
+			assertBoardRateLimited(t, f.request(start))
+		}
+		start.headers = http.Header{"Forwarded": {"for=198.51.100.9"}}
+		assertBoardRateLimited(t, f.request(start))
+	})
+}
+
+type watchdogArm struct {
+	delay time.Duration
+	fire  chan time.Time
+}
+
+func awaitBoard[Value any](t *testing.T, channel <-chan Value, milestone string) Value {
+	t.Helper()
+	select {
+	case value := <-channel:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", milestone)
+		var zero Value
+		return zero
+	}
+}
+
+func (f *boardFixture) useWatchdog(timeout time.Duration) (<-chan watchdogArm, <-chan error) {
+	arms := make(chan watchdogArm, 128)
+	returns := make(chan error, 128)
+	options := f.options
+	options.BoardSignInTimeout = timeout
+	options.After = func(delay time.Duration) <-chan time.Time {
+		fire := make(chan time.Time, 1)
+		arms <- watchdogArm{delay, fire}
+		return fire
+	}
+	options.Wait = func(ctx context.Context, interval time.Duration) error {
+		err := f.options.Wait(ctx, interval)
+		returns <- err
+		return err
+	}
+	f.use(options, false)
+	return arms, returns
+}
+
+func awaitBoardArm(t *testing.T, arms <-chan watchdogArm, delay time.Duration) chan<- time.Time {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	var last time.Duration
+	for {
+		select {
+		case arm := <-arms:
+			if arm.delay == delay {
+				return arm.fire
+			}
+			last = arm.delay
+		case <-deadline:
+			t.Fatalf("watchdog did not arm for %v (last arm: %v)", delay, last)
+		}
+	}
+}
+
+func (f *boardFixture) awaitPending(done ...bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		actual := api.PendingBoardFlows(f.backend.Load())
+		if reflect.DeepEqual(actual, done) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			f.t.Fatalf("pending flows: got %v, want %v", actual, done)
+		}
+		runtime.Gosched()
+	}
+}
+
+func (f *boardFixture) releaseIssuer() {
+	f.t.Helper()
+	select {
+	case f.advance <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("device flow did not accept poll opportunity")
+	}
+}
+
+func (f *boardFixture) assertNoIssuerWait(tokens int64) {
+	f.t.Helper()
+	select {
+	case f.advance <- struct{}{}:
+		f.t.Fatal("expired flow accepted a poll opportunity")
+	default:
+	}
+	if actual := f.tokens.Load(); actual != tokens {
+		f.t.Fatalf("issuer got %d token requests, want %d", actual, tokens)
+	}
+}
+
+func (f *boardFixture) holdIssuer(path string, match func() bool) (<-chan struct{}, <-chan struct{}, chan struct{}) {
+	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	f.issuerHook.Store(new(func(r *http.Request) {
+		if r.URL.Path != path || !match() || !held.CompareAndSwap(false, true) {
+			return
+		}
+		if r.Method == http.MethodPost {
+			if err := r.ParseForm(); err != nil {
+				f.t.Error(err)
+				return
+			}
+		}
+		close(entered)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-release:
+		}
+	}))
+	f.t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	return entered, canceled, release
+}
+
+func TestBoardPendingAbsoluteCap(t *testing.T) {
+	for _, blocked := range []string{"wait", "token", "watchdog delayed"} {
+		t.Run(blocked, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			f.expires.Store(2147483647)
+			arms, returns := f.useWatchdog(2 * time.Minute)
+			var entered, canceled <-chan struct{}
+			if blocked == "token" {
+				entered, canceled, _ = f.holdIssuer("/token", func() bool { return f.tokens.Load() == 3 })
+			}
+			start := f.started()
+			if expires := boardDecode[oidc.Device](t, start).Expires; expires != 120 {
+				t.Fatalf("expires_in = %d, want 120", expires)
+			}
+			poll := f.marked(sessionPoll, start.cookies[0])
+			awaitBoardArm(t, arms, time.Minute)
+			for count := int64(1); count <= 2; count++ {
+				f.offset.Add(int64(40 * time.Second))
+				f.request(poll).check(t, 202)
+				f.releaseIssuer()
+				if err := awaitBoard(t, returns, "released device wait"); err != nil {
+					t.Fatal(err)
+				}
+				f.waitForIssuer()
+				if actual := f.tokens.Load(); actual != count {
+					t.Fatalf("issuer got %d token requests, want %d", actual, count)
+				}
+			}
+			fire := awaitBoardArm(t, arms, 40*time.Second)
+			f.offset.Add(int64(39 * time.Second))
+			f.request(poll).check(t, 202)
+			wantTokens := int64(2)
+			if blocked == "token" {
+				f.releaseIssuer()
+				awaitBoard(t, returns, "released device wait")
+				awaitBoard(t, entered, "blocked token request")
+				wantTokens++
+			}
+			f.offset.Add(int64(time.Second))
+			if blocked == "watchdog delayed" {
+				f.releaseIssuer()
+				awaitBoard(t, returns, "wait released at the hard deadline")
+			} else {
+				fire <- f.now()
+				if blocked == "token" {
+					awaitBoard(t, canceled, "token request cancellation")
+				} else if err := awaitBoard(t, returns, "canceled device wait"); !errors.Is(err, context.Canceled) {
+					t.Fatalf("device wait returned %v, want context.Canceled", err)
+				}
+			}
+			f.awaitPending()
+			f.assertNoIssuerWait(wantTokens)
+			f.request(poll).check(t, 401, "-"+pendingCookie)
+		})
+	}
+}
+
+func TestBoardPendingWorkDeadline(t *testing.T) {
+	for _, test := range []struct{ configured, effective time.Duration }{
+		{2 * time.Minute, 2 * time.Minute}, {0, 15 * time.Minute},
+	} {
+		t.Run(test.configured.String(), func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			f.expires.Store(2147483647)
+			f.offset.Add(int64(24 * time.Hour))
+			options := f.options
+			options.BoardSignInTimeout = test.configured
+			deadlines := make(chan time.Time, 1)
+			options.Wait = func(ctx context.Context, interval time.Duration) error {
+				deadline, _ := ctx.Deadline()
+				deadlines <- deadline
+				return f.options.Wait(ctx, interval)
+			}
+			f.use(options, false)
+			earliest := time.Now().Add(test.effective)
+			start := f.started()
+			deadline := awaitBoard(t, deadlines, "issuer work deadline")
+			if deadline.Before(earliest) || deadline.After(time.Now().Add(test.effective)) {
+				t.Fatalf("issuer deadline %v is not bounded from registration by %v", deadline, test.effective)
+			}
+			if expires := boardDecode[oidc.Device](t, start).Expires; expires != int64(test.effective/time.Second) {
+				t.Fatalf("expires_in = %d, want %v", expires, test.effective)
+			}
+		})
+	}
+}
+
+func TestBoardPendingDiscoveryDelay(t *testing.T) {
+	f := newBoardFixture(t, false)
+	f.expires.Store(2147483647)
+	f.interval.Store(360)
+	arms, returns := f.useWatchdog(15 * time.Minute)
+	entered, _, release := f.holdIssuer("/.well-known/openid-configuration", func() bool { return true })
+	started := make(chan boardResponse, 1)
+	go func() { started <- f.request(f.marked(sessionStart)) }()
+	awaitBoard(t, entered, "blocked discovery")
+	awaitBoardArm(t, arms, time.Minute)
+	f.offset.Add(int64(30 * time.Second))
+	close(release)
+	response := awaitBoard(t, started, "start response")
+	response.check(t, 200, pendingCookie)
+	if expires := boardDecode[oidc.Device](t, response).Expires; expires != 870 {
+		t.Fatalf("expires_in = %d, want 870", expires)
+	}
+	f.waitForIssuer()
+	fire := awaitBoardArm(t, arms, 870*time.Second)
+	f.offset.Add(int64(870 * time.Second))
+	fire <- f.now()
+	if err := awaitBoard(t, returns, "canceled device wait"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("device wait returned %v, want context.Canceled", err)
+	}
+	f.awaitPending()
+	f.assertNoIssuerWait(0)
+}
+
+func TestBoardPendingBlockedDiscovery(t *testing.T) {
+	f := newBoardFixture(t, false)
+	arms, _ := f.useWatchdog(15 * time.Minute)
+	entered, canceled, _ := f.holdIssuer("/.well-known/openid-configuration", func() bool { return true })
+	start := f.marked(sessionStart)
+	start.remote = "192.0.2.1:1234"
+	started := make(chan boardResponse, 1)
+	go func() { started <- f.request(start) }()
+	awaitBoard(t, entered, "blocked discovery")
+	f.awaitPending(false)
+	fire := awaitBoardArm(t, arms, time.Minute)
+	f.offset.Add(int64(time.Minute))
+	fire <- f.now()
+	awaitBoard(t, canceled, "discovery request cancellation")
+	response := awaitBoard(t, started, "canceled start response")
+	response.check(t, 502)
+	f.awaitPending()
+	f.request(start).check(t, 200, pendingCookie)
+}
+
+func TestBoardPendingIdle(t *testing.T) {
+	for _, mode := range []string{"unpolled", "slow_down", "late poll"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			if mode == "slow_down" {
+				f.interval.Store(20)
+				f.tokenResult(map[string]any{"error": "slow_down"})
+			}
+			arms, returns := f.useWatchdog(0)
+			start := f.started()
+			poll := f.marked(sessionPoll, start.cookies[0])
+			idle := time.Minute
+			var tokens int64
+			fire := awaitBoardArm(t, arms, idle)
+			if mode == "slow_down" {
+				f.releaseIssuer()
+				awaitBoard(t, returns, "released device wait")
+				if interval := f.waitForIssuer(); interval != 25*time.Second {
+					t.Fatalf("extended interval = %v", interval)
+				}
+				idle = 75 * time.Second
+				fire = awaitBoardArm(t, arms, idle)
+				tokens = 1
+				f.offset.Add(int64(61 * time.Second))
+				fire <- f.now()
+				fire = awaitBoardArm(t, arms, 14*time.Second)
+				f.awaitPending(false)
+				idle -= 61 * time.Second
+			}
+			f.offset.Add(int64(idle + time.Second))
+			if mode == "late poll" {
+				f.awaitPending(false)
+				f.request(poll).check(t, 401, "-"+pendingCookie)
+			} else {
+				fire <- f.now()
+			}
+			if err := awaitBoard(t, returns, "canceled device wait"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("device wait returned %v, want context.Canceled", err)
+			}
+			f.awaitPending()
+			f.assertNoIssuerWait(tokens)
+		})
+	}
+}
+
+func TestBoardPendingUncollectedCompletion(t *testing.T) {
+	for _, expired := range []bool{true, false} {
+		t.Run(fmt.Sprintf("expired=%v", expired), func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			arms, _ := f.useWatchdog(0)
+			start := f.started()
+			f.tokenResult(map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)})
+			f.releaseIssuer()
+			f.awaitPending(true)
+			poll := f.marked(sessionPoll, start.cookies[0])
+			if expired {
+				fire := awaitBoardArm(t, arms, time.Minute)
+				f.offset.Add(int64(61 * time.Second))
+				fire <- f.now()
+				f.awaitPending()
+				f.request(poll).check(t, 401, "-"+pendingCookie)
+			} else {
+				f.request(poll).check(t, 200, "-"+pendingCookie, sessionCookie)
+			}
+		})
+	}
+}
+
+func TestBoardSessionReplacement(t *testing.T) {
+	for _, mode := range []string{"single", "duplicate cookies", "store full", "pending", "expired", "denied", "ineligible"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			old := f.signIn("operator", "operator-sub", time.Hour)
+			cookies := []*http.Cookie{old}
+			whoami := func(cookie *http.Cookie) boardResponse {
+				return f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
+			}
+			if mode == "duplicate cookies" {
+				cookies = append(cookies, f.signIn("operator", "operator-sub", time.Hour))
+			}
+			unrelated := &http.Cookie{Name: sessionCookie, Value: "other-user-session"}
+			if mode == "store full" {
+				boardRequireResult(t)(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
+				api.FillBoardSessions(f.backend.Load(), unrelated.Value, oidc.Identity{Actor: "pat", Issuer: f.issuer.URL, Subject: "pat-sub"}, f.now().Add(time.Minute))
+			}
+			pending := f.started(old).cookies[0]
+			whoami(old).check(t, 200)
+			switch mode {
+			case "pending":
+				f.request(f.marked(sessionPoll, pending, old)).check(t, 202)
+			case "expired":
+				f.offset.Add(int64(time.Minute))
+				f.request(f.marked(sessionPoll, pending, old)).check(t, 401, "-"+pendingCookie)
+			case "denied":
+				f.finish(pending, map[string]any{"error": "access_denied"}, old).check(t, 401, "-"+pendingCookie)
+			case "ineligible":
+				f.finish(pending, map[string]any{"id_token": f.token("other", "other-sub", time.Hour)}, old).check(t, 403, "-"+pendingCookie)
+			default:
+				response := f.finish(pending, map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}, cookies...)
+				response.check(t, 200, "-"+pendingCookie, sessionCookie)
+				for _, cookie := range cookies {
+					whoami(cookie).check(t, 401, "-"+sessionCookie)
+				}
+				whoami(response.cookies[1]).check(t, 200)
+				if mode == "store full" {
+					whoami(unrelated).check(t, 200)
+				}
+				return
+			}
+			whoami(old).check(t, 200)
+		})
+	}
 }
 
 func TestBoardActionReplay(t *testing.T) {

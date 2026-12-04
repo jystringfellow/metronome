@@ -51,6 +51,27 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 }
 ```
 
+## Serve credentials
+
+Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving
+`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
+non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
+process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Restart after rotation.
+
+For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
+For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
+not the path variables. A generated path may not also be a connector credential name. The file-delivered
+DB and App key are not sent to children; a declared connector token goes only to matching connector children.
+
+Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
+the selected `--db-env` name, configured connector names or names that look secret. It accepts the
+declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
+Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
+in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
+It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+for chart checks and image upgrades.
+
 ## File contract
 
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
@@ -115,11 +136,27 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
   fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
-  requires `client_id`. It must be the external HTTPS origin (HTTP only on loopback), with no path,
-  even `/`, query, fragment or user info. It is instance-file only; there is no `--auth-board-origin`
-  serve flag. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  requires `client_id`. It must be the exact external HTTPS origin (HTTP only on loopback), with a
+  lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
+  HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's
+  trailing colon. `board_sign_in_timeout` limits pending device sign-in from registration; it defaults
+  to `15m` and accepts whole-second durations from `1m` through `1h`. `trusted_proxies` is an optional
+  list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
+  peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
+  supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
+  only, with no serve flags. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
-  in again after a restart. See [authentication](authentication.md#board-sign-in).
+  in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
+  that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
+- `board_url`: optional external URL to the board, including its path. Use HTTPS (HTTP only on loopback),
+  with no query, fragment or user info. This is distinct from `auth.board_origin`, which enables sessions.
+- `slack`: optional settings for [Slack proposal delivery](slack.md). Set `email_domains` to a
+  nonempty list of unique bare lowercase domains. If `auth.actor_domain` is set, the list must contain only
+  that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
+  The block requires `board_url`, effective OIDC auth with `actor_claim: "email"`,
+  and `require_email_verified: true`. An auth-disabling override rejects the config. No token belongs in
+  this block; `serve` requires `METRONOME_SLACK_BOT_TOKEN` when Slack is configured. The optional
+  `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
   `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `run_as`,
@@ -221,7 +258,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
   also claim unassigned items, but never another runner's assignments.
   `concurrency` defaults to 1 (maximum 64). `every` is the lease renewal interval (5m), not a dispatch schedule.
-  Set `remote: true` to enable polling (`poll` defaults to 30s); release dispatchers run locally only. `idle`, `max_idle` and `max_failures` default
+  Set `remote: true` to enable polling for execute, plan, or release (`poll` defaults to 30s). A release
+  status adapter writes `METRONOME_RELEASE_FILE` before returning `succeeded`. `idle`, `max_idle` and `max_failures` default
   to `30s`, `5m` and 3. `open_pr: true` enables execute PRs; `pr_base` and `draft` override their defaults.
   Dispatchers run continuously and stay stopped after the failure limit until restart. Children receive the
   real listening URL and the dispatcher's actor. See [Dispatch](runners.md#dispatch) for workspace and signal rules.
@@ -238,6 +276,9 @@ Never put secret values in the file or command arguments. There is no `env` or t
 the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
 directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
 must still read secrets from their environment. Commands must not print secrets or include them in output.
+`serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
+without a Slack block, and retains their values in memory for operation and redaction. Child launchers
+also filter both for standalone commands.
 Treat the configuration as trusted operator input, not a file supplied by an untrusted user.
 
 ## Startup and supervision
@@ -296,8 +337,10 @@ or prevent adoption, and loop health reports the open run count even at capacity
 Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
-the database. Recorded [resumable remote execute and planning runs](runners.md#run-on-a-remote-execution-platform)
-stay open and are adopted by a matching dispatcher of the same stage on restart if their leases are still live.
+the database. Hosted remote execute, planning, and release runs whose submit output includes the JSON
+boolean `"resumable":true` can [stay open across restart](runners.md#run-on-a-remote-execution-platform).
+A matching dispatcher of the same stage adopts recorded runs with live leases, without another claim,
+submit, or run token. The recovered status adapter gets a fresh brief and stage-specific output path.
 File changes take effect on restart; file loops do not live-reload. Removing a file loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.
 
@@ -355,6 +398,10 @@ actor, credentials, or operator-bound target fields. A file change takes effect 
 saved selection no longer validates, or its resolved intake or publishing target changes, both halves of a
 stored pair stop before making provider requests. Restore the configuration or save the source again
 with `source set` to apply the new target.
+
+When replacing a stored GitHub or Azure source, Metronome signals the old command group with `SIGTERM`.
+The built-in commands cancel and wait for their `gh` or `az` calls rather than exiting before those calls
+stop. A canceled publish round does not advance its cursor.
 
 GitHub intake reads the configured repository and label under the profile's claim instance. The
 GitHub Project is not part of its intake identity: adding, changing or removing it preserves Ready
