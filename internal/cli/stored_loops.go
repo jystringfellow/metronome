@@ -180,9 +180,10 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			round = dispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
+			notice := &publishNotice{}
 			round = func(ctx context.Context, local *app) error {
 				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, publishOptions{
-					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer,
+					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer, notice: notice,
 				})
 			}
 		}

@@ -183,6 +183,7 @@ func (a *app) holds(data []byte) bool {
 type redactingOutput struct {
 	writer     io.Writer
 	redact     func(string) string
+	onLine     func(string)
 	pending    bytes.Buffer
 	privateKey bool
 }
@@ -213,7 +214,11 @@ func (w *redactingOutput) flush() error {
 		}
 		value = ""
 	}
-	_, err := io.WriteString(w.writer, w.redact(value))
+	value = w.redact(value)
+	if w.onLine != nil && value != "" {
+		w.onLine(value)
+	}
+	_, err := io.WriteString(w.writer, value)
 	w.pending.Reset()
 	return err
 }

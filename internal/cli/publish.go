@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -50,8 +51,9 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	if *every < 0 || *limit < 1 || *limit > 1000 || a.requestID != "" {
 		return usagef("invalid --every, --batch or --request-id")
 	}
+	notice := &publishNotice{}
 	round := func(ctx context.Context) error {
-		return a.publishOnce(ctx, *ws, *name, *owner, *permissions, *limit, args[separator+1:])
+		return a.publishOnce(ctx, *ws, *name, *owner, *permissions, *limit, args[separator+1:], notice)
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -73,9 +75,9 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) publishOnce(ctx context.Context, ws, name, owner, permissions string, limit int, args []string) error {
+func (a *app) publishOnce(ctx context.Context, ws, name, owner, permissions string, limit int, args []string, notice *publishNotice) error {
 	path := "/v1/workstreams/" + url.PathEscape(ws) + "/publishers/" + url.PathEscape(name)
-	return a.publishRoute(ctx, path, owner, permissions, limit, args, publishOptions{})
+	return a.publishRoute(ctx, path, owner, permissions, limit, args, publishOptions{notice: notice})
 }
 
 type publishOptions struct {
@@ -83,10 +85,38 @@ type publishOptions struct {
 	provider string
 	env      []string
 	bearer   string
+	notice   *publishNotice
+}
+
+var invalidStateNotice = regexp.MustCompile(`^AB#[1-9][0-9]*: invalid State `)
+
+type publishNotice struct {
+	first    string
+	count    int
+	surfaced bool
+}
+
+func (notice *publishNotice) add(lines []string) {
+	if notice.surfaced {
+		*notice = publishNotice{}
+	}
+	if notice.first == "" {
+		runes := []rune(strings.TrimSpace(lines[0]))
+		if len(runes) > 210 {
+			notice.first = string(runes[:210]) + "…"
+		} else {
+			notice.first = string(runes)
+		}
+	}
+	notice.count += len(lines)
 }
 
 func (a *app) publishRoute(ctx context.Context, path, owner, permissions string, limit int, args []string, options publishOptions) error {
 	published := 0
+	notice := options.notice
+	if notice == nil {
+		notice = &publishNotice{}
+	}
 	for {
 		var batch api.PublishBatch
 		if err := a.client.Get(ctx, fmt.Sprintf("%s/batch?limit=%d", path, limit), &batch); err != nil {
@@ -95,7 +125,11 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 		if len(batch.Transitions) == 0 {
 			break
 		}
-		if err := a.publishBatch(ctx, path, batch, owner, permissions, args, options); err != nil {
+		lines, committed, err := a.publishBatch(ctx, path, batch, owner, permissions, args, options)
+		if committed && len(lines) != 0 {
+			notice.add(lines)
+		}
+		if err != nil {
 			return err
 		}
 		published += len(batch.Transitions)
@@ -108,6 +142,16 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 		summary = "published 1 transition"
 	} else if published > 1 {
 		summary = fmt.Sprintf("published %d transitions", published)
+	}
+	if notice.first != "" && (!notice.surfaced || published == 0) {
+		text := notice.first
+		if notice.count > 1 {
+			text += fmt.Sprintf(" (+%d more)", notice.count-1)
+		}
+		summary = text + "; " + summary
+		notice.surfaced = true
+	} else if published > 0 {
+		*notice = publishNotice{}
 	}
 	supervise.ReporterFrom(ctx).Summarize(summary)
 	return nil
@@ -146,10 +190,10 @@ func (a *app) builtinPublisher(args []string, options publishOptions) bool {
 	return len(rest) >= 2 && rest[0] == "github" && rest[1] == "publish"
 }
 
-func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) error {
+func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) ([]string, bool, error) {
 	dir, err := os.MkdirTemp("", "metronome-publisher-*")
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	defer os.RemoveAll(dir)
 	file := filepath.Join(dir, "state.json")
@@ -158,18 +202,24 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 		initial = json.RawMessage("null")
 	}
 	if err := os.WriteFile(file, initial, 0600); err != nil {
-		return err
+		return nil, false, err
 	}
 	var input bytes.Buffer
 	enc := json.NewEncoder(&input)
 	for _, transition := range batch.Transitions {
 		if err := enc.Encode(transition); err != nil {
-			return err
+			return nil, false, err
 		}
 	}
 	cmd := loopCommand(ctx, args, options.provider)
 	stdout := &redactingOutput{writer: a.out, redact: a.redact}
 	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
+	var notices []string
+	stderr.onLine = func(line string) {
+		if invalidStateNotice.MatchString(line) {
+			notices = append(notices, line)
+		}
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = &input, stdout, stderr
 	kind := githubKind(permissions)
 	if permissions == "" && a.builtinPublisher(args, options) {
@@ -177,7 +227,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	}
 	cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
 	if err != nil {
-		return fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
+		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
 	cmd.Env = append(cmd.Env, options.env...)
 	cmd.WaitDelay = 5 * time.Second
@@ -195,7 +245,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 		err = fmt.Errorf("publisher state contains the GitHub App token")
 	}
 	if stateContainsBearer(state, options.bearer) {
-		return fmt.Errorf("publisher state contains the configured bearer token; cursor stays at %d", batch.Cursor)
+		return notices, false, fmt.Errorf("publisher state contains the configured bearer token; cursor stays at %d", batch.Cursor)
 	}
 	req := api.PublisherAdvanceRequest{After: batch.Cursor, Seq: batch.Cursor}
 	if err == nil && !bytes.Equal(compact.Bytes(), initial) {
@@ -204,25 +254,27 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if runErr == nil && err == nil {
 		req.Seq = batch.Transitions[len(batch.Transitions)-1].Seq
 	}
+	committed := false
 	if req.Seq != req.After || req.State != nil {
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if advanceErr := a.client.Post(commitCtx, path+"/advance", "", req, nil); advanceErr != nil {
-			return advanceErr
+			return notices, false, advanceErr
 		}
+		committed = true
 	}
 	if runErr != nil {
 		var exit *exec.ExitError
 		if errors.As(runErr, &exit) {
-			return fmt.Errorf("command exited %d; cursor stays at %d; the same transitions will be offered again", exit.ExitCode(), batch.Cursor)
+			return notices, committed, fmt.Errorf("command exited %d; cursor stays at %d; the same transitions will be offered again", exit.ExitCode(), batch.Cursor)
 		}
-		return fmt.Errorf("command failed: %w; cursor stays at %d; the same transitions will be offered again", runErr, batch.Cursor)
+		return notices, committed, fmt.Errorf("command failed: %w; cursor stays at %d; the same transitions will be offered again", runErr, batch.Cursor)
 	}
 	if err != nil {
-		return fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
+		return notices, committed, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
 	fmt.Fprintf(a.out, "published %d transition(s) through seq %d\n", len(batch.Transitions), req.Seq)
-	return nil
+	return notices, committed, nil
 }
 
 func stateContainsBearer(state []byte, bearer string) bool {

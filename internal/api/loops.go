@@ -31,6 +31,40 @@ type DispatcherView struct {
 	Paused bool `json:"paused"`
 }
 
+type SourceView struct {
+	flow.StoredSource
+	StateMap      map[string]string            `json:"state_map,omitzero"`
+	TypeStateMaps map[string]map[string]string `json:"type_state_maps,omitempty"`
+}
+
+func listSources(eng *flow.Engine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		var views []SourceView
+		eng.View(func(st *flow.State) {
+			ws := st.Workstreams[name]
+			if ws == nil {
+				return
+			}
+			views = make([]SourceView, 0, len(ws.Sources))
+			for _, sourceName := range slices.Sorted(maps.Keys(ws.Sources)) {
+				source := *ws.Sources[sourceName]
+				source.Params = maps.Clone(source.Params)
+				views = append(views, SourceView{StoredSource: source})
+			}
+		})
+		if views == nil {
+			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+			return
+		}
+		for index := range views {
+			mapping := eng.SourceStateMap(name, views[index].StoredSource)
+			views[index].StateMap, views[index].TypeStateMaps = mapping.Fallback, mapping.ByType
+		}
+		writeJSON(w, http.StatusOK, views)
+	}
+}
+
 func managementCommand[T any](fn func(*http.Request, call, T) (flow.Result, error), defaults ...func() T) http.HandlerFunc {
 	return decodeCommand(fn, func(w http.ResponseWriter, r *http.Request, req *T) error {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -73,15 +107,15 @@ func managementRead[T any](eng *flow.Engine, view func(*flow.Workstream) T) http
 	}
 }
 
-func registerLoopRoutes[S, P, V any](mux *routeMux, eng *flow.Engine, kind string,
-	list func(*flow.Workstream) []V,
+func registerLoopRoutes[S, P any](mux *routeMux, kind string,
+	list http.HandlerFunc,
 	add func(context.Context, string, string, string, S) (flow.Result, error),
 	set func(context.Context, string, string, string, string, P) (flow.Result, error),
 	remove func(context.Context, string, string, string, string) (flow.Result, error),
 	defaults ...func() S,
 ) {
 	path := "/v1/workstreams/{name}/" + kind
-	mux.HandleFunc("GET "+path, managementRead(eng, list))
+	mux.HandleFunc("GET "+path, list)
 	mux.HandleFunc("POST "+path, managementCommand(func(r *http.Request, c call, spec S) (flow.Result, error) {
 		return add(r.Context(), c.actor, c.requestID, r.PathValue("name"), spec)
 	}, defaults...))
@@ -124,20 +158,14 @@ func (s *server) registerManagement(mux *routeMux) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}
-	registerLoopRoutes(mux, eng, "sources", func(ws *flow.Workstream) []*flow.StoredSource {
-		views := make([]*flow.StoredSource, 0, len(ws.Sources))
-		for _, name := range slices.Sorted(maps.Keys(ws.Sources)) {
-			views = append(views, ws.Sources[name])
-		}
-		return views
-	}, eng.AddSource, eng.SetSource, eng.RemoveSource)
-	registerLoopRoutes(mux, eng, "dispatchers", func(ws *flow.Workstream) []DispatcherView {
+	registerLoopRoutes(mux, "sources", listSources(eng), eng.AddSource, eng.SetSource, eng.RemoveSource)
+	registerLoopRoutes(mux, "dispatchers", managementRead(eng, func(ws *flow.Workstream) []DispatcherView {
 		views := make([]DispatcherView, 0, len(ws.Dispatchers))
 		for _, name := range slices.Sorted(maps.Keys(ws.Dispatchers)) {
 			views = append(views, DispatcherView{StoredDispatcher: *ws.Dispatchers[name], Paused: ws.Paused[name]})
 		}
 		return views
-	}, eng.AddDispatcher, eng.SetDispatcher, eng.RemoveDispatcher, flow.DefaultDispatcherSpec)
+	}), eng.AddDispatcher, eng.SetDispatcher, eng.RemoveDispatcher, flow.DefaultDispatcherSpec)
 	const dispatcher = "/v1/workstreams/{name}/dispatchers/{loop}"
 	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
 		"pause": eng.PauseDispatcher, "resume": eng.ResumeDispatcher,
