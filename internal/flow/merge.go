@@ -103,9 +103,12 @@ func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validati
 	if p.HoldTimeout != nil {
 		duration, err := time.ParseDuration(*p.HoldTimeout)
 		if err != nil || duration <= 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
-			return settings, fail(CodeInvalid, "invalid hold_timeout: must be a whole-second duration from 1s to 168h")
+			if issues.Add(validation.Path(path, "hold_timeout"), fail(CodeInvalid, "invalid hold_timeout: must be a whole-second duration from 1s to 168h")) {
+				return settings
+			}
+		} else {
+			settings.HoldTimeout = duration.String()
 		}
-		settings.HoldTimeout = duration.String()
 	}
 	if settings.OnConflict != "rework" && settings.OnConflict != "ignore" {
 		if issues.Add(validation.Path(path, "on_conflict"), fail(CodeInvalid, "invalid on_conflict")) {
