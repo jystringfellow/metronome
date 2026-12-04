@@ -62,7 +62,7 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if !e.canManage(e.state.Workstreams[name], actor) {
 		scope = ""
 	}
-	return e.executeScoped(ctx, actor, requestID, scope, true, proposalOp{}, func(d *decider) error {
+	return e.executeScoped(ctx, actor, requestID, scope, true, proposalOp{}, nil, func(d *decider) error {
 		if !ValidWorkstreamName(name) {
 			return fail(CodeInvalid, "invalid workstream name %q", name)
 		}
@@ -1578,11 +1578,40 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 }
 
 func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID string, expected *ReleaseWaitRef) (Result, error) {
-	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot finish a release by hand")
+	}
+	eventTypes := []string{EvReleaseDone}
+	match := func(payload releaseDone) bool {
+		return payload.ItemID == itemID && payload.RunID == "" && payload.Signoff == "" &&
+			(expected == nil || (payload.ExpectedWait != nil && *payload.ExpectedWait == *expected))
+	}
+	check := commandCheck{
+		precheck: func(s *State, actor string) error {
+			it := s.Items[itemID]
+			if it == nil {
+				return errUnknown("item", itemID)
+			}
+			if e.cfg.isOperator(actor) {
+				return nil
+			}
+			if flag := s.Flags[it.ReleaseSignoff]; flag != nil && !flag.Closed {
+				if flag.Owner != "" && actor == flag.Owner {
+					return nil
+				}
+				return fail(CodeForbidden, "only the release sign-off owner or an instance operator can finish release of %s by hand", itemID)
+			}
+			if actor != "" && (actor == it.Owner || actor == it.Approver) {
+				return nil
+			}
+			return fail(CodeForbidden, "only the item owner, named approver or an instance operator can finish release of %s by hand", itemID)
+		},
+		matchRetry: func(events []Event, actor string) bool {
+			return matchesCommandEvent(events, actor, eventTypes, match)
+		},
+	}
+	res, err := e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
 		it := d.s.Items[itemID]
-		if it == nil {
-			return errUnknown("item", itemID)
-		}
 		if expected != nil {
 			wait := d.s.releaseWait(it)
 			if wait == nil || wait.Ref() != *expected {
@@ -1610,9 +1639,7 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 	if expected == nil {
 		return res, err
 	}
-	return checkConditionReplay(res, err, actor, requestID, []string{EvReleaseDone}, func(payload releaseDone) bool {
-		return payload.ItemID == itemID && payload.ExpectedWait != nil && *payload.ExpectedWait == *expected
-	})
+	return checkConditionReplay(res, err, actor, requestID, eventTypes, match)
 }
 
 func (d *decider) fillReleaseSlot(ws string) {

@@ -14,6 +14,172 @@ import (
 var released = flow.ReleaseReport{Outcome: "released", Summary: "Deployment verified", Evidence: "https://example.com/deployments/42"}
 var releaseFailed = flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}
 
+func (h *harness) readyRelease(tier int) {
+	h.t.Helper()
+	h.backlog(1)
+	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app", Approvers: []string{"rev"}}}, "approver"))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", &tier))
+	h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+}
+
+func (h *harness) releaseWaitRef() flow.ReleaseWaitRef {
+	h.t.Helper()
+	var item flow.Item
+	h.eng.View(func(s *flow.State) { item = s.ItemView("I1") })
+	if item.ReleaseWait == nil {
+		h.t.Fatal("missing release wait", item.Status)
+	}
+	return item.ReleaseWait.Ref()
+}
+
+func TestReleaseDoneAuthorizationAndReplay(t *testing.T) {
+	for _, conditioned := range []bool{false, true} {
+		for _, actor := range []string{"pat", "approver", "operator", "signoff-owner", "signoff-operator"} {
+			t.Run(fmt.Sprintf("%s/conditioned=%t", actor, conditioned), func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.readyRelease(2)
+				claim := h.ok(h.eng.ClaimRelease(ctx(), "pat", "", flow.ReleaseClaimRequest{Runner: "release-runner", Item: "I1"}))
+				grant, err := h.eng.RunGrant(claim.RunToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				denied := []string{"outsider"}
+				allowed := actor
+				if strings.HasPrefix(actor, "signoff-") {
+					denied = append(denied, "pat", "approver")
+					if actor == "signoff-operator" {
+						allowed = "operator"
+					}
+					if _, err := h.store.Append(ctx(), []flow.Event{
+						{ID: "historical-report", Type: flow.EvReleaseReported, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(fmt.Sprintf(`{"run_id":%q,"item_id":"I1","flag_id":"F20","outcome":"released"}`, grant.RunID))},
+						{ID: "historical-close", Type: flow.EvRunClosed, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(fmt.Sprintf(`{"run_id":%q,"reason":"reported"}`, grant.RunID))},
+						{ID: "historical-ask", Type: flow.EvFlagRaised, Actor: "pat", At: h.clock.Now(), Data: json.RawMessage(`{"flag_id":"F20","subject":{"kind":"item","id":"I1"},"ask":"verify","owner":"signoff-owner"}`)},
+					}); err != nil {
+						t.Fatal(err)
+					}
+					h.eng = h.reload()
+				}
+				h.ok(h.eng.RaiseFlag(ctx(), "outsider", "flag", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify?", "outsider"))
+				wait := h.releaseWaitRef()
+				finish := func(actor, key string) (flow.Result, error) {
+					if conditioned {
+						return h.eng.ReleaseDoneIf(ctx(), actor, key, "I1", &wait)
+					}
+					return h.eng.ReleaseDone(ctx(), actor, key, "I1")
+				}
+				before := h.eng.LastSeq()
+				for _, deniedActor := range denied {
+					result, err := finish(deniedActor, "")
+					h.wantForbiddenWrite(before, result, err)
+				}
+				result, err := finish("outsider", "flag")
+				h.wantForbiddenWrite(before, result, err)
+				scoped := flow.WithRunGrant(ctx(), grant)
+				if conditioned {
+					result, err = h.eng.ReleaseDoneIf(scoped, allowed, "", "I1", &wait)
+				} else {
+					result, err = h.eng.ReleaseDone(scoped, allowed, "", "I1")
+				}
+				h.wantForbiddenWrite(before, result, err)
+				first := h.ok(finish(allowed, "finish"))
+				h.wantDone("I1")
+				before = h.eng.LastSeq()
+				result, err = finish("outsider", "finish")
+				h.wantForbiddenWrite(before, result, err)
+				retry := h.ok(finish(allowed, "finish"))
+				if !retry.Duplicate || h.eng.LastSeq() != before || !reflect.DeepEqual(first.Events, retry.Events) {
+					t.Fatal(first, retry)
+				}
+			})
+		}
+	}
+}
+
+func TestReleaseDoneAuthorizationBeforeLeaseExpiry(t *testing.T) {
+	for _, conditioned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditioned=%t", conditioned), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.readyRelease(2)
+			run := h.claimRelease("pat", "I1")
+			wait := h.releaseWaitRef()
+			var expected *flow.ReleaseWaitRef
+			if conditioned {
+				expected = &wait
+			}
+			h.ok(h.eng.RaiseFlag(ctx(), "outsider", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify?", "outsider"))
+			h.clock.advance(h.cfg.Lease + 1)
+			before := h.eng.LastSeq()
+			result, err := h.eng.ReleaseDoneIf(ctx(), "outsider", "", "I1", expected)
+			h.wantForbiddenWrite(before, result, err)
+			if h.item("I1").ReleaseRunID != run.RunID {
+				t.Fatal("forbidden command closed the run")
+			}
+			result, err = h.eng.ReleaseDoneIf(ctx(), "approver", "", "I1", expected)
+			if conditioned {
+				wantCode(t, err, flow.CodeConflict)
+				if releaseEventCount(flow.Result{Events: h.eng.EventsAfter(before, 0)}, flow.EvReleaseDone) != 0 {
+					t.Fatal("stale pin finished release")
+				}
+			} else {
+				h.ok(result, err)
+				h.wantDone("I1")
+			}
+			h.eng.View(func(s *flow.State) {
+				if r := s.Runs[run.RunID]; !r.Closed || r.ClosedReason != flow.CloseLeaseExpired {
+					t.Fatal(r)
+				}
+			})
+		})
+	}
+}
+
+func TestReleaseRunVerifyAskDoesNotAuthorizeManualCompletion(t *testing.T) {
+	h := newHarness(t, nil)
+	h.readyRelease(2)
+	run := h.claimRelease("outsider", "I1")
+	h.ok(h.eng.FlagRun(ctx(), "outsider", "flag", run.RunID, flow.AskVerify, "Verify?", "outsider"))
+	wait := h.releaseWaitRef()
+	if wait.Kind != "unclaimed" || h.item("I1").ReleaseSignoff != "" {
+		t.Fatal(wait)
+	}
+	before := h.eng.LastSeq()
+	result, err := h.eng.ReleaseDone(ctx(), "outsider", "flag", "I1")
+	h.wantForbiddenWrite(before, result, err)
+	h.ok(h.eng.ReleaseDoneIf(ctx(), "approver", "", "I1", &wait))
+	h.wantDone("I1")
+}
+
+func TestManualReleaseCannotReplayReportOrSignoff(t *testing.T) {
+	for _, tier := range []int{1, 2} {
+		t.Run(fmt.Sprint(tier), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.setReleasePolicy("all")
+			h.readyRelease(tier)
+			reporter := "pat"
+			if tier == 2 {
+				reporter = "releaser"
+			}
+			run := h.claimRelease(reporter, "I1")
+			h.ok(h.eng.ReportRelease(ctx(), reporter, "release", run.RunID, released))
+			if tier == 2 {
+				h.ok(h.eng.ResolveFlag(ctx(), "pat", "signoff", h.item("I1").ReleaseSignoff, flow.SignoffAnswer))
+			}
+			h.wantDone("I1")
+			key := "release"
+			if tier == 2 {
+				key = "signoff"
+			}
+			before := h.eng.LastSeq()
+			result, err := h.eng.ReleaseDone(ctx(), "pat", key, "I1")
+			wantCode(t, err, flow.CodeConflict)
+			if result.Duplicate || len(result.Events) != 0 || h.eng.LastSeq() != before {
+				t.Fatal(result)
+			}
+		})
+	}
+}
+
 func (h *harness) setReleasePolicy(policy string) flow.Result {
 	h.t.Helper()
 	return h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.ReleaseSettings{ClaimTiers: policy}))

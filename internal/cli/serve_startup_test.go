@@ -96,7 +96,7 @@ func TestServeEnvironmentVetoes(t *testing.T) {
 		`{"name":"notion","kind":"notion","token_env":"EXAMPLE_NOTION","databases":["00000000-0000-0000-0000-000000000001"]}]}`)
 	for _, name := range []string{"PATH", "LD_PRELOAD", "GOOGLE_SQL_URL", "DB_PROXY", "SSH_DB", "XDG_DB", "LC_DB", "GIT_DB", "GH_TOKEN", "METRONOME_GITHUB_APP_ID", "METRONOME_PARAM_X",
 		"METRONOME_URL", "METRONOME_ACTOR", "METRONOME_TOKEN", "METRONOME_RUN_AS", "METRONOME_NOTIFY_PHASE",
-		"METRONOME_SLACK_BOT_TOKEN", secretenv.Marker, "EXAMPLE_BEARER", "EXAMPLE_NOTION", "METRONOME_DB", "METRONOME_TEST_DB"} {
+		"METRONOME_SLACK_BOT_TOKEN", "METRONOME_SLACK_APP_TOKEN", secretenv.Marker, "EXAMPLE_BEARER", "EXAMPLE_NOTION", "METRONOME_DB", "METRONOME_TEST_DB"} {
 		t.Run(name, func(t *testing.T) {
 			var notes bytes.Buffer
 			want := "invalid or reserved --db-env"

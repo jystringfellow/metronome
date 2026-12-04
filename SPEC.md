@@ -84,8 +84,11 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
   leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
   reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
-  as a dispatch failure. A person can still record completion with `release-done`, which supersedes an
-  open release claim and prevents a late report or ask.
+  as a dispatch failure. Manual `release-done` is allowed only for the owner of the open ask linked by
+  `Item.ReleaseSignoff` or an instance operator. Without an open linked sign-off, the item owner, named
+  approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
+  supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
+  block permission to finish by hand. Run tokens cannot finish a release by hand.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
@@ -136,6 +139,12 @@ summarizes inherited instance fields on a `NAME from defaults:` line.
 The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
+Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
+are: here, in the other column, in Execute's Up next, or with no slice card. Expand the split for slice IDs, titles,
+locations and item links. Filters do not change reservation totals: a hidden card retains its location with a
+“hidden by filter” mark, not “here,” and its item link still works. The header also notes primary cards that hold no
+slot in their column, qualifying that count if some are filtered out. At zero usage this note is a plain line with
+no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The board turns off transitions and animations when the browser prefers reduced motion.
@@ -208,7 +217,7 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
 - Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
   value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
-  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, Slack bot token,
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, both Slack tokens,
   and configured HTTP and Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
   rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
   fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
@@ -483,17 +492,32 @@ changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additio
 already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
-configured and authentication enabled, a single supervised sender posts generic link-only DMs opening the
-pinned proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation
-will accept. The sender records a workspace, channel, message timestamp and rendered
-source revision in the event log, then edits that message from the recorded decision and any linked result.
-It retries failed edits on later passes, never retries the action itself, and counts skips by generic reason.
-Posting is at least once: Slack can accept a post before the receipt is committed. Request keys starting
-with `slack:` are reserved and rejected at the HTTP boundary before authentication.
+configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
+proposal on the board. Its pending plan preview shows the assumed decision answers that confirmation will
+accept. An optional Slack app token enables Socket Mode. Only new pending DMs posted after the first
+`hello` can carry buttons, and only when the maximum of the item's predicted and confirmed tiers and any
+pinned proposal tier is known and below 3. A defaulted tier requires recorded confirmation, including an
+explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remain link-only.
+
+The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
+the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
+can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
+must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
+the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
+the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.
+
+Socket Mode acknowledges the envelope before a bounded worker tries to commit. ACK is not a decision: after
+a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
+automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
+decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
+starting with `slack:` are reserved at the HTTP and MCP boundaries.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
-(no serve flag). The server checks startup readiness, run-token and trusted local requests first,
-then disabled board mode and public reads. Enabled session routes and marked POSTs require the
+(no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
+path, query, fragment or user info. Omit default ports; other ports must be decimal from 1 to 65535
+without leading zeros. An empty port is invalid. The server checks startup readiness, run-token and
+trusted local requests first, then disabled board mode and public reads. Enabled session routes and marked POSTs require the
 configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
@@ -505,6 +529,22 @@ displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
+before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
+
+Pending device flows are capped at 4 per client IP and 64 per replica, including discovery and
+uncollected completions. IPv6 keys use the full address, IPv4-mapped addresses use the equivalent IPv4
+address, and missing or invalid peers share one bucket. Pending flows expire at the earliest of
+`auth.board_sign_in_timeout` from registration (15m by default; 1m–1h in whole seconds), issuer expiry,
+and idle time of the greater of 60 seconds or three times the current issuer polling interval, including
+`slow_down`. Only a live unfinished browser poll renews idle time. Expiry removes the slot and cancels
+issuer work without waiting for another browser request.
+
+`auth.trusted_proxies` opts in to `X-Forwarded-For` from listed direct peers solely for rate-limit keying.
+Walk the ordered chain from right to left, skip trusted CIDRs and use the first untrusted IP. A malformed
+hop encountered during the walk or a chain with no untrusted IP falls back to the peer. Forwarded
+headers are untrusted everywhere else, including for identity, authorization and origin checks.
+Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -673,9 +713,10 @@ setup. Restart to rotate credentials. The overlay respects existing child creden
 App key stay in `serve`, declared paths are not passed to children, and file-delivered HTTP and Notion tokens
 go only to the matching connector children. `--secret-files-only` additionally refuses nonempty real
 environment values under known credential names, the `--db-env` name, configured connector credential names
-and secret-pattern names, except declared paths and the native App key path. Slack requires a direct
-`METRONOME_SLACK_BOT_TOKEN` and cannot be configured in file-only mode. Generated paths cannot double as
-connector credential names. This keeps the values out of initial container/PID 1 environment, but does not
+and secret-pattern names, except declared paths and the native App key path. Slack's required bot token
+and optional app token are direct environment values; Slack cannot be configured in file-only mode.
+Generated paths cannot double as connector credential names. This keeps the values out of initial
+container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
 Both the direct-definition check and files-only guard use the original environment before any replacement.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
@@ -725,13 +766,17 @@ and shows every move and run release plus any skips; releasing a claim does not 
 before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
 `change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
 on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
-when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
-open release run. It is distinct from the ask owner's `sign_off_release`. The release-done POST checks optional
+when the caller used to own the item. `finish_release` is direct by-hand completion under the rules in §2.6,
+not the ask owner's `sign_off_release`. On a fresh release-done POST the tracker checks authority before any
+implicit tick and before release-state or wait conflicts; an unauthorized actor gets 403 with no appended events.
+MCP can return 409 before posting if the target is stale or is not ready to finish. The POST checks optional
 `expected_wait` against the current wait: `run` with `run_id`, `verify` with `flag_id`, or `unclaimed` with neither
-ID. A mismatch returns conflict without applying the action. A conditioned `release_done` event records the wait
-for replay matching. Omitting either precondition from its API command preserves the legacy behavior.
+ID. A mismatch returns 409 without finishing the release. A conditioned `release_done` event records the wait
+for exact same-actor replay. Omitting either precondition from its API command skips that condition, not authorization.
 
 `assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
+The tracker allows the item owner, workstream owners, and instance operators to assign open items and unassign
+items of any status. Workstream members will be eligible once #233 lands. Run tokens are refused.
 `ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
 recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.

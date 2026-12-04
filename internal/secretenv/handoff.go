@@ -79,7 +79,7 @@ func Receive(marker string, argv []string, expected func(Snapshot) ([]string, bo
 	if !found || err != nil || fd <= 2 || strconv.FormatInt(fd, 10) != fdText || len(nonceText) != hex.EncodedLen(len(nonce)) {
 		return Snapshot{}, ErrReceive
 	}
-	if _, err := hex.Decode(nonce[:], []byte(nonceText)); err != nil {
+	if _, err := hex.Decode(nonce[:], []byte(nonceText)); err != nil || hex.EncodeToString(nonce[:]) != nonceText {
 		return Snapshot{}, ErrReceive
 	}
 	wire, err := readPipe(int(fd))

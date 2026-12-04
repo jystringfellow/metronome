@@ -203,6 +203,9 @@ metronome unassign I1
 An assignment covers planning and all existing and future slices of the item, including rework. The board
 shows the runner and who assigned it. With sign-in on, the assigner is the mapped sign-in identity (for
 example, `pat@example.com`); otherwise it is the request actor (`--as`, `METRONOME_ACTOR` or `$USER`).
+Only the item owner, an owner of its workstream, or an instance operator can assign or unassign it.
+Workstream members will also be eligible once #233 lands. Run tokens are refused. Assign requires an
+open item; authorized people can unassign a closed item too.
 
 With the workstream setting `owner_on_claim: driver`, a planning claim that takes a source-owned item out
 of Ready can make its eligible assigner the owner. For unassigned work it can make the signed-in claimant
@@ -1042,9 +1045,9 @@ with the wrapper's credentials.
 After hosted remote recovery, the host status command gets no run token. The remote agent can still
 use the original token it received at submit to ask on the same open run.
 
-Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN` or
-`METRONOME_SLACK_BOT_TOKEN` and get `METRONOME_CREDENTIALS=none` to skip the person's cache. Intake and
-publish get no run token.
+Run, dispatch, intake, publish and remote status children do not inherit `METRONOME_TOKEN`,
+`METRONOME_SLACK_BOT_TOKEN` or `METRONOME_SLACK_APP_TOKEN` and get `METRONOME_CREDENTIALS=none` to skip
+the person's cache. Intake and publish get no run token.
 This default is not a sandbox: a same-user process can still read the user's configuration
 directory. See [authentication](authentication.md#run-tokens).
 
@@ -1552,17 +1555,22 @@ explicitly claim the item with `--item` to supersede the failure ask. Neither as
 or expiring a release claim returns the item to the queue without freeing its slot. Automatic claims
 prioritize retries after an answered failure ask or a first drop or lease expiry. After two drops
 or lease expiries without a report, the item goes behind other eligible release work until its next
-report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
-merge to finish by hand and close any open release run and item asks. The superseded run's history
-records that it was superseded, not a deployment report. A late platform result cannot create a report
+report. `--item` can still claim it. After all the PRs merge, `metronome release-done ITEM` finishes by
+hand and closes any open release run and item asks. If the ask linked by `Item.ReleaseSignoff` is open,
+only that ask's owner or an instance operator may finish by hand. Otherwise the item owner, named
+approver, or an instance operator may finish, even while a release run is open. Generic `AskVerify`
+flags raised manually or through a run neither confer nor block this authority. Run tokens are refused.
+The run's history records that it was superseded, not a deployment report. A late platform result cannot create a report
 or an ask; a run superseded while the service was down is not polled after restart.
 
 Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
 ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,
 `{"kind":"verify","flag_id":"F3"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
-the tracker returns 409 and does not finish the release. The `release_done` event records the condition
-when supplied so an exact retry can return the original result. Omitting `expected_wait`, including a
-bodyless request or `{}`, retains the original behavior.
+the tracker returns 409 and does not finish the release. On a fresh POST the tracker checks authority
+first: an unauthorized actor gets 403 without processing lease expiry or checking the release state
+or wait. MCP can return 409 before it sends the POST if the target is stale or is not ready to finish.
+The `release_done` event records the condition when supplied so an exact same-actor retry can return
+the original result. A bodyless request or `{}` omits the wait check, not the authorization check.
 
 When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
 line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an

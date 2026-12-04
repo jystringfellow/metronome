@@ -313,7 +313,8 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 					{Name: "notion", Kind: "notion", Databases: []string{"00000000-0000-0000-0000-000000000001"}, TokenEnv: "EXAMPLE_NOTION"},
 				}
 				captured = append(captured, "EXAMPLE_FEED="+fixtureHTTPBearer, "EXAMPLE_MATCHING_TOKEN="+fixtureMatchingBearer,
-					"EXAMPLE_SHORT=~Q~", "EXAMPLE_NOTION=example-notion-credential", "EXAMPLE_EMPTY=", "METRONOME_SLACK_BOT_TOKEN=example-slack-credential")
+					"EXAMPLE_SHORT=~Q~", "EXAMPLE_NOTION=example-notion-credential", "EXAMPLE_EMPTY=",
+					"METRONOME_SLACK_BOT_TOKEN=example-slack-bot-credential", "METRONOME_SLACK_APP_TOKEN=example-slack-app-credential")
 			}
 			data, err := json.Marshal(struct {
 				instance.Config
@@ -428,6 +429,7 @@ func checkServeSecretFileIntegration(t *testing.T, bin string) {
 		{"files-only GitHub", []string{"GH_TOKEN=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable GH_TOKEN"},
 		{"files-only connector", []string{"EXAMPLE_FEED=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable EXAMPLE_FEED"},
 		{"files-only Slack", []string{"METRONOME_SLACK_BOT_TOKEN=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable METRONOME_SLACK_BOT_TOKEN"},
+		{"files-only Slack app", []string{"METRONOME_SLACK_APP_TOKEN=" + direct}, []string{"--secret-files-only"}, "--secret-files-only refuses environment variable METRONOME_SLACK_APP_TOKEN"},
 		{"double delivery", []string{"EXAMPLE_FEED=" + direct, "GH_TOKEN=" + direct}, []string{"--secret-file=EXAMPLE_FEED"}, "EXAMPLE_FEED is also set directly"},
 		{"empty double delivery", []string{"EXAMPLE_FEED=", "GH_TOKEN=" + direct}, []string{"--secret-file=EXAMPLE_FEED"}, "EXAMPLE_FEED is also set directly"},
 		{"config error before files-only refusal", []string{"GH_TOKEN=" + direct}, []string{"--secret-files-only"}, "unknown field"},
@@ -721,7 +723,7 @@ func checkServePayloadSize(t *testing.T, bin string, appEnv []string) {
 
 func checkServeReceiver(t *testing.T, bin string) {
 	t.Helper()
-	for _, fault := range []string{"valid", "malformed marker", "empty marker", "stderr fd", "not a FIFO", "writer open", "over limit", "bad magic", "bad version", "trailing data", "nonce", "build", "argv", "extra unset name", "missing unset name", "residual", "empty residual", "extra file", "missing file", "captured direct and file", "ambient direct and file", "non-serve"} {
+	for _, fault := range []string{"valid", "malformed marker", "empty marker", "noncanonical marker", "stderr fd", "not a FIFO", "writer open", "over limit", "bad magic", "bad version", "trailing data", "nonce", "build", "argv", "extra unset name", "missing unset name", "residual", "empty residual", "extra file", "missing file", "captured direct and file", "ambient direct and file", "non-serve"} {
 		t.Run(fault, func(t *testing.T) {
 			dir := t.TempDir()
 			const secret = "example-receiver-sentinel"
@@ -742,7 +744,7 @@ func checkServeReceiver(t *testing.T, bin string) {
 			} else if fault == "captured direct and file" {
 				args = append(args, "--secret-file=GH_TOKEN")
 			}
-			payload := secretenv.Payload{Build: secretsTestBuild, Nonce: [16]byte{1}, Argv: secretenv.ArgvDigest(args),
+			payload := secretenv.Payload{Build: secretsTestBuild, Nonce: [16]byte{0xab}, Argv: secretenv.ArgvDigest(args),
 				Snapshot: fixtureSnapshot(config, "METRONOME_TEST_DB", []string{"METRONOME_TEST_DB=:memory:", "GH_TOKEN=" + secret})}
 			marker := "3:" + hex.EncodeToString(payload.Nonce[:])
 			switch fault {
@@ -750,6 +752,8 @@ func checkServeReceiver(t *testing.T, bin string) {
 				marker = secret
 			case "empty marker":
 				marker = ""
+			case "noncanonical marker":
+				marker = strings.ToUpper(marker)
 			case "stderr fd":
 				marker = "2:" + hex.EncodeToString(payload.Nonce[:])
 			case "nonce":

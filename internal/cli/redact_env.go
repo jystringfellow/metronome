@@ -21,25 +21,33 @@ func globalEnvSecret(value string) bool {
 	return len(value) >= minSecretLength && strings.TrimSpace(value) != ""
 }
 
-func (a *app) takeSlackToken() (string, error) {
-	token := a.redactSlackToken(os.Getenv(processenv.SlackBotToken))
-	if err := os.Unsetenv(processenv.SlackBotToken); err != nil {
-		return "", err
+func (a *app) takeSlackTokens() (bot, application string, err error) {
+	bot, application = a.redactSlackTokens(os.Getenv)
+	botErr := os.Unsetenv(processenv.SlackBotToken)
+	appErr := os.Unsetenv(processenv.SlackAppToken)
+	if botErr != nil {
+		return "", "", botErr
 	}
-	return token, nil
+	return bot, application, appErr
 }
 
-func (a *app) serveSlackToken() string {
-	return a.redactSlackToken(a.serveGetenv(processenv.SlackBotToken))
+func (a *app) serveSlackTokens() (string, string) {
+	return a.redactSlackTokens(a.serveGetenv)
 }
 
-func (a *app) redactSlackToken(token string) string {
-	if strings.TrimSpace(token) == "" {
-		return ""
+func (a *app) redactSlackTokens(getenv func(string) string) (string, string) {
+	a.envSecrets = a.environmentSecrets()
+	read := func(name string) string {
+		value := getenv(name)
+		if strings.TrimSpace(value) == "" {
+			return ""
+		}
+		a.envSecrets = append(a.envSecrets, value)
+		return value
 	}
-	a.envSecrets = append(a.environmentSecrets(), token)
+	bot, application := read(processenv.SlackBotToken), read(processenv.SlackAppToken)
 	sortSecrets(a.envSecrets)
-	return token
+	return bot, application
 }
 
 func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
@@ -86,10 +94,14 @@ func sortSecrets(secrets []string) {
 }
 
 func redactSecrets(value string, secrets []string) string {
+	var replacements []string
 	for _, secret := range secrets {
 		if secret != "" && strings.Contains(value, secret) {
-			value = strings.ReplaceAll(value, secret, "[redacted]")
+			replacements = append(replacements, secret, "[redacted]")
 		}
+	}
+	if len(replacements) != 0 {
+		value = strings.NewReplacer(replacements...).Replace(value)
 	}
 	if strings.Contains(value, "://") {
 		value = urlPassword.ReplaceAllString(value, "${1}[redacted]@")

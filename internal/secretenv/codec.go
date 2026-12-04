@@ -37,7 +37,7 @@ func GitHubNames() [4]string {
 
 func Names(dbEnv string, config []byte) []string {
 	names := []string{"METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID",
-		"METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", processenv.SlackBotToken}
+		"METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", processenv.SlackBotToken, processenv.SlackAppToken}
 	github := GitHubNames()
 	names = append(names, github[:]...)
 	names = append(names, instance.TokenEnvNames(config)...)

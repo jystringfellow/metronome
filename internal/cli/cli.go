@@ -50,7 +50,7 @@ Service:
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
         The instance configuration's branding block customizes the board (docs/theming.md).
-  slack check --config FILE --email ADDR  check a test workspace and send and edit a test DM if eligible
+  slack check --config FILE --email ADDR  check Socket Mode and send and edit a test DM if eligible
 
 Sign-in:
   login [--server URL] [--no-browser]  sign in using the provider's device flow
@@ -519,9 +519,9 @@ func (a *app) serve(ctx context.Context) error {
 	fs, addr, dbPath, dbEnv, tick, configPath, mergeAuth := startup.fs, startup.addr, startup.dbPath,
 		startup.dbEnv, startup.tick, startup.configPath, startup.mergeAuth
 	filesOnly := *startup.filesOnly
-	var slackToken string
+	var slackToken, slackAppToken string
 	if !filesOnly {
-		slackToken = a.serveSlackToken()
+		slackToken, slackAppToken = a.serveSlackTokens()
 	}
 	var cfg instance.Config
 	var branding *brand.Assets
@@ -568,7 +568,7 @@ func (a *app) serve(ctx context.Context) error {
 		return startup.screenErr
 	}
 	if filesOnly {
-		slackToken = a.serveSlackToken()
+		slackToken, slackAppToken = a.serveSlackTokens()
 	}
 	if cfg.Slack != nil && slackToken == "" {
 		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
@@ -679,7 +679,7 @@ func (a *app) serve(ctx context.Context) error {
 	if *configPath != "" {
 		loops = a.instanceLoops(cfg)
 		if cfg.Slack != nil && cfg.Auth != nil {
-			loops = append(loops, a.slackLoop(cfg, eng, slackToken))
+			loops = append(loops, a.slackLoops(cfg, eng, slackToken, slackAppToken)...)
 		}
 		fmt.Fprintf(a.out, "metronome serving on http://%s with %s; config %s: %d workstream(s), %d loop(s)\n", ln.Addr(), description, *configPath, len(cfg.Workstreams), len(loops))
 	} else {

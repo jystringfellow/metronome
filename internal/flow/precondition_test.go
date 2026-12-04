@@ -45,7 +45,7 @@ func TestItemOwnerPrecondition(t *testing.T) {
 	if !duplicate.Duplicate || !reflect.DeepEqual(duplicate.Events, first.Events) {
 		t.Fatal(duplicate)
 	}
-	h.ok(h.eng.Assign(ctx(), pat, "assign", "I1", "laptop"))
+	h.ok(h.eng.Assign(ctx(), "sam", "assign", "I1", "laptop"))
 	h.ok(h.eng.AddRule(ruleAuth(pat), pat, "rule", "default", flow.RuleSpec{Trigger: flow.EvItemDone}))
 	h.ok(h.eng.TickRequest(ctx(), "tick"))
 	items[0].Owner = "lee"

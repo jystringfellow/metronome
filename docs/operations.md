@@ -78,7 +78,7 @@ reporting review-read errors as before. An older poller never sends these notes,
 
 On Linux and macOS, `serve` captures the `--db-env` value, the four GitHub App settings (ID,
 installation ID, private key and key-file path), `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
-`GITHUB_ENTERPRISE_TOKEN`, the Slack bot token, and the configured HTTP and Notion bearer variables. With any nonempty
+`GITHUB_ENTERPRISE_TOKEN`, both Slack tokens, and the configured HTTP and Notion bearer variables. With any nonempty
 captured value it replaces its image in place, keeping its PID, and hands the already-read configuration
 and values to the new image through a private pipe. Process tests on both platforms check that the
 captured names and values are gone from the serving image's initial environment (`/proc/<pid>/environ`
