@@ -1,5 +1,5 @@
 import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { stages, useBoard, type Item, type Workstream } from './api';
 import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
@@ -70,6 +70,7 @@ function Activity({ events, lookup, selection, mine, favorites }: {
 }) {
   const [open, setOpen] = useState(false);
   let unplaced = 0;
+  let matching = 0;
   const entries = [];
   for (const event of events.slice().reverse()) {
     const { item, workstream } = eventPlacement(event, lookup);
@@ -81,6 +82,7 @@ function Activity({ events, lookup, selection, mine, favorites }: {
     if (selection.label && !item?.labels?.includes(selection.label)) continue;
     if (selection.filter === 'mine' && !mine.has(item?.id ?? '')) continue;
     if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream ?? '')) continue;
+    matching++;
     if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
   }
   const hasContent = entries.length > 0 || unplaced > 0;
@@ -94,7 +96,7 @@ function Activity({ events, lookup, selection, mine, favorites }: {
       <Stack direction="row" alignItems="baseline" gap={1.25} flexWrap="wrap">
         <Typography component="h2" variant="h6">Recent activity</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-          {entries.length ? <>{entries.length} {entries.length === 1 ? 'event' : 'events'} · latest <RelativeTime at={entries[0].event.at} /></> : 'No matching events'}
+          {matching ? <>{matching} {matching === 1 ? 'event' : 'events'} · latest <RelativeTime at={entries[0].event.at} /></> : 'No matching events'}
         </Typography>
       </Stack>
       {hasContent && <Button data-key="events:toggle" aria-expanded={open} aria-controls="events-list"
@@ -102,7 +104,7 @@ function Activity({ events, lookup, selection, mine, favorites }: {
         {open ? 'Hide' : 'Show'}
       </Button>}
     </Stack>
-    {open && <Box id="events-list" mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
+    {open && hasContent && <Box id="events-list" mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
       {entries.length ? <Box component="ol" sx={{
         m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.875rem',
         '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' },
@@ -122,16 +124,9 @@ export function App() {
   const { snapshot, error, auth, connection, controls } = useBoard();
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
+  const { railHidden, setRailHidden } = preferences;
   const narrow = useMediaQuery('(max-width: 767px)');
   const [railOpen, setRailOpen] = useState(false);
-  const [desktopRailOpen, setDesktopRailOpen] = useState(() => {
-    try { return localStorage.getItem('metronome.rail') !== 'hidden'; } catch { return true; }
-  });
-  function toggleDesktopRail() {
-    const next = !desktopRailOpen;
-    setDesktopRailOpen(next);
-    try { localStorage.setItem('metronome.rail', next ? 'shown' : 'hidden'); } catch {}
-  }
   const [query, setQuery] = useState('');
   const focusTarget = useRef('');
   const previousItem = useRef<{ id: string; card?: string }>(null);
@@ -178,22 +173,22 @@ export function App() {
       selected ? `${selected.name} · ${instanceName}` : instanceName;
   }, [route.item, route.fromCard, item?.ref, item?.title, selected?.name]);
 
-  function focusRail(selector: string) {
+  const focusRail = useCallback((selector: string) => {
     const target = visible(document, selector)[0];
     if (target) target.focus();
     else {
       focusTarget.current = selector;
       if (narrow) setRailOpen(true);
-      else {
-        setDesktopRailOpen(true);
-        try { localStorage.setItem('metronome.rail', 'shown'); } catch {}
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLElement>(focusTarget.current || '#search')?.focus();
-          focusTarget.current = '';
-        });
-      }
+      else if (railHidden) setRailHidden(false);
     }
-  }
+  }, [narrow, railHidden, setRailHidden]);
+  useLayoutEffect(() => {
+    if (narrow || railHidden || !focusTarget.current) return;
+    const target = document.querySelector<HTMLElement>(focusTarget.current);
+    if (!target) return;
+    target.focus();
+    focusTarget.current = '';
+  });
   useLayoutEffect(() => {
     if (!narrow) setRailOpen(false);
   }, [narrow]);
@@ -253,7 +248,7 @@ export function App() {
     }
     document.addEventListener('keydown', keyboard);
     return () => document.removeEventListener('keydown', keyboard);
-  }, [route.item, narrow]);
+  }, [route.item, focusRail]);
 
   const open: Open = (event, url, key) => {
     if (!plainClick(event)) return;
@@ -321,7 +316,9 @@ export function App() {
   const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now) : [];
   const totalRuns = streams.reduce((sum, entry) => sum + entry.runs, 0);
   const totalReady = streams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
-  const totalReview = streams.reduce((sum, entry) => sum + entry.ws.usage.review, 0);
+  const visibleStreams = new Set(streams.map(entry => entry.ws.name));
+  const totalReview = scoped?.slices.filter(slice => slice.status === 'in_review' &&
+    visibleStreams.has(lookup?.items.get(slice.item_id)?.workstream ?? '')).length ?? 0;
   const approverCap = board?.limits?.per_approver ?? 0;
   const approverEntries = Object.entries(board?.usage?.per_approver ?? {}).sort();
   const anyOverCap = approverEntries.some(([, used]) => used > approverCap);
@@ -350,8 +347,8 @@ export function App() {
           {auth.state === 'anonymous' && <Chip size="small" data-auth="anonymous" label="Anonymous · read-only" />}
           {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
             <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut} />}
-          {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle-desktop" aria-expanded={desktopRailOpen} onClick={toggleDesktopRail}>
-            {desktopRailOpen ? 'Hide rail' : 'Workstreams'}
+          {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={!railHidden} onClick={() => setRailHidden(!railHidden)}>
+            {railHidden ? 'Workstreams' : 'Hide rail'}
           </Button>}
           <Button id="mode" onClick={toggleTheme} aria-label={`Switch to ${nextMode} mode`}>
             {nextMode === 'light' ? 'Light' : 'Dark'}
@@ -360,7 +357,7 @@ export function App() {
       </Toolbar>
     </AppBar>
     <Stack direction="row" alignItems="flex-start">
-      {route.proposal === undefined && !signedOut && board && (narrow || desktopRailOpen) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
+      {route.proposal === undefined && !signedOut && board && (narrow || !railHidden) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
@@ -388,11 +385,11 @@ export function App() {
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
             </Stack>}
           </Stack>
-          {preferences.failed && <Alert severity="warning">Favorites and identity are not saved in this browser.</Alert>}
+          {preferences.failed && <Alert severity="warning">Board preferences are not saved in this browser.</Alert>}
           {!board && !error && <CircularProgress aria-label="Loading board" />}
           {error && <Alert role="status" severity="warning">{snapshot ? `Not updated since ${snapshot.updated.toLocaleTimeString()}` : 'Not yet updated'}: {error}</Alert>}
           {board && full && scoped && lookup && <>
-            {!selected && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
+            {!workstream && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
               <SummaryTile label="Workstreams" value={streams.length}
                 note={`of ${board.workstreams.length} total`} />
               <SummaryTile label="Needs attention" value={attention.length} highlight={attention.length > 0}
@@ -400,7 +397,7 @@ export function App() {
               <SummaryTile label="Running" value={totalRuns}
                 note={`${totalReady} ready across view`} />
               <SummaryTile label="In review" value={totalReview} highlight={anyOverCap}
-                note={approverLine || `approver cap ${approverCap}`} />
+                note={approverLine ? `Instance-wide approver load: ${approverLine}` : `Instance-wide approver cap: ${approverCap}`} />
             </Stack>}
             {route.label && !full.items.some(entry => entry.labels?.includes(route.label!)) && <Alert severity="warning">
               No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
@@ -410,7 +407,7 @@ export function App() {
               {selected ? <Stack spacing={1.5}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
                 <WorkstreamHealth key={selected.name} board={board} name={selected.name} />
-                <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
+                <Columns key={selected.name} board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
               </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
                 selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>
                 {myWork.length > 0 && <Box component="section" className="my-work">

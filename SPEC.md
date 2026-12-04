@@ -136,7 +136,9 @@ The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, 
 for each field using configuration names. `workstream list --json` is the complete CLI view; the text list
 summarizes inherited instance fields on a `NAME from defaults:` line.
 
-The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
+The board shows each stage's used/limit as a chip on overview workstream cards and on the corresponding Kanban
+column header, not in the selected workstream header. The five columns fit side by side on desktop and stack on
+narrow screens.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
@@ -154,11 +156,30 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
-Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
-Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
-column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
-failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
-shows removable chips backed by its comma-separated `metronome.me` value.
+The overview alone renders `#tiles`; selected workstreams omit it. Workstreams counts visible workstreams.
+Needs attention counts the scoped asks, leases that need attention, slice issues and over-cap reviewers, with a
+breakdown of nonzero categories. Running totals planning, execution and release runs across visible workstreams
+regardless of item filters. In review counts item-filtered slices in those workstreams whose status is `in_review`,
+not Review reservations. Its instance-wide approver load/cap note is highlighted only when someone exceeds the cap.
+
+Needs attention and Recent activity start collapsed, with a first-item preview and waiting count for attention,
+and a matching count and latest timestamp for activity. Show/Hide controls reveal the full attention list and up
+to 30 newest matching events. When there are neither matching nor unplaced events, activity shows only its empty
+summary, without a disclosure control. Live updates refresh the summaries and lists without resetting their
+disclosure state.
+
+Kanban columns show loop health dots for matching loops applicable to the selected workstream, including instance-wide
+loops: intake for Ready, the matching dispatcher for Plan, Execute and Release, and GitHub polling for Review.
+Hover or focus shows a summary; activating the dot opens details. The workstream health pill lists all applicable
+loops and the service start time when expanded. It resets on workstream change and opens on initial or newly failing
+or stopped health; a manual collapse survives subsequent polls while health remains unhealthy.
+
+On desktop, `#rail-toggle` hides or shows the workstream rail and saves `hidden` or `open` in `metronome.rail`.
+The narrow drawer ignores that preference. Pressing `/` opens the rail if needed and focuses Search on either layout.
+The local Me input shows one removable chip in `#me-chips` per trimmed nonempty comma-separated name. Removing a chip
+updates the field and `metronome.me`. In a signed-in board session, the field and chips instead show the read-only
+session identity, without changing the local preference. Long run chip text wraps; the item dialog shows labels as
+pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
