@@ -963,8 +963,8 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override answers and are pinned with the revision after display. A changed answer that affects slices is refused before confirmation. |
 | `send_back_plan` | The proposed or materialised slices at the shown revision, and an editable reason. The owner or named approver can decline a pending plan, unless they proposed it or it was authored in the backlog. For an automatically approved plan, the inbox offers send-back and the tool asks for confirmation only for the owner of a plan not authored in the backlog, before any slice is claimed or has a PR. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Rechecks eligibility, PR references and backlog scope before writing; the tracker checks the confirmed ordered slice scope at write time, including when no proposal was shown. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
-| `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
+| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses before confirmation at Plan capacity (including 0/0) or for a PR-backed item without earlier work. Refuses omitted, empty and whitespace-only IDs without selecting the next ready item. Does not claim a run. |
+| `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. Re-reads these before writing and sends the confirmed status, revision and run to the tracker. |
 | `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
@@ -998,8 +998,19 @@ The handoff tools re-read the [handoff previews](#hand-off-to-another-runner) an
 sets as `expected`, so a change between the final read and the write also requires a new confirmation.
 
 Owner changes and direct release completion also check `expected_owner` or `expected_wait` at the tracker.
-Plan start checks `expected_authored` there, pinning the ordered backlog-authored slices or explicitly
-pinning no proposal. Assignment and question writes only re-read the confirmed details before writing.
+`POST /v1/plan/start` and `POST /v1/items/{id}/plan/drop` accept `expected_status`, `expected_revision`
+(the last recorded proposal revision, 0 before any proposal), and `expected_plan_run` (empty means no
+open planning run). MCP sends all three after re-reading; start also sends `expected_authored`, pinning
+the ordered backlog-authored slices or explicitly pinning no proposal. A start with any condition needs a
+nonblank item ID. On mismatch the tracker returns 409 without applying the command. It checks current
+state after housekeeping, not history: an intervening claim that expires can restore the same tuple.
+The tuple does not fence declines without re-proposal, newly raised independent asks or metadata-only Ready edits.
+
+With any of the three new fields, an exact retry with the same request ID, actor, item and conditions
+(and the same workstream argument and authored scope on start) returns the original events as a duplicate.
+Other uses of that key for a conditioned retry conflict; reserved keys remain forbidden. With all three
+omitted, including an `expected_authored`-only start, the tracker keeps legacy event payloads and replay.
+Assignment and question writes only re-read the confirmed details before writing.
 Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
 or a running slice. Release reports and other fact-recording commands remain CLI-only.
 

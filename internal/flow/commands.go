@@ -464,7 +464,40 @@ func (d *decider) directlyAdopted(it *Item) bool {
 }
 
 func (e *Engine) StartPlan(ctx context.Context, actor, requestID, workstream, itemID string) (Result, error) {
-	return e.StartPlanExpected(ctx, actor, requestID, workstream, itemID, nil)
+	return e.StartPlanExpected(ctx, actor, requestID, workstream, itemID, PlanPreconditions{}, nil)
+}
+
+type PlanPreconditions struct {
+	ExpectedStatus   *ItemStatus `json:"expected_status,omitempty"`
+	ExpectedRevision *int64      `json:"expected_revision,omitempty"`
+	ExpectedPlanRun  *string     `json:"expected_plan_run,omitempty"`
+}
+
+func (pre PlanPreconditions) hasAny() bool {
+	return pre.ExpectedStatus != nil || pre.ExpectedRevision != nil || pre.ExpectedPlanRun != nil
+}
+
+func (pre PlanPreconditions) equal(other PlanPreconditions) bool {
+	return equalOptional(pre.ExpectedStatus, other.ExpectedStatus) &&
+		equalOptional(pre.ExpectedRevision, other.ExpectedRevision) &&
+		equalOptional(pre.ExpectedPlanRun, other.ExpectedPlanRun)
+}
+
+func equalOptional[Value comparable](left, right *Value) bool {
+	return left == right || left != nil && right != nil && *left == *right
+}
+
+func (pre PlanPreconditions) check(item *Item) error {
+	if pre.ExpectedStatus != nil && item.Status != *pre.ExpectedStatus {
+		return fail(CodeConflict, "item %s is %s, you confirmed %s", item.ID, item.Status, *pre.ExpectedStatus)
+	}
+	if pre.ExpectedRevision != nil && item.ProposalRevision != *pre.ExpectedRevision {
+		return fail(CodeConflict, "the plan for %s changed: revision %d, you confirmed %d", item.ID, item.ProposalRevision, *pre.ExpectedRevision)
+	}
+	if pre.ExpectedPlanRun != nil && item.PlanRunID != *pre.ExpectedPlanRun {
+		return fail(CodeConflict, "the planning run for %s changed: run %q, you confirmed %q", item.ID, item.PlanRunID, *pre.ExpectedPlanRun)
+	}
+	return nil
 }
 
 type PlanStartAuthored struct {
@@ -482,11 +515,11 @@ func equalSliceSpec(left, right SliceSpec) bool {
 		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
 }
 
-func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, expected *PlanStartAuthored) (Result, error) {
-	if expected != nil && strings.TrimSpace(itemID) == "" {
+func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, pre PlanPreconditions, expected *PlanStartAuthored) (Result, error) {
+	if (pre.hasAny() || expected != nil) && strings.TrimSpace(itemID) == "" {
 		return Result{}, fail(CodeInvalid, "a conditioned plan start requires an item ID")
 	}
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		if workstream != "" && d.s.Workstreams[workstream] == nil {
 			return errUnknown("workstream", workstream)
 		}
@@ -527,6 +560,9 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 			if it == nil {
 				return errUnknown("item", itemID)
 			}
+			if err := pre.check(it); err != nil {
+				return err
+			}
 			if workstream != "" && it.Workstream != workstream {
 				return fail(CodeConflict, "item %s is in workstream %s, not %s", it.ID, it.Workstream, workstream)
 			}
@@ -547,7 +583,11 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 		if expected != nil && !expected.equal(authored) {
 			return fail(CodeConflict, "backlog-authored proposal scope changed; confirm the plan start again")
 		}
-		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+		if pre.hasAny() {
+			d.emit(EvPlanStarted, planStarted{ItemID: it.ID, Workstream: workstream, PlanPreconditions: pre, ExpectedAuthored: expected})
+		} else {
+			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+		}
 		approver := it.Owner
 		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
 			d.changeOwner(it, driver, false, true)
@@ -557,6 +597,13 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 			d.proposePlan(it, authored.Slices, nil, approver, proposalBacklog, "")
 		}
 		return nil
+	})
+	if !pre.hasAny() {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanStarted}, func(payload planStarted) bool {
+		return payload.ItemID == itemID && payload.Workstream == workstream && pre.equal(payload.PlanPreconditions) &&
+			(expected == payload.ExpectedAuthored || expected != nil && payload.ExpectedAuthored != nil && expected.equal(*payload.ExpectedAuthored))
 	})
 }
 
@@ -835,18 +882,38 @@ func (d *decider) approvePlan(it *Item, tier int, revision int64, overrides []De
 }
 
 func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		it, err := d.planningItem(itemID)
-		if err != nil {
+	return e.DropPlanExpected(ctx, actor, requestID, itemID, PlanPreconditions{})
+}
+
+func (e *Engine) DropPlanExpected(ctx context.Context, actor, requestID, itemID string, pre PlanPreconditions) (Result, error) {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+		it := d.s.Items[itemID]
+		if it == nil {
+			return errUnknown("item", itemID)
+		}
+		if err := pre.check(it); err != nil {
 			return err
+		}
+		if it.Status != ItemPlanning {
+			return fail(CodeConflict, "item %s is %s, not planning", it.ID, it.Status)
 		}
 		if it.PlanRunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan dropped")
 		d.closeItemMergeAsks(it, "item dropped")
-		d.emit(EvPlanDropped, itemRef{ItemID: it.ID})
+		if pre.hasAny() {
+			d.emit(EvPlanDropped, planDropped{ItemID: it.ID, PlanPreconditions: pre})
+		} else {
+			d.emit(EvPlanDropped, itemRef{ItemID: it.ID})
+		}
 		return nil
+	})
+	if !pre.hasAny() {
+		return res, err
+	}
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanDropped}, func(payload planDropped) bool {
+		return payload.ItemID == itemID && pre.equal(payload.PlanPreconditions)
 	})
 }
 

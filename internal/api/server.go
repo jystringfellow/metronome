@@ -73,6 +73,11 @@ type PlanStartRequest struct {
 	Workstream       string                  `json:"workstream"`
 	ItemID           string                  `json:"item_id"`
 	ExpectedAuthored *flow.PlanStartAuthored `json:"expected_authored,omitempty"`
+	flow.PlanPreconditions
+}
+
+type PlanDropRequest struct {
+	flow.PlanPreconditions
 }
 
 type PlanClaimRequest struct {
@@ -423,7 +428,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
-		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.ExpectedAuthored)
+		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.PlanPreconditions, req.ExpectedAuthored)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/assign", command(func(r *http.Request, c call, req AssignRequest) (flow.Result, error) {
 		return eng.Assign(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Runner)
@@ -461,8 +466,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
 		return eng.SendBackPlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.Revision)
 	}))
-	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, req PlanDropRequest) (flow.Result, error) {
+		return eng.DropPlanExpected(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.PlanPreconditions)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, req ReleaseDoneRequest) (flow.Result, error) {
 		return eng.ReleaseDoneIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ExpectedWait)

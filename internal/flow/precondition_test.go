@@ -8,6 +8,179 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestPlanWritePreconditions(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		name := "start"
+		if drop {
+			name = "drop"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(2)
+			h.ok(h.eng.Assign(ctx(), "pat", "assign", "I2", "laptop"))
+			h.ok(h.eng.StartPlan(ctx(), "pat", "legacy-start", "", "I2"))
+			h.ok(h.eng.DropPlan(ctx(), "pat", "legacy-drop", "I2"))
+			if drop {
+				h.ok(h.eng.StartPlan(ctx(), "pat", "other-plan-command", "", "I1"))
+				h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1"))
+			}
+			h.ok(h.eng.CreateWorkstream(ctx(), "operator", "management", "team", flow.PartialLimits{}))
+			h.ok(h.eng.AddRule(ruleAuth("pat"), "pat", "rule", "default", flow.RuleSpec{Trigger: flow.EvItemDone}))
+			h.ok(h.eng.TickRequest(ctx(), "tick"))
+
+			item := h.item("I1")
+			pre := flow.PlanPreconditions{ExpectedStatus: &item.Status, ExpectedRevision: &item.ProposalRevision, ExpectedPlanRun: &item.PlanRunID}
+			authored := &flow.PlanStartAuthored{}
+			write := func(actor, key, id, stream string, pre flow.PlanPreconditions, authored *flow.PlanStartAuthored) (flow.Result, error) {
+				if drop {
+					return h.eng.DropPlanExpected(ctx(), actor, key, id, pre)
+				}
+				return h.eng.StartPlanExpected(ctx(), actor, key, stream, id, pre, authored)
+			}
+			wrongStatus, wrongRevision, wrongRun := flow.ItemDropped, int64(42), "R99"
+			check := func(code flow.ErrorCode, actor, key, id, stream string, pre flow.PlanPreconditions, authored *flow.PlanStartAuthored) {
+				t.Helper()
+				seq := h.eng.LastSeq()
+				_, err := write(actor, key, id, stream, pre, authored)
+				wantCode(t, err, code)
+				if h.eng.LastSeq() != seq {
+					t.Fatalf("refused %s appended events: %v", key, h.eng.EventsAfter(seq, 0))
+				}
+			}
+			mismatches := []flow.PlanPreconditions{
+				{ExpectedStatus: &wrongStatus, ExpectedRevision: pre.ExpectedRevision, ExpectedPlanRun: pre.ExpectedPlanRun},
+				{ExpectedStatus: pre.ExpectedStatus, ExpectedRevision: &wrongRevision, ExpectedPlanRun: pre.ExpectedPlanRun},
+				{ExpectedStatus: pre.ExpectedStatus, ExpectedRevision: pre.ExpectedRevision, ExpectedPlanRun: &wrongRun},
+			}
+			for _, stale := range mismatches {
+				check(flow.CodeConflict, "pat", "stale", "I1", "", stale, authored)
+			}
+			check(flow.CodeNotFound, "pat", "missing", "I99", "", pre, authored)
+			for _, key := range []string{"legacy-start", "legacy-drop", "assign", "management"} {
+				check(flow.CodeConflict, "pat", key, "I1", "", pre, authored)
+			}
+			for _, key := range []string{"tick", "rule"} {
+				check(flow.CodeForbidden, "pat", key, "I1", "", pre, authored)
+			}
+			first := h.ok(write("pat", "confirmed", "I1", "", pre, authored))
+			if drop {
+				wantEventTypes(t, first, flow.EvRunClosed, flow.EvPlanDropped)
+				check(flow.CodeConflict, "pat", "other-plan-command", "I1", "", pre, authored)
+			} else {
+				wantEventTypes(t, first, flow.EvPlanStarted)
+			}
+			seq := h.eng.LastSeq()
+			h.eng = h.reload()
+			duplicate := h.ok(write("pat", "confirmed", "I1", "", pre, authored))
+			if !duplicate.Duplicate || !reflect.DeepEqual(first.Events, duplicate.Events) || h.eng.LastSeq() != seq {
+				t.Fatal(first, duplicate)
+			}
+			for _, changed := range append(mismatches,
+				flow.PlanPreconditions{ExpectedRevision: pre.ExpectedRevision, ExpectedPlanRun: pre.ExpectedPlanRun},
+				flow.PlanPreconditions{ExpectedStatus: pre.ExpectedStatus, ExpectedPlanRun: pre.ExpectedPlanRun},
+				flow.PlanPreconditions{ExpectedStatus: pre.ExpectedStatus, ExpectedRevision: pre.ExpectedRevision}) {
+				check(flow.CodeConflict, "pat", "confirmed", "I1", "", changed, authored)
+			}
+			check(flow.CodeConflict, "pat", "confirmed", "I2", "", pre, authored)
+			check(flow.CodeConflict, "sam", "confirmed", "I1", "", pre, authored)
+			if !drop {
+				check(flow.CodeConflict, "pat", "confirmed", "I1", "default", pre, authored)
+				check(flow.CodeConflict, "pat", "confirmed", "I1", "", pre, nil)
+				check(flow.CodeConflict, "pat", "confirmed", "I1", "", pre, &flow.PlanStartAuthored{Propose: true})
+				check(flow.CodeConflict, "pat", "legacy-start", "I2", "", flow.PlanPreconditions{ExpectedRevision: pre.ExpectedRevision}, nil)
+			}
+		})
+	}
+}
+
+func TestPlanWritePreconditionsUseLastProposalRevision(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, ""))
+	proposed := h.item("I1")
+	noProposal := int64(0)
+	seq := h.eng.LastSeq()
+	_, err := h.eng.DropPlanExpected(ctx(), "pat", "", "I1", flow.PlanPreconditions{ExpectedRevision: &noProposal})
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != seq || !reflect.DeepEqual(h.item("I1"), proposed) {
+		t.Fatal(h.eng.EventsAfter(seq, 0))
+	}
+	h.ok(h.eng.SendBackPlanAtRevision(ctx(), "pat", "", "I1", "Needs detail", &proposed.ProposalRevision))
+	h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1"))
+	h.clock.advance(h.cfg.Lease + h.cfg.StallTimeout)
+	h.ok(h.eng.Tick(ctx()))
+	parked := h.item("I1")
+	if parked.Status != flow.ItemReady || len(parked.Proposal) != 0 || parked.ProposalRevision != proposed.ProposalRevision || parked.ProposalRevision == 0 {
+		t.Fatal(parked)
+	}
+	seq = h.eng.LastSeq()
+	_, err = h.eng.StartPlanExpected(ctx(), "pat", "", "", "I1", flow.PlanPreconditions{ExpectedRevision: &noProposal}, nil)
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != seq {
+		t.Fatal(h.eng.EventsAfter(seq, 0))
+	}
+	h.ok(h.eng.StartPlanExpected(ctx(), "pat", "", "", "I1", flow.PlanPreconditions{ExpectedRevision: &parked.ProposalRevision}, nil))
+	wantEventTypes(t, h.ok(h.eng.DropPlanExpected(ctx(), "pat", "", "I1", flow.PlanPreconditions{ExpectedRevision: &parked.ProposalRevision})), flow.EvPlanDropped)
+}
+
+func TestPlanWritePreconditionsAfterLeaseExpiry(t *testing.T) {
+	for _, park := range []bool{false, true} {
+		name := "close"
+		if park {
+			name = "park"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1"))
+			item := h.item("I1")
+			seq := h.eng.LastSeq()
+			h.clock.advance(h.cfg.Lease)
+			events := []string{flow.EvRunClosed}
+			if park {
+				h.clock.advance(h.cfg.StallTimeout)
+				events = append(events, flow.EvItemParked)
+			}
+			_, err := h.eng.DropPlanExpected(ctx(), "pat", "stale", "I1", flow.PlanPreconditions{
+				ExpectedStatus: &item.Status, ExpectedPlanRun: &item.PlanRunID,
+			})
+			wantCode(t, err, flow.CodeConflict)
+			wantEventTypes(t, flow.Result{Events: h.eng.EventsAfter(seq, 0)}, events...)
+		})
+	}
+}
+
+func TestPlanWriteLegacyPayloadsAndReplay(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(2)
+	start := h.ok(h.eng.StartPlan(ctx(), "pat", "start", "", "I1"))
+	authored := &flow.PlanStartAuthored{}
+	retry := h.ok(h.eng.StartPlanExpected(ctx(), "pat", "start", "", "I1", flow.PlanPreconditions{}, authored))
+	if !retry.Duplicate || !reflect.DeepEqual(start.Events, retry.Events) {
+		t.Fatal(start, retry)
+	}
+	for _, result := range []flow.Result{start, h.ok(h.eng.DropPlan(ctx(), "pat", "drop", "I1")),
+		h.ok(h.eng.StartPlanExpected(ctx(), "pat", "authored-only", "", "I2", flow.PlanPreconditions{}, authored))} {
+		if len(result.Events) != 1 || (string(result.Events[0].Data) != `{"item_id":"I1"}` && string(result.Events[0].Data) != `{"item_id":"I2"}`) {
+			t.Fatal(result.Events)
+		}
+	}
+	h.eng = h.reload()
+	if h.item("I1").Status != flow.ItemDropped || h.item("I2").Status != flow.ItemPlanning {
+		t.Fatal(h.item("I1"), h.item("I2"))
+	}
+	seq := h.eng.LastSeq()
+	for _, id := range []string{"", " \t"} {
+		ready := flow.ItemReady
+		_, err := h.eng.StartPlanExpected(ctx(), "pat", "", "", id, flow.PlanPreconditions{ExpectedStatus: &ready}, nil)
+		wantCode(t, err, flow.CodeInvalid)
+	}
+	if h.eng.LastSeq() != seq {
+		t.Fatal(h.eng.EventsAfter(seq, 0))
+	}
+}
+
 func TestItemOwnerPrecondition(t *testing.T) {
 	h := newHarness(t, func(cfg *flow.Config) { cfg.IntakeActors = []string{"pat"} })
 	items := sourceItems(1, 2)

@@ -53,7 +53,7 @@ func (s *mcpSession) failCode(code string, status int, err error) (*mcp.CallTool
 func (s *mcpSession) writeError(err error) (*mcp.CallToolResult, any, error) {
 	var refusal *api.StatusError
 	var detail *flow.Error
-	if (errors.As(err, &refusal) && refusal.Code == 409) || (errors.As(err, &detail) && detail.Code == flow.CodeConflict) {
+	if (errors.As(err, &refusal) && refusal.Code == 409) || (errors.As(err, &detail) && (detail.Code == flow.CodeConflict || detail.Code == flow.CodeNoCapacity)) {
 		return s.failCode("conflict", 409, err)
 	}
 	return s.fail(err)

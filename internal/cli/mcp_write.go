@@ -303,6 +303,9 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 		return confirmation[startPlanPin]{}, fmt.Errorf("unknown workstream %s", item.Workstream)
 	}
 	stream := board.Workstreams[index]
+	if stream.Usage.Plan >= stream.Limits.Plan {
+		return confirmation[startPlanPin]{}, &flow.Error{Code: flow.CodeNoCapacity, Message: fmt.Sprintf("Plan in workstream %s is at its limit of %d", stream.Name, stream.Limits.Plan)}
+	}
 	var message strings.Builder
 	fmt.Fprintf(&message, "Start planning %q (%s)?\nRef: %s\nWorkstream: %s\nOwner: %s\nPredicted tier: %d\nPlan usage: %d/%d",
 		item.Title, item.ID, item.Ref, stream.Name, item.Owner, item.PredictedTier, stream.Usage.Plan, stream.Limits.Plan)
@@ -313,13 +316,16 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 		writeProposedSlices(&message, item.PlannedSlices)
 	}
 	return confirmation[startPlanPin]{pin: startPlanPin{
-		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name, ExpectedAuthored: authored}, Started: item.Started,
+		Target: api.PlanStartRequest{ItemID: item.ID, Workstream: stream.Name, ExpectedAuthored: authored,
+			PlanPreconditions: flow.PlanPreconditions{ExpectedStatus: &item.Status, ExpectedRevision: &item.ProposalRevision, ExpectedPlanRun: &item.PlanRunID}},
+		Started:     item.Started,
 		EarlierWork: item.EarlierWork, PRs: item.PRs, PlannedSlices: item.PlannedSlices,
 	}, message: message.String()}, nil
 }
 
 type dropPlanPin struct {
 	ItemID   string
+	Status   flow.ItemStatus
 	Revision int64
 	Pending  bool
 	RunID    string
@@ -334,7 +340,7 @@ func prepareDropPlan(ctx context.Context, client api.Client, _ string, input ite
 	if item.Status != flow.ItemPlanning {
 		return confirmation[dropPlanPin]{}, planStatusError(item, flow.ItemPlanning)
 	}
-	pin := dropPlanPin{ItemID: item.ID, Revision: item.ProposalRevision, Pending: len(item.Proposal) > 0, RunID: item.PlanRunID}
+	pin := dropPlanPin{ItemID: item.ID, Status: item.Status, Revision: item.ProposalRevision, Pending: len(item.Proposal) > 0, RunID: item.PlanRunID}
 	var message strings.Builder
 	fmt.Fprintf(&message, "Drop the plan for %q (%s)?", item.Title, item.ID)
 	if pin.Pending {
@@ -480,5 +486,8 @@ func commitStartPlan(ctx context.Context, client api.Client, _ string, pin start
 }
 
 func commitDropPlan(ctx context.Context, client api.Client, _ string, pin dropPlanPin, _, nonce string) (any, error) {
-	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/drop", nonce, struct{}{}, "")
+	request := api.PlanDropRequest{PlanPreconditions: flow.PlanPreconditions{
+		ExpectedStatus: &pin.Status, ExpectedRevision: &pin.Revision, ExpectedPlanRun: &pin.RunID,
+	}}
+	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/drop", nonce, request, "")
 }

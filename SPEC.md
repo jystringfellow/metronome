@@ -710,11 +710,23 @@ For a pending plan, the owner or named approver can decline it with a reason, un
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
 The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
 requested overrides at the pinned revision. `start_plan` names a ready item explicitly and never claims a run;
-omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. `drop_plan` drops a
-planning item. Both re-read the shown details before sending the write to the tracker. Start also rechecks the
-backlog-authored slice specs, eligibility and current PR references. The tracker checks whether start would
-propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown. Changed
-details require a new confirmation.
+omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. It refuses before
+confirmation when Plan is at capacity (including 0/0) or the item names PRs without qualifying earlier work.
+`drop_plan` drops a planning item. Both re-read the shown details before sending the write.
+
+`POST /v1/plan/start` and `POST /v1/items/{id}/plan/drop` accept optional `expected_status`,
+`expected_revision` (the last recorded proposal revision, or 0 before any proposal) and `expected_plan_run`
+(empty means no open planning run). MCP sends all three; start also sends `expected_authored` for the ordered
+backlog-authored slice scope, even when no proposal was shown. A conditioned start needs a nonblank item ID.
+The tracker checks the supplied conditions after housekeeping and returns conflict without appending command
+events on mismatch. This checks current state, not history: a claim can expire before the check and restore the
+same tuple. The tuple does not fence declines without re-proposal, newly raised independent asks or metadata-only
+Ready edits.
+
+If any of the three new fields is supplied, an exact retry by request ID, actor, item and recorded arguments
+returns the original events as a duplicate; changed arguments or a key belonging to another command conflict,
+with reserved keys still forbidden. Start also binds the supplied workstream and authored scope. Omitting all
+three fields preserves legacy payloads and replay, including `expected_authored`-only starts.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 `hand_off` requires an explicit source and destination. It validates the note before requesting a preview
