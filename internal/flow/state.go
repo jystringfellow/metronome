@@ -132,6 +132,10 @@ type Item struct {
 	ProposalRevision int64 `json:"proposal_revision,omitempty"`
 	ApprovedRevision int64 `json:"-"`
 
+	ProposalDecisions []PlanDecision     `json:"proposal_decisions,omitempty"`
+	Decisions         []DecisionAnswer   `json:"decisions,omitempty"`
+	ApprovalOverrides []DecisionOverride `json:"-"`
+
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`
 	HandProposer   string `json:"-"`
@@ -328,6 +332,8 @@ type SliceHistory struct {
 	PR                 *HistoryPR      `json:"pr"`
 	Asks               []HistoryAsk    `json:"asks"`
 
+	Decisions []DecisionAnswer `json:"decisions,omitempty"`
+
 	ReviewCommands        []HistoryCommand `json:"review_commands"`
 	ReviewCommandsOmitted int              `json:"review_commands_omitted"`
 	ReviewCommentsOmitted int              `json:"review_comments_omitted"`
@@ -441,12 +447,17 @@ func NewState() *State {
 }
 
 func (s *State) sliceHistory(sl *Slice) SliceHistory {
+	item := s.Items[sl.ItemID]
 	history := SliceHistory{
 		ReviewTrigger: sl.ReviewTrigger, ReworkBy: sl.ReworkBy, ReviewComments: append([]ReviewComment{}, sl.ReviewComments...),
 		Reason: sl.Resume, Rework: sl.Rework, ReworkReason: sl.ReworkReason,
 		FailedHead: sl.FailedHead, ChangesRequestedBy: sl.ChangesRequestedBy,
 		PreviousRun: sl.LastRunID, Branch: sl.Branch, Asks: []HistoryAsk{},
-		Handoff: s.historyHandoff(s.Items[sl.ItemID]),
+		Handoff:   s.historyHandoff(item),
+		Decisions: slices.Clone(item.Decisions),
+	}
+	for index := range history.Decisions {
+		history.Decisions[index].Affects = slices.Clone(history.Decisions[index].Affects)
 	}
 	if sl.PR != nil {
 		history.PR = &HistoryPR{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}

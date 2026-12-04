@@ -34,9 +34,11 @@ after a notify loop has recorded delivery or a team notice loop has ended a PR o
 stop the upgraded service and restore a pre-upgrade backup before starting the older binary. Removing
 the loop from configuration does not remove events already written.
 
-An older binary also cannot replay `remote_task_recorded`, written by resumable hosted remote execute
-dispatchers. To roll back after recording one, restore a pre-upgrade backup before starting the older
-binary. Older binaries ignore the new optional `dispatcher` on claims and `note` on run closures.
+An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
+hosted remote execute and planning dispatchers. To roll back across that event boundary, restore a
+pre-upgrade backup before starting the older binary. Binaries that only recover execute tasks won't
+adopt recorded planning runs; drain them before rolling back if their results must be collected.
+Older binaries ignore the optional `dispatcher` on claims and `note` on run closures.
 
 `workstream_dispatcher_paused` and `workstream_dispatcher_resumed` are also forward-only. To roll back
 after either event has been written, restore a pre-upgrade backup before starting the older binary.

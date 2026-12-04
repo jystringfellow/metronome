@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -21,6 +22,144 @@ const (
 type HumanReviewResult struct {
 	Readiness Readiness
 	Reason    string
+}
+
+type HumanReviewEvaluation struct {
+	HumanReviewResult
+	ReachAt     time.Time
+	AskEligible bool
+	Verdict     *Action
+	Notes       []string
+	Skipped     []SkippedCommand
+	Err         error
+}
+
+func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error)) HumanReviewEvaluation {
+	var result HumanReviewEvaluation
+	if snap == nil || snap.State != PROpen || sl.Status != flow.SliceInReview ||
+		!sl.MatchesPR(snap.Repo, snap.Number) || snap.HeadSHA == "" || sl.PR.HeadSHA != snap.HeadSHA {
+		result.HumanReviewResult = reviewNotReady("PR head is not in review")
+		return result
+	}
+
+	var observed *ActivityRead
+	if read != nil && read.Activity != nil && read.Activity.HeadSHA == snap.HeadSHA {
+		copy := *read
+		copy.capturedStage, copy.captured = readNone, false
+		copy.Truncated = copy.Truncated || copy.Activity.Viewer == "" || len(copy.Activity.Gaps) > 0
+		observed = &copy
+	}
+	result.HumanReviewResult = HumanReviewReadiness(settings, merge, snap, observed)
+	if len(settings.RequiredAIReviewers) == 0 {
+		result.HumanReviewResult = reviewNotReady("no required AI reviewers configured")
+	}
+	complete, err := ReviewActivityComplete(snap, read)
+	if complete.Readiness != ReadinessReady || snap.ReviewsIncomplete {
+		if result.Readiness != ReadinessNotReady {
+			result.HumanReviewResult, result.Err = unknown("review evidence incomplete"), err
+			if complete.Readiness != ReadinessReady {
+				result.HumanReviewResult = complete
+			}
+		}
+		if snap.ReviewsIncomplete {
+			result.Notes = []string{fmt.Sprintf("%s %s#%d: %s", sl.ID, snap.Repo, snap.Number, reviewListHold)}
+		}
+		if snap.ReviewsIncomplete || read == nil || read.Err != nil || read.stage != readFull || read.Truncated ||
+			read.Activity == nil || read.Activity.Truncated || len(read.Activity.Gaps) > 0 ||
+			(read.Activity.HeadSHA != "" && read.Activity.HeadSHA != snap.HeadSHA) {
+			return result
+		}
+	}
+
+	if !read.captured && sl.TracksReviewCommands(snap.Repo, snap.Number) && sl.CommandTracking != nil &&
+		sl.CommandTracking.Repo == snap.Repo && sl.CommandTracking.Number == snap.Number {
+		var commands []flow.RecordedCommand
+		commands, err = commandsToRecord(sl, settings, read.Activity, false, canWrite)
+		if err == nil && len(commands) > 0 {
+			sl.ReviewCommands = append(slices.Clone(sl.ReviewCommands), commands...)
+		}
+	}
+	if err == nil {
+		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite)
+	}
+	if err != nil {
+		result.Err = err
+		if result.Readiness != ReadinessNotReady {
+			result.HumanReviewResult = unknown("review permission unavailable")
+		}
+	} else if result.Verdict != nil {
+		result.HumanReviewResult = reviewNotReady("a review verdict is actionable")
+	} else if result.Readiness == ReadinessReady {
+		result.ReachAt = humanReviewReach(settings, snap, read.Activity)
+		result.AskEligible = read.captured && read.stage == readFull && len(sl.ReviewAsks) == 0
+	}
+	return result
+}
+
+func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
+	action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
+	if action != nil || err != nil {
+		return action, notes, skipped, err
+	}
+	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
+	notes = append(notes, verdictNotes...)
+	for _, verdict := range actions {
+		if verdict.Event == "approved" {
+			return &verdict, notes, skipped, nil
+		}
+	}
+	return nil, notes, skipped, nil
+}
+
+func unknown(reason string) HumanReviewResult {
+	return HumanReviewResult{Readiness: ReadinessUnknown, Reason: reason}
+}
+
+func qualifyingAIReview(review ReviewBody, login, head string) bool {
+	return flow.NormalizeBotLogin(review.Author.Login) == login && review.CommitSHA == head &&
+		(review.State == ReviewApproved || review.State == ReviewChangesRequested || review.State == ReviewCommented)
+}
+
+func humanReviewReach(settings flow.ReviewSettings, snap *Snapshot, activity *Activity) time.Time {
+	reach := snap.ChecksGreenAt
+	include := func(at time.Time) bool {
+		if at.IsZero() {
+			return false
+		}
+		if at.After(reach) {
+			reach = at
+		}
+		return true
+	}
+	if reach.IsZero() {
+		return time.Time{}
+	}
+	for _, review := range activity.ReviewBodies {
+		if slices.ContainsFunc(settings.RequiredAIReviewers, func(login string) bool {
+			return qualifyingAIReview(review, login, snap.HeadSHA)
+		}) && !include(review.CreatedAt) {
+			return time.Time{}
+		}
+	}
+	for _, thread := range activity.Threads {
+		for _, comment := range thread.Comments {
+			if !include(comment.CreatedAt) {
+				return time.Time{}
+			}
+		}
+	}
+	return reach
+}
+
+func ReadReviewActivity(ctx context.Context, reviews ReviewSource, snap *Snapshot) *ActivityRead {
+	poller := Poller{Reviews: reviews}
+	var read ActivityRead
+	poller.readActivity(ctx, snap, &read, readFull)
+	return &read
+}
+
+func CompleteReviewSnapshot(ctx context.Context, source Source, snap *Snapshot, read *ActivityRead) {
+	Poller{Source: source}.completeReviews(ctx, snap, read, &reviewCoverage{})
 }
 
 type readStage int
@@ -83,10 +222,7 @@ func (p Poller) readActivity(ctx context.Context, snap *Snapshot, read *Activity
 	}
 }
 
-func (p Poller) raiseHumanReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, merge flow.MergeSettings, read *ActivityRead, res *PollResult) {
-	if len(settings.RequiredAIReviewers) == 0 || snap.ReviewsIncomplete || read.Truncated || read.stage != readFull || HumanReviewReadiness(settings, merge, snap, read).Readiness != ReadinessReady {
-		return
-	}
+func (p Poller) raiseHumanReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, res *PollResult) {
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, URL: snap.WebURL,
 		Reviewers: settings.RequiredAIReviewers, AfterAskID: sl.LastReviewAskID}
 	id := flow.HumanReviewRaiseID(req.SliceID, req.Repo, req.Number, req.HeadSHA, req.Reviewers, req.AfterAskID)
@@ -186,8 +322,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 	}
 	for _, login := range settings.RequiredAIReviewers {
 		if !slices.ContainsFunc(activity.ReviewBodies, func(review ReviewBody) bool {
-			return flow.NormalizeBotLogin(review.Author.Login) == login && review.CommitSHA == snap.HeadSHA &&
-				(review.State == ReviewApproved || review.State == ReviewChangesRequested || review.State == ReviewCommented)
+			return qualifyingAIReview(review, login, snap.HeadSHA)
 		}) {
 			return reviewNotReady(fmt.Sprintf("waiting for %s to review the current head", login))
 		}

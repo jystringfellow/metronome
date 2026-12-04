@@ -824,6 +824,7 @@ func TestPollIncompleteActivityDefersVerdicts(t *testing.T) {
 				t.Fatal(res, slice(t, eng))
 			}
 			reviews.activity.Truncated, reviews.activityErr, reviews.permissionErr = false, nil, nil
+			reviews.activity.Gaps = nil
 			reviews.activity.Viewer = "example[bot]"
 			res, err = poller.Once(ctx)
 			if err != nil || len(res.Errors) != 0 {

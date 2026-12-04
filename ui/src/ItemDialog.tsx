@@ -60,7 +60,9 @@ function Details({ item, lookup, events, selection, actions }: {
   const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
   const noPR = slices.every(slice => !slice.pr && !slice.adopted);
   const canWithdraw = untouched && noPR && !authored;
+  const canWithdrawAuto = canWithdraw && (!actions || actions.actor === item.owner);
   const proposal = actions?.proposal;
+  const proposalRevision = proposal?.revision ?? item.proposal_revision;
   const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
   const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
     args={proposal && { revision: proposal.revision }} />;
@@ -76,7 +78,7 @@ function Details({ item, lookup, events, selection, actions }: {
     {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
-      {proposal && <Typography>Proposal revision {proposal.revision} · {proposal.source}{proposal.hand_proposer && ` · proposed by ${proposal.hand_proposer}`}</Typography>}
+      {proposalRevision && <Typography>Proposal revision {proposalRevision}{proposal && ` · ${proposal.source}`}{proposal?.hand_proposer && ` · proposed by ${proposal.hand_proposer}`}</Typography>}
       {actions && <ol>{item.proposal.map((slice, index) => <li key={index}>
         <strong>{slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
         {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}
@@ -85,18 +87,30 @@ function Details({ item, lookup, events, selection, actions }: {
         {!!slice.after?.length && <Typography>After proposed slices: {slice.after.join(', ')}</Typography>}
         {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
       </li>)}</ol>}
+      {!!item.proposal_decisions?.length && <Section title="Decisions (assumed answers)"><ol>{item.proposal_decisions.map((decision, index) => <li key={index}>
+        <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
+        {!!decision.options?.length && <ul>{decision.options.map((option, position) => <li key={position} style={{ whiteSpace: 'pre-wrap' }}>{option}</li>)}</ul>}
+        <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>
+        {!!decision.affects?.length && <Typography>Affects slices {decision.affects.join(', ')}</Typography>}
+      </li>)}</ol></Section>}
       {actions ? !authored && item.status === 'planning' && <>
         {proposal && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: proposal.revision }}
-          label={`Approve plan at revision ${proposal.revision} (confirms ${item.predicted_tier === undefined ? 'the predicted tier' : `tier ${item.predicted_tier}`})`} />}
+          label={`Approve plan at revision ${proposal.revision} (confirms ${item.predicted_tier === undefined ? 'the predicted tier' : `tier ${item.predicted_tier}`}${item.proposal_decisions?.length ? ' and assumed answers' : ''})`} />}
         {sendBackForm}
       </> : !authored && <>
         <pre><code>metronome plan approve {shellArg(item.id)}</code></pre>
         <pre><code>{sendBack}</code></pre>
       </>}
     </Section>}
+    {!!item.decisions?.length && <Section title="Decisions"><ol>{item.decisions.map((decision, index) => <li key={index}>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>Answer: {decision.answer}</Typography>
+      {decision.answer !== decision.assumed && <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>}
+      <Typography>Answered by {decision.answered_by} · <RelativeTime at={decision.answered_at} /></Typography>
+    </li>)}</ol></Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
-      {canWithdraw && (actions ? actions.actor === item.owner && sendBackForm : <pre><code>{sendBack}</code></pre>)}
+      {canWithdrawAuto && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
     </Section> : item.plan_approved_by && <Section title="Plan approval">
       <Typography>Approved by {item.plan_approved_by}.</Typography>
       {canWithdraw && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
@@ -126,8 +140,9 @@ function Details({ item, lookup, events, selection, actions }: {
     </Section>
     <Section title="Asks">{asks.length ? <ul>{asks.map(ask => <li key={ask.id}>
       <strong>{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</strong>
-      <Typography>{ask.id === item.auto_approval?.notice_id && !canWithdraw ?
-        'Answer to acknowledge the automatic plan approval.' : ask.question}</Typography>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
+        ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
+          'Answer to acknowledge.') : ask.question}</Typography>
       {ask.raised_at && <Typography color="text.secondary">Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
       {actions?.actor === ask.owner && canAnswerAsk(ask) &&
         <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}

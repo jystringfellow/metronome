@@ -325,10 +325,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		if p.Reviews != nil && inReview {
 			if read.captured {
-				verdicts := p.reviewActions(ctx, sl, snap, &read, res)
-				p.recordActions(ctx, verdicts, res)
-				if len(verdicts) == 0 && len(target.AskIDs) == 0 && len(sl.ReviewAsks) == 0 {
-					p.raiseHumanReview(ctx, sl, snap, review, settings, &read, res)
+				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res))
+				p.reportHumanReview(sl, snap, &read, decision, res)
+				if decision.Verdict != nil {
+					p.recordActions(ctx, []Action{*decision.Verdict}, res)
+				} else if decision.AskEligible && len(target.AskIDs) == 0 {
+					p.raiseHumanReview(ctx, sl, snap, review, res)
 				}
 			}
 		} else if inReview || recovering {
@@ -460,10 +462,10 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 }
 
 func (p Poller) canWrite(ctx context.Context, repo string, res *PollResult) func(string) (bool, error) {
-	return cachedCanWrite(ctx, p.Reviews, repo, res.permissions)
+	return CachedReviewPermission(ctx, p.Reviews, repo, res.permissions)
 }
 
-func cachedCanWrite(ctx context.Context, source ReviewSource, repo string, permissions map[string]bool) func(string) (bool, error) {
+func CachedReviewPermission(ctx context.Context, source ReviewSource, repo string, permissions map[string]bool) func(string) (bool, error) {
 	return func(login string) (bool, error) {
 		key := strings.ToLower(repo + "/" + login)
 		if value, ok := permissions[key]; ok {
@@ -663,25 +665,13 @@ func (p Poller) now() time.Time {
 	return time.Now()
 }
 
-func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) []Action {
-	settings, ok := res.settings[sl.Workstream]
-	if !ok {
-		settings = flow.DefaultReviewSettings()
+func (p Poller) reportHumanReview(sl flow.Slice, snap *Snapshot, read *ActivityRead, decision HumanReviewEvaluation, res *PollResult) {
+	res.Notes = append(res.Notes, decision.Notes...)
+	if decision.Err != nil && read.Err == nil && !read.reported {
+		res.repoError(snap.Repo, sl.ID, decision.Err)
+		read.reported = true
 	}
-	if read.stage != readFull || read.Truncated {
-		return nil
-	}
-	if snap.ReviewsIncomplete {
-		res.Notes = append(res.Notes, fmt.Sprintf("%s %s#%d: %s", sl.ID, snap.Repo, snap.Number, reviewListHold))
-		return nil
-	}
-	action, reviewNotes, skipped, err := ReviewTrigger(sl, settings, read.Activity, snap, p.now(), p.canWrite(ctx, snap.Repo, res))
-	res.Notes = append(res.Notes, reviewNotes...)
-	if err != nil {
-		res.repoError(snap.Repo, sl.ID, err)
-		return nil
-	}
-	for _, command := range skipped {
+	for _, command := range decision.Skipped {
 		if !p.Skipped.first(command.SliceID, command.ID) {
 			continue
 		}
@@ -692,18 +682,6 @@ func (p Poller) reviewActions(ctx context.Context, sl flow.Slice, snap *Snapshot
 		res.Notes = append(res.Notes, fmt.Sprintf("%s: review command %s by %s at %s is at or before the %s cutoff (%s); not acted on",
 			command.SliceID, ref, command.Author, command.CreatedAt.UTC().Format(time.RFC3339Nano), command.Cutoff, command.CutoffAt.UTC().Format(time.RFC3339Nano)))
 	}
-	if action != nil {
-		return []Action{*action}
-	}
-	merge := res.mergeSettings[sl.Workstream].Normalized()
-	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
-	res.Notes = append(res.Notes, verdictNotes...)
-	for _, action := range actions {
-		if action.Event == "approved" {
-			return []Action{action}
-		}
-	}
-	return nil
 }
 
 func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {

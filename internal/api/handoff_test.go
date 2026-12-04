@@ -66,6 +66,11 @@ func TestHandoffPreviewRoutes(t *testing.T) {
 		t.Fatalf("after preview: %s (%v)", data, err)
 	}
 	before = eng.LastSeq()
+	data = call(http.MethodGet, previewPath, "", "person", http.StatusOK)
+	if err := json.Unmarshal(data, &preview); err != nil || len(preview.Items) != 0 || len(preview.Runs) != 0 ||
+		len(preview.Notes) != 1 || preview.Notes[0] != "ACME-1 (I1): already_on_runner" || eng.LastSeq() != before {
+		t.Fatalf("handoff skip preview: %s (%v)", data, err)
+	}
 	call(http.MethodGet, takeBackPath+"/preview", "", "outsider", http.StatusForbidden)
 	data = call(http.MethodGet, takeBackPath+"/preview", "", "person", http.StatusOK)
 	var take flow.TakeBackPreview
@@ -78,6 +83,11 @@ func TestHandoffPreviewRoutes(t *testing.T) {
 	handler.ServeHTTP(rec, request)
 	if rec.Code != http.StatusOK || eng.LastSeq() != before+1 {
 		t.Fatal(rec.Code, rec.Body.String())
+	}
+	data = call(http.MethodGet, takeBackPath+"/preview", "", "person", http.StatusOK)
+	if err := json.Unmarshal(data, &take); err != nil || len(take.Items) != 0 ||
+		len(take.Notes) != 1 || take.Notes[0] != "ACME-1 (I1): changed" || eng.LastSeq() != before+1 {
+		t.Fatalf("take-back skip preview: %s (%v)", data, err)
 	}
 }
 
