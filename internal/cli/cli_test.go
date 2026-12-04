@@ -1157,6 +1157,29 @@ func TestWorkstreamAIReviewFlags(t *testing.T) {
 	checkJSON([]string{}, []string{})
 }
 
+func TestWorkstreamReadyRequiresFlag(t *testing.T) {
+	env := newEnv(t)
+	check := func(want, source string) {
+		t.Helper()
+		out := env.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 ||
+			views[0].Review.ReadyRequires != want || views[0].Sources["review.ready_requires"] != source {
+			t.Fatalf("want ready_requires %q from %q: %s (%v)", want, source, out, err)
+		}
+	}
+	for _, policy := range []string{flow.ReadyRequiresChecks, flow.ReadyRequiresCompleteActivity, flow.ReadyRequiresNoOpenThreads} {
+		env.ok("operator", "workstream", "set", "default", "--ready-requires", policy)
+		check(policy, flow.SettingSourceWorkstream)
+	}
+	if out, code := env.run("operator", "workstream", "set", "default", "--ready-requires", "invalid"); code == 0 || !strings.Contains(out, "ready_requires") {
+		t.Fatalf("invalid ready_requires: code %d, output %q", code, out)
+	}
+	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceWorkstream)
+	env.ok("operator", "workstream", "set", "default", "--inherit", "review.ready_requires")
+	check(flow.ReadyRequiresChecks, flow.SettingSourceBuiltIn)
+}
+
 func TestWorkstreamPRFooterFlag(t *testing.T) {
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--pr-footer", "For example")

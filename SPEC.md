@@ -354,12 +354,19 @@ Humans are a flag and an inbox, not a stage.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
   The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
   non-draft PR once and ends are final. Configuring `stages`, `per_head`, `stages_since`, or per-team stages
-  opts into staged notices: `ready < checks_green < approved < merge_ready`, plus the independent terminal
+  opts into staged notices: `ready < checks_green < review_ready < approved < merge_ready`, plus the independent terminal
   stages `merged` and `closed`. Teams can override stages by name, including stage-only entries for command
   routes. Only the highest configured non-terminal stage reached is considered. `per_head` permits
-  repeating `checks_green` on a new head without lowering the team's told floor across heads.
-  The cutoff uses check completion, approval event,
+  repeating `checks_green` and `review_ready` on a new head without lowering the team's told floor across heads.
+  `review_ready` requires a green live rollup and shares the poller's current-head human-review readiness
+  decision, not its ask delivery conditions. An empty required AI reviewer list or unknown evidence never
+  reaches it. Its cutoff evidence is the latest check completion, qualifying current-head required review,
+  or review thread comment (a lower bound). The cutoff for other stages uses check completion, approval event,
   merge ask or GitHub end time as appropriate; missing times (including all `ready` times) use first recording.
+  The registered workstream's `review.ready_requires` adds an independent gate for all non-terminal notices
+  in both modes: `checks` (default, no additional activity gate), `complete_activity` (complete current-head
+  activity), or `no_open_threads` (also satisfies the review admission thread and pending-reply rules).
+  This setting neither enables staged mode nor delays terminal notices.
   A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
   Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
   A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when

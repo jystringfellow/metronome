@@ -26,7 +26,7 @@ Use `metronome workstream list --json` for the complete CLI settings view. Its `
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.trust` (including its login list),
-  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`
+  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
@@ -399,6 +399,13 @@ Every required AI reviewer must have submitted an approval, request for changes,
 Dismissed reviews do not count. An unresolved thread opened by a required reviewer blocks readiness, including
 outdated threads. The earliest comment by creation time determines the opener; a tie counts if a required
 reviewer is among the earliest commenters. Top-level comments and replies in threads opened by others do not block.
+
+The poller and the [`review_ready` team notice](team-notify.md#stages) share this readiness decision for the
+current `in_review` PR and head. Incomplete evidence cannot establish readiness; a visible unresolved
+required-reviewer thread on the same head still blocks it even if the read was truncated. An actionable
+request for changes, fix command, or approval takes precedence. The poller must successfully capture
+commands and have no already-open review ask before requesting a new one; these delivery requirements do
+not hold a team notice. An empty required-reviewer list disables both readiness signals.
 
 The item owner gets the ask, or each configured `fallback_approvers` identity gets one if the item has no owner.
 With neither, the poller reports a note instead. The ask appears on the board and in the recipient's inbox,

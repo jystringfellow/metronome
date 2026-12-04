@@ -2,10 +2,7 @@ package github
 
 import "github.com/jystringfellow/metronome/internal/flow"
 
-func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
-	unknown := func(reason string) HumanReviewResult {
-		return HumanReviewResult{Readiness: ReadinessUnknown, Reason: reason}
-	}
+func ReviewActivityComplete(snap *Snapshot, read *ActivityRead) (HumanReviewResult, error) {
 	switch {
 	case snap == nil || snap.State != PROpen:
 		return unknown("PR is not open"), nil
@@ -17,14 +14,22 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, 
 		return unknown("review activity unavailable"), nil
 	case read.Activity.HeadSHA != "" && read.Activity.HeadSHA != snap.HeadSHA:
 		return unknown("review activity is not for the current head"), nil
-	case read.stage == readFirst || read.Truncated || read.Activity.Truncated:
+	case read.stage == readFirst || read.Truncated || read.Activity.Truncated || len(read.Activity.Gaps) > 0:
 		return unknown("review activity incomplete"), nil
-	case read.capturedStage != readNone && !read.captured:
-		return unknown("command capture failed"), nil
 	case read.Activity.Viewer == "":
 		return unknown("viewer unknown"), nil
-	case read.Activity.HeadSHA == "":
+	case read.Activity.HeadSHA == "" || snap.HeadSHA == "":
 		return unknown("review activity is not for the current head"), nil
+	}
+	return HumanReviewResult{Readiness: ReadinessReady}, nil
+}
+
+func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
+	if complete, err := ReviewActivityComplete(snap, read); complete.Readiness != ReadinessReady {
+		return complete, err
+	}
+	if read.capturedStage != readNone && !read.captured {
+		return unknown("command capture failed"), nil
 	}
 	for _, pending := range sl.PendingReplies {
 		if pending.Head != "" && pending.Repo == snap.Repo && pending.Number == snap.Number {

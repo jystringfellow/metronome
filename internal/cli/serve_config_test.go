@@ -254,7 +254,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	stop()
 
 	writeServeConfig(t, config, `{`+declared+`,"workstream_defaults":{
-		"review":{"changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","trust":["acme"],
+		"review":{"ready_requires":"complete_activity","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","trust":["acme"],
 			"trusted_bots":["example-bot"],"required_ai_reviewers":["acme-bot"],"fallback_approvers":["team"],
 			"reply_footer":"Example reply.","pr_footer":"Example PR."},
 		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework","update_behind":"always"},
@@ -278,7 +278,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	}
 	for index, ws := range after {
 		want := before[index]
-		want.Review = flow.ReviewSettings{Command: "/example fix", QuietSeconds: 60, Trust: "logins", Logins: []string{"acme"},
+		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, Command: "/example fix", QuietSeconds: 60, Trust: "logins", Logins: []string{"acme"},
 			TrustedBots: []string{"example-bot"}, RequiredAIReviewers: []string{"acme-bot"}, FallbackApprovers: []string{"team"},
 			ReplyFooter: "Example reply.", PRFooter: "Example PR."}
 		want.Merge = flow.MergeSettings{OnConflict: "ignore", OnBehind: "ignore", OnRedAfterApproval: "rework", UpdateBehind: "always"}

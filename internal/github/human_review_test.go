@@ -100,3 +100,50 @@ func TestBehindHumanReviewRequiresUpdatesAfterApproval(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestEvaluateHumanReviewIncompleteActivityParity(t *testing.T) {
+	failure := errors.New("activity unavailable")
+	for _, test := range []struct {
+		name        string
+		change      func(*ActivityRead)
+		approval    bool
+		wantVerdict bool
+		want        Readiness
+		wantReason  string
+		wantErr     error
+	}{
+		{"missing viewer", func(read *ActivityRead) { read.Activity.Viewer = "" }, false, false, ReadinessUnknown, "viewer unknown", nil},
+		{"missing viewer with approval", func(read *ActivityRead) { read.Activity.Viewer = "" }, true, true, ReadinessNotReady, "a review verdict is actionable", nil},
+		{"missing head with approval", func(read *ActivityRead) { read.Activity.HeadSHA = "" }, true, true, ReadinessNotReady, "a review verdict is actionable", nil},
+		{"read error", func(read *ActivityRead) { read.Err = failure }, true, false, ReadinessUnknown, "review activity unavailable", failure},
+		{"activity truncation", func(read *ActivityRead) { read.Activity.Truncated = true }, true, false, ReadinessUnknown, "review activity incomplete", nil},
+		{"activity gaps", func(read *ActivityRead) { read.Activity.Gaps = []Gap{{Part: "reviews"}} }, true, false, ReadinessUnknown, "review activity incomplete", nil},
+		{"stale activity", func(read *ActivityRead) { read.Activity.HeadSHA = "def" }, true, false, ReadinessUnknown, "review activity is not for the current head", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sl := inReview("abc")
+			snap := open("abc", ChecksSuccess)
+			if test.approval {
+				snap.Reviews = []Review{review("human", "rev", ReviewApproved, "abc", 1)}
+			}
+			settings := flow.DefaultReviewSettings()
+			settings.RequiredAIReviewers = []string{"ai"}
+			read := ActivityRead{stage: readFull, Activity: &Activity{HeadSHA: "abc", Viewer: "viewer",
+				ReviewBodies: []ReviewBody{{Comment: Comment{Author: Author{Login: "ai", Bot: true}, CreatedAt: t0}, State: ReviewCommented, CommitSHA: "abc"}},
+			}}
+			test.change(&read)
+			for _, captured := range []bool{false, true} {
+				read.captured = captured
+				if captured {
+					read.capturedStage = readFull
+				}
+				got := EvaluateHumanReview(sl, settings, flow.DefaultMergeSettings(), snap, &read, t0.Add(time.Minute), nil)
+				if got.Readiness != test.want || got.Reason != test.wantReason || got.AskEligible || !got.ReachAt.IsZero() ||
+					!errors.Is(got.Err, test.wantErr) || (got.Verdict != nil) != test.wantVerdict ||
+					(got.Verdict != nil && got.Verdict.Event != "approved") {
+					t.Fatalf("captured=%t: unexpected evaluation %+v", captured, got)
+				}
+			}
+		})
+	}
+}
