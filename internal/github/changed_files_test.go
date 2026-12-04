@@ -102,6 +102,42 @@ func TestPRChangedFilesEncodedByteCap(t *testing.T) {
 	}
 }
 
+func TestPRChangedFilesEncodedByteCapAcrossPages(t *testing.T) {
+	const pageSize, changed, wantPaths, maxBytes = 100, 201, 163, 64 << 10
+	allPaths := make([]string, changed)
+	for index := range allPaths {
+		allPaths[index] = fmt.Sprintf("src/%03d", index)
+		if index >= pageSize {
+			allPaths[index] += "/" + strings.Repeat("x", 1013)
+		}
+	}
+	calls := 0
+	reader := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls++
+		if calls > 2 {
+			t.Fatalf("requested page %d after hitting the byte cap: %v", calls, args)
+		}
+		want := []string{"api", "--method", "GET", fmt.Sprintf("repos/acme/app/pulls/7/files?per_page=100&page=%d", calls)}
+		if !slices.Equal(args, want) {
+			t.Fatalf("command: %v, want %v", args, want)
+		}
+		files := make([]map[string]string, 0, pageSize)
+		for _, name := range allPaths[(calls-1)*pageSize : calls*pageSize] {
+			files = append(files, map[string]string{"filename": name})
+		}
+		return json.Marshal(files)
+	}}
+	paths, truncated, err := reader.PRChangedFiles(t.Context(), "acme/app", 7, changed)
+	if err != nil || calls != 2 || !truncated || !slices.Equal(paths, allPaths[:wantPaths]) {
+		t.Fatalf("calls=%d paths=%d truncated=%v err=%v; want two pages and the first %d paths", calls, len(paths), truncated, err, wantPaths)
+	}
+	encoded, _ := json.Marshal(paths)
+	withNext, _ := json.Marshal(allPaths[:wantPaths+1])
+	if len(encoded) > maxBytes || len(withNext) <= maxBytes {
+		t.Fatalf("encoded prefix=%d bytes, with next filename=%d bytes, cap=%d", len(encoded), len(withNext), maxBytes)
+	}
+}
+
 func TestNumberedPRRouteMetadata(t *testing.T) {
 	reader := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		fields := strings.Split(args[len(args)-1], ",")

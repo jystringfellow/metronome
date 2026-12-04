@@ -143,8 +143,18 @@ channel and mention stay local.
 
 Set `team_notify.route_paths: true` to route individual PRs, for example using CODEOWNERS-style
 prefix rules. It requires `route_command` and opts into staged mode (default stage: `ready`).
-Omission or `false` keeps the repo-only input and report. For example, a router can map
-`/services/` to `services` and `/ui/` to `frontend`, returning both teams for a PR that touches both:
+Omission or `false` keeps the repo-only input and report. For example, a router can use these owner rules:
+
+```text
+/services/ @acme/services-owners
+/ui/       @acme/ui-owners
+```
+
+Map each owner to a configured destination: `@acme/services-owners` to `services` in `#services`
+and `@acme/ui-owners` to `frontend` in `#frontend`. Match the rules against each repository-relative
+path and collect the distinct destination teams. Multiple matches for the same team produce one entry;
+a PR touching both directories produces two. If `paths_truncated` is true, an unmatched rule may still
+match a path beyond the supplied prefix.
 
 ```json
 {
@@ -189,14 +199,13 @@ reported entry's optional `since` filters first registration; the file team uses
 Each selected team uses its named `teams[]` stage override, or the instance's stages. Malformed
 reports leave end/reopen state, markers, notices, carry and both cursors untouched.
 
-Metronome requests 100 files per page from GitHub's
-[list-files endpoint](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files).
-It reads at most three pages and keeps at most 300 filenames or 64 KiB for the encoded `paths` JSON array,
+GitHub's [list-files endpoint](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
+allows up to 100 files per page and returns up to 3,000 files total. Metronome requests 100 per page,
+reads at most three pages and keeps at most 300 filenames or 64 KiB for the encoded `paths` JSON array,
 including escaping and separators. Paths are kept in GitHub's order without splitting a filename.
 `paths_truncated` is set when a limit excludes filenames. A complete list that fits exactly is not
 truncated. If a short final page fits exactly but lists fewer files than `changedFiles`, the read
-fails: no filename was excluded by the cap. A router should not use the absence of a match as proof
-on truncated input. A failed or malformed page
+fails: no filename was excluded by the cap. A failed or malformed page
 (including a duplicated filename), missing revision metadata, or an uncapped list shorter than
 GitHub's `changedFiles` on either read skips that PR without carry or fallback. A second PR
 read must agree on both head and base, including when the list is empty or capped; its state and
@@ -228,7 +237,9 @@ merge leaves the scan, including after restart.
 
 A round issues at most `min(batch, 100)` `(PR, team, stage)` tuples: carry first, then fresh PRs,
 ordered within each group by repo, PR number and team name. Unissued tuples spill into carry without
-using the three failed-delivery retries. If the receipt write fails after delivery, the next round
+using the three failed-delivery retries. A carry page that stops early preserves its unvisited tail,
+not entries skipped before the last returned candidate. Once the page reaches fresh work or is
+exhausted, skipped entries are dropped. If the receipt write fails after delivery, the next round
 only retries the exact receipts without replacing spill. Restart reconstructs remaining work from
 the registry, markers and receipts. If a restart occurs before receipt recovery, the loop may
 reissue the same notice IDs; adapters must deduplicate by ID and acknowledge already delivered IDs.

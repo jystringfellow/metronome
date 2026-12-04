@@ -85,15 +85,19 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		}, &page); err != nil {
 			return errTeamNotifyCandidates
 		}
-		nextCarry := make(map[string]teamPathCarry, len(repos.Carry))
-		for _, pr := range repos.Carry {
-			nextCarry[pr] = carry[pr]
+		nextCarry := map[string]teamPathCarry{}
+		if !page.Exhausted && page.Next == nil && len(page.Candidates) > 0 {
+			last := page.Candidates[len(page.Candidates)-1].PR
+			if index := slices.Index(repos.Carry, last); index >= 0 {
+				for _, pr := range repos.Carry[index+1:] {
+					nextCarry[pr] = carry[pr]
+				}
+			}
 		}
 		visits := make([]teamPathVisit, 0, len(page.Candidates))
 		input := teamRouteInput{}
 		reader := newTeamReviewReader(ctx, local)
 		for _, candidate := range page.Candidates {
-			delete(nextCarry, candidate.PR)
 			visit, routing, ok := readTeamPathVisit(ctx, reader, files, cfg, candidate)
 			if !ok {
 				continue

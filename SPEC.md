@@ -417,7 +417,8 @@ Humans are a flag and an inbox, not a stage.
   team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
   receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
   Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
-  counting as a failure retry. Paths, route stdout and destinations are never logged or stored.
+  counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries
+  once it advances past them. Paths, route stdout and destinations are never logged or stored.
   Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The

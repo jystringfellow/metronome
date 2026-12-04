@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -888,6 +889,130 @@ func TestTeamNotifyPathsCarryPrecedesEarlierFreshPRs(t *testing.T) {
 	fixture.round(loop, nil, carried+"|charlie|ready", "acme/app#2|example|ready")
 	fixture.routeReport("ok")
 	fixture.round(loop, nil, "acme/app#10|example|ready")
+}
+
+func TestTeamNotifyPathsDropsCarrySkippedByCandidates(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		batch int
+	}{
+		{name: "exhausted", batch: 1},
+		{name: "fresh replacement at carry limit", batch: 100},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newPathFixture(t, test.batch)
+			if _, err := fixture.engine.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Review: new(test.batch + 1)}); err != nil {
+				t.Fatal(err)
+			}
+			var keys, notices []string
+			add := func(number int) {
+				fixture.add("acme/app", number, github.ChecksNone)
+				key := github.FormatPRRef("acme/app", number)
+				keys = append(keys, key)
+				notices = append(notices, key+"|example|ready")
+			}
+			for number := 1; number <= test.batch; number++ {
+				add(number)
+			}
+			fixture.routeReport("ok")
+			fixture.mode("fail")
+			loop := fixture.loop()
+			fixture.round(loop, teamDeliveryErrors.command, notices...)
+			sentCarry := slices.Clone(keys)
+			var wantErr error
+			if test.batch == 100 {
+				add(test.batch + 1)
+				wantErr = teamDeliveryErrors.command
+			}
+
+			httpClient := fixture.app.client.HTTP
+			transport := httpClient.Transport
+			httpClient.Transport = teamNotifyTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == teamNotifyPath+"/candidates" {
+					if _, err := fixture.engine.ObservePRRoutes(req.Context(), "instance", []flow.PRRouteObservation{{
+						PR: keys[0], Head: testTeamHead, Base: testTeamNextHead, State: "merged", ReachAt: fixture.now,
+					}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return transport.RoundTrip(req)
+			})
+			fixture.round(loop, wantErr, notices[1:]...)
+			httpClient.Transport = transport
+			if !slices.Equal(fixture.requests[1].Carry, sentCarry) {
+				t.Fatalf("candidates did not receive the full carry: %v", fixture.requests[1].Carry)
+			}
+
+			fixture.mode("ok")
+			fixture.round(loop, nil, notices[1:]...)
+			if got := fixture.repoRequests[2].Carry; !slices.Equal(got, keys[1:]) {
+				t.Fatalf("next repo request carried %v, want %v", got, keys[1:])
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPathsPreservesUnvisitedCarryTail(t *testing.T) {
+	const skipped, first, tail, fresh = "acme/app#10", "acme/app#20", "acme/app#30", "acme/app#1"
+	fixture := newPathFixture(t, 3)
+	large := *fixture.add("acme/app", 10, github.ChecksNone)
+	large.Number, large.URL = 20, "https://example.com/pull/20"
+	fixture.source.prs[first] = &large
+	if _, err := fixture.engine.AdoptPR(t.Context(), "instance", "", flow.Adoption{
+		Workstream: "default", Repo: "acme/app", Number: 20, HeadRepo: "acme/app", Branch: "example-20",
+		HeadSHA: testTeamHead, Author: "pat", Title: strings.Repeat("x", flow.NotifyRecordBudget/2-(4<<10)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.add("acme/app", 30, github.ChecksNone)
+	fixture.report("", pathEntry(tail, pathTeam("alpha"), pathTeam("bravo")))
+	fixture.mode("fail")
+	loop := fixture.loop()
+	for range maxTeamCarryRounds {
+		fixture.round(loop, teamDeliveryErrors.command, skipped+"|example|ready", first+"|example|ready", tail+"|alpha|ready")
+	}
+
+	var evidence []flow.TeamStageNotice
+	for index := range 4 {
+		evidence = append(evidence, flow.TeamStageNotice{
+			TeamNotice:   flow.TeamNotice{PR: tail, Team: fmt.Sprintf("other-%d", index)},
+			TeamStageAck: flow.TeamStageAck{Stage: "ready", Head: testTeamHead},
+			Thread:       strings.Repeat("<", 512),
+		})
+	}
+	if _, err := fixture.engine.RecordStageNotices(t.Context(), "instance", evidence); err != nil {
+		t.Fatal(err)
+	}
+	httpClient := fixture.app.client.HTTP
+	transport := httpClient.Transport
+	httpClient.Transport = teamNotifyTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == teamNotifyPath+"/candidates" {
+			if _, err := fixture.engine.ObservePRRoutes(req.Context(), "instance", []flow.PRRouteObservation{{
+				PR: skipped, Head: testTeamHead, Base: testTeamNextHead, State: "merged", ReachAt: fixture.now,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return transport.RoundTrip(req)
+	})
+	fixture.routeReport("ok")
+	fixture.mode("ok")
+	partial := fixture.round(loop, nil, first+"|example|ready")
+	httpClient.Transport = transport
+	if got := fixture.requests[maxTeamCarryRounds].Carry; !slices.Equal(got, []string{skipped, first, tail}) ||
+		len(partial.PRs) != 1 || partial.PRs[0].PR != first {
+		t.Fatalf("expected a partial carry page after skipping %s: carry=%v, routed=%+v", skipped, got, partial.PRs)
+	}
+
+	fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.report("", pathEntry(tail, pathTeam("alpha"), pathTeam("bravo")))
+	fixture.mode("fail")
+	fixture.round(loop, teamDeliveryErrors.command, tail+"|alpha|ready", tail+"|bravo|ready", fresh+"|example|ready")
+	if got := fixture.repoRequests[maxTeamCarryRounds+1].Carry; !slices.Equal(got, []string{tail}) {
+		t.Fatalf("next repo request carried %v, want only %s", got, tail)
+	}
+	fixture.mode("ok")
+	fixture.round(loop, nil, fresh+"|example|ready", tail+"|bravo|ready")
 }
 
 func TestTeamNotifyPathsSpillDoesNotUseRetries(t *testing.T) {
