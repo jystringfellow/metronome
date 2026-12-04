@@ -226,22 +226,30 @@ func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, rea
 }
 
 func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, itemID, reason string, revision *int64) (Result, error) {
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot send back a plan")
+	}
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
-		if d.runGrant.RunID != "" {
-			return fail(CodeForbidden, "a run token cannot send back a plan")
-		}
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
 		}
-		rev, err := proposalPrecondition(it, revision)
-		if err != nil {
-			return err
+		if it.AmendPending() {
+			if err := amendRevision(it, revision); err != nil {
+				return err
+			}
 		}
 		if strings.TrimSpace(reason) == "" {
 			return fail(CodeInvalid, "a send-back reason is required")
 		}
 		if err := ValidateReplyNotes([]ReviewReply{{Note: reason}}); err != nil {
+			return err
+		}
+		if it.AmendPending() {
+			return d.declineAmend(it, revision, reason)
+		}
+		rev, err := proposalPrecondition(it, revision)
+		if err != nil {
 			return err
 		}
 		if it.backlogAuthored() || it.ProposalSource == proposalBacklog {
@@ -281,21 +289,25 @@ func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, i
 			return err
 		}
 		d.closePlanGateNotice(it, reason)
+		if it.Amend != nil {
+			if it.PlanRunID != "" {
+				d.emit(EvRunClosed, runClosed{RunID: it.PlanRunID, Reason: CloseSuperseded})
+			}
+			d.closeAmendAsks(it, "closed: the plan was withdrawn")
+			d.emit(EvAmendCancelled, itemRef{ItemID: it.ID})
+		}
 		for _, id := range it.Slices {
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, "", "closed: the plan was sent back")
 		}
-		full := d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits().Plan
+		full := !it.HoldsPlan && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits().Plan
 		d.emit(EvPlanSentBack, planSentBack{ItemID: itemID, Reason: reason, SliceIDs: it.Slices, Queued: full, Revision: rev})
 		return nil
 	})
-	if revision == nil {
-		return res, err
-	}
-	type planRevision struct {
-		ItemID   string `json:"item_id"`
-		Revision int64  `json:"revision"`
-	}
-	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanSentBack, EvPlanDeclined}, func(payload planRevision) bool {
-		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision
+	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanSentBack, EvPlanDeclined, EvAmendDeclined}, func(payload amendConfirmation) bool {
+		return matchPlanPin(payload.Revision, revision) && payload.ItemID == itemID && payload.Reason == reason
 	})
+}
+
+func matchPlanPin(recorded int64, submitted *int64) bool {
+	return (submitted == nil && recorded == 0) || (submitted != nil && *submitted > 0 && recorded == *submitted)
 }

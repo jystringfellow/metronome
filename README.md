@@ -39,7 +39,8 @@ Metronome is a design and an early proof of concept.
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
 [automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,
-slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
+slice notes, dependencies and recorded decisions in their briefs. Owners can record changed answers with
+`plan decide`; changes to unclaimed affected slices queue a targeted amend. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
 steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
@@ -48,7 +49,8 @@ lists open asks for the current actor, and `get_item` shows one item, its slices
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
 planning a specified ready item without claiming it, drop planning items, sign off releases, and merge ready PRs.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
-An owner can also send back an auto-approved plan before any slice is claimed or has a PR.
+An owner can also send back an auto-approved plan before any slice is claimed or has a PR, unless an amend
+proposal is pending. A pending amend is approved or declined at its own revision without replacing the baseline.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
 Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).

@@ -432,6 +432,66 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 	page.waitFor(recorded + `?.textContent.includes('Answer: CSV') && ` + recorded + `?.textContent.includes('Answered by pat') && !` + pending)
 }
 
+func TestBoardPageSessionAmend(t *testing.T) {
+	boardBrowserPath(t)
+	for _, action := range []string{"approve", "send-back"} {
+		t.Run(action, func(t *testing.T) {
+			fixture := newBoardSessionBrowser(t, true, false)
+			ctx, page := t.Context(), fixture.page
+			ok := boardRequireResult(t)
+			plannerCtx := flow.WithAuth(ctx, fixture.issuer.URL, "planner-sub")
+			claimRun := func() flow.RunGrant {
+				t.Helper()
+				claim, err := fixture.eng.ClaimPlan(plannerCtx, "planner", "", "laptop", "default", "I2")
+				ok(claim, err)
+				grant, err := fixture.eng.RunGrant(claim.RunToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return grant
+			}
+			baseline := claimRun()
+			ok(fixture.eng.ProposeRunPlan(flow.WithRunGrant(ctx, baseline), "planner", "", baseline.RunID, "I2",
+				[]flow.SliceSpec{{Title: "Automatic plan", Repo: "example/app"}}, []flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}))
+			ok(fixture.eng.SetOwner(ctx, "lee", "", "I2", "pat"))
+			var revision int64
+			fixture.eng.View(func(state *flow.State) {
+				item := state.Items["I2"]
+				if item.AutoApproval == nil {
+					t.Fatal("missing auto approval")
+				}
+				revision = item.DecisionRevision
+			})
+			ok(fixture.eng.DecidePlan(ctx, "pat", "", "I2", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+			amend := claimRun()
+			ok(fixture.eng.ProposePlanForRun(flow.WithRunGrant(ctx, amend), "planner", "", amend.RunID, "I2",
+				[]flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "example/app"}}))
+			fixture.eng.View(func(state *flow.State) { revision = state.Items["I2"].Amend.Revision })
+			page.open("/")
+			fixture.signIn()
+			fixture.item("I2", action)
+			page.check(boardDialogSection("Plan amend") + `?.textContent.includes('Replace position 1: Export JSON') && ` +
+				`!` + boardDialogSection("Plan approval") + `?.querySelector('[data-action="send-back"]') && ` +
+				boardDialogSection("Asks") + `?.textContent.includes('Answer to acknowledge.') && !` + boardDialogSection("Asks") + `?.textContent.includes('plan send-back I2')`)
+			wantField, wantEvent := "proposal_revision", flow.EvAmendApproved
+			if action == "send-back" {
+				wantField, wantEvent = "revision", flow.EvAmendDeclined
+				fillBoardAction(page, "reason", "Needs another example")
+			}
+			before := fixture.eng.LastSeq()
+			page.click(actionSelector(action))
+			page.waitFor(`!` + actionButton(action) + ` || !` + boardDialogSection("Plan amend") + `?.textContent.includes('Amend revision')`)
+			fixture.eventSince(before, wantEvent)
+			posts := fixture.requests.apiPosts()
+			var body map[string]any
+			last := posts[len(posts)-1]
+			if err := json.Unmarshal([]byte(last.Body), &body); err != nil || last.Path != "/v1/items/I2/plan/"+action || body[wantField] != float64(revision) {
+				t.Fatalf("amend %s did not pin revision %d: %+v (%v)", action, revision, body, err)
+			}
+		})
+	}
+}
+
 func TestBoardPageSessionApprove(t *testing.T) {
 	boardBrowserPath(t)
 	for _, mode := range []string{"success", "replaced", "already approved"} {

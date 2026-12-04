@@ -59,11 +59,18 @@ function Details({ item, lookup, events, selection, actions }: {
   const authored = !!item.planned_slices?.length && !item.started;
   const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
   const noPR = slices.every(slice => !slice.pr && !slice.adopted);
-  const canWithdraw = untouched && noPR && !authored;
+  const canWithdraw = untouched && noPR && !authored && !item.amend?.revision;
   const canWithdrawAuto = canWithdraw && (!actions || actions.actor === item.owner);
   const proposal = actions?.proposal;
   const proposalRevision = proposal?.revision ?? item.proposal_revision;
   const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
+  const amend = item.amend;
+  const amendRevision = amend?.revision;
+  const amendDecliner = !actions || (actions.actor === item.owner || actions.actor === amend?.approver) &&
+    (amend?.source === 'run' || actions.actor !== amend?.proposed_by);
+  const amendApprover = !actions || (amend?.source === 'run' ? actions.actor === item.owner :
+    actions.actor !== amend?.proposed_by && (amend?.source === 'hand' ? actions.actor === amend?.approver :
+      amend?.proposed_by === item.owner || actions.actor === item.owner));
   const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
     args={proposal && { revision: proposal.revision }} />;
   return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
@@ -102,12 +109,30 @@ function Details({ item, lookup, events, selection, actions }: {
         <pre><code>{sendBack}</code></pre>
       </>}
     </Section>}
-    {!!item.decisions?.length && <Section title="Decisions"><ol>{item.decisions.map((decision, index) => <li key={index}>
+    {!!item.decisions?.length && <Section title="Decisions">
+      {!!item.decision_revision && <Typography>Decision revision {item.decision_revision}</Typography>}
+      <ol>{item.decisions.map((decision, index) => <li key={index}>
       <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
       <Typography sx={{ whiteSpace: 'pre-wrap' }}>Answer: {decision.answer}</Typography>
       {decision.answer !== decision.assumed && <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>}
       <Typography>Answered by {decision.answered_by} · <RelativeTime at={decision.answered_at} /></Typography>
     </li>)}</ol></Section>}
+    {amend && <Section title="Plan amend">
+      <Typography>{statusText(amend.phase)} · Affected positions: {amend.affected.join(', ')}</Typography>
+      {!!amendRevision && <Typography>Amend revision {amendRevision}</Typography>}
+      {!!amend.patch?.length && <ul>{amend.patch.map((slice, index) => <li key={index}>
+        <strong>{slice.replaces ? `Replace position ${slice.replaces}` : 'Append'}: {slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
+        {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}
+        {!!slice.criteria?.length && <ul>{slice.criteria.map((criterion, position) => <li key={position}>{criterion}</li>)}</ul>}
+        {!!slice.approvers?.length && <Typography>Approvers: {slice.approvers.join(', ')}</Typography>}
+        {!!slice.after?.length && <Typography>After slices: {slice.after.join(', ')}</Typography>}
+        {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
+      </li>)}</ul>}
+      {!!amendRevision && (actions ? <>
+        {amendApprover && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: amendRevision }} label="Approve amend" />}
+        {amendDecliner && <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} args={{ revision: amendRevision }} field="reason" label="Decline amend" />}
+      </> : <pre><code>{`metronome plan approve ${shellArg(item.id)} --revision ${amendRevision}\n${sendBack} --revision ${amendRevision}`}</code></pre>)}
+    </Section>}
     {item.auto_approval ? <Section title="Plan approval">
       <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
       {canWithdrawAuto && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}

@@ -49,7 +49,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   if (item.status === 'planning' && !planRun) return [`metronome next --stage plan --runner ${runner} --item ${id}`, 'Claim the item for planning.'];
   const blockedStages = new Set<Stage>();
   const claimable = slices.find(slice => {
-    if (!['queued', 'stalled'].includes(slice.status) || slice.waits_on?.length ||
+    if (slice.amend_hold || !['queued', 'stalled'].includes(slice.status) || slice.waits_on?.length ||
         slice.waits_on_items?.length || slice.hold_asks?.length || lookup.openRuns.has(slice.id)) return false;
     const executeFull = !slice.holds_execute && stageFull(workstream, 'Execute');
     const reviewFull = !slice.holds_review && stageFull(workstream, 'Review');
@@ -58,6 +58,11 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     return !executeFull && !reviewFull;
   });
   if (claimable) return [`metronome next --runner ${runner} --slice ${shellArg(claimable.id)}`, 'Claim the next available slice.'];
+  if (item.amend?.revision) return [`metronome plan approve ${id} --revision ${item.amend.revision}`, 'Affected slices are held while the amend awaits approval.'];
+  if (item.amend?.phase === 'queued') {
+    if (!item.holds_plan && stageFull(workstream, 'Plan')) return ['', `Amend waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];
+    return [`metronome next --stage plan --runner ${runner} --item ${id}`, 'Claim the amend; affected slices are held.'];
+  }
   const submitted = slices.find(slice => slice.status === 'submitted' && !slice.pr);
   if (submitted) return [`metronome github pr-opened --slice ${shellArg(submitted.id)} --repo ${validRepo(submitted.repo) ? submitted.repo : 'OWNER/NAME'} --number N --head SHA`, 'Record the opened pull request.'];
   if (blockedStages.size) return ['', `Waiting for capacity: ${[...blockedStages].map(stage => `${stage} (${capacity(workstream, stage)})`).join(', ')}.`];

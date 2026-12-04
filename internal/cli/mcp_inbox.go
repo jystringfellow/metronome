@@ -59,6 +59,12 @@ func inboxTools(board api.Board, flag flow.Flag, item *flow.Item) (string, []str
 		case item.ReleaseSignoff == flag.ID:
 			return "sign_off_release", nil, 0
 		case flag.Ask == flow.AskApprove:
+			if item.AmendPending() {
+				if amendSendBackAllowed(item, flag.Owner) {
+					return "approve_plan", []string{"send_back_plan"}, item.Amend.Revision
+				}
+				return "approve_plan", nil, item.Amend.Revision
+			}
 			if err := pendingSendBackRefusal(board.Proposals[item.ID], item, flag.Owner); err != nil {
 				return "approve_plan", nil, item.ProposalRevision
 			}
@@ -93,6 +99,7 @@ type inboxAsk struct {
 	OtherTools       []string        `json:"other_tools,omitempty"`
 	ProposalRevision int64           `json:"proposal_revision,omitempty"`
 	Decisions        []inboxDecision `json:"decisions,omitempty"`
+	Amend            *flow.PlanAmend `json:"amend,omitempty"`
 }
 
 type inboxDecision struct {
@@ -138,6 +145,11 @@ func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 		ask.Question = inboxQuestion(flag, item, ask.OtherTools)
 		if item != nil && flag.Subject.Kind == flow.SubjectItem {
 			switch {
+			case flag.Ask == flow.AskApprove && item.AmendPending():
+				ask.Amend = item.Amend
+				for index, decision := range item.Decisions {
+					ask.Decisions = append(ask.Decisions, inboxDecision{Decision: index + 1, Question: decision.Question, Assumed: decision.Assumed, Answer: decision.Answer, AnsweredBy: decision.AnsweredBy, Affects: decision.Affects})
+				}
 			case flag.Ask == flow.AskApprove:
 				for index, decision := range item.ProposalDecisions {
 					ask.Decisions = append(ask.Decisions, inboxDecision{Decision: index + 1, Question: decision.Question, Assumed: decision.Assumed, Affects: decision.Affects})

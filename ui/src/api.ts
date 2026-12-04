@@ -10,7 +10,7 @@ export type Loop = { workstream?: string; kind: string; target?: string; stage?:
   running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string };
 export type ItemDependency = { ref: string; status: string; waiting: boolean; reason?: string };
 export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag_id?: string; owner?: string; text: string };
-type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[] };
+type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[]; replaces?: number };
 export type PlanDecision = { question: string; options?: string[]; assumed: string; affects?: number[] };
 export type DecisionAnswer = { question: string; assumed: string; answer: string; answered_by: string; answered_at: string; affects?: number[] };
 export type Item = {
@@ -20,7 +20,8 @@ export type Item = {
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;
   proposal?: ProposedSlice[]; proposed_by?: string; proposal_runner?: string; proposal_revision?: number;
-  proposal_decisions?: PlanDecision[]; decisions?: DecisionAnswer[];
+  proposal_decisions?: PlanDecision[]; decisions?: DecisionAnswer[]; decision_revision?: number;
+  holds_plan?: boolean; amend?: { affected: number[]; phase: string; revision?: number; patch?: ProposedSlice[]; source?: string; approver?: string; proposed_by?: string };
   planned_slices?: { title: string }[]; plan_approved_by?: string; started?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
   earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
@@ -36,7 +37,7 @@ export type Slice = {
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
-  item_dependencies?: ItemDependency[];
+  item_dependencies?: ItemDependency[]; amend_hold?: boolean;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
   started_at?: string; last_note?: string };

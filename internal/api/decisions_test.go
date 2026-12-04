@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,7 +19,15 @@ var proposalDecisions = []flow.PlanDecision{
 
 func decisionAPIPlan(t *testing.T, decisions []flow.PlanDecision) (api.Client, api.Board) {
 	t.Helper()
-	server := testServer(t, store.NewMemory())
+	storage := store.NewMemory()
+	engine, err := flow.NewEngine(t.Context(), operatedConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := api.NewService()
+	service.Ready(engine, storage)
+	server := httptest.NewServer(service)
+	t.Cleanup(server.Close)
 	owner := api.Client{BaseURL: server.URL, Actor: "pat", HTTP: server.Client()}
 	planner := owner
 	planner.Actor = "planner"

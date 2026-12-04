@@ -259,8 +259,42 @@ an unknown position are invalid. A stale revision conflicts. An exact retry with
 duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
 conflicts. Approvals originally made without a revision still support revisionless retries.
 
-In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
-Send the plan back with the reason instead; automatic amendment is not part of this slice.
+An approval override that changes an affecting answer materialises the whole baseline, retains its Plan slot,
+and queues an amend holding only the union of affected positions. Other slices can be claimed immediately.
+After approval, the owner can record answers with `plan decide ITEM --revision N --decide K=TEXT` or
+`POST /v1/items/{id}/plan/decide`. This takes `decision_revision`, initially the approved plan revision and
+advanced on answer edits, not the baseline or amend proposal pin. Run tokens cannot decide. Stale edits conflict.
+An unchanged or non-affecting answer needs no amend. If any affected slice is no longer replaceable, record
+the answer without amending those slices. Replacement requires a queued slice that has never been claimed
+(even by a dropped run) and has no PR or adopted work. Only future
+execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
+exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
+
+An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
+queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
+or automatically. An amend claim has an ordinary planning lease and a frozen `history` with `reason: amend`,
+the whole current baseline (specs, IDs and positions), final decisions, changed answers and affected positions.
+Amend patches replace every affected position exactly once with `replaces: N`, preserving its slice ID;
+entries without `replaces` append at the end. No removals or new decisions are allowed. Dependencies use
+final positions, must be acyclic, and already merged siblings do not block new or replaced slices. Approval
+changes only the patch and leaves the baseline approval and tier intact.
+
+An amend is never auto-approved. Approval and send-back both require its exact positive revision; the
+baseline or superseded amend revision conflicts. A token-verified amend requires the owner to approve in a
+person request. Tokenless proposals follow the same separation as other planning proposals; an owner who
+proposed without a token can replace the pending patch using `plan propose ITEM --approver OTHER --slices FILE`.
+Only the named approver can approve that hand replacement, and the new revision supersedes the old one.
+Approval clears the holds and frees the slot. Decline keeps the holds and slot and requeues the amend with
+the reason. A dropped or expired amend run can be reclaimed; after the stall timeout or an answer-ask timeout,
+only the amend parks at the front of its queue, freeing Plan but keeping holds. A blocking ask suspends
+retry and an answer to the last blocker restarts the stall clock. The baseline auto-approval verify notice
+does not block the amend and is not closed by parking it.
+
+While an amend proposal is pending, the baseline cannot be withdrawn. The board and MCP show the patch and
+pin approval and decline to it. The automatic approval notice is then acknowledgement-only. MCP has no
+`plan decide` tool. A queued or running amend is cancelled if the eligible baseline is withdrawn; its run
+and applicable asks close, any held Plan slot is retained, and final decisions appear in the next planning brief.
+Withdrawal clears the decision revision without clearing the answers.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline

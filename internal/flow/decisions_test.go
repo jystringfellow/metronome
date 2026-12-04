@@ -179,7 +179,6 @@ func TestApproveDecisions(t *testing.T) {
 			{nil, []flow.DecisionOverride{label}, flow.CodeInvalid},
 			{&stale, []flow.DecisionOverride{label}, flow.CodeConflict},
 			{&revision, []flow.DecisionOverride{{Decision: 3, Answer: "unknown"}}, flow.CodeInvalid},
-			{&revision, []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}}, flow.CodeConflict},
 		} {
 			_, err := approve("refused", test.rev, test.overrides...)
 			wantCode(t, err, test.code)

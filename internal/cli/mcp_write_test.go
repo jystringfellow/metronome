@@ -31,6 +31,20 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		switch tool.Name {
+		case "approve_plan":
+			schema, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(schema), "affecting overrides queue an amend") || !strings.Contains(string(schema), "omit when approving an amend") || !strings.Contains(tool.Description, "exact amend revision") {
+				t.Fatal(tool.Description, string(schema))
+			}
+		case "send_back_plan":
+			if !strings.Contains(tool.Description, "exact amend revision") || !strings.Contains(tool.Description, "requeue") {
+				t.Fatal(tool.Description)
+			}
+		}
 	}
 	slices.Sort(got)
 	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_plan", "drop_work", "get_brief", "get_item", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "start_plan", "submit_work"}

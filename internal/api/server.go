@@ -130,6 +130,11 @@ type SendBackRequest struct {
 	Revision *int64 `json:"revision,omitempty"`
 }
 
+type DecideRequest struct {
+	Revision  *int64                  `json:"revision"`
+	Decisions []flow.DecisionOverride `json:"decisions"`
+}
+
 type FlagRequest struct {
 	Subject  flow.Subject `json:"subject"`
 	Ask      flow.AskType `json:"ask"`
@@ -446,6 +451,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
 		return eng.SendBackPlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.Revision)
 	}))
+	mux.HandleFunc("POST /v1/items/{id}/plan/decide", command(func(r *http.Request, c call, req DecideRequest) (flow.Result, error) {
+		return eng.DecidePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Revision, req.Decisions)
+	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.DropPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
@@ -720,7 +728,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if !f.Closed {
-				b.Flags = append(b.Flags, *f)
+				b.Flags = append(b.Flags, st.FlagView(f))
 			}
 		}
 	})
@@ -950,7 +958,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request) {
 	out := []flow.Flag{}
 	s.eng.View(func(st *flow.State) {
 		for _, f := range st.Inbox(r.PathValue("owner")) {
-			out = append(out, *f)
+			out = append(out, st.FlagView(f))
 		}
 	})
 	writeJSON(w, http.StatusOK, out)

@@ -134,6 +134,8 @@ type Item struct {
 
 	ProposalDecisions []PlanDecision     `json:"proposal_decisions,omitempty"`
 	Decisions         []DecisionAnswer   `json:"decisions,omitempty"`
+	DecisionRevision  int64              `json:"decision_revision,omitempty"`
+	Amend             *PlanAmend         `json:"amend,omitempty"`
 	ApprovalOverrides []DecisionOverride `json:"-"`
 
 	ProposalSource string `json:"-"`
@@ -148,6 +150,7 @@ func (it *Item) needsRelease() bool {
 }
 
 type SliceSpec struct {
+	Replaces   int      `json:"replaces,omitempty"`
 	Notes      string   `json:"notes,omitempty"`
 	AfterItems []string `json:"after_items,omitempty"`
 	Title      string   `json:"title"`
@@ -180,6 +183,7 @@ type keptApproval struct {
 }
 
 type Slice struct {
+	AmendHold        bool             `json:"amend_hold,omitempty"`
 	Notes            string           `json:"notes,omitempty"`
 	AfterItems       []string         `json:"after_items,omitempty"`
 	WaitsOnItems     []string         `json:"waits_on_items,omitempty"`
@@ -250,7 +254,7 @@ func (sl *Slice) clearKeptApproval() {
 }
 
 func (s *Slice) claimable() bool {
-	return (s.Status == SliceQueued || s.Status == SliceStalled) && len(s.WaitsOn) == 0
+	return !s.AmendHold && (s.Status == SliceQueued || s.Status == SliceStalled) && len(s.WaitsOn) == 0
 }
 
 type Dependency struct {

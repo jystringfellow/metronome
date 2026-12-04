@@ -186,6 +186,7 @@ type planApproved struct {
 	ConfirmedTier int                `json:"confirmed_tier"`
 	SliceIDs      []string           `json:"slice_ids"`
 	Overrides     []DecisionOverride `json:"overrides,omitempty"`
+	RequestedTier *int               `json:"requested_tier,omitempty"`
 }
 
 type flagRaised struct {
@@ -317,6 +318,8 @@ func (s *State) apply(e Event) error {
 	switch e.Type {
 	case EvTickRequestBound:
 		return nil
+	case EvPlanDecided, EvAmendQueued, EvAmendStarted, EvAmendProposed, EvAmendApproved, EvAmendDeclined, EvAmendParked, EvAmendCancelled:
+		return s.applyAmend(e)
 	case EvActionProposed, EvActionConfirmed, EvActionClosed:
 		return s.applyProposal(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
@@ -696,6 +699,10 @@ func (s *State) apply(e Event) error {
 		it.ApprovedRevision = it.ProposalRevision
 		it.ApprovalOverrides = p.Overrides
 		it.Decisions = answerDecisions(it.ProposalDecisions, p.Overrides, e.Actor, e.At)
+		it.DecisionRevision = 0
+		if len(it.Decisions) > 0 {
+			it.DecisionRevision = it.ApprovedRevision
+		}
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
 		it.ConfirmedTier = p.ConfirmedTier
 		for i, spec := range it.Proposal {
@@ -795,7 +802,7 @@ func (s *State) apply(e Event) error {
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
-		it.ApprovedRevision = 0
+		it.ApprovedRevision, it.DecisionRevision = 0, 0
 		it.ApprovalOverrides = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
@@ -885,6 +892,10 @@ func (s *State) apply(e Event) error {
 				} else if run := s.Runs[it.LastPlanRunID]; run != nil && run.ClosedReason == CloseFlagged {
 					it.PlanResume, it.PlanStalledAt = ResumeAnswered, e.At
 				}
+			}
+			if it != nil && it.Amend != nil && it.Amend.Phase == "queued" && it.HoldsPlan && f.Ask != AskApprove &&
+				(it.AutoApproval == nil || f.ID != it.AutoApproval.NoticeID) && len(s.amendAsks(it)) == 0 {
+				it.PlanStalledAt = e.At
 			}
 		}
 	case EvFlagTimedOut:
@@ -1019,6 +1030,9 @@ func (s *State) apply(e Event) error {
 		if r.Stage == "plan" {
 			it := s.Items[r.ItemID]
 			it.PlanRunID = ""
+			if it.Amend != nil {
+				it.Amend.Phase = "queued"
+			}
 			switch p.Reason {
 			case CloseReleased:
 				it.PlanResume, it.PlanStalledAt = ResumeDropped, e.At
