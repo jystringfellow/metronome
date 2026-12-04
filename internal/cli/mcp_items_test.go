@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -258,6 +259,24 @@ func TestMCPItemOwnerConfirmation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPItemOwnerConfirmationKeepsHandAmendAsk(t *testing.T) {
+	env := mcpDecisionPlan(t)
+	env.ok("pat", "plan", "approve", "I1")
+	env.ok("pat", "owner", "I1", "sam")
+	revision := strconv.FormatInt(env.board().Items[0].DecisionRevision, 10)
+	env.ok("sam", "plan", "decide", "I1", "--revision", revision, "--decide", "2=JSON")
+	env.ok("sam", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1")
+	patch := env.file("patch.json", []flow.SliceSpec{{Replaces: 1, Title: "Export JSON", Repo: "acme/app"}})
+	env.ok("sam", "plan", "propose", "I1", "--run", "R1", "--slices", patch)
+	env.ok("sam", "plan", "propose", "I1", "--approver", "pat", "--slices", patch)
+	env.ok("sam", "owner", "I1", "pat")
+	runItemWrite(t, env, "", itemWriteTest{
+		tool: "change_owner", args: map[string]any{"item_id": "I1", "owner": "lee"},
+		shown: []string{"Open asks that will move:\nNone visible"}, hidden: []string{"Approve the amend"},
+		path: "/v1/items/I1/owner", body: `{"owner":"lee","expected_owner":"pat"}`, status: "owner_changed",
+	})
 }
 
 func raiseItemAsk(ctx context.Context, engine *flow.Engine, subject flow.Subject, question, owner string) (flow.Result, error) {

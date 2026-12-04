@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -74,6 +73,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 		for _, team := range cfg.Teams {
 			policy.TeamStages[team.Name] = cfg.TeamStages(team.Name)
 		}
+		policy.RoutePaths = cfg.TeamNotify.RoutePaths
 	}
 	teams := map[string]instance.Team{}
 	var routes []flow.TeamRoute
@@ -82,6 +82,9 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 			teams[repo] = team
 			routes = append(routes, flow.TeamRoute{Repo: repo, Since: team.Since})
 		}
+	}
+	if policy.RoutePaths {
+		return teamPathNotifyRound(cfg, teams, policy)
 	}
 	slices.SortFunc(routes, func(left, right flow.TeamRoute) int { return strings.Compare(left.Repo, right.Repo) })
 	var carry []string
@@ -134,7 +137,7 @@ func teamNotifyRound(cfg instance.Config) func(context.Context, *app) error {
 				roundCarry = repos.Carry
 			}
 			var err error
-			roundRoutes, destinations, err = lookupTeamRoutes(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify, teams, repos.Repos, roundCarry)
+			roundRoutes, destinations, err = lookupTeamRoutes(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify, teams, repos.Repos, roundCarry)
 			if err != nil {
 				return err
 			}
@@ -191,9 +194,7 @@ func lookupTeamRoutes(ctx context.Context, base []string, notify *instance.TeamN
 	if len(asked) == 0 {
 		return nil, nil, nil
 	}
-	payload := struct {
-		Repos []string `json:"repos"`
-	}{Repos: make([]string, 0, len(asked))}
+	payload := teamRouteInput{Repos: make([]string, 0, len(asked))}
 	for repo := range asked {
 		payload.Repos = append(payload.Repos, repo)
 	}
@@ -232,15 +233,40 @@ func lookupTeamRoutes(ctx context.Context, base []string, notify *instance.TeamN
 	return routes, destinations, nil
 }
 
+type teamRouteInput struct {
+	Repos []string      `json:"repos"`
+	PRs   []teamRoutePR `json:"prs,omitempty"`
+}
+
+func runTeamRouteReport(ctx context.Context, base []string, notify *instance.TeamNotify, input teamRouteInput) ([]instance.RoutedTeam, map[string][]instance.RoutedTeam, error) {
+	asked := make(map[string]bool, len(input.Repos))
+	for _, repo := range input.Repos {
+		asked[repo] = true
+	}
+	prs := make(map[string]bool, len(input.PRs))
+	for _, pr := range input.PRs {
+		prs[pr.PR] = true
+	}
+	var repoRoutes []instance.RoutedTeam
+	var prRoutes map[string][]instance.RoutedTeam
+	err := runReportCommand(ctx, base, notify.RouteCommand, "METRONOME_REPOS", "repos.json", input, nil, teamRouteErrors, func(body []byte) bool {
+		if len(body) >= maxNotifyReport {
+			return false
+		}
+		var err error
+		if notify.RoutePaths {
+			repoRoutes, prRoutes, err = instance.ParsePathRouteReport(body, asked, prs)
+		} else {
+			repoRoutes, err = instance.ParseRouteReport(body, asked)
+		}
+		return err == nil
+	})
+	return repoRoutes, prRoutes, err
+}
+
 func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, page flow.TeamCandidates, teams map[string]instance.Team, pending *[]flow.TeamStageNotice) ([]string, error) {
 	staged := cfg.TeamStaged()
-	reader := teamReviewReader{app: local, permissions: map[string]bool{}, board: sync.OnceValue(func() *api.Board {
-		var board api.Board
-		if err := local.client.Get(ctx, "/v1/board", &board); err != nil {
-			return nil
-		}
-		return &board
-	})}
+	reader := newTeamReviewReader(ctx, local)
 	var carry []string
 	var batch teamNoticeBatch
 	var record api.TeamNotifyRecordRequest
@@ -312,7 +338,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 			record.StageNotices = append(record.StageNotices, flow.TeamStageNotice{TeamNotice: receipt,
 				TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: head}})
 		} else {
-			if !reader.allowsNotice(ctx, candidate, &pr.Snapshot, nil) {
+			if !reader.allowsNotice(ctx, candidate, &pr.Snapshot) {
 				continue
 			}
 			record.Notices = append(record.Notices, receipt)
@@ -334,7 +360,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		return nil, endErr
 	}
 	if cfg.TeamNotify.ThreadReports() {
-		threads, err := runThreadDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+		threads, err := runThreadDeliveryCommand(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
 		if err != nil {
 			return carry, err
 		}
@@ -343,7 +369,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 				record.StageNotices[index].Thread = threads[notice.ID]
 			}
 		}
-	} else if err := runDeliveryCommand(ctx, local.secretFileEnv(os.Environ()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
+	} else if err := runDeliveryCommand(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors); err != nil {
 		return carry, err
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -359,10 +385,57 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 	return nil, endErr
 }
 
+func deliverTeamNotices(ctx context.Context, base []string, notify *instance.TeamNotify, batch teamNoticeBatch, issued map[string]bool, receipts []flow.TeamStageNotice) error {
+	if !notify.ThreadReports() {
+		return runDeliveryCommand(ctx, base, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, issued, teamDeliveryErrors)
+	}
+	threads, err := runThreadDeliveryCommand(ctx, base, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, issued, teamDeliveryErrors)
+	if err != nil {
+		return err
+	}
+	for index, notice := range batch.Notices {
+		if notice.Thread == "" {
+			receipts[index].Thread = threads[notice.ID]
+		}
+	}
+	return nil
+}
+
 type teamReviewReader struct {
 	app         *app
 	permissions map[string]bool
 	board       func() *api.Board
+	evidence    *teamReviewEvidence
+}
+
+type teamReviewEvidence struct {
+	activity *github.ActivityRead
+	ready    *github.HumanReviewEvaluation
+}
+
+func newTeamReviewReader(ctx context.Context, local *app) teamReviewReader {
+	return teamReviewReader{app: local, permissions: map[string]bool{}, board: sync.OnceValue(func() *api.Board {
+		var board api.Board
+		if err := local.client.Get(ctx, "/v1/board", &board); err != nil {
+			return nil
+		}
+		return &board
+	})}
+}
+
+func (reader teamReviewReader) forSnapshot() teamReviewReader {
+	reader.evidence = &teamReviewEvidence{}
+	return reader
+}
+
+func (reader teamReviewReader) activity(ctx context.Context, pr *github.Snapshot) *github.ActivityRead {
+	if reader.evidence == nil {
+		return github.ReadReviewActivity(ctx, reader.app.reviews, pr)
+	}
+	if reader.evidence.activity == nil {
+		reader.evidence.activity = github.ReadReviewActivity(ctx, reader.app.reviews, pr)
+	}
+	return reader.evidence.activity
 }
 
 func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *github.Snapshot) (flow.Slice, flow.WorkstreamView, bool) {
@@ -382,37 +455,51 @@ func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *g
 
 func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {
 	stage, reach := teamStageReach(candidate, pr, stages)
-	var read *github.ActivityRead
 	if pr.State == github.PROpen && !pr.Draft && pr.HeadChecks == github.ChecksSuccess && candidate.Current &&
 		flow.ValidTeamNoticeHead(pr.HeadSHA) && slices.Contains(stages, flow.TeamStageReviewReady) && reader.app.reviews != nil &&
 		flow.TeamStageRank(stage) < flow.TeamStageRank(flow.TeamStageReviewReady) &&
 		teamStageOwed(candidate, pr, flow.TeamStageReviewReady, perHead) {
-		if sl, ws, ok := reader.reviewContext(candidate, &pr); ok && sl.Status == flow.SliceInReview && len(ws.Review.RequiredAIReviewers) > 0 {
-			observed := pr
-			observed.Repo = sl.PR.Repo
-			if checks, ok := reader.app.prs.(github.RequiredCheckReader); ok {
-				_ = checks.RequiredChecks(ctx, &observed)
-			}
-			merge := ws.Merge.Normalized()
-			if github.HumanReviewReadiness(ws.Review, merge, &observed, nil).Readiness != github.ReadinessNotReady {
-				read = github.ReadReviewActivity(ctx, reader.app.reviews, &observed)
-				github.CompleteReviewSnapshot(ctx, reader.app.prs, &observed, read)
-				permission := github.CachedReviewPermission(ctx, reader.app.reviews, pr.Repo, reader.permissions)
-				decision := github.EvaluateHumanReview(sl, ws.Review, merge, &observed, read, reader.app.now(), permission)
-				if decision.Readiness == github.ReadinessReady {
-					stage, reach = flow.TeamStageReviewReady, decision.ReachAt
-				}
-			}
+		if reader.evidence == nil {
+			reader = reader.forSnapshot()
+		}
+		decision := reader.reviewReady(ctx, candidate, pr)
+		if decision.Readiness == github.ReadinessReady {
+			stage, reach = flow.TeamStageReviewReady, decision.ReachAt
 		}
 	}
 	if !slices.Contains(stages, stage) || flow.TeamStagePassed(candidate.FirstSeenAt, reach, since) || !teamStageOwed(candidate, pr, stage, perHead) ||
-		!reader.allowsNotice(ctx, candidate, &pr, read) {
+		!reader.allowsNotice(ctx, candidate, &pr) {
 		return ""
 	}
 	return stage
 }
 
-func (reader teamReviewReader) allowsNotice(ctx context.Context, candidate flow.TeamCandidate, pr *github.Snapshot, read *github.ActivityRead) bool {
+func (reader teamReviewReader) reviewReady(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot) github.HumanReviewEvaluation {
+	if reader.evidence.ready != nil {
+		return *reader.evidence.ready
+	}
+	decision := new(github.HumanReviewEvaluation)
+	reader.evidence.ready = decision
+	sl, ws, ok := reader.reviewContext(candidate, &pr)
+	if !ok || sl.Status != flow.SliceInReview || len(ws.Review.RequiredAIReviewers) == 0 {
+		return *decision
+	}
+	observed := pr
+	observed.Repo = sl.PR.Repo
+	if checks, ok := reader.app.prs.(github.RequiredCheckReader); ok {
+		_ = checks.RequiredChecks(ctx, &observed)
+	}
+	merge := ws.Merge.Normalized()
+	if github.HumanReviewReadiness(ws.Review, merge, &observed, nil).Readiness != github.ReadinessNotReady {
+		read := reader.activity(ctx, &observed)
+		github.CompleteReviewSnapshot(ctx, reader.app.prs, &observed, read)
+		permission := github.CachedReviewPermission(ctx, reader.app.reviews, pr.Repo, reader.permissions)
+		*decision = github.EvaluateHumanReview(sl, ws.Review, merge, &observed, read, reader.app.now(), permission)
+	}
+	return *decision
+}
+
+func (reader teamReviewReader) allowsNotice(ctx context.Context, candidate flow.TeamCandidate, pr *github.Snapshot) bool {
 	if pr.State != github.PROpen {
 		return true
 	}
@@ -435,9 +522,7 @@ func (reader teamReviewReader) allowsNotice(ctx context.Context, candidate flow.
 			return false
 		}
 	}
-	if read == nil {
-		read = github.ReadReviewActivity(ctx, reader.app.reviews, pr)
-	}
+	read := reader.activity(ctx, pr)
 	if candidate.ReadyRequires == flow.ReadyRequiresCompleteActivity {
 		result, _ := github.ReviewActivityComplete(pr, read)
 		return result.Readiness == github.ReadinessReady

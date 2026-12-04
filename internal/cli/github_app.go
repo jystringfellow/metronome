@@ -13,14 +13,16 @@ import (
 	"syscall"
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 )
 
 type appAuth struct {
-	once   sync.Once
-	getenv func(string) string
-	source *githubapp.Source
-	err    error
-	log    io.Writer
+	once         sync.Once
+	getenv       func(string) string
+	customGetenv bool
+	source       *githubapp.Source
+	err          error
+	log          io.Writer
 }
 
 func (a *app) loadGitHubApp() error {
@@ -40,7 +42,20 @@ func (a *app) loadGitHubApp() error {
 }
 
 func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]string, error) {
-	return a.githubEnvFor(ctx, target, githubapp.Full, base)
+	return a.githubEnvFor(ctx, target, githubapp.Full, a.withAmbientGitHub(a.withoutCaptured(slices.Clone(base))))
+}
+
+func (a *app) withAmbientGitHub(base []string) []string {
+	if a.startup == nil {
+		return base
+	}
+	for _, name := range secretenv.GitHubNames() {
+		entry := a.startup.snapshot.Entries[name]
+		if entry.Set && !slices.ContainsFunc(base, func(item string) bool { return strings.HasPrefix(item, name+"=") }) {
+			base = append(base, name+"="+entry.Value)
+		}
+	}
+	return base
 }
 
 func (a *app) githubEnvFor(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
@@ -66,11 +81,11 @@ func githubKind(setting string) githubapp.Kind {
 }
 
 func (a *app) childEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, extra ...string) ([]string, error) {
-	base := a.secretFileEnv(os.Environ())
+	base := a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron()))
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
-	if a.auth != nil && a.auth.source != nil && a.auth.source.Discovering() && owner == "" {
+	if a.auth != nil && a.auth.source != nil && owner == "" && a.auth.source.Discovering() {
 		owners := commandOwners(args)
 		switch len(owners) {
 		case 0:
@@ -90,7 +105,7 @@ func (a *app) childEnv(ctx context.Context, owner string, kind githubapp.Kind, a
 
 func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, extra ...string) ([]string, error) {
 	if provider != "" && provider != "github" {
-		return a.extendChildEnv(githubapp.WithoutCredentials(withoutMetronomeCredentials(a.secretFileEnv(os.Environ()))), extra...), nil
+		return a.extendChildEnv(githubapp.WithoutCredentials(withoutMetronomeCredentials(a.secretFileEnv(a.inheritedEnviron()))), extra...), nil
 	}
 	return a.childEnv(ctx, owner, kind, args, extra...)
 }
@@ -147,7 +162,11 @@ func (a *app) environmentSecrets() []string {
 }
 
 func (a *app) redact(value string) string {
-	value = redactSecrets(value, a.environmentSecrets())
+	return a.redactWithSecrets(value, a.environmentSecrets())
+}
+
+func (a *app) redactWithSecrets(value string, secrets []string) string {
+	value = redactSecrets(value, secrets)
 	if a.credentials != nil {
 		value = a.credentials.redact(value)
 	}

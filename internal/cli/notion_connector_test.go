@@ -276,8 +276,8 @@ func TestServeNotionMissingToken(t *testing.T) {
 				"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}}}
 			client, _, stop := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data,
 				cli.Deps{Self: []string{os.Args[0], "notion-metronome"}})
-			if _, present := os.LookupEnv(tc.env); present {
-				t.Fatal("serve retained the missing token variable")
+			if value, present := os.LookupEnv(tc.env); present == tc.unset || value != tc.value {
+				t.Fatal("serve changed the in-process token variable")
 			}
 			runLoopCLI(t, client, 0, "source", "add", "default", "notion", "--command", profile.Name, "--every", "60ms",
 				"--param", "database="+notionSource, "--param", "ready_statuses=Ready", "--param", "owner=owner", "--param", "status_property=Status        Name")
@@ -333,13 +333,27 @@ publish)
   ;;
 esac`)
 	data := map[string]any{"version": 1, "actor": "owner", "connectors": []instance.Connector{notionConnector(true)},
-		"commands":    []instance.RegisteredCommand{{Name: "registered", Kind: "intake", Command: []string{register}}},
+		"commands": []instance.RegisteredCommand{
+			{Name: "registered", Kind: "intake", Command: []string{register}},
+			{Name: "worker", Kind: "dispatch", Command: []string{runner}},
+		},
 		"github_poll": map[string]any{"every": "1h", "adopt_repos": []string{"acme/app"}},
 		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}, "adopt_label": "example",
 			"notify": map[string]any{"every": "40ms", "command": []string{notify}}}}}
 	client, log, stop := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{Self: []string{self}})
-	if _, present := os.LookupEnv(notionBearerEnv); present {
-		t.Fatal("serve retained the Notion token environment variable")
+	if os.Getenv(notionBearerEnv) != notionToken {
+		t.Fatal("serve changed the in-process Notion token variable")
+	}
+	standalone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+notionToken {
+			t.Error("concurrent standalone command lost its environment credential")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":[]}`)
+	}))
+	defer standalone.Close()
+	if code := cli.Run(t.Context(), []string{"http", "items", "--url=" + standalone.URL, "--allow-prefix=" + standalone.URL + "/", "--token-env=" + notionBearerEnv}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("concurrent standalone command exited %d", code)
 	}
 	notionAddSource(t, client)
 	runLoopCLI(t, client, 0, "source", "add", "default", "registered", "--command", "registered", "--every", "1h")
@@ -352,7 +366,19 @@ esac`)
 	})
 	runLoopCLI(t, client, 0, "ask", "--item", items["example-2"], "--type", "answer", "--question", "Example?")
 	notionPlanItem(t, client, items["example-1"])
-	runLoopCLI(t, client, 0, "run", "--runner", "example", "--slice", items["example-1"]+".1", "--", runner)
+	dispatcher := flow.DefaultDispatcherSpec()
+	dispatcher.Name, dispatcher.Command, dispatcher.Runner = "probe", "worker", "example"
+	notionPost(t, client, "/v1/workstreams/default/dispatchers", dispatcher)
+	waitFor(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "runner.env"))
+		return err == nil
+	})
+	runLoopCLI(t, client, 0, "dispatcher", "remove", "default", dispatcher.Name)
+	waitFor(t, func() bool {
+		return !slices.ContainsFunc(notionGet[api.Board](t, client, "/v1/board").Loops, func(loop supervise.LoopStatus) bool {
+			return loop.Name == "stored dispatch default/"+dispatcher.Name
+		})
+	})
 	notionPlanItem(t, client, items["notion:"+notionPage])
 	notionPost(t, client, "/v1/claims", api.ClaimRequest{RunnerID: "example", SliceID: items["notion:"+notionPage] + ".1"})
 	waitFor(t, func() bool {
@@ -382,6 +408,9 @@ esac`)
 		}
 	}
 	stop()
+	if os.Getenv(notionBearerEnv) != notionToken {
+		t.Fatal("serve changed the Notion token")
+	}
 	for _, name := range []string{"registered", "runner", "notify", "gh"} {
 		data, err := os.ReadFile(filepath.Join(dir, name+".env"))
 		if err != nil || string(data) != "checked\n" {

@@ -110,6 +110,10 @@ type ReposRequest struct {
 	Repos []string `json:"repos"`
 }
 
+type GroupsRequest struct {
+	Groups []string `json:"groups"`
+}
+
 type ProposeRequest struct {
 	Slices    []flow.SliceSpec    `json:"slices"`
 	Decisions []flow.PlanDecision `json:"decisions,omitempty"`
@@ -136,6 +140,11 @@ func (req ApproveRequest) effectiveRevision() (*int64, error) {
 type SendBackRequest struct {
 	Reason   string `json:"reason"`
 	Revision *int64 `json:"revision,omitempty"`
+}
+
+type DecideRequest struct {
+	Revision  *int64                  `json:"revision"`
+	Decisions []flow.DecisionOverride `json:"decisions"`
 }
 
 type FlagRequest struct {
@@ -326,9 +335,30 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/workstreams/{name}/repos", command(func(r *http.Request, c call, req ReposRequest) (flow.Result, error) {
 		return eng.SetWorkstreamRepos(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Repos)
 	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/groups", command(func(r *http.Request, c call, req GroupsRequest) (flow.Result, error) {
+		return eng.SetWorkstreamGroups(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Groups)
+	}))
 	mux.HandleFunc("GET /v1/runs/{id}/plan-history", s.planHistory)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
-		eng.View(func(st *flow.State) { writeJSON(w, http.StatusOK, st.WorkstreamViews()) })
+		group, err := parseGroupQuery(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		eng.View(func(st *flow.State) {
+			views := st.WorkstreamViews()
+			if group == "" {
+				writeJSON(w, http.StatusOK, views)
+				return
+			}
+			filtered := []flow.WorkstreamView{}
+			for _, view := range views {
+				if slices.Contains(view.Groups, group) {
+					filtered = append(filtered, view)
+				}
+			}
+			writeJSON(w, http.StatusOK, filtered)
+		})
 	})
 	s.registerManagement(mux)
 	s.registerRules(mux)
@@ -410,6 +440,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("GET /v1/inbox/{owner}", s.inbox)
 	mux.HandleFunc("GET /v1/events", s.events)
 	s.registerProposals(mux)
+	s.registerPersonSettings(mux)
 	mux.HandleFunc("GET /v1/runs/{id}", s.run)
 	mux.HandleFunc("GET /v1/runs/{id}/history", s.history)
 	mux.HandleFunc("GET /v1/runs/{id}/brief", s.brief)
@@ -465,6 +496,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/send-back", command(func(r *http.Request, c call, req SendBackRequest) (flow.Result, error) {
 		return eng.SendBackPlanAtRevision(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.Revision)
+	}))
+	mux.HandleFunc("POST /v1/items/{id}/plan/decide", command(func(r *http.Request, c call, req DecideRequest) (flow.Result, error) {
+		return eng.DecidePlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Revision, req.Decisions)
 	}))
 	mux.HandleFunc("POST /v1/items/{id}/plan/drop", command(func(r *http.Request, c call, req PlanDropRequest) (flow.Result, error) {
 		return eng.DropPlanExpected(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.PlanPreconditions)
@@ -582,11 +616,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 
 func rejectReservedRequestID(w http.ResponseWriter, r *http.Request) bool {
 	for _, value := range r.Header.Values(HeaderRequestID) {
-		for key := range strings.SplitSeq(value, ",") {
-			if strings.HasPrefix(strings.TrimSpace(key), "slack:") {
-				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "reserved idempotency key"})
-				return true
-			}
+		if flow.ReservedSlackRequestID(value) {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "reserved idempotency key"})
+			return true
 		}
 	}
 	return false
@@ -706,8 +738,24 @@ func (s *server) takeBackPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, preview)
 }
 
+func parseGroupQuery(r *http.Request) (string, error) {
+	values, ok := r.URL.Query()["group"]
+	if !ok {
+		return "", nil
+	}
+	if len(values) > 1 {
+		return "", &flow.Error{Code: flow.CodeInvalid, Message: "group may only be given once"}
+	}
+	return flow.NormaliseGroup(values[0])
+}
+
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("workstream")
+	group, err := parseGroupQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	var label string
 	if r.URL.Query().Has("label") {
 		var err error
@@ -718,7 +766,8 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	found := false
-	b := Board{LeaseSeconds: int64(s.eng.Config().Lease / time.Second), Limits: s.eng.Config().Limits, Items: []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}}
+	keptWorkstreams := map[string]bool{}
+	b := Board{LeaseSeconds: int64(s.eng.Config().Lease / time.Second), Limits: s.eng.Config().Limits, Workstreams: []flow.WorkstreamView{}, Items: []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}}
 	b.ReviewReads = make(map[string]BoardReviewRead)
 	s.eng.View(func(st *flow.State) {
 		if ws != "" && st.Workstreams[ws] == nil {
@@ -726,14 +775,15 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		}
 		found = true
 		for _, view := range st.WorkstreamViews() {
-			if ws == "" || view.Name == ws {
+			if (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				b.Workstreams = append(b.Workstreams, view)
+				keptWorkstreams[view.Name] = true
 			}
 		}
 		b.Usage = st.Usage()
 		keptItems, keptSlices := map[string]bool{}, map[string]bool{}
 		for _, it := range st.Items {
-			if (ws != "" && it.Workstream != ws) || (label != "" && !slices.Contains(it.Labels, label)) {
+			if !keptWorkstreams[it.Workstream] || (label != "" && !slices.Contains(it.Labels, label)) {
 				continue
 			}
 			keptItems[it.ID] = true
@@ -787,7 +837,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if !f.Closed {
-				b.Flags = append(b.Flags, *f)
+				b.Flags = append(b.Flags, st.FlagView(f))
 			}
 		}
 	})
@@ -800,7 +850,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		report := s.health.Snapshot()
 		b.LoopsSince = &report.Since
 		for _, loop := range report.Loops {
-			if ws == "" || loop.Workstream == "" || loop.Workstream == ws {
+			if (ws == "" && group == "") || loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
 				b.Loops = append(b.Loops, loop)
 			}
 		}
@@ -1017,7 +1067,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request) {
 	out := []flow.Flag{}
 	s.eng.View(func(st *flow.State) {
 		for _, f := range st.Inbox(r.PathValue("owner")) {
-			out = append(out, *f)
+			out = append(out, st.FlagView(f))
 		}
 	})
 	writeJSON(w, http.StatusOK, out)

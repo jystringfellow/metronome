@@ -17,7 +17,7 @@ without adding them to carry; a round in which every candidate read fails report
 
 ## Stages
 
-Setting `team_notify.stages`, `per_head`, `stages_since`, `report_version: 2`, or any
+Setting `team_notify.stages`, `per_head`, `stages_since`, `report_version: 2`, `route_paths: true`, or any
 `teams[].stages` opts into staged mode. The winning team's entry by name overrides the default
 `team_notify.stages`, which defaults to `["ready"]`. With a `route_command`, add a stage-only entry such as
 `{"name":"example","stages":["checks_green","merged"]}`. It supplies no repo mapping, destination,
@@ -43,7 +43,9 @@ optional `merged` and `closed` after them (in either order):
 | `merged`, `closed` | The live non-draft PR is merged or closed | GitHub's `mergedAt` or `closedAt` |
 
 Approval is Metronome's decision, not GitHub's review decision. The GitHub poller normally raises
-the merge ask after the engine's merge gates pass; live checks and mergeability are still required.
+the merge ask after the engine's merge gates pass. The notice loop checks that the ask is still
+open, the live rollup is green and GitHub does not report a conflict, dirty state or behind state;
+it does not run the merge gate itself.
 The rollup uses `completedAt` for check runs and the reported timestamp for status contexts.
 `review_ready` never reaches with an empty required AI reviewer list or unknown review evidence. It does
 not depend on an existing review ask or on who could receive one. The notifier reads activity without
@@ -78,11 +80,12 @@ hasn't merged, and the item hasn't been dropped. Closed drafts are never told `c
 read clears a closed end, including on the same head, and notices resume above the previous floor.
 Recorded PR updates don't reopen a PR. A live or recorded merge can upgrade a closed end; merged
 ends are final and are eligible only for an outstanding `merged` receipt within the cutoff.
-A recorded merge reach takes precedence over the first end observation. If a recorded merge has
-no reach timestamp, the merge event's time (not the earlier close) determines whether it should
-be revisited to read GitHub's `mergedAt`. If that read still has no reach time, the cutoff falls
-back to first recording. Staged discovery also recognizes recorded merges after legacy closes
-without changing legacy eligibility or replay of the legacy notice fields.
+A recorded merge reach takes precedence over the first end observation. Outside path mode, if
+there is no merge reach timestamp, an observation that the PR had already merged before the cutoff
+is enough to skip a live read. Use the merge event's time if available, not an earlier close.
+An observation at or after the cutoff does not prove when the PR merged: read GitHub's `mergedAt`,
+falling back to first registration if the read has no reach time. Staged discovery also recognizes
+recorded merges after legacy closes without changing legacy eligibility or replay of the legacy notice fields.
 Repo lookup can return a conservative superset before the winning team is known. It may rerun the
 route command for fully told repos, but it does not trigger GitHub PR reads when no receipt is owed.
 
@@ -136,10 +139,115 @@ or stored in events. Legacy candidate filtering sends only repo and cutoff. Stag
 sends the winning team and its stages. The winning team name is recorded on delivery, but its
 channel and mention stay local.
 
+### Route by changed paths
+
+Set `team_notify.route_paths: true` to route individual PRs, for example using CODEOWNERS-style
+prefix rules. It requires `route_command` and opts into staged mode (default stage: `ready`).
+Omission or `false` keeps the repo-only input and report. For example, a router can use these owner rules:
+
+```text
+/services/ @acme/services-owners
+/ui/       @acme/ui-owners
+```
+
+Map each owner to a configured destination: `@acme/services-owners` to `services` in `#services`
+and `@acme/ui-owners` to `frontend` in `#frontend`. Match the rules against each repository-relative
+path and collect the distinct destination teams. Multiple matches for the same team produce one entry;
+a PR touching both directories produces two. If `paths_truncated` is true, an unmatched rule may still
+match a path beyond the supplied prefix.
+
+```json
+{
+  "repos": ["acme/app"],
+  "prs": [{
+    "pr": "acme/app#42",
+    "repo": "acme/app",
+    "number": 42,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "paths": ["services/catalog.go", "ui/catalog.ts"],
+    "paths_truncated": false
+  }]
+}
+```
+
+The private `METRONOME_REPOS` file includes only successfully read PRs that need routing, sorted
+by repo and PR number. The repo list also permits repo defaults for the requested repos. The
+router returns one complete report, for example:
+
+```json
+{
+  "routes": [{"repo":"acme/app","team":"example","channel":"#example","mention":"@example"}],
+  "pr_routes": [{
+    "pr": "acme/app#42",
+    "teams": [
+      {"team":"services","channel":"#services","mention":"@services"},
+      {"team":"frontend","channel":"#frontend","mention":"@frontend","since":"2026-12-03T07:00:00Z"}
+    ]
+  }]
+}
+```
+
+`routes` remains required. `pr_routes` may be omitted or empty, but not null. Each canonical PR in
+the input's `prs` list can appear once, with 1–10 unique team names. A route for a PR whose read
+failed confirmation invalidates the whole report, even if the PR's repo is in `repos`.
+Each team entry uses the repo route's destination,
+name and optional cutoff rules, without a `repo` field. Neither stages nor workstreams belong in
+the report. An explicit PR entry replaces the whole fallback list; an omitted PR uses the reported
+repo route, then the file team if no repo route was reported. The later of `route_since` and each
+reported entry's optional `since` filters first registration; the file team uses its own cutoff.
+Each selected team uses its named `teams[]` stage override, or the instance's stages. Malformed
+reports leave end/reopen state, markers, notices, carry and both cursors untouched.
+
+GitHub's [list-files endpoint](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
+allows up to 100 files per page and returns up to 3,000 files total. Metronome requests 100 per page,
+reads at most three pages and keeps at most 300 filenames or 64 KiB for the encoded `paths` JSON array,
+including escaping and separators. Paths are kept in GitHub's order without splitting a filename.
+`paths_truncated` is set when a limit excludes filenames. A complete list that fits exactly is not
+truncated. If a short final page fits exactly but lists fewer files than `changedFiles`, the read
+fails: no filename was excluded by the cap. A failed or malformed page
+(including a duplicated filename), missing revision metadata, or an uncapped list shorter than
+GitHub's `changedFiles` on either read skips that PR without carry or fallback. A second PR
+read must agree on both head and base, including when the list is empty or capped; its state and
+checks drive the notice. Metronome does not log or persist paths, route stdout or destinations.
+
+The loop stores a `pr_routed` marker with just `{pr,head,base,teams:[names]}` after a valid lookup.
+An empty `teams` list means evaluated with no eligible destination. The marker is not a receipt;
+it records all eligible teams, including teams whose notices have not fit in the batch. A visit
+with unchanged head and base and no reached stage owed for any marked team skips files and the
+router for that PR. Routing adds up to three file pages and one confirmation PR read to the normal
+visit. All PRs that need routing share one router invocation per round.
+If stage evaluation needs review evidence, teams share that evidence for the same snapshot; the
+confirmation read after files starts a new evaluation. Mapping edits alone are not picked up on a settled
+revision; a new eligible stage or a revision change triggers lookup on a later visit.
+
+Discovery uses the earliest of `route_since` and the file teams' cutoffs, including for repos with
+no known route. The local candidates request uses a `repos` allowlist instead of `routes`; the
+two fields cannot appear together. Carried PRs outside the fresh repo page must be explicitly
+allowed by `carry_repos`, which cannot add fresh work or move the fresh cursor. The same discovery
+cutoff applies to both. Open PRs remain candidates, even after notices are complete.
+An ended PR needs a live read until its end revision has been routed and each marked team's
+matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
+falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
+satisfy `merged`. After `closed` is settled, the loop watches a current PR only if a team in the
+marker can still receive a later stage on reopen, repeat `checks_green` or `review_ready` on a new head with
+`per_head`, or receive `merged`. An unrelated team's configuration does not keep the PR in the
+scan. A same-revision reopen with no stage owed needs only the normal PR read. A final settled
+merge leaves the scan, including after restart.
+
+A round issues at most `min(batch, 100)` `(PR, team, stage)` tuples: carry first, then fresh PRs,
+ordered within each group by repo, PR number and team name. Unissued tuples spill into carry without
+using the three failed-delivery retries. A carry page that stops early preserves its unvisited tail,
+not entries skipped before the last returned candidate. Once the page reaches fresh work or is
+exhausted, skipped entries are dropped. If the receipt write fails after delivery, the next round
+only retries the exact receipts without replacing spill. Restart reconstructs remaining work from
+the registry, markers and receipts. If a restart occurs before receipt recovery, the loop may
+reissue the same notice IDs; adapters must deduplicate by ID and acknowledge already delivered IDs.
+
 ## Command input and report
 
 `METRONOME_TEAM_NOTICES` names a JSON file with mode `0600` in a private temporary directory, removed
-after the command exits. It contains a `notices` array, with one entry per issued PR:
+after the command exits. It contains a `notices` array, with one entry per issued notice:
 
 ```json
 {
@@ -182,7 +290,9 @@ with no control characters. An invalid report (including unknown fields in v2) r
 receipts and leaves the PRs in carry for retry. Stdout over 1 MiB kills the command's process group.
 
 The first thread recorded for a PR and team wins, survives reopen, and is passed as `thread` in
-later staged notices for that PR and team. Later reported handles are ignored; if no thread is
+later staged notices for that PR and team. With `route_paths` and v2 reports combined, each team
+on the PR gets only its own thread; thread handles never go to `route_command` or into `pr_routed`.
+Later reported handles are ignored; if no thread is
 stored, the input field is omitted. The field is available to the trusted command and in the
 in-process candidates response, but is redacted from the events feed and record response and
 never appears in Metronome's logs, summaries or health output.
@@ -227,7 +337,7 @@ replaced PRs and PRs whose slices were removed. Cursor and carry are in-memory; 
 recorded notices. A legacy receipt counts as `ready` for the team in the event; switching back to
 legacy mode does not reissue a PR with a staged receipt. Turning `per_head` off counts any checks
 receipt; turning it on counts an old empty-key receipt only for its recorded head. `pr_ended`,
-`pr_notices_recorded`, `pr_stage_notices_recorded` and `pr_reopened` are forward-only, as are the
+`pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and `pr_routed` are forward-only, as are the
 staged fields on `pr_ended` and `thread` on `pr_stage_notices_recorded`. Older binaries that
 predate v2 reports reject receipts containing `thread` on replay. For rollback,
 [restore a pre-upgrade backup](operations.md).

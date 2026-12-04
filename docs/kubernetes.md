@@ -120,6 +120,11 @@ configuration change. The service validates the JSON. Supply credentials through
 never put them in the configuration or literal environment values. Restart the pod after rotating
 credentials: `serve` reads declared files only at startup, even if Kubernetes updates the projection.
 
+`serve` removes captured startup credentials from its own process environment before listening. This
+does not scrub `tini`'s environment in the container: a same-UID process may still read `/proc/1/environ`.
+Account for that limitation or use Secret volume mounts where supported, such as for a GitHub App key.
+See [startup secret handling](operations.md#startup-secret-handling) for the 64 KiB handoff limit and startup errors.
+
 | Values | Purpose |
 | --- | --- |
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | Image reference and pull settings; digest wins over tag. A tag or digest is required. |

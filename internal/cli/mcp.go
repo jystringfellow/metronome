@@ -167,6 +167,9 @@ func (s *mcpSession) hold(b brief) {
 // lockClaim waits until no other call in this session is claiming with requestID. Without a request ID the
 // tracker never replays, so nothing is serialized.
 func (s *mcpSession) lockClaim(ctx context.Context, requestID string) (func(), error) {
+	if flow.ReservedSlackRequestID(requestID) {
+		return nil, usagef("reserved idempotency key")
+	}
 	if requestID == "" {
 		return func() {}, nil
 	}
@@ -326,6 +329,7 @@ func newChange(id string, res flow.Result) mcpChange {
 
 type listWorkInput struct {
 	Workstream string `json:"workstream,omitempty" jsonschema:"only this workstream"`
+	Group      string `json:"group,omitempty" jsonschema:"only workstreams in this group"`
 	Label      string `json:"label,omitempty" jsonschema:"only items with this label"`
 }
 
@@ -387,6 +391,7 @@ type planDecision struct {
 }
 
 type planSlice struct {
+	Replaces   int      `json:"replaces,omitempty" jsonschema:"amend only: 1-based position to replace; omit to append"`
 	Title      string   `json:"title" jsonschema:"what the slice delivers"`
 	Repo       string   `json:"repo" jsonschema:"OWNER/NAME of the repository the slice changes"`
 	Criteria   []string `json:"criteria,omitempty" jsonschema:"acceptance criteria"`
@@ -407,7 +412,7 @@ func (s *mcpSession) register(server *mcp.Server) {
 		s.registerRuleTools(server, readOnly)
 	}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_work", Annotations: readOnly,
-		Description: "List workstreams with their limits and usage, open items and slices, and open asks. The tracker decides eligibility when you claim."}, s.listWork)
+		Description: "List workstreams with their groups, limits and usage, open items and slices, and open asks. The tracker decides eligibility when you claim."}, s.listWork)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_item", Annotations: readOnly,
 		Description: "Read one item, its slices, and their open asks by item ID."}, s.getItem)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_brief", Annotations: readOnly,
@@ -439,6 +444,7 @@ type workView struct {
 
 type workstreamWork struct {
 	Name   string           `json:"name"`
+	Groups []string         `json:"groups,omitempty"`
 	Limits flow.StageLimits `json:"limits"`
 	Usage  flow.StageUsage  `json:"usage"`
 }
@@ -499,6 +505,8 @@ type itemDetail struct {
 	Assignment        *flow.Assignment      `json:"assignment"`
 	HandoffID         string                `json:"handoff_id"`
 	ProposalRevision  int64                 `json:"proposal_revision"`
+	DecisionRevision  int64                 `json:"decision_revision,omitempty"`
+	Amend             *flow.PlanAmend       `json:"amend,omitempty"`
 	ProposalDecisions []flow.PlanDecision   `json:"proposal_decisions,omitempty"`
 	Decisions         []flow.DecisionAnswer `json:"decisions,omitempty"`
 	ReleaseWait       *flow.ReleaseWait     `json:"release_wait"`
@@ -520,7 +528,7 @@ func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in ite
 		ID: item.ID, Ref: item.Ref, Title: item.Title, Status: item.Status, Owner: item.Owner, Workstream: item.Workstream,
 		Labels: append([]string{}, item.Labels...), PredictedTier: item.PredictedTier, ConfirmedTier: item.ConfirmedTier,
 		Assignment: item.Assignment, HandoffID: item.HandoffID, ProposalRevision: item.ProposalRevision, ReleaseWait: item.ReleaseWait,
-		ProposalDecisions: item.ProposalDecisions, Decisions: item.Decisions,
+		ProposalDecisions: item.ProposalDecisions, Decisions: item.Decisions, DecisionRevision: item.DecisionRevision, Amend: item.Amend,
 	}}
 	sliceIDs := make(map[string]bool)
 	for _, slice := range board.Slices {
@@ -540,6 +548,9 @@ func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in ite
 
 func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in listWorkInput) (*mcp.CallToolResult, any, error) {
 	query := url.Values{"workstream": {in.Workstream}}
+	if in.Group != "" {
+		query.Set("group", in.Group)
+	}
 	if in.Label != "" {
 		query.Set("label", in.Label)
 	}
@@ -550,7 +561,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 	view := workView{Notice: api.ItemNotice, Eligibility: "The tracker decides at claim time which work is eligible; next_work claims it.",
 		Workstreams: []workstreamWork{}, Items: []itemWork{}, Slices: []sliceWork{}, Asks: []askWork{}}
 	for _, ws := range board.Workstreams {
-		view.Workstreams = append(view.Workstreams, workstreamWork{Name: ws.Name, Limits: ws.Limits, Usage: ws.Usage})
+		view.Workstreams = append(view.Workstreams, workstreamWork{Name: ws.Name, Groups: ws.Groups, Limits: ws.Limits, Usage: ws.Usage})
 	}
 	for _, it := range board.Items {
 		if it.Status == flow.ItemDone || it.Status == flow.ItemDropped || it.Status == flow.ItemShelved {
@@ -629,6 +640,9 @@ func (s *mcpSession) nextWork(ctx context.Context, _ *mcp.CallToolRequest, in ne
 }
 
 func (s *mcpSession) post(ctx context.Context, id, action, requestID string, body any) (heldRun, flow.Result, error) {
+	if flow.ReservedSlackRequestID(requestID) {
+		return heldRun{}, flow.Result{}, usagef("reserved idempotency key")
+	}
 	path, err := runPath(id, action)
 	if err != nil {
 		return heldRun{}, flow.Result{}, err
@@ -731,7 +745,7 @@ func (s *mcpSession) proposePlan(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	specs := make([]flow.SliceSpec, 0, len(in.Slices))
 	for _, sl := range in.Slices {
-		specs = append(specs, flow.SliceSpec{Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems})
+		specs = append(specs, flow.SliceSpec{Replaces: sl.Replaces, Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems})
 	}
 	var decisions []flow.PlanDecision
 	for _, decision := range in.Decisions {

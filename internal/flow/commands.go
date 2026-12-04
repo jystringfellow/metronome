@@ -613,6 +613,12 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 
 func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, decisions []PlanDecision, approver string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if it := d.s.Items[itemID]; it != nil && it.AmendPending() {
+			if d.runGrant.RunID != "" || actor != it.Owner || it.Amend.ProposedBy != actor || it.Amend.Source == proposalRun || approver == "" || approver == actor {
+				return fail(CodeForbidden, "only the owner who proposed the amend without a run token can replace it by naming another approver")
+			}
+			return d.proposeAmend(it, slices, decisions, approver, proposalHand, "")
+		}
 		it, err := d.planningItem(itemID)
 		if err != nil {
 			return err
@@ -664,6 +670,9 @@ func validateSpecs(slices []SliceSpec) error {
 		return fail(CodeInvalid, "a plan needs at least one slice")
 	}
 	for i, sl := range slices {
+		if sl.Replaces != 0 {
+			return fail(CodeInvalid, "slice %d uses replaces outside an amend", i+1)
+		}
 		if !validNoteText(sl.Notes) {
 			return fail(CodeInvalid, "slice %d has invalid notes", i+1)
 		}
@@ -787,9 +796,6 @@ func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, ite
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
 	}
-	if len(overrides) > 0 && revision == nil {
-		return Result{}, fail(CodeInvalid, "decision overrides need the proposal revision")
-	}
 	overrides = sortDecisionOverrides(overrides)
 	for index := 1; index < len(overrides); index++ {
 		if overrides[index-1].Decision == overrides[index].Decision {
@@ -800,6 +806,12 @@ func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, ite
 		it := d.s.Items[itemID]
 		if it == nil {
 			return errUnknown("item", itemID)
+		}
+		if it.AmendPending() {
+			return d.approveAmend(it, revision, confirmedTier, overrides)
+		}
+		if len(overrides) > 0 && revision == nil {
+			return fail(CodeInvalid, "decision overrides need the proposal revision")
 		}
 		if revision != nil && *revision > 0 && it.ApprovedRevision == *revision && it.PlanApprovedBy != "" {
 			if (actor == it.Owner || actor == it.PlanApprovedBy || (it.Approver != "" && actor == it.Approver)) &&
@@ -832,22 +844,21 @@ func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, ite
 		if err := ValidateDecisionOverrides(it.ProposalDecisions, overrides); err != nil {
 			return err
 		}
-		d.approvePlan(it, tier, rev, overrides)
+		d.approvePlan(it, tier, rev, overrides, confirmedTier)
+		if len(overrides) != 0 {
+			answers := answerDecisions(it.ProposalDecisions, nil, actor, d.now)
+			d.queueAmend(it, d.decisionChanges(it, answers, overrides), true)
+		}
 		return nil
 	})
-	if revision == nil {
-		if err == nil && res.Duplicate {
-			for _, event := range res.Events {
-				var payload planApproved
-				if event.Type == EvPlanApproved && json.Unmarshal(event.Data, &payload) == nil && !slices.Equal(payload.Overrides, overrides) {
-					return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
-				}
-			}
-		}
-		return res, err
+	if replayHas(res, EvAmendApproved) {
+		return checkConditionReplay(res, err, actor, requestID, []string{EvAmendApproved}, func(payload amendConfirmation) bool {
+			return revision != nil && *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision && len(overrides) == 0 && equalTier(payload.Tier, confirmedTier)
+		})
 	}
 	return checkConditionReplay(res, err, actor, requestID, []string{EvPlanApproved}, func(payload planApproved) bool {
-		return *revision > 0 && payload.ItemID == itemID && payload.Revision == *revision && slices.Equal(payload.Overrides, overrides)
+		matchingPin := matchPlanPin(payload.Revision, revision) || (revision == nil && len(payload.Overrides) == 0)
+		return matchingPin && payload.ItemID == itemID && slices.Equal(payload.Overrides, overrides) && equalTier(payload.RequestedTier, confirmedTier)
 	})
 }
 
@@ -872,13 +883,13 @@ func (s *State) planApprovalRefusal(it *Item, actor string) error {
 	return nil
 }
 
-func (d *decider) approvePlan(it *Item, tier int, revision int64, overrides []DecisionOverride) {
+func (d *decider) approvePlan(it *Item, tier int, revision int64, overrides []DecisionOverride, requestedTier *int) {
 	ids := make([]string, len(it.Proposal))
 	for i := range it.Proposal {
 		ids[i] = fmt.Sprintf("%s.%d", it.ID, i+1)
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "plan approved")
-	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: revision, Overrides: overrides})
+	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids, Revision: revision, Overrides: overrides, RequestedTier: requestedTier})
 }
 
 func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) (Result, error) {
@@ -1775,6 +1786,13 @@ func (d *decider) tick() {
 			d.emit(EvItemParked, itemRef{ItemID: it.ID})
 		}
 	}
+	parkAmend := func(it *Item, reason string) {
+		if !parked[it.ID] {
+			parked[it.ID] = true
+			d.closeAmendAsks(it, "closed: the amend was parked")
+			d.emit(EvAmendParked, amendConfirmation{ItemID: it.ID, Reason: reason})
+		}
+	}
 	park := func(sl *Slice) {
 		if !parked[sl.ID] {
 			parked[sl.ID] = true
@@ -1794,7 +1812,12 @@ func (d *decider) tick() {
 		}
 		if r.Stage == "plan" {
 			if !d.now.Before(r.LeaseUntil.Add(d.cfg.StallTimeout)) {
-				parkItem(d.s.Items[r.ItemID])
+				it := d.s.Items[r.ItemID]
+				if it.Amend == nil {
+					parkItem(it)
+				} else if len(d.s.amendAsks(it)) == 0 {
+					parkAmend(it, "the amend run stalled")
+				}
 			}
 			continue
 		}
@@ -1809,13 +1832,21 @@ func (d *decider) tick() {
 	}
 	var stalledItems []*Item
 	for _, it := range d.s.Items {
-		if it.Status == ItemPlanning && it.PlanRunID == "" && len(it.Proposal) == 0 && !it.PlanStalledAt.IsZero() && !d.now.Before(it.PlanStalledAt.Add(d.cfg.StallTimeout)) && len(d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID})) == 0 {
+		if it.PlanRunID != "" || it.PlanStalledAt.IsZero() || d.now.Before(it.PlanStalledAt.Add(d.cfg.StallTimeout)) {
+			continue
+		}
+		if (it.Status == ItemPlanning && len(it.Proposal) == 0 && len(d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID})) == 0) ||
+			(it.Status == ItemExecuting && it.Amend != nil && it.Amend.Phase == "queued" && len(d.s.amendAsks(it)) == 0) {
 			stalledItems = append(stalledItems, it)
 		}
 	}
 	sort.Slice(stalledItems, func(i, j int) bool { return stalledItems[i].ID < stalledItems[j].ID })
 	for _, it := range stalledItems {
-		parkItem(it)
+		if it.Amend != nil {
+			parkAmend(it, "the amend run stalled")
+		} else {
+			parkItem(it)
+		}
 	}
 	for _, f := range sortedFlags(d.s) {
 		if d.closedFlags[f.ID] || !f.answerTimedOut(d.now) {
@@ -1829,7 +1860,13 @@ func (d *decider) tick() {
 				park(sl)
 			}
 		case SubjectItem:
-			if it := d.s.Items[f.Subject.ID]; it != nil && it.Status == ItemPlanning && !parked[it.ID] {
+			it := d.s.Items[f.Subject.ID]
+			if it != nil && it.Status == ItemExecuting && it.Amend != nil && !it.AmendPending() && !parked[it.ID] {
+				if run := d.s.Runs[it.PlanRunID]; run != nil && d.now.Before(run.LeaseUntil) {
+					d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseSuperseded})
+				}
+				parkAmend(it, "an amend ask timed out")
+			} else if it != nil && it.Status == ItemPlanning && !parked[it.ID] {
 				parked[it.ID] = true
 				d.closeOpenFlags(f.Subject, "", itemParkedAnswer)
 				d.emit(EvItemParked, itemRef{ItemID: it.ID})

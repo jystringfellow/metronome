@@ -374,6 +374,7 @@ func contractReplay(t *testing.T, factory storeFactory) {
 		return result
 	}
 	check(eng.CreateWorkstream(ctx, "pat", "create", "example", flow.PartialLimits{}))
+	groupsRes := check(eng.SetWorkstreamGroups(ctx, "pat", "groups", "example", []string{"Platform", "pat"}))
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "example", Owner: "pat"}}
 	first := check(eng.SyncBacklog(ctx, "pat", "sync", "example", items))
 	check(eng.StartPlan(ctx, "pat", "start", "example", "I1"))
@@ -397,6 +398,15 @@ func contractReplay(t *testing.T, factory storeFactory) {
 	})
 	if !reflect.DeepEqual(eng.EventsAfter(0, 0), replayed.EventsAfter(0, 0)) {
 		t.Fatal("replayed events differ")
+	}
+	replayed.View(func(other *flow.State) {
+		if !reflect.DeepEqual(other.Workstreams["example"].Groups, []string{"pat", "platform"}) {
+			t.Fatalf("replayed workstream groups = %v", other.Workstreams["example"].Groups)
+		}
+	})
+	dupGroups := check(replayed.SetWorkstreamGroups(ctx, "pat", "groups", "example", []string{"Platform", "pat"}))
+	if !dupGroups.Duplicate || !reflect.DeepEqual(groupsRes.Events, dupGroups.Events) {
+		t.Fatalf("groups idempotency after replay: %+v", dupGroups)
 	}
 	duplicate := check(replayed.SyncBacklog(ctx, "pat", "sync", "example", items))
 	if !duplicate.Duplicate || !reflect.DeepEqual(first.Events, duplicate.Events) || eng.LastSeq() != replayed.LastSeq() {

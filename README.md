@@ -24,7 +24,7 @@ Metronome is a design and an early proof of concept.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
-- [docs/slack.md](docs/slack.md): verified Slack proposal notices and optional Socket Mode decisions.
+- [docs/slack.md](docs/slack.md): verified Slack ask and proposal notices, with optional Socket Mode decisions.
 - [docs/team-notify.md](docs/team-notify.md): telling the repository's owning team about recorded PRs.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
@@ -40,7 +40,8 @@ Metronome is a design and an early proof of concept.
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
 [automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,
-slice notes and dependencies in their briefs. See [planning work](docs/runners.md#planning-work).
+slice notes, dependencies and recorded decisions in their briefs. Owners can record changed answers with
+`plan decide`; changes to unclaimed affected slices queue a targeted amend. See [planning work](docs/runners.md#planning-work).
 
 `metronome mcp --runner NAME` serves the same claim, renew, report, ask, submit, drop and plan proposal
 steps as typed tools to a local MCP client over stdio, using the CLI's server and credentials. `my_inbox`
@@ -64,7 +65,8 @@ respectively, so the tracker can reject a stale confirmation. Assignment and ask
 rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
 An owner can also send back an auto-approved plan that was not authored in the backlog, before any slice is
-claimed or has a PR.
+claimed or has a PR and while no amend proposal is pending. A pending amend is approved or declined at its own
+revision without withdrawing the baseline.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
 With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
 them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client
@@ -283,10 +285,13 @@ export PATH="$PWD:$PATH"
 metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --rank-field Rank
 metronome intake --workstream default -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat
 ./metronome workstream set example --execute 2
+./metronome workstream set example --groups pat,platform
 ./metronome workstream list
+./metronome workstream list --group platform
 ./metronome workstream set example --inherit limits.execute
 ./metronome workstream list --json
 ./metronome board --workstream example
+./metronome board --group platform
 ./metronome board --label slow
 ```
 
@@ -304,7 +309,9 @@ check workstream capacity and recent activity, then open a workstream to see car
 Review and Release. Open a card for its slices, PRs, runs, assignment, asks, recent events and CLI next step.
 The finder, column headers and collapsible workstream health pill show supervised loop health, so an empty column can distinguish missing
 work from a failing loop (the pill auto-expands when any loop is failing or stopped).
-Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
+Workstream, group (`/?group=NAME`), item and filter links are shareable; label and Mine filters do not change capacity totals.
+When workstreams have `groups` configured, the finder rail organizes them into collapsible group sections and
+the overview groups workstream cards by section, with each group link opening a scoped view of its workstreams.
 Capacity chips on each overview card and column show used/limit. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
 Execute and Review chips count slot holders, not cards. Below each chip, the split shows where holders' slice cards

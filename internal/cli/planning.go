@@ -283,6 +283,33 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 		resume += " (" + p.History.PreviousRun + ")"
 	}
 	fmt.Fprintf(&text, "resume: %s\n", resume)
+	if p.History.Reason == "amend" {
+		fmt.Fprintf(&text, "affected positions: %v\nbaseline slices (quoted JSON data):\n", p.History.Affected)
+		for _, spec := range p.History.Baseline {
+			encoded, err := json.Marshal(spec)
+			if err != nil {
+				return err
+			}
+			quote(string(encoded))
+		}
+		if p.History.AmendReason != "" {
+			fmt.Fprintln(&text, "last amend outcome (quoted data):")
+			quote(p.History.AmendReason)
+		}
+		fmt.Fprintln(&text, "Replace each affected position using replaces; omit replaces only to append.")
+	}
+	for index, answer := range p.History.Decisions {
+		fmt.Fprintf(&text, "decision %d (quoted data):\n", index+1)
+		quote(answer.Question)
+		quote("assumed: " + answer.Assumed)
+		quote("final answer: " + answer.Answer)
+		fmt.Fprintf(&text, "answered by %s at %s; affects %v\n", metadata(answer.AnsweredBy), answer.AnsweredAt.Format(time.RFC3339), answer.Affects)
+	}
+	for _, change := range p.History.Changes {
+		fmt.Fprintf(&text, "changed decision %d (quoted data):\n", change.Decision)
+		quote("previous answer: " + change.Previous)
+		quote("changed answer: " + change.Answer)
+	}
 	if p.History.SendBackReason != "" {
 		fmt.Fprintln(&text, "send-back reason (quoted data):")
 		quote(p.History.SendBackReason)

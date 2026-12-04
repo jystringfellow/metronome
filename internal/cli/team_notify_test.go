@@ -43,7 +43,8 @@ type teamNotifyAttempt struct {
 }
 
 type teamRouteAttempt struct {
-	Repos         []string `json:"repos"`
+	teamRouteInput
+	Payload       json.RawMessage
 	File          string
 	FileMode      os.FileMode
 	DirectoryMode os.FileMode
@@ -65,6 +66,7 @@ func TestTeamRouteHelperProcess(t *testing.T) {
 	check(err)
 	var attempt teamRouteAttempt
 	check(json.Unmarshal(data, &attempt))
+	attempt.Payload = data
 	fileInfo, err := os.Stat(file)
 	check(err)
 	dirInfo, err := os.Stat(filepath.Dir(file))
@@ -143,16 +145,35 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 		ids = append(ids, notice.ID)
 	}
 	switch string(mode) {
-	case "v2", "v2-invalid":
+	case "deduplicate":
+		ledger := filepath.Join(dir, "delivered")
+		var delivered []string
+		data, err := os.ReadFile(ledger)
+		if !os.IsNotExist(err) {
+			check(err)
+			check(json.Unmarshal(data, &delivered))
+		}
+		for _, id := range ids {
+			if !slices.Contains(delivered, id) {
+				delivered = append(delivered, id)
+			}
+		}
+		data, err = json.Marshal(delivered)
+		check(err)
+		check(os.WriteFile(ledger, data, 0600))
+	case "v2", "v2-invalid", "v2-by-team":
 		thread, err := os.ReadFile(filepath.Join(dir, "thread"))
 		if !os.IsNotExist(err) {
 			check(err)
 		}
 		delivered := make([]map[string]string, 0, len(ids))
-		for _, id := range ids {
+		for index, id := range ids {
 			entry := map[string]string{"id": id}
 			if len(thread) > 0 {
 				entry["thread"] = string(thread)
+			}
+			if string(mode) == "v2-by-team" {
+				entry["thread"] = "example-private-" + attempt.Notices[index].Team
 			}
 			if string(mode) == "v2-invalid" {
 				entry["unexpected"] = "example"
@@ -1523,6 +1544,51 @@ func (fixture *teamNotifyFixture) routeReport(mode string, entries ...string) {
 		if err := os.WriteFile(filepath.Join(fixture.dir, name), []byte(content), 0600); err != nil {
 			fixture.t.Fatal(err)
 		}
+	}
+}
+
+func checkTeamNotifyCommandEnv(fixture *teamNotifyFixture) {
+	fixture.t.Helper()
+	fixture.app.fileSecrets = map[string]string{
+		"EXAMPLE_ADAPTER_TOKEN": "example-adapter-value",
+		"GH_TOKEN":              "example-file-github-value",
+		"METRONOME_DB":          "example-database-value",
+	}
+	for name := range fixture.app.fileSecrets {
+		fixture.t.Setenv(name+"_FILE", "example-unused-path")
+	}
+	fixture.t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-value")
+	fixture.t.Setenv("METRONOME_SLACK_APP_TOKEN", "example-slack-app-value")
+	fixture.t.Setenv("METRONOME_SLACK_APP_TOKEN_EXTRA", "example-keep-value")
+	wrap := func(args []string) []string {
+		return append([]string{"sh", "-ec", `
+			test "$EXAMPLE_ADAPTER_TOKEN" = example-adapter-value
+			test -z "${EXAMPLE_ADAPTER_TOKEN_FILE+x}${GH_TOKEN+x}${GH_TOKEN_FILE+x}"
+			test -z "${METRONOME_DB+x}${METRONOME_DB_FILE+x}${METRONOME_SLACK_BOT_TOKEN+x}"
+			test -z "${METRONOME_SLACK_APP_TOKEN+x}"
+			test "$METRONOME_SLACK_APP_TOKEN_EXTRA" = example-keep-value
+			exec "$@"
+		`, "team-adapter"}, args...)
+	}
+	fixture.cfg.TeamNotify.RouteCommand = wrap(fixture.cfg.TeamNotify.RouteCommand)
+	fixture.cfg.TeamNotify.Command = wrap(fixture.cfg.TeamNotify.Command)
+}
+
+func TestTeamNotifyRepoRouteCommandEnv(t *testing.T) {
+	for _, mode := range []string{"ok", "v2"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 1)
+			fixture.configureRoute()
+			fixture.routeReport("ok")
+			fixture.destinations["acme/app"] = fixture.cfg.Teams[0]
+			if mode == "v2" {
+				fixture.cfg.TeamNotify.ReportVersion = 2
+			}
+			fixture.mode(mode)
+			checkTeamNotifyCommandEnv(fixture)
+			fixture.add("acme/app", 1, false, github.ChecksNone)
+			fixture.round(fixture.loop(), nil, "acme/app#1")
+		})
 	}
 }
 

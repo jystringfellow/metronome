@@ -239,7 +239,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		return files, nil, nil, err
 	}
 	files.dir, files.branch = dir, branchPath
-	env := append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(a.secretFileEnv(os.Environ()))),
+	env := append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron())))),
 		"METRONOME_RUN_ID="+b.Claim.RunID,
 		"METRONOME_RUN_AS="+b.Claim.RunAs,
 		"METRONOME_SLICE_ID="+b.Claim.SliceID,

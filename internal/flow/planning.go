@@ -11,11 +11,16 @@ import (
 )
 
 type PlanHistory struct {
-	Handoff        *HistoryHandoff `json:"handoff"`
-	SendBackReason string          `json:"send_back_reason,omitempty"`
-	Reason         string          `json:"reason"`
-	PreviousRun    string          `json:"previous_run"`
-	Asks           []HistoryAsk    `json:"asks"`
+	Baseline       []BaselineSlice  `json:"baseline,omitempty"`
+	Decisions      []DecisionAnswer `json:"decisions,omitempty"`
+	Changes        []DecisionChange `json:"changes,omitempty"`
+	Affected       []int            `json:"affected,omitempty"`
+	AmendReason    string           `json:"amend_reason,omitempty"`
+	Handoff        *HistoryHandoff  `json:"handoff"`
+	SendBackReason string           `json:"send_back_reason,omitempty"`
+	Reason         string           `json:"reason"`
+	PreviousRun    string           `json:"previous_run"`
+	Asks           []HistoryAsk     `json:"asks"`
 }
 
 func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
@@ -27,6 +32,17 @@ func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
 
 func (s *State) planHistory(it *Item) PlanHistory {
 	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason, Handoff: s.historyHandoff(it)}
+	h.Decisions = slices.Clone(it.Decisions)
+	if len(h.Decisions) == 0 {
+		h.Decisions = slices.Clone(it.withdrawnDecisions)
+	}
+	for index := range h.Decisions {
+		h.Decisions[index].Affects = slices.Clone(h.Decisions[index].Affects)
+	}
+	if amend := it.Amend; amend != nil {
+		h.Reason, h.AmendReason = "amend", amend.Reason
+		h.Baseline, h.Changes, h.Affected = s.amendBaseline(it), slices.Clone(amend.Changes), slices.Clone(amend.Affected)
+	}
 	flags := sortedFlags(s)
 	sort.Slice(flags, func(i, j int) bool {
 		left, right := flags[i], flags[j]
@@ -111,22 +127,27 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			if workstream != "" && it.Workstream != workstream {
 				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
 			}
-			if it.Status != ItemReady && it.Status != ItemPlanning {
+			amend := it.Status == ItemExecuting && it.Amend != nil && it.Amend.Phase == "queued"
+			if !amend && it.Status != ItemReady && it.Status != ItemPlanning {
 				return fail(CodeConflict, "item %s is %s", it.ID, it.Status)
 			}
-			if len(it.Proposal) > 0 || (!it.hasEarlierWork() && (it.backlogAuthored() || len(it.PRs) > 0)) {
+			if !amend && (len(it.Proposal) > 0 || (!it.hasEarlierWork() && (it.backlogAuthored() || len(it.PRs) > 0))) {
 				return fail(CodeConflict, "item %s already has a plan or PR", it.ID)
 			}
 			if it.PlanRunID != "" {
 				return fail(CodeConflict, "item %s has run %s", it.ID, it.PlanRunID)
 			}
-			if asks := d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}); len(asks) > 0 {
+			asks := d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID})
+			if amend {
+				asks = d.s.amendAsks(it)
+			}
+			if len(asks) > 0 {
 				return fail(CodeConflict, "item %s waits on ask %s", it.ID, asks[0].ID)
 			}
 			return nil
 		}
 		fits := func(it *Item) error {
-			if it.Status == ItemReady && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits().Plan {
+			if !it.HoldsPlan && d.s.StageUsage(it.Workstream).Plan >= d.s.Workstreams[it.Workstream].Limits().Plan {
 				return fail(CodeNoCapacity, "Plan in workstream %s is at its limit", it.Workstream)
 			}
 			return nil
@@ -152,23 +173,40 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 		} else {
 			var candidates []*Item
 			var waiting []string
+			var capacity error
 			for _, candidate := range d.s.Items {
-				if candidate.Status == ItemPlanning && (workstream == "" || candidate.Workstream == workstream) {
+				if (candidate.Status == ItemPlanning || (candidate.Status == ItemExecuting && candidate.Amend != nil && candidate.Amend.Phase == "queued")) && (workstream == "" || candidate.Workstream == workstream) {
 					if err := eligible(candidate); err == nil {
 						candidates = append(candidates, candidate)
+					} else if CodeOf(err) == CodeNoCapacity {
+						if capacity == nil || err.Error() < capacity.Error() {
+							capacity = err
+						}
 					} else if !assigned || assignmentBlock(candidate, runnerID, true) == "" {
 						waiting = append(waiting, err.Error())
 					}
 				}
 			}
 			resumed := func(it *Item) bool { return it.LastPlanRunID != "" }
+			priority := func(it *Item) int {
+				if it.HoldsPlan {
+					if it.Amend != nil || resumed(it) {
+						return 0
+					}
+					return 1
+				}
+				if it.Amend != nil && it.Amend.Front {
+					return 2
+				}
+				return 3
+			}
 			sort.Slice(candidates, func(i, j int) bool {
 				left, right := candidates[i], candidates[j]
 				if left.Workstream != right.Workstream {
 					return left.Workstream < right.Workstream
 				}
-				if resumed(left) != resumed(right) {
-					return resumed(left)
+				if priority(left) != priority(right) {
+					return priority(left) < priority(right)
 				}
 				if left.Rank != right.Rank {
 					return left.Rank < right.Rank
@@ -182,15 +220,14 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			}
 			sort.Slice(candidates, func(i, j int) bool {
 				left, right := candidates[i], candidates[j]
-				if resumed(left) != resumed(right) {
-					return resumed(left)
+				if priority(left) != priority(right) {
+					return priority(left) < priority(right)
 				}
 				return crossLess(indices[left.ID], indices[right.ID], left, right, left.ID, right.ID)
 			})
 			if len(candidates) > 0 {
 				it = candidates[0]
 			} else {
-				var capacity error
 				for _, candidate := range d.s.readyItemsByPriority() {
 					if prerequisites(candidate) != nil {
 						continue
@@ -236,6 +273,9 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			if driver, ok := d.ownerDriver(it, driverActor, auth, granted, selfClaim); ok {
 				d.changeOwner(it, driver, false, true)
 			}
+		}
+		if it.Amend != nil {
+			d.emit(EvAmendStarted, itemRef{ItemID: it.ID})
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
@@ -302,10 +342,7 @@ func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, it
 		if itemID != "" && itemID != r.ItemID {
 			return fail(CodeConflict, "run %s is for item %s, not %s", runID, r.ItemID, itemID)
 		}
-		it, err := d.planningItem(r.ItemID)
-		if err != nil {
-			return err
-		}
+		it := d.s.Items[r.ItemID]
 		if it.PlanRunID != r.ID {
 			return fail(CodeConflict, "planning run %s no longer holds item %s", r.ID, it.ID)
 		}
@@ -314,6 +351,12 @@ func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, it
 			source = proposalRun
 		} else if d.actor != r.Claimant {
 			return fail(CodeForbidden, "only run %s's claimant or its run token can propose through it", r.ID)
+		}
+		if it.Amend != nil && it.Amend.Phase == "running" {
+			return d.proposeAmend(it, specs, decisions, it.Owner, source, r.ID)
+		}
+		if _, err := d.planningItem(r.ItemID); err != nil {
+			return err
 		}
 		if err := d.validateProposal(it, specs); err != nil {
 			return err

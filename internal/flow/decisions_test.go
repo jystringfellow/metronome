@@ -146,7 +146,25 @@ func TestApproveDecisions(t *testing.T) {
 		h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", gateTestSlices, ""))
 		revision := h.item("I1").ProposalRevision
 		original := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approval", "I1", nil, &revision))
-		checkRevisionlessReplay(h, "approval", original, h.eng.LastSeq())
+		seq := h.eng.LastSeq()
+		checkRevisionlessReplay(h, "approval", original, seq)
+		tier, stale := 1, revision-1
+		for _, retry := range []struct {
+			actor, item string
+			tier        *int
+			revision    *int64
+		}{
+			{actor: "planner", item: "I1"},
+			{actor: "pat", item: "I2"},
+			{actor: "pat", item: "I1", tier: &tier},
+			{actor: "pat", item: "I1", revision: &stale},
+		} {
+			_, err := h.eng.ApprovePlanAtRevision(ctx(), retry.actor, "approval", retry.item, retry.tier, retry.revision)
+			wantCode(t, err, flow.CodeConflict)
+		}
+		if h.eng.LastSeq() != seq {
+			t.Fatal("mismatched approval replays wrote events")
+		}
 	})
 	setup := func(t *testing.T) (*harness, int64) {
 		h := newHarness(t, nil)
@@ -196,7 +214,6 @@ func TestApproveDecisions(t *testing.T) {
 			{nil, []flow.DecisionOverride{label}, flow.CodeInvalid},
 			{&stale, []flow.DecisionOverride{label}, flow.CodeConflict},
 			{&revision, []flow.DecisionOverride{{Decision: 3, Answer: "unknown"}}, flow.CodeInvalid},
-			{&revision, []flow.DecisionOverride{{Decision: 2, Answer: "JSON"}}, flow.CodeConflict},
 		} {
 			_, err := approve("refused", test.rev, test.overrides...)
 			wantCode(t, err, test.code)

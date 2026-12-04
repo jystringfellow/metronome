@@ -31,6 +31,11 @@ including with `serve --secret-files-only`. You can also declare `--secret-file 
 to read the same path through serve's bounded startup reader; unset the direct key variable entirely.
 Neither form passes the key to children. Restart `serve` after rotating the file.
 
+`serve` captures the App ID, installation ID and key or key-file setting, plus all four ambient GitHub
+token variables, before replacing its startup environment. Use the protected key file to avoid carrying
+the key contents in the 64 KiB handoff or retaining them in a container's PID 1 environment. See
+[startup secret handling](operations.md#startup-secret-handling) for failure messages and limitations.
+
 Metronome validates configuration before serving and mints installation tokens on demand. It caches and
 refreshes the full and read-only tokens independently for each installation. Tokens normally last an hour;
 Metronome refreshes about ten minutes early (half the lifetime for shorter tokens). Transient request failures
@@ -74,8 +79,10 @@ Azure DevOps or another HTTP source, runs without a GitHub token: the App settin
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
 the round before the child starts. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
-Setting `github_permissions` does not supply an owner. Limit mode and authentication without an App do not
-require an owner; in limit mode a child with no owner can get either token kind for the configured installation.
+Setting `github_permissions` does not supply an owner. In discovery mode, a stored registered intake
+command gets no GitHub token unless it sets `github_owner` or names an owner in its arguments.
+In limit mode it gets the configured installation's token even without an owner. Authentication without
+an App does not require an owner.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;
