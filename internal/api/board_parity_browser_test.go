@@ -971,6 +971,9 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 	})()`)
 	page.key("Escape")
 	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": 1, "y": 1}, true)
+	page.eval(`document.activeElement?.blur(); true`)
+	page.waitFor(`!document.querySelector('[role="tooltip"]')`)
 
 	const pollButton = `[data-stage="review"] button[aria-label="Review loop health"]`
 	var point struct{ X, Y float64 }
@@ -981,7 +984,7 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 		return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
 	})()`), &point)
 	page.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": point.X, "y": point.Y}, true)
-	page.waitFor(`document.querySelector('[role="tooltip"]')?.textContent.includes('Failing: GitHub polling')`)
+	page.waitFor(`[...document.querySelectorAll('[role="tooltip"]')].some(tip => tip.textContent.includes('Failing: GitHub polling'))`)
 	page.click(pollButton)
 	page.waitFor(`(() => {
 		const dialog = document.querySelector('[role="dialog"]');
