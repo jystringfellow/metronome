@@ -114,6 +114,8 @@ tools. Keep organisation-specific scripts, configuration and credentials outside
 
 ## Verify a release
 
+This Cosign identity matches tag releases, not images published by pushes to main.
+
 ```sh
 cosign verify \
   --certificate-identity-regexp '^https://github.com/jystringfellow/metronome/\.github/workflows/release\.yml@refs/tags/v' \
@@ -142,10 +144,9 @@ docker build --build-arg VERSION="$version" --build-arg COMMIT="$commit" \
   -t metronome .
 ```
 
-The build context excludes `.git`. With no build args the binary reports `version: "devel"`,
-`commit: ""`, and `modified: null`. Published images built with this Dockerfile but without a stamping
-workflow also report an empty commit and unknown modified state. Stamping begins with the first image
-published by the updated workflow.
+The build context excludes `.git`. Default local builds without build args report `version: "devel"`,
+`commit: ""`, and `modified: null`. Older published images built with build reporting but before the
+release workflow began stamping also have no verifiable commit or modified state.
 
 To exercise the native image export and the two-platform OCI export with SBOM and provenance,
 run `METRONOME_TEST_IMAGE_BUILD=1 go test -count=1 -timeout=30m -run '^TestContainerBuild$' ./cmd/metronome`.
