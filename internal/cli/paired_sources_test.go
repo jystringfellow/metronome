@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -106,7 +107,13 @@ func pairedMetronome(args []string) (int, error) {
 	if err := appendConnectorLog("rounds", round); err != nil {
 		return 0, err
 	}
-	return cli.RunWithDeps(context.Background(), args, os.Stdout, os.Stderr, deps), nil
+	code := cli.RunWithDeps(context.Background(), args, os.Stdout, os.Stderr, deps)
+	if code != 0 && slices.ContainsFunc(round.Batch, func(record flow.Transition) bool {
+		return record.Ref == "acme/app#4"
+	}) && fileExists(filepath.Join(os.Getenv("EXAMPLE_FIXTURES"), "writer-blocked")) {
+		return code, os.WriteFile(filepath.Join(os.Getenv("EXAMPLE_FIXTURES"), "writer-returned"), nil, 0600)
+	}
+	return code, nil
 }
 
 func fakeConnectorProvider(provider string, args []string) (int, error) {
@@ -223,6 +230,7 @@ func fakePairedGitHub(args []string) (int, error) {
 			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 				return 0, err
 			}
+			signal.Ignore(syscall.SIGTERM)
 			if err := os.WriteFile(filepath.Join(dir, "writer-blocked"), nil, 0600); err != nil {
 				return 0, err
 			}
@@ -802,8 +810,11 @@ func TestServePairedSources(t *testing.T) {
 	waitFor(t, func() bool {
 		return slices.ContainsFunc(board().Items, func(it flow.Item) bool { return it.Ref == "acme/lib#1" })
 	})
-	if fileExists(filepath.Join(dir, "overlap")) || fileExists(filepath.Join(dir, "app-4-claim")) || previous >= blockedSeq {
-		t.Fatal("replacement overlapped an old writer or committed its blocked claim")
+	if !fileExists(filepath.Join(dir, "writer-returned")) || fileExists(filepath.Join(dir, "overlap")) {
+		t.Fatal("replacement did not wait for the canceled publisher and its provider child")
+	}
+	if fileExists(filepath.Join(dir, "app-4-claim")) || previous >= blockedSeq {
+		t.Fatal("replacement committed the blocked claim")
 	}
 	for _, item := range board().Items {
 		if item.Ref == "acme/app#5" && item.Status != flow.ItemShelved || item.Ref == "acme/app#4" && item.Status != flow.ItemExecuting {

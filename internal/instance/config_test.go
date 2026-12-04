@@ -1140,11 +1140,11 @@ func TestDispatcherConfig(t *testing.T) {
 	if got.Actor != "pat" || !got.Assigned || got.Concurrency != 1 || got.MaxFailures != 3 || got.Stage != "execute" || got.Interval() != 5*time.Minute || got.Idle != "30s" || got.MaxIdle != "5m" {
 		t.Fatal(got)
 	}
-	release, err := parse(base + `,"stage":"release"}`)
-	if err != nil || release.Workstreams[0].Dispatch[0].Stage != "release" {
+	release, err := parse(base + `,"stage":"release","remote":true}`)
+	if err != nil || release.Workstreams[0].Dispatch[0].Stage != "release" || !release.Workstreams[0].Dispatch[0].Remote {
 		t.Fatal(release, err)
 	}
-	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"release","open_pr":true`, `"stage":"release","remote":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
+	for _, extra := range []string{`"concurrency":0`, `"concurrency":65`, `"max_failures":0`, `"every":"bad"`, `"idle":"0s"`, `"max_idle":"1s"`, `"poll":"2s"`, `"remote":true,"poll":"bad"`, `"stage":"plan","open_pr":true`, `"stage":"release","open_pr":true`, `"stage":"other"`, `"pr_base":"trunk"`, `"draft":true`, `"unknown":1`} {
 		if _, err := parse(base + "," + extra + "}"); err == nil {
 			t.Fatal(extra)
 		}

@@ -23,6 +23,7 @@ type Auth struct {
 	Scopes               []string        `json:"scopes"`
 	AnonymousReads       bool            `json:"anonymous_reads"`
 	BoardOrigin          string          `json:"board_origin,omitempty"`
+	RequireEmailVerified bool            `json:"require_email_verified,omitempty"`
 	BoardSignInTimeout   json.RawMessage `json:"board_sign_in_timeout,omitempty"`
 	TrustedProxies       []string        `json:"trusted_proxies,omitempty"`
 	boardSignInDuration  time.Duration

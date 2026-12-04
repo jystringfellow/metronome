@@ -24,6 +24,7 @@ Metronome is a design and an early proof of concept.
 - [docs/intake.md](docs/intake.md): writing source commands for scheduled intake and publishing.
 - [docs/manager.md](docs/manager.md): writing and running a scheduled backlog manager.
 - [docs/notify.md](docs/notify.md): notifying people about open asks and PR review waits.
+- [docs/slack.md](docs/slack.md): verified Slack delivery of link-only proposal notices.
 - [docs/team-notify.md](docs/team-notify.md): telling the repository's owning team about recorded PRs.
 - [docs/github-app.md](docs/github-app.md): using an installation identity for GitHub integrations.
 - [docs/authentication.md](docs/authentication.md): OIDC for hosted APIs, CLI sign-in and run-scoped tokens.
@@ -55,8 +56,12 @@ respectively, so the tracker can reject a stale confirmation. Assignment and ask
 `GET /v1/handoffs/{id}/take-back/preview` routes. They send the confirmed IDs as `expected`; the tracker
 rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.
 An owner or named approver can send back a pending plan they did not propose (except backlog-authored plans).
-An owner can also send back an auto-approved plan before any slice is claimed or has a PR.
+An owner can also send back an auto-approved plan that was not authored in the backlog, before any slice is
+claimed or has a PR.
 Each action needs confirmation in an MCP client that can show a form; changed details require a fresh confirmation.
+With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
+them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client
+grants no new permission: it lets the client send the request, and the tracker decides whether you can act.
 Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 

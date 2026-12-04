@@ -124,7 +124,7 @@ func runItemWrite(t *testing.T, env *env, version string, test itemWriteTest) *m
 }
 
 func TestMCPItemOwnerConfirmation(t *testing.T) {
-	for _, variant := range []string{"success", "former owner", "same owner", "decline", "cancel"} {
+	for _, variant := range []string{"success", "pending proposal", "former owner", "same owner", "decline", "cancel"} {
 		t.Run(variant, func(t *testing.T) {
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
@@ -135,6 +135,24 @@ func TestMCPItemOwnerConfirmation(t *testing.T) {
 			check(raiseItemAsk(ctx, engine, item, "Item question?", "pat"))
 			check(raiseItemAsk(ctx, engine, slice, "Slice question?", "pat"))
 			check(raiseItemAsk(ctx, engine, slice, "Excluded question?", "lee"))
+			var proposalID string
+			if variant == "pending proposal" {
+				var flagID string
+				for _, ask := range env.board().Flags {
+					if ask.Question == "Item question?" {
+						flagID = ask.ID
+						break
+					}
+				}
+				result, err := engine.ProposeAction(flow.WithAuth(ctx, "https://login.example.com", "bot-id"), "bot", "", flow.ProposalRequest{
+					Kind: flow.ProposalAnswer, FlagID: flagID, Args: json.RawMessage(`{"answer":"Use JSON"}`),
+				})
+				check(result, err)
+				proposalID = result.ProposalID
+				if proposalID == "" {
+					t.Fatal("missing pending proposal ID")
+				}
+			}
 			before := engine.LastSeq()
 			test := itemWriteTest{tool: "change_owner", args: map[string]any{"item_id": "I1", "owner": "sam"},
 				shown:  []string{`"Export" (I1, executing)`, "Current owner: pat", "New owner: sam", "on item I1", "on slice I1.1", "Item question?", "Slice question?", "close as stale"},
@@ -155,8 +173,19 @@ func TestMCPItemOwnerConfirmation(t *testing.T) {
 					}
 				}
 			}
-			runItemWrite(t, env, "", test)
-			owner := map[string]string{"success": "sam", "former owner": "lee"}[variant]
+			result := runItemWrite(t, env, "", test)
+			if proposalID != "" {
+				output := result.StructuredContent.(map[string]any)
+				if _, exists := output["proposal_id"]; exists {
+					t.Fatalf("owner change returned a proposal ID: %+v", output)
+				}
+				engine.View(func(state *flow.State) {
+					if proposal := state.Proposal(proposalID); proposal == nil || proposal.Status != "stale" {
+						t.Errorf("owner change did not close proposal as stale: %+v", proposal)
+					}
+				})
+			}
+			owner := map[string]string{"success": "sam", "pending proposal": "sam", "former owner": "lee"}[variant]
 			if owner == "" {
 				owner = "pat"
 				assertItemEventsAbsent(t, engine, before, flow.EvItemOwnerChanged, flow.EvActionClosed)

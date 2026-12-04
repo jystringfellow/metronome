@@ -28,17 +28,24 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirmed := []string{"answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan",
-		"finish_release", "hand_off", "merge_pr", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff", "unassign_runner"}
+	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
+		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "hand_off", "merge_pr",
+		"propose_action", "remove_rule", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
+		"take_back_handoff", "unassign_runner", "unshare_rule", "withdraw_proposal"}
+	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		if slices.Contains(readOnly, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+			t.Errorf("%s is not annotated read-only", tool.Name)
+		}
 		if slices.Contains(confirmed, tool.Name) && (tool.Annotations == nil || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint) {
 			t.Errorf("%s must advertise destructiveHint: true", tool.Name)
 		}
 	}
 	slices.Sort(got)
 	want := append([]string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}, confirmed...)
+	want = append(want, readOnly...)
 	slices.Sort(want)
 	if !slices.Equal(got, want) || peer.close() != 0 {
 		t.Fatal(got, peer.stderr.String())
@@ -301,6 +308,22 @@ func TestMCPHandoffAndPlanStartPostReadRaces(t *testing.T) {
 				if handoff {
 					_, mutationErr = engine.Assign(t.Context(), "pat", "", "I1", "desk")
 				} else {
+					body, err := request.GetBody()
+					if err != nil {
+						return nil, err
+					}
+					defer body.Close()
+					var start api.PlanStartRequest
+					if err := json.NewDecoder(body).Decode(&start); err != nil {
+						return nil, err
+					}
+					want := &flow.PlanStartAuthored{}
+					if variant == "authored suppressed" {
+						want.Propose, want.Slices = true, entry.Slices
+					}
+					if start.ItemID != "I1" || !reflect.DeepEqual(start.ExpectedAuthored, want) {
+						return nil, fmt.Errorf("start for %q sent expected_authored %+v, want %+v for I1", start.ItemID, start.ExpectedAuthored, want)
+					}
 					entry.Started = "Active"
 					if variant == "authored now eligible" {
 						entry.Started = ""
@@ -915,13 +938,13 @@ func boardResponse(t *testing.T, board api.Board) *http.Response {
 
 func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"start status", "authored scope", "authored intake", "drop status", "drop run", "drop revision", "pending send-back revision"} {
+		for _, variant := range []string{"start status", "authored scope", "authored removed", "authored added", "authored intake", "drop status", "drop run", "drop revision", "pending send-back revision"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
-				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app", Criteria: []string{"Keep record order"}}}
 				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
-				if strings.HasPrefix(variant, "authored") {
+				if strings.HasPrefix(variant, "authored ") && variant != "authored added" {
 					entry.Slices = specs
 				}
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -951,9 +974,16 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 					if req.Method == http.MethodPost {
 						t.Errorf("stale confirmation sent POST %s", req.URL.Path)
 					}
-					if variant == "authored scope" && req.URL.Path == "/v1/board" && changed.Load() {
+					if strings.HasPrefix(variant, "authored ") && variant != "authored intake" && req.URL.Path == "/v1/board" && changed.Load() {
 						board := env.board()
-						board.Items[0].PlannedSlices[0].Notes = "Revised scope"
+						switch variant {
+						case "authored scope":
+							board.Items[0].PlannedSlices[0].Criteria[0] = "Sort records"
+						case "authored removed":
+							board.Items[0].PlannedSlices = nil
+						case "authored added":
+							board.Items[0].PlannedSlices = specs
+						}
 						return boardResponse(t, board), nil
 					}
 					return transport.RoundTrip(req)

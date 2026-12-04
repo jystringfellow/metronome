@@ -210,6 +210,8 @@ func boardAction(r *http.Request) bool {
 		return action == "plan/approve" || action == "plan/send-back" || action == "assign" || action == "unassign"
 	case "flags":
 		return action == "resolve"
+	case "proposals":
+		return action == "confirm" || action == "decline"
 	default:
 		return false
 	}
@@ -223,7 +225,8 @@ func boardRead(r *http.Request) bool {
 	case "/v1/whoami", "/v1/board", "/v1/events", "/v1/workstreams":
 		return true
 	}
-	return false
+	id, ok := strings.CutPrefix(r.URL.Path, "/v1/proposals/")
+	return ok && id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 }
 
 func boardFingerprint(r *http.Request, req any) (string, error) {

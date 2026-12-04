@@ -399,7 +399,8 @@ func TestLoopManagementValidatesDefinitions(t *testing.T) {
 		{base + "/sources", `{"name":"alpha","command":"example"}`},
 		{base + "/dispatchers", `{"name":"beta","command":"example","runner":"example"}`},
 		{base + "/dispatchers", `{"name":"remote","command":"example","runner":"example","remote":true}`},
-		{base + "/dispatchers", `{"name":"release","command":"example","runner":"example","stage":"release"}`},
+		{base + "/dispatchers", `{"name":"release","command":"example","runner":"example","stage":"release","remote":true}`},
+		{base + "/dispatchers/remote", `{"stage":"release"}`},
 	} {
 		if rec := post(setup.path, setup.body); rec.Code != http.StatusOK {
 			t.Fatalf("setup %s: %d: %s", setup.path, rec.Code, rec.Body)
@@ -413,9 +414,7 @@ func TestLoopManagementValidatesDefinitions(t *testing.T) {
 		{"dispatcher add", "/dispatchers", `{"name":"new","command":["printf"],"runner":"example"}`, raw},
 		{"dispatcher set", "/dispatchers/beta", `{"command":["printf"]}`, raw},
 		{"nested parameter", "/dispatchers", `{"name":"new","command":"example","runner":"example","params":{"command":[1]}}`, "invalid or unknown management fields"},
-		{"release with remote", "/dispatchers", `{"name":"new","command":"example","runner":"example","stage":"release","remote":true}`, "remote is not supported for stage release"},
 		{"release with open PR", "/dispatchers", `{"name":"new","command":"example","runner":"example","stage":"release","open_pr":true}`, "open-pr requires stage execute"},
-		{"remote changed to release", "/dispatchers/remote", `{"stage":"release"}`, "remote is not supported for stage release"},
 		{"open PR added to release", "/dispatchers/release", `{"open_pr":true}`, "open-pr requires stage execute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -437,8 +436,8 @@ func TestLoopManagementValidatesDefinitions(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &dispatchers); rec.Code != http.StatusOK || err != nil {
 		t.Fatalf("list dispatchers: %d: %s (%v)", rec.Code, rec.Body, err)
 	}
-	if len(dispatchers) != 3 || dispatchers[1].Name != "release" || dispatchers[1].Stage != "release" || dispatchers[1].OpenPR ||
-		dispatchers[2].Name != "remote" || dispatchers[2].Stage != "execute" || !dispatchers[2].Remote {
+	if len(dispatchers) != 3 || dispatchers[1].Name != "release" || dispatchers[1].Stage != "release" || !dispatchers[1].Remote || dispatchers[1].OpenPR ||
+		dispatchers[2].Name != "remote" || dispatchers[2].Stage != "release" || !dispatchers[2].Remote {
 		t.Fatalf("unexpected stored dispatchers: %+v", dispatchers)
 	}
 }

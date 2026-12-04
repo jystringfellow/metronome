@@ -93,9 +93,6 @@ func (a *app) parseRun(fs *flag.FlagSet, options *runOptions, args []string) err
 	if options.stage != "execute" && options.stage != "plan" && options.stage != "release" {
 		return usagef("--stage must be execute, plan or release")
 	}
-	if options.remote && options.stage == "release" {
-		return usagef("--remote is not supported with --stage release")
-	}
 	if !options.openPR && (set["pr-base"] || set["draft"]) {
 		return usagef("--pr-base and --draft require --open-pr")
 	}
@@ -143,9 +140,13 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 	path := "/v1/runs/" + record.RunID
 	runBrief := brief{resumed: true}
 	var plan api.PlanningBrief
+	var release api.ReleaseBrief
 	var destination any = &runBrief.Brief
-	if record.Stage == "plan" {
+	switch record.Stage {
+	case "plan":
 		destination = &plan
+	case "release":
+		destination = &release
 	}
 	if err := a.client.Get(ctx, path+"/brief", destination); err != nil {
 		if serviceStopping(ctx) && errors.Is(err, ctx.Err()) {
@@ -153,8 +154,11 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 		}
 		return result, err
 	}
-	if record.Stage == "plan" {
+	switch record.Stage {
+	case "plan":
 		runBrief.Brief = api.PlanBriefClaim(plan.Claim).WithPlan(plan)
+	case "release":
+		runBrief.Brief = api.ReleaseBriefClaim(release.Claim).WithRelease(release)
 	}
 	files, env, cleanup, err := a.prepareRun(runBrief, options)
 	if err != nil {
@@ -703,7 +707,14 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			report, err := readReleaseReport(branch)
 			if err != nil {
 				replyErr = err
+				const note = "invalid release report in $METRONOME_RELEASE_FILE"
 				fmt.Fprintln(a.errOut, "metronome run: invalid release report:", err)
+				operation = newRunClose(b.Claim.RunID, "", note)
+				if remoteRef != "" {
+					noteCtx, stopNote := context.WithTimeout(ctx, closeAttemptTimeout)
+					_ = a.client.Post(noteCtx, "/v1/runs/"+b.Claim.RunID+"/heartbeat", "", api.ReportRequest{Note: note}, nil)
+					stopNote()
+				}
 			} else {
 				operation = runClose{runID: b.Claim.RunID, action: "release-report", target: b.Claim.RunID, wanted: "report release", message: "reported " + report.Outcome + " for " + b.Claim.ItemID, body: report}
 			}

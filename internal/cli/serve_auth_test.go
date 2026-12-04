@@ -17,6 +17,29 @@ import (
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 )
 
+func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
+	issuer := oidctest.New(t)
+	app := &app{errOut: io.Discard}
+	config := &instance.Auth{Issuer: issuer.URL, Audience: "metronome", ActorClaim: "email", ActorDomain: "example.com", RequireEmailVerified: true}
+	options := app.serviceAuth(t.Context(), config)
+	claims := map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "example-id", "email": "Pat@EXAMPLE.COM"}
+	authenticate := func() (string, error) {
+		identity, err := options.Authenticator.Authenticate(t.Context(), oidctest.Sign(t, "RS256", "first", claims))
+		return identity.Actor, err
+	}
+	if _, err := authenticate(); err == nil {
+		t.Fatal("service accepted a signed token with no email_verified")
+	}
+	claims["email_verified"] = "true"
+	if _, err := authenticate(); err == nil {
+		t.Fatal("service accepted a non-boolean email_verified")
+	}
+	claims["email_verified"] = true
+	if who, err := authenticate(); err != nil || who != "Pat" {
+		t.Fatalf("service changed the verified actor: %q, %v", who, err)
+	}
+}
+
 func TestServiceAuthBoardOrigin(t *testing.T) {
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}

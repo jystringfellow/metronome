@@ -207,8 +207,10 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
   const cards = (entries: Array<Item | Slice>) => entries.map(entry => <ItemCard key={entry.id} {...{ lookup, selection, changes }}
     {...('item_id' in entry ? { item: lookup.items.get(entry.item_id)!, slice: entry } : { item: entry })} />);
   function collapse(key: string, title: string, entries: Array<Item | Slice>) {
-    return <Accordion disableGutters elevation={0} data-key={key} slotProps={{ transition: { unmountOnExit: true } }}>
-      <AccordionSummary>{title}</AccordionSummary><AccordionDetails><Stack spacing={1}>{cards(entries)}</Stack></AccordionDetails>
+    return <Accordion disableGutters elevation={0} data-key={key} slotProps={{ transition: { unmountOnExit: true } }}
+      sx={{ bgcolor: 'transparent', border: '1px dashed var(--border)', borderRadius: 'var(--radius-m)', '&::before': { display: 'none' } }}>
+      <AccordionSummary sx={{ minHeight: 40, fontSize: '0.8125rem', color: 'var(--muted)' }}>{title}</AccordionSummary>
+      <AccordionDetails sx={{ pt: 0 }}><Stack spacing={1}>{cards(entries)}</Stack></AccordionDetails>
     </Accordion>;
   }
   return <Stack id="columns" direction="row" gap={2} sx={{ overflowX: 'auto', pb: 2,
@@ -221,13 +223,16 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       const [allPrimary, allSecondary] = totals[index];
       const shown = stage === 'Ready' ? primary.slice(0, 20) : primary;
       return <Paper key={stage} data-stage={key} role="group" aria-label={`${stage}: ${used} of ${limit} used`}
-        elevation={0} sx={{ flex: '1 0 210px', minWidth: 0, p: 1.5, bgcolor: theme => theme.palette.surface2,
+        elevation={0} sx={{ flex: '1 0 220px', minWidth: 0, p: 1.5, bgcolor: theme => theme.palette.surface2,
+          border: '1px solid var(--border)',
           '@media (max-width: 767px)': { flexBasis: 'auto' } }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center">
-          <Typography id={`stage-${key}`} component="h2" variant="h6">{stage}</Typography>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
+          <Typography id={`stage-${key}`} component="h2" variant="h6" sx={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text)' }}>
+            {stage}
+          </Typography>
           <CapacityChip stream={workstream} stage={stage} />
         </Stack>
-        <Stack spacing={1} mt={1}>
+        <Stack spacing={1} mt={1.25}>
           {(selection.label || selection.filter === 'mine') && <Typography color="text.secondary">
             Showing {primary.length + secondary.length} of {allPrimary.length + allSecondary.length}
           </Typography>}
