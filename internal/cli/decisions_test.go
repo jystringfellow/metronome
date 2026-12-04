@@ -17,7 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const decisionPlan = `{"slices":[{"title":"Export","repo":"acme/app"}],"decisions":[{"question":"Which label?","assumed":"Export"},{"question":"Which format?","assumed":"CSV","affects":[1]}]}`
+const decisionPlan = `{"slices":[{"title":"Export","repo":"acme/app"}],"decisions":[{"question":"Which label?","assumed":"Export"},{"question":"Which format?","options":["CSV","JSON"],"assumed":"CSV","affects":[1]}]}`
 
 func TestPlanProposeParsing(t *testing.T) {
 	const array = `[{"title":"Export","repo":"acme/app"}]`
@@ -134,7 +134,7 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 	t.Run("replacement while confirming", func(t *testing.T) {
 		env := mcpDecisionPlan(t)
 		revision := env.board().Items[0].ProposalRevision
-		file := env.file("replacement.json", json.RawMessage(strings.ReplaceAll(decisionPlan, `"CSV"`, `"JSON"`)))
+		file := env.file("replacement.json", json.RawMessage(strings.Replace(decisionPlan, `"assumed":"CSV"`, `"assumed":"JSON"`, 1)))
 		var replacementEvents string
 		peer := startMCPWith(t, env.deps(), mcpClientOptions{
 			caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
@@ -186,10 +186,11 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 		if len(forms) != 0 || posted.Revision != nil || env.board().Items[0].ProposalRevision != revision {
 			t.Fatal(forms, posted)
 		}
-		overrides := []flow.DecisionOverride{{Decision: 1, Answer: "Download"}}
-		peer.ok("approve_plan", map[string]any{"item_id": "I1", "revision": revision, "decisions": overrides}, nil)
+		overrides := []flow.DecisionOverride{{Decision: 2, Answer: "CSV"}, {Decision: 1, Answer: "Download"}}
+		peer.ok("approve_plan", map[string]any{"item_id": "I1", "decisions": overrides}, nil)
+		want := []flow.DecisionOverride{overrides[1], overrides[0]}
 		if len(forms) != 1 || !strings.Contains(forms[0], "Decision 1: Which label?\nAssumed: Export\nAnswer: Download") ||
-			!strings.Contains(forms[0], "Decision 2: Which format?\nAssumed: CSV") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, overrides) {
+			!strings.Contains(forms[0], "Decision 2: Which format?\nAssumed: CSV\nAnswer: CSV") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, want) {
 			t.Fatal(forms, posted)
 		}
 	})
@@ -208,30 +209,55 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
-	t.Run("get_item if registered", func(t *testing.T) {
+	t.Run("get_item shows pending and recorded decisions", func(t *testing.T) {
 		env := mcpDecisionPlan(t)
 		peer := startMCP(t, env.deps(), mcpArgs("pat")...)
 		tools, err := peer.session.ListTools(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		registered := 0
 		for _, tool := range tools.Tools {
-			if tool.Name != "get_item" {
-				continue
-			}
-			check := func(key string) {
-				t.Helper()
-				var out json.RawMessage
-				peer.ok("get_item", map[string]any{"item_id": "I1"}, &out)
-				if !strings.Contains(string(out), `"`+key+`"`) {
-					t.Fatalf("missing %s: %s", key, out)
+			if tool.Name == "get_item" {
+				registered++
+				if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+					t.Fatal("get_item must be read-only")
 				}
 			}
-			check("proposal_decisions")
-			env.ok("pat", "plan", "approve", "I1")
-			check("decisions")
-			return
 		}
-		t.Skip("get_item is not registered on this base")
+		if registered != 1 {
+			t.Fatalf("got %d get_item registrations, want 1", registered)
+		}
+		type decisionsView struct {
+			ProposalDecisions []flow.PlanDecision   `json:"proposal_decisions"`
+			Decisions         []flow.DecisionAnswer `json:"decisions"`
+		}
+		read := func() decisionsView {
+			t.Helper()
+			var out struct{ Item decisionsView }
+			peer.ok("get_item", map[string]any{"item_id": "I1"}, &out)
+			return out.Item
+		}
+		pending := read()
+		want := []flow.PlanDecision{
+			{Question: "Which label?", Assumed: "Export"},
+			{Question: "Which format?", Options: []string{"CSV", "JSON"}, Assumed: "CSV", Affects: []int{1}},
+		}
+		if !reflect.DeepEqual(pending.ProposalDecisions, want) || len(pending.Decisions) != 0 {
+			t.Fatalf("unexpected pending decisions: %+v", pending)
+		}
+		revision := strconv.FormatInt(env.board().Items[0].ProposalRevision, 10)
+		env.ok("pat", "plan", "approve", "I1", "--revision", revision, "--decide", "1=Download")
+		approved := read()
+		if len(approved.ProposalDecisions) != 0 || len(approved.Decisions) != len(want) {
+			t.Fatalf("unexpected approved decisions: %+v", approved)
+		}
+		for index, decision := range approved.Decisions {
+			answer := []string{"Download", "CSV"}[index]
+			if decision.Question != want[index].Question || decision.Assumed != want[index].Assumed ||
+				decision.Answer != answer || decision.AnsweredBy != "pat" || decision.AnsweredAt.IsZero() || !reflect.DeepEqual(decision.Affects, want[index].Affects) {
+				t.Fatalf("unexpected recorded decision %d: %+v", index+1, decision)
+			}
+		}
 	})
 }

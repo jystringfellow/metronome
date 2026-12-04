@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -35,8 +37,41 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 		}
 	}
 	check(confirmedTool(session, "answer_ask", prepareAnswer, commitAnswer)(ctx, request, answerAskInput{}))
-	check(confirmedTool(session, "approve_plan", prepareApproval, commitApproval)(ctx, request, planInput{}))
-	check(confirmedTool(session, "send_back_plan", prepareSendBack, commitSendBack)(ctx, request, sendBackInput{}))
+	check(confirmedTool(session, "approve_plan", prepareApproval, commitApproval)(ctx, request, approvePlanInput{}))
+	check(confirmedTool(session, "send_back_plan", prepareSendBack, commitSendBack)(ctx, request, sendBackInput{ItemID: "I1"}))
+	check(session.startPlan(ctx, request, itemInput{ItemID: "I1"}))
+	check(confirmedTool(session, "drop_plan", prepareDropPlan, commitDropPlan)(ctx, request, itemInput{ItemID: "I1"}))
 	check(confirmedTool(session, "sign_off_release", prepareSignoff, commitSignoff)(ctx, request, inboxAskInput{}))
 	check(confirmedTool(session, "merge_pr", session.prepareMerge, session.commitMerge)(ctx, request, mergeInput{}))
+}
+
+func TestMCPCommitResult(t *testing.T) {
+	for _, test := range []struct {
+		status string
+		types  []string
+	}{
+		{"plan_declined", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvPlanDeclined}},
+		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
+		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},
+		{"sent_back", []string{flow.EvPlanSentBack}},
+	} {
+		t.Run(test.status, func(t *testing.T) {
+			for _, duplicate := range []bool{false, true} {
+				result := flow.Result{Duplicate: duplicate}
+				var events []mcpEvent
+				for index, kind := range test.types {
+					seq := int64(index + 1)
+					result.Events = append(result.Events, flow.Event{Seq: seq, Type: kind})
+					events = append(events, mcpEvent{Seq: seq, Type: kind})
+				}
+				want := map[string]any{"changed": true, "status": test.status, "events": events}
+				if duplicate {
+					want["duplicate"] = true
+				}
+				if got := mcpCommitResult(result); !reflect.DeepEqual(got, want) {
+					t.Fatalf("got %+v, want %+v", got, want)
+				}
+			}
+		})
+	}
 }

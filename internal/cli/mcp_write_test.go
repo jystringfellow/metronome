@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
@@ -31,7 +33,7 @@ func TestMCPWriteToolSurface(t *testing.T) {
 		got = append(got, tool.Name)
 	}
 	slices.Sort(got)
-	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_work", "get_brief", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "submit_work"}
+	want := []string{"answer_ask", "approve_plan", "ask_human", "drop_plan", "drop_work", "get_brief", "get_item", "list_work", "merge_pr", "my_inbox", "next_work", "propose_plan", "renew", "report", "send_back_plan", "sign_off_release", "start_plan", "submit_work"}
 	if !slices.Equal(got, want) || peer.close() != 0 {
 		t.Fatal(got, peer.stderr.String())
 	}
@@ -158,6 +160,18 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)},
 		{Ref: "ACME-2", Title: "Foundation", Owner: "pat"},
 	}))
+	if tool == "start_plan" {
+		stream := e.board().Workstreams[0]
+		scenario.args = map[string]any{"item_id": "I1"}
+		scenario.msg = fmt.Sprintf("Start planning \"Export\" (I1)?\nRef: ACME-1\nWorkstream: default\nOwner: pat\nPredicted tier: 2\nPlan usage: 0/%d", stream.Limits.Plan)
+		return scenario
+	}
+	if tool == "drop_plan" {
+		check(eng.StartPlan(ctx, "pat", "", "", "I1"))
+		scenario.args = map[string]any{"item_id": "I1"}
+		scenario.msg = "Drop the plan for \"Export\" (I1)?"
+		return scenario
+	}
 	if tool == "answer_ask" {
 		result, err := eng.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat")
 		check(result, err)
@@ -166,7 +180,7 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		scenario.msg = fmt.Sprintf("Answer ask %s?\nQuestion: \"Which format?\"", flag.ID)
 		return scenario
 	}
-	if tool == "approve_plan" {
+	if tool == "approve_plan" || tool == "pending_decline" {
 		check(eng.StartPlan(ctx, "pat", "", "", "I1"))
 		check(eng.ProposePlan(ctx, "planner", "", "I1", writeSpec, ""))
 		item := e.board().Items[0]
@@ -174,6 +188,11 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		scenario.msg = fmt.Sprintf("Approve plan for \"Export\" (I1)?\nRevision: %d\nTier: 2", item.ProposalRevision) +
 			"\n\nSlice 1: \"Export API\"\nRepo: acme/app\nCriteria: [\"Exports records\"]\nNotes: \"Use CSV\"\nApprovers: [\"rev\"]\nAfter: []\nAfter items: [\"ACME-2\"]" +
 			"\n\nSlice 2: \"Docs\"\nRepo: acme/docs\nCriteria: [\"Document CSV\"]\nNotes: \"Include examples\"\nApprovers: [\"sam\"]\nAfter: [1]\nAfter items: []"
+		if tool == "pending_decline" {
+			scenario.msg = strings.Replace(scenario.msg, "Approve plan", "Decline the pending plan", 1)
+			scenario.msg = strings.Replace(scenario.msg, "\nTier:", "\nPredicted tier:", 1)
+			scenario.edit, scenario.args["reason"] = "reason", "Draft"
+		}
 		return scenario
 	}
 	check(eng.SetPlanGate(ctx, "operator", "", "default", flow.PlanGate{Approval: "never"}))
@@ -255,7 +274,7 @@ func assertNoWrite(t *testing.T, scenario writeScenario, after int64) {
 
 func TestMCPConfirmedWrites(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, kind := range []string{"answer_ask", "notice", "approve_plan", "send_back_plan", "sign_off_release", "merge_pr"} {
+		for _, kind := range []string{"answer_ask", "notice", "approve_plan", "send_back_plan", "pending_decline", "start_plan", "drop_plan", "sign_off_release", "merge_pr"} {
 			for _, action := range []string{"accept", "decline", "cancel", "no-capability", "url-only"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", version, kind, action), func(t *testing.T) {
 					scenario := writeFixture(t, kind)
@@ -278,7 +297,10 @@ func TestMCPConfirmedWrites(t *testing.T) {
 					if kind == "notice" {
 						tool = "answer_ask"
 					}
-					forms := make(chan mcp.ElicitParams, 1)
+					if kind == "pending_decline" {
+						tool = "send_back_plan"
+					}
+					forms := make(chan mcp.ElicitParams, 2)
 					options := mcpClientOptions{version: version, caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
 						elicit: func(_ context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 							forms <- *request.Params
@@ -329,7 +351,34 @@ func TestMCPConfirmedWrites(t *testing.T) {
 						t.Fatalf("%s result: %+v", action, result)
 					}
 					if action != "accept" {
+						want := map[string]any{"changed": false, "outcome": map[string]string{"decline": "declined", "cancel": "cancelled"}[action]}
+						if !reflect.DeepEqual(structured, want) {
+							t.Fatalf("got %+v, want %+v", structured, want)
+						}
 						assertNoWrite(t, scenario, before)
+						if events := scenario.engine.EventsAfter(before, 0); len(events) != 0 {
+							t.Fatalf("%s appended %+v", action, events)
+						}
+						return
+					}
+					switch kind {
+					case "start_plan":
+						assertPlanToolEvents(t, scenario.engine, before, structured, "planning_started", flow.EvPlanStarted)
+						board := scenario.env.board()
+						if item := board.Items[0]; item.Status != flow.ItemPlanning || !item.HoldsPlan || item.PlanRunID != "" || len(board.PlanRuns) != 0 || strings.Contains(fmt.Sprint(structured), "token") {
+							t.Fatal(item, board.PlanRuns, structured)
+						}
+						peer.ok("drop_plan", scenario.args, nil)
+						return
+					case "drop_plan":
+						assertPlanToolEvents(t, scenario.engine, before, structured, "dropped", flow.EvPlanDropped)
+						if item := scenario.env.board().Items[0]; item.Status != flow.ItemDropped {
+							t.Fatal(item)
+						}
+						return
+					case "pending_decline":
+						assertPlanToolEvents(t, scenario.engine, before, structured, "plan_declined", flow.EvFlagResolved, flow.EvPlanDeclined)
+						assertPendingDeclined(t, scenario, before, "Edited in form", scenario.args["revision"].(int64))
 						return
 					}
 					assertConfirmedWrite(t, scenario, kind, before, structured)
@@ -342,6 +391,411 @@ func TestMCPConfirmedWrites(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func assertPlanToolEvents(t *testing.T, engine *flow.Engine, after int64, output map[string]any, status string, types ...string) {
+	t.Helper()
+	var stored, projected []string
+	for _, event := range engine.EventsAfter(after, 0) {
+		stored = append(stored, event.Type)
+	}
+	if events, ok := output["events"].([]any); ok {
+		for _, event := range events {
+			projected = append(projected, event.(map[string]any)["type"].(string))
+		}
+	}
+	if output["changed"] != true || output["status"] != status || !slices.Equal(stored, types) || !slices.Equal(projected, types) {
+		t.Fatalf("got %+v, stored %v; want %s and %v", output, stored, status, types)
+	}
+}
+
+func assertPendingDeclined(t *testing.T, scenario writeScenario, after int64, reason string, revision int64) {
+	t.Helper()
+	board := scenario.env.board()
+	item := board.Items[0]
+	if item.Status != flow.ItemPlanning || len(item.Proposal) != 0 || len(board.Slices) != 0 || !item.PlanSentBack || item.SendBackReason != reason || item.PlanRunID != "" {
+		t.Fatal(item, board.Slices)
+	}
+	for _, flag := range board.Flags {
+		if flag.Ask == flow.AskApprove {
+			t.Fatal("approval ask remains open", flag)
+		}
+	}
+	for _, event := range scenario.engine.EventsAfter(after, 0) {
+		if event.Type == flow.EvPlanDeclined {
+			var payload struct {
+				Revision int64  `json:"revision"`
+				Reason   string `json:"reason"`
+			}
+			if err := json.Unmarshal(event.Data, &payload); err != nil || payload.Revision != revision || payload.Reason != reason {
+				t.Fatal(string(event.Data), err)
+			}
+		}
+	}
+}
+
+func TestMCPStartPlanRequiresItemBeforeRequests(t *testing.T) {
+	deps := cli.Deps{HTTP: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+		return nil, fmt.Errorf("unexpected request")
+	})}}
+	peer := startMCPWith(t, deps, mcpClientOptions{elicit: acceptMCP}, mcpArgs("pat", "--write")...)
+	for _, args := range []map[string]any{{}, {"item_id": ""}, {"item_id": " \t"}} {
+		peer.fails("start_plan", args, "item_id")
+	}
+}
+
+func TestMCPPlanStartAndDropVariants(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, variant := range []string{"backlog", "not ready", "capacity", "PR-backed", "drop not planning", "drop pending", "drop run"} {
+			t.Run(version+"/"+variant, func(t *testing.T) {
+				env, engine := newWriteEnv(t)
+				ctx := t.Context()
+				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
+				if variant == "backlog" {
+					entry.Slices = []flow.SliceSpec{{Title: "Authored slice", Repo: "acme/app"}}
+				}
+				if variant == "PR-backed" {
+					entry.PRs = []string{"acme/app#7"}
+				}
+				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry, {Ref: "ACME-2", Title: "Other", Owner: "pat"}}))
+				tool, diagnostic := "start_plan", ""
+				var formText []string
+				switch variant {
+				case "backlog":
+					formText = []string{"backlog-authored slices", "Authored slice", "acme/app"}
+				case "not ready":
+					check(engine.StartPlan(ctx, "pat", "", "", "I1"))
+					diagnostic = "item I1 is planning, not ready"
+				case "capacity":
+					check(engine.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Plan: intp(1)}))
+					check(engine.StartPlan(ctx, "pat", "", "", "I2"))
+					diagnostic = "Plan in workstream default is at its limit of 1"
+				case "PR-backed":
+					diagnostic = "names PR acme/app#7; github poll adopts it"
+				case "drop not planning":
+					tool, diagnostic = "drop_plan", "item I1 is ready, not planning"
+				case "drop pending", "drop run":
+					tool = "drop_plan"
+					if variant == "drop pending" {
+						check(engine.StartPlan(ctx, "pat", "", "", "I1"))
+						check(engine.ProposePlan(ctx, "planner", "", "I1", writeSpec, ""))
+						board := env.board()
+						formText = []string{fmt.Sprintf("Pending proposal revision: %d", board.Items[0].ProposalRevision), board.Flags[0].ID, board.Flags[0].Question}
+					} else {
+						check(engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1"))
+						formText = []string{"Planning run to close: " + env.board().Items[0].PlanRunID}
+					}
+				}
+				before := engine.LastSeq()
+				peer := startMCPWith(t, env.deps(), mcpClientOptions{version: version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					if variant == "not ready" || variant == "drop not planning" {
+						t.Error("ineligible item opened a form")
+					}
+					for _, text := range formText {
+						if !strings.Contains(request.Params.Message, text) {
+							t.Errorf("form %q is missing %q", request.Params.Message, text)
+						}
+					}
+					return acceptMCP(ctx, request)
+				}}, mcpArgs("pat", "--write")...)
+				args := map[string]any{"item_id": "I1"}
+				if diagnostic != "" {
+					peer.fails(tool, args, diagnostic)
+					if engine.LastSeq() != before {
+						t.Fatal("refusal appended events", engine.EventsAfter(before, 0))
+					}
+					return
+				}
+				var output map[string]any
+				peer.ok(tool, args, &output)
+				board := env.board()
+				switch variant {
+				case "backlog":
+					assertPlanToolEvents(t, engine, before, output, "planning_started", flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised)
+					if item := board.Items[0]; item.Status != flow.ItemPlanning || len(item.Proposal) != 1 || len(board.Slices) != 0 || len(board.Flags) != 1 || board.Flags[0].Ask != flow.AskApprove {
+						t.Fatal(item, board.Flags, board.Slices)
+					}
+				case "drop pending":
+					assertPlanToolEvents(t, engine, before, output, "dropped", flow.EvFlagResolved, flow.EvPlanDropped)
+				case "drop run":
+					assertPlanToolEvents(t, engine, before, output, "dropped", flow.EvRunClosed, flow.EvPlanDropped)
+				}
+				if tool == "drop_plan" && (board.Items[0].Status != flow.ItemDropped || len(board.Flags) != 0 || len(board.PlanRuns) != 0) {
+					t.Fatal(board.Items[0], board.Flags, board.PlanRuns)
+				}
+			})
+		}
+	}
+}
+
+func TestMCPInboxPendingSendBackEligibility(t *testing.T) {
+	for _, authored := range []bool{true, false} {
+		name := "hand proposal"
+		if authored {
+			name = "authored backlog"
+		}
+		t.Run(name, func(t *testing.T) {
+			env, engine := newWriteEnv(t)
+			entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
+			specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+			if authored {
+				entry.Slices = specs
+			}
+			result, err := engine.SyncBacklog(t.Context(), "pat", "", "", []flow.BacklogItem{entry})
+			mustWrite(t, result, err)
+			forms := 0
+			peer := startMCPWith(t, env.deps(), mcpClientOptions{elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				forms++
+				return acceptMCP(ctx, request)
+			}}, mcpArgs("pat", "--write")...)
+			peer.ok("start_plan", map[string]any{"item_id": "I1"}, nil)
+			if !authored {
+				result, err := engine.ProposePlan(t.Context(), "planner", "", "I1", specs, "pat")
+				mustWrite(t, result, err)
+			}
+			var inbox struct {
+				Asks []struct {
+					ID         string   `json:"id"`
+					ItemID     string   `json:"item_id"`
+					Question   string   `json:"question"`
+					Tool       string   `json:"tool"`
+					OtherTools []string `json:"other_tools"`
+					Revision   int64    `json:"proposal_revision"`
+				}
+			}
+			peer.ok("my_inbox", nil, &inbox)
+			revision := env.board().Items[0].ProposalRevision
+			if len(inbox.Asks) != 1 || inbox.Asks[0].ItemID != "I1" || inbox.Asks[0].Tool != "approve_plan" ||
+				revision <= 0 || inbox.Asks[0].Revision != revision {
+				t.Fatalf("missing revision-pinned approval in inbox: %+v", inbox.Asks)
+			}
+			ask := inbox.Asks[0]
+			if slices.Contains(ask.OtherTools, "send_back_plan") == authored || strings.Contains(ask.Question, "plan send-back") == authored {
+				t.Errorf("unexpected send-back guidance for %s: %+v", name, ask)
+			}
+			message := peer.fails("answer_ask", map[string]any{"ask_id": ask.ID, "answer": "Approved"}, "use approve_plan")
+			if strings.Contains(message, "send_back_plan") == authored {
+				t.Errorf("unexpected answer_ask guidance for %s: %s", name, message)
+			}
+			if authored {
+				before := engine.LastSeq()
+				peer.fails("send_back_plan", map[string]any{"item_id": "I1", "reason": "Needs detail"}, "authored in its backlog item")
+				if forms != 1 || engine.LastSeq() != before {
+					t.Fatal("authored decline requested confirmation or appended events")
+				}
+			}
+		})
+	}
+}
+
+func TestMCPPendingSendBackEligibility(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, variant := range []string{"outsider", "hand proposer", "claimant proposer", "backlog slices", "backlog source", "named approver"} {
+			t.Run(version+"/"+variant, func(t *testing.T) {
+				env, engine := newWriteEnv(t)
+				ctx := t.Context()
+				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
+				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+				if strings.HasPrefix(variant, "backlog") {
+					entry.Slices = specs
+				}
+				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				actor, diagnostic := "pat", "authored in its backlog item"
+				if variant == "claimant proposer" {
+					check(engine.ClaimPlan(ctx, "pat", "", "laptop", "", "I1"))
+					check(engine.ProposePlanForRun(ctx, "pat", "", env.board().Items[0].PlanRunID, "I1", specs))
+					diagnostic = "proposed this plan and cannot decline it"
+				} else {
+					check(engine.StartPlan(ctx, "pat", "", "", "I1"))
+					if entry.Slices == nil {
+						proposer := "planner"
+						if variant == "hand proposer" {
+							proposer, actor, diagnostic = "sam", "sam", "proposed this plan and cannot decline it"
+						}
+						check(engine.ProposePlan(ctx, proposer, "", "I1", specs, "sam"))
+					}
+				}
+				switch variant {
+				case "outsider":
+					actor, diagnostic = "other", "only the item owner or the plan's named approver"
+				case "named approver":
+					actor, diagnostic = "sam", ""
+					check(engine.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Separate question", "pat"))
+				}
+				board := env.board()
+				revision := board.Items[0].ProposalRevision
+				if variant == "backlog slices" {
+					delete(board.Proposals, "I1")
+				}
+				if variant == "backlog source" {
+					board.Items[0].PlannedSlices = nil
+				}
+				before := engine.LastSeq()
+				deps := env.deps()
+				transport := deps.HTTP.Transport
+				deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodPost && diagnostic != "" {
+						t.Errorf("ineligible decline sent POST %s", req.URL.Path)
+					}
+					if req.URL.Path == "/v1/board" && entry.Slices != nil {
+						return boardResponse(t, board), nil
+					}
+					return transport.RoundTrip(req)
+				})}
+				peer := startMCPWith(t, deps, mcpClientOptions{version: version, elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					if diagnostic != "" {
+						t.Error("ineligible decline opened a form")
+					}
+					return acceptMCP(ctx, request)
+				}}, mcpArgs(actor, "--write")...)
+				args := map[string]any{"item_id": "I1", "reason": "Needs more detail"}
+				if diagnostic != "" {
+					peer.fails("send_back_plan", args, diagnostic)
+					if engine.LastSeq() != before {
+						t.Fatal("refusal appended events", engine.EventsAfter(before, 0))
+					}
+					return
+				}
+				var output map[string]any
+				peer.ok("send_back_plan", args, &output)
+				assertPlanToolEvents(t, engine, before, output, "plan_declined", flow.EvFlagResolved, flow.EvPlanDeclined)
+				assertPendingDeclined(t, writeScenario{env: env, engine: engine}, before, "Needs more detail", revision)
+				if flags := env.board().Flags; len(flags) != 1 || flags[0].Question != "Separate question" {
+					t.Fatal(flags)
+				}
+			})
+		}
+	}
+}
+
+func boardResponse(t *testing.T, board api.Board) *http.Response {
+	t.Helper()
+	response := httptest.NewRecorder()
+	if err := json.NewEncoder(response).Encode(board); err != nil {
+		t.Error(err)
+	}
+	return response.Result()
+}
+
+func TestMCPPlanningConfirmationConflicts(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		for _, variant := range []string{"start status", "authored scope", "drop status", "drop run", "drop revision", "pending send-back revision"} {
+			t.Run(version+"/"+variant, func(t *testing.T) {
+				env, engine := newWriteEnv(t)
+				ctx := t.Context()
+				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+				entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
+				if variant == "authored scope" {
+					entry.Slices = specs
+				}
+				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+				check(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{entry}))
+				tool := "start_plan"
+				args := map[string]any{"item_id": "I1"}
+				if strings.HasPrefix(variant, "drop") || variant == "pending send-back revision" {
+					tool = "drop_plan"
+					check(engine.StartPlan(ctx, "pat", "", "", "I1"))
+				}
+				if strings.HasSuffix(variant, "revision") {
+					check(engine.ProposePlan(ctx, "planner", "", "I1", specs, ""))
+				}
+				if variant == "pending send-back revision" {
+					tool, args["reason"] = "send_back_plan", "Needs detail"
+				}
+				oldRevision := env.board().Items[0].ProposalRevision
+				var changed atomic.Bool
+				var afterChange atomic.Int64
+				deps := env.deps()
+				transport := deps.HTTP.Transport
+				deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodPost {
+						t.Errorf("stale confirmation sent POST %s", req.URL.Path)
+					}
+					if variant == "authored scope" && req.URL.Path == "/v1/board" && changed.Load() {
+						board := env.board()
+						board.Items[0].PlannedSlices[0].Notes = "Revised scope"
+						return boardResponse(t, board), nil
+					}
+					return transport.RoundTrip(req)
+				})}
+				peer := startMCPWith(t, deps, mcpClientOptions{version: version, elicit: func(formCtx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					var err error
+					switch variant {
+					case "start status":
+						_, err = engine.StartPlan(ctx, "pat", "", "", "I1")
+					case "drop status":
+						_, err = engine.DropPlan(ctx, "pat", "", "I1")
+					case "drop run":
+						_, err = engine.ClaimPlan(ctx, "planner", "", "laptop", "", "I1")
+					case "drop revision", "pending send-back revision":
+						_, err = engine.ProposePlan(ctx, "planner", "", "I1", specs, "")
+					}
+					if err != nil {
+						return nil, err
+					}
+					afterChange.Store(engine.LastSeq())
+					changed.Store(true)
+					return acceptMCP(formCtx, request)
+				}}, mcpArgs("pat", "--write")...)
+				result, err := peer.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+				assertToolError(t, result, err, "conflict", 409)
+				if !changed.Load() || engine.LastSeq() != afterChange.Load() {
+					t.Fatal("stale confirmation wrote or did not prompt")
+				}
+				if strings.HasSuffix(variant, "revision") {
+					if item := env.board().Items[0]; item.ProposalRevision <= oldRevision || item.Status != flow.ItemPlanning || len(item.Proposal) != 1 {
+						t.Fatal(item)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMCPPendingSendBackClosesOpenPlanningRun(t *testing.T) {
+	for _, version := range []string{"2025-11-25", ""} {
+		t.Run(version, func(t *testing.T) {
+			scenario := writeFixture(t, "pending_decline")
+			events := scenario.engine.EventsAfter(0, 0)
+			now := time.Now().UTC()
+			claim, err := json.Marshal(map[string]any{
+				"item_id": "I1", "run_id": "R1", "runner_id": "laptop", "workstream": "default", "lease_until": now.Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			events = append(events, flow.Event{ID: "seed-open-planning-run", Type: flow.EvPlanClaimed, Actor: "planner", At: now, Data: claim})
+			log := store.NewMemory()
+			if _, err := log.Append(t.Context(), events); err != nil {
+				t.Fatal(err)
+			}
+			engine, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), log, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scenario.engine = engine
+			scenario.env.http = &http.Client{Transport: handlerTransport{api.Handler(engine)}}
+			board := scenario.env.board()
+			if len(board.PlanRuns) != 1 || board.Items[0].PlanRunID != "R1" || len(board.Flags) != 1 {
+				t.Fatal(board.PlanRuns, board.Items[0], board.Flags)
+			}
+			before := engine.LastSeq()
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: version, elicit: acceptMCP}, mcpArgs("pat", "--write")...)
+			var output map[string]any
+			peer.ok("send_back_plan", scenario.args, &output)
+			assertPlanToolEvents(t, engine, before, output, "plan_declined", flow.EvRunClosed, flow.EvFlagResolved, flow.EvPlanDeclined)
+			assertPendingDeclined(t, scenario, before, "Draft", board.Items[0].ProposalRevision)
+			var resolution struct {
+				FlagID string `json:"flag_id"`
+			}
+			if err := json.Unmarshal(engine.EventsAfter(before, 0)[1].Data, &resolution); err != nil || resolution.FlagID != board.Flags[0].ID {
+				t.Fatal(resolution, err)
+			}
+		})
 	}
 }
 
@@ -452,7 +906,6 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
 			{"answer_ask", "answer_ask", "sam", "not owned"},
 			{"closed", "answer_ask", "pat", "not open"},
-			{"approve_plan", "send_back_plan", "pat", "sending back a pending plan is not supported yet"},
 			{"send_back_pr", "send_back_plan", "pat", "slice I1.1 has a PR"},
 		} {
 			t.Run(version+"/"+test.tool+"/"+test.kind+"/"+test.actor, func(t *testing.T) {

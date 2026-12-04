@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -268,7 +269,7 @@ func TestMCPToolSurface(t *testing.T) {
 				}
 			}
 			slices.Sort(names)
-			want := []string{"ask_human", "drop_work", "get_brief", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+			want := []string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
 			if !slices.Equal(names, want) {
 				t.Fatalf("tools %v, want %v", names, want)
 			}
@@ -277,6 +278,67 @@ func TestMCPToolSurface(t *testing.T) {
 			}
 			p.assertProtocolStdout()
 		})
+	}
+}
+
+func TestMCPGetItem(t *testing.T) {
+	const token = "mcp-example-person-token"
+	t.Setenv("METRONOME_TOKEN", token)
+	item := flow.Item{ID: "I1", Ref: "ACME-1", Title: "Export " + token, Status: flow.ItemReleasing,
+		Owner: "pat", Workstream: "example", Labels: []string{"export"}, PredictedTier: 3, ConfirmedTier: 2,
+		Assignment: &flow.Assignment{Runner: "laptop", By: "pat"}, HandoffID: "H1", ProposalRevision: 11,
+		ReleaseWait: &flow.ReleaseWait{Kind: "signoff", Text: "Waiting for sign-off"}}
+	itemSlice := flow.Slice{ID: "I1.1", ItemID: "I1", Title: "Export API", Status: flow.SliceMerged}
+	board := api.Board{
+		Items: []flow.Item{item, {ID: "I2"}}, Slices: []flow.Slice{itemSlice, {ID: "I2.1", ItemID: "I2"}},
+		Flags: []flow.Flag{
+			{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Ask: flow.AskAnswer, Question: "Item question"},
+			{ID: "F2", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Ask: flow.AskAnswer, Question: "Slice question"},
+			{ID: "F3", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Closed: true},
+			{ID: "F4", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1.1"}},
+			{ID: "F5", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I2.1"}},
+		},
+	}
+	var calls atomic.Int32
+	deps := cli.Deps{HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.RequestURI() != "/v1/board" || request.Header.Get("Authorization") != "Bearer "+token {
+			t.Errorf("unexpected board request: %s %s (credential matches: %v)", request.Method, request.URL, request.Header.Get("Authorization") == "Bearer "+token)
+		}
+		if calls.Add(1) == 3 {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"code":"forbidden","message":"board denied"}`)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(board); err != nil {
+			t.Error(err)
+		}
+	})}}}
+	peer := startMCP(t, deps, "--server", "https://metronome.example.com", "mcp", "--runner", "laptop")
+	result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_item", Arguments: map[string]any{"item_id": "I1"}})
+	if err != nil || result.IsError {
+		t.Fatalf("get_item: %+v, %v", result, err)
+	}
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Title = "Export [redacted]"
+	for _, data := range [][]byte{structured, []byte(result.Content[0].(*mcp.TextContent).Text)} {
+		var view struct {
+			Item   flow.Item
+			Slices []flow.Slice
+			Asks   []struct{ ID string }
+			Notice string
+		}
+		if err := json.Unmarshal(data, &view); err != nil || !reflect.DeepEqual(view.Item, item) ||
+			!reflect.DeepEqual(view.Slices, []flow.Slice{itemSlice}) || len(view.Asks) != 2 || view.Asks[0].ID != "F1" || view.Asks[1].ID != "F2" || view.Notice != api.ItemNotice {
+			t.Fatalf("get_item response: %s (%v)", data, err)
+		}
+	}
+	peer.fails("get_item", map[string]any{"item_id": "unknown"}, "unknown item")
+	peer.fails("get_item", map[string]any{"item_id": "I1"}, "board denied")
+	if calls.Load() != 3 {
+		t.Fatalf("got %d requests, want one per tool call", calls.Load())
 	}
 }
 

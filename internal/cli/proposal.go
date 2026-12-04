@@ -148,7 +148,7 @@ func (a *app) reviewProposal(ctx context.Context, p flow.Proposal, yes bool) err
 			}
 			ask = &board.Flags[index]
 		case flow.ProposalPlanApprove:
-			item = inboxItem(board, p.ItemID)
+			item = boardItem(board, p.ItemID)
 			if item == nil {
 				return fmt.Errorf("item %s is not on the board for pinned plan revision %d; nothing was confirmed", sourceMetadata(p.ItemID), p.PlanSeq)
 			}
