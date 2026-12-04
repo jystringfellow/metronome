@@ -62,9 +62,11 @@ func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecret
 		}
 		value := a.serveGetenv(name)
 		tokens[name] = value
+		if strings.TrimSpace(value) != "" {
+			*connectorSecrets = append(*connectorSecrets, value)
+		}
 		if globalEnvSecret(value) {
 			a.envSecrets = append(a.envSecrets, value)
-			*connectorSecrets = append(*connectorSecrets, value)
 		}
 	}
 	sortSecrets(a.envSecrets)

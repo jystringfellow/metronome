@@ -149,6 +149,8 @@ func (p *LoopRegistry) safe(value string) bool {
 	return !flow.HoldsRunToken(value) && githubapp.Redact(value) == value && (p.redact == nil || p.redact(value) == value)
 }
 
+func (p *LoopRegistry) SafeIdentity(value string) bool { return p.safe(value) }
+
 func (p *LoopRegistry) FileDispatcher(ws, name string) bool {
 	return p.file[ws+"/"+name] == "dispatch"
 }

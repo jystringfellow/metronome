@@ -300,6 +300,12 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			}
 			prior = append(prior, ev)
 		}
+		if !matchMemberReplay(ctx, actor, e.events[i]) {
+			if ctx.Value(memberReplayKey{}) == nil {
+				return Result{}, errWorkstreamReplay
+			}
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
+		}
 		if check, ok := ctx.Value(handoffReplayKey{}).(handoffReplayCheck); ok && !check(prior) {
 			return Result{}, fail(CodeConflict, "request ID was already used with different handoff arguments or candidates")
 		}

@@ -676,6 +676,17 @@ replica's memory and do not survive restart. Signing out does not revoke the iss
 Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
 before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
 
+Workstream members are distinct from owners. Owners and instance operators manage a persistent runtime
+set; the instance file contributes a separate per-workstream list. Reads return the sorted union with
+file/runtime provenance and active status. Runtime removal clears only the runtime entry; it reports
+when the file still keeps it, and file-only removal conflicts without writing. Service identities and
+current `run_as` values anywhere in the instance block runtime adds and mark existing entries inactive,
+without blocking startup. Invalid identities and credentials are rejected. Startup checks file members
+against captured connector credentials before opening the store; runtime adds and removes use the
+same check. Membership itself grants neither a board session nor approvals, driver or assignment rights.
+The union is visible on the board and regular workstream reads under `anonymous_reads`; the member
+management routes still require OIDC in sign-in mode and never accept run tokens.
+
 Pending device flows are capped at 4 per client IP and 64 per replica, including discovery and
 uncollected completions. IPv6 keys use the full address, IPv4-mapped addresses use the equivalent IPv4
 address, and missing or invalid peers share one bucket. Pending flows expire at the earliest of
@@ -942,10 +953,17 @@ items of any status. Workstream members will be eligible once #233 lands. Run to
 recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
 
-Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
+Human-confirmed merges require the current merge ask and an approved slice whose recorded PR head
+matches its approved SHA. At preview and again before the SHA-conditioned GitHub write, they require
+the exact PR head, `MERGEABLE` and `CLEAN`, green required checks, complete current-head review evidence,
+required approvals, no changes requested or unresolved threads, and completion by required AI reviewers.
+Each read matches the head's check results against the active base-branch status check rules, including
+any required GitHub App source. Missing evidence blocks the merge even when GitHub reports `CLEAN`.
+The confirmed base and allowed method must still match. This is stricter than poller readiness heuristics
+and does not change the tracker merge-ask gate. These merges use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
-Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
-the tracker directly; its usual GitHub observation records the result.
+Merge queues, classic branch protection, and unreadable or unsupported branch rules are refused.
+A merge does not update the tracker directly; its usual GitHub observation records the result.
 
 With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
 form-confirmed `propose_action`, `confirm_proposal`, `decline_proposal`, `withdraw_proposal`, `add_rule`,

@@ -17,6 +17,47 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+func TestWorkstreamMemberConfig(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		members []string
+		valid   bool
+	}{
+		{"omitted", nil, true},
+		{"valid including service collision", []string{"pat@example.com", "metronome"}, true},
+		{"empty", []string{""}, false},
+		{"whitespace", []string{" example "}, false},
+		{"too long", []string{strings.Repeat("é", 101)}, false},
+		{"invalid UTF-8", []string{"\xff"}, false},
+		{"control character", []string{"example\tactor"}, false},
+		{"duplicates", []string{"example", "example"}, false},
+		{"run credential", []string{"mrt_R1_" + strings.Repeat("x", 43)}, false},
+		{"GitHub credential", []string{"ghp_" + strings.Repeat("x", 30)}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Config{Version: 1, Actor: "metronome", Workstreams: []Workstream{{Name: "default", Members: test.members}}}
+			err := cfg.validate()
+			if test.valid {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "workstream 1 members:") {
+				t.Fatalf("expected member validation, got %v", err)
+			}
+			for _, actor := range test.members {
+				if actor != "" && strings.Contains(err.Error(), actor) {
+					t.Fatal("validation returned the rejected identity")
+				}
+			}
+		})
+	}
+	if _, err := Parse(strings.NewReader("{\"workstreams\":[{\"members\":[\"\xff\"]}]}")); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("invalid file encoding: %v", err)
+	}
+}
+
 func TestBoardOriginConfig(t *testing.T) {
 	for _, test := range []struct{ origin, client, invalid string }{
 		{"https://board.example.com", "board", ""},

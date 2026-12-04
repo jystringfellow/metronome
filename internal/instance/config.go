@@ -86,6 +86,7 @@ func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
 
 type Workstream struct {
 	Owners       []string                   `json:"owners"`
+	Members      []string                   `json:"members"`
 	Release      *flow.ReleaseSettings      `json:"release"`
 	Repos        *[]string                  `json:"repos"`
 	Groups       *[]string                  `json:"groups"`
@@ -110,6 +111,7 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	wire := struct {
 		*workstream
 		Manager  json.RawMessage `json:"manager"`
+		Members  json.RawMessage `json:"members"`
 		PlanGate json.RawMessage `json:"plan_gate"`
 	}{workstream: (*workstream)(ws)}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -139,6 +141,14 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	if wire.Manager != nil {
 		if err := json.Unmarshal(wire.Manager, &ws.Manager); err != nil {
 			return fmt.Errorf("workstream %s manager: %w", ws.Name, err)
+		}
+	}
+	if wire.Members != nil {
+		if !utf8.Valid(wire.Members) {
+			return fmt.Errorf("workstream %s members: identities must be valid UTF-8", ws.Name)
+		}
+		if err := json.Unmarshal(wire.Members, &ws.Members); err != nil {
+			return fmt.Errorf("workstream %s members: expected a list of identities", ws.Name)
 		}
 	}
 	if wire.PlanGate != nil {
@@ -431,13 +441,20 @@ func (cfg Config) validate() error {
 	}
 	names := map[string]bool{}
 	var labels []string
-	for _, ws := range cfg.Workstreams {
+	for index, ws := range cfg.Workstreams {
 		if !flow.ValidWorkstreamName(ws.Name) || names[ws.Name] {
 			return fmt.Errorf("invalid or duplicate workstream name %q", ws.Name)
 		}
 		names[ws.Name] = true
 		if err := validateActors(ws.Owners); err != nil {
 			return fmt.Errorf("workstream %s owners: %w", ws.Name, err)
+		}
+		members := map[string]bool{}
+		for _, member := range ws.Members {
+			if !flow.ValidMember(member) || members[member] {
+				return fmt.Errorf("workstream %d members: invalid or duplicate member identity", index+1)
+			}
+			members[member] = true
 		}
 		if ws.Release != nil {
 			if err := ws.Release.Validate(); err != nil {

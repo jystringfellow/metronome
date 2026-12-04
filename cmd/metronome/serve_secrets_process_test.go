@@ -412,9 +412,40 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 		})
 	}
 	t.Run("startup validation", func(t *testing.T) { checkServeStartupValidation(t, bin, appEnv) })
+	t.Run("member identity", func(t *testing.T) { checkServeMemberIdentity(t, bin) })
 	t.Run("secret file integration", func(t *testing.T) { checkServeSecretFileIntegration(t, bin) })
 	t.Run("representative payload", func(t *testing.T) { checkServePayloadSize(t, bin, appEnv) })
 	t.Run("receiver", func(t *testing.T) { checkServeReceiver(t, bin) })
+}
+
+func checkServeMemberIdentity(t *testing.T, bin string) {
+	t.Helper()
+	const name = "EXAMPLE_VALUE"
+	for _, test := range []struct{ kind, value, profile string }{
+		{"HTTP", "opaque-connector-fixture-8719", `"kind":"http","token_envs":["EXAMPLE_VALUE"],"allowed_prefixes":["https://example.com/"]`},
+		{"Notion", "zQ9v", `"kind":"notion","token_env":"EXAMPLE_VALUE","databases":["00000000000000000000000000000001"]`},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			dir := t.TempDir()
+			config, db := filepath.Join(dir, "instance.json"), filepath.Join(dir, "test.db")
+			data := fmt.Sprintf(`{"version":1,"workstreams":[{"name":"default","members":[%q]}],"connectors":[{"name":"example",%s}]}`, test.value, test.profile)
+			if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(bin, "serve", "--config="+config, "--db="+db, "--addr=127.0.0.1:0")
+			cmd.Env = append(serveTestEnv(dir), name+"="+test.value)
+			child := startSecretsProcess(t, cmd)
+			err, ok := child.wait(t).(*exec.ExitError)
+			notes := child.notes.String()
+			if !ok || err.ExitCode() != 2 || child.out.String() != "" ||
+				!strings.Contains(notes, "members: invalid member identity") || strings.Contains(notes, test.value) {
+				t.Fatal("serve did not reject the captured credential with a safe diagnostic")
+			}
+			if _, err := os.Stat(db); !os.IsNotExist(err) {
+				t.Fatal("serve opened the store before validating members", err)
+			}
+		})
+	}
 }
 
 func checkServeSecretFileIntegration(t *testing.T, bin string) {
