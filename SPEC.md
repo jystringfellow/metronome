@@ -136,6 +136,12 @@ a positive limit is Full (warning); other stages show the counts without a state
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The board turns off transitions and animations when the browser prefers reduced motion.
+Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
+The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
+that choice, including on reload. The switch labels the mode it will select.
+Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
+Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
+[scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
 
 ## 4. Work model and backward transitions
 
@@ -256,8 +262,9 @@ or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revis
 MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
 assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
 an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
-duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
-conflicts. Approvals originally made without a revision still support revisionless retries.
+duplicate; changing the overrides, including adding or removing one, or dropping the revision from an override-carrying retry conflicts.
+Override-free command replays still support revisionless retries, subject to existing request-identity checks
+(board sessions still require a proposal revision and match the signed-in request fingerprint).
 
 An approval override that changes an affecting answer materialises the whole baseline, retains its Plan slot,
 and queues an amend holding only the union of affected positions. Other slices can be claimed immediately.
@@ -298,7 +305,8 @@ While an amend proposal is pending, the baseline cannot be withdrawn. The board 
 pin approval and decline to it. The automatic approval notice is then acknowledgement-only. MCP has no
 `plan decide` tool. A queued or running amend is cancelled if the eligible baseline is withdrawn; its run
 and applicable asks close, any held Plan slot is retained, and final decisions appear in the next planning brief.
-Withdrawal clears the decision revision without clearing the answers.
+Withdrawal clears the active answers and decision revision. The cancelled amend's final answers are history
+for replanning, not active answers on the board or in MCP; this history retires on replacement approval or drop.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -306,11 +314,12 @@ Withdrawal clears the decision revision without clearing the answers.
   proposer is also the owner and sole approver, they can replace the proposal with `plan propose`, naming another approver.
   A decline leaves the item in Plan with its slot. The owner or recorded approver can withdraw a person-approved
   plan; only the owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
-  and no slice has a PR. Withdrawal returns the item to Plan or to the front of Ready if Plan is full.
+  and no slice has a PR. Withdrawal clears recorded decisions and returns the item to Plan or to the front of
+  Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
   block send-back on started items. The next planner receives the reason, and later run proposals require
-  human approval. Dropping the plan frees its slot.
+  human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
   the next step for an open ask. If withdrawal is unavailable, an open automatic-approval notice in the
   dialog only asks for acknowledgement; the stored notice is unchanged.
@@ -658,7 +667,8 @@ Behavior:
 It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
-`merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner` and `ask_question`.
+`merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
+`hand_off` and `take_back_handoff`.
 A session with a runner, a run token, or a held run cannot use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
@@ -668,12 +678,17 @@ for the item owner, unless the plan was authored in the backlog or a slice has b
 The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
-The tool does not withdraw human-approved plans. `start_plan` names a ready
-item explicitly and never claims a run; `drop_plan` drops a planning item. Both re-read the shown details before
-sending the write to the tracker. Start also rechecks the backlog-authored slice specs, eligibility and current PR
-references. Changed details require a new confirmation.
+The tool does not withdraw human-approved plans. `start_plan` names a ready item explicitly (there is no
+fallback to the next ready item) and never claims a run; `drop_plan` drops a planning item. Both re-read
+the shown details before sending the write to the tracker. Start also rechecks eligibility and current PR
+references. The tracker checks whether start would propose a backlog-authored plan and its full ordered
+slice scope, even when no proposal was shown. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
+`hand_off` requires an explicit source and destination. It validates the note before requesting a preview
+and shows every move and run release plus any skips; releasing a claim does not stop its local process.
+`take_back_handoff` shows every restore target, including unassigned. Both re-read the signed-in preview
+before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
 `change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
 on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
 when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
@@ -684,7 +699,7 @@ for replay matching. Omitting either precondition from its API command preserves
 
 `assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
 `ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
-recipient. These tools re-read the confirmed details, but their commands (like `start_plan`) have no matching
+recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
@@ -733,6 +748,17 @@ Rules:
   Ready, Planning and Executing items by changing assignments, and take-back restores the earlier assignments.
   With `--release-running`, the person's source claims go through the normal release path: released execution
   slices stall and, if not reclaimed, park while keeping their branches.
+- Signed-in people can preview either decision without writing or running housekeeping: use
+  `GET /v1/handoffs/preview?from=&to=&workstream=&release_running=` (no note) or
+  `GET /v1/handoffs/{id}/take-back/preview`. The previews list candidates and skips, apply the same
+  selection and permissions as the writes, and reject run tokens.
+- On `POST /v1/handoffs`, optional `expected` pins the item and run ID sets; on
+  `POST /v1/handoffs/{id}/take-back` it pins the item set. After housekeeping the tracker returns 409
+  if the set differs, without committing any handoff changes. Housekeeping events are independent.
+  A conditioned handoff stores its normalized arguments and expected IDs on each handoff event,
+  including run releases. A conditioned retry must match the recorded request and full event set;
+  a conditioned take-back retry must match the original handoff ID and restored set. Release-only
+  handoffs create no handoff ID. Omitting `expected` keeps the CLI write behavior.
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items

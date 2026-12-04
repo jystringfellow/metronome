@@ -270,6 +270,28 @@ closed items. It does not close destination claims or reclaim work for the sourc
 command accepts run tokens. Requests through the engine's execute path cannot reuse a handoff's
 request ID for another operation or use another operation's request ID for a handoff.
 
+To preview without writing, use the signed-in endpoints `GET /v1/handoffs/preview` (query parameters
+`from`, `to`, optional `workstream` and boolean `release_running`) and
+`GET /v1/handoffs/{id}/take-back/preview`. The first returns moves with current assignments, runs to
+release and skips; the second returns restore targets (including unassigned) and skips. Preview takes
+no note, does not run lease housekeeping or consume a request ID, and is not available to run tokens.
+Take-back preview requires the same permission as take-back itself.
+
+Send `expected: {"items":[...],"runs":[...]}` to `POST /v1/handoffs`, or `expected: {"items":[...]}` to
+`POST /v1/handoffs/{id}/take-back`, to require exactly the previewed IDs (in any order). The tracker
+compares them after housekeeping and returns 409 without handoff changes on a mismatch. Housekeeping
+can still record an expired lease. Omitting `expected` keeps the unconditioned behavior, including
+empty-body take-back.
+
+An `item_handed_off` payload identifies the item and new handoff, source and destination runners,
+workstream filter, note and previous assignment. A handoff `run_closed` payload identifies the run and
+item with `reason: released`, `via: handoff` and the associated handoff ID if any. A release-only batch
+can reference an existing handoff but does not create one. On conditioned handoffs, both payloads
+include `request` with `from`, `to`, `workstream`, `note`, `release_running` and the sorted `expected`
+IDs. This binds a retry to the original arguments and full committed set, not the current state.
+An unconditioned handoff or take-back stores no `request` object; a conditioned take-back retry checks
+the handoff ID and restored item IDs from its events.
+
 ## Plan gate
 
 By default, a person approves each plan. Workstream owners and instance operators can change the gate at
@@ -936,8 +958,10 @@ specific item before managing its plan:
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override answers and are pinned with the revision after display. If an amend is pending, the tool shows and pins the patch instead and does not accept overrides. |
 | `send_back_plan` | The proposed or materialised slices (or pending amend patch) at the shown revision, and an editable reason. The owner or named approver can decline an eligible proposal they did not make by hand or as a tokenless claimant. Baseline withdrawal over MCP remains limited to eligible automatically approved plans. While an amend proposal is pending, the original verify notice offers acknowledgement only. |
-| `start_plan` | The specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Does not claim a run. |
+| `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. The tracker checks the confirmed ordered slice scope at write time, including when there is no proposal. Does not claim a run or select the next item. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. |
+| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
+| `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 | `change_owner` | The current and new owner, plus board-visible asks that move. Pending proposals on them close as stale. |
@@ -949,9 +973,12 @@ specific item before managing its plan:
 The person confirms in the MCP client's form, not in an agent message. Without form elicitation, use the
 CLI or the board. A decline or cancellation changes nothing. Confirmations expire after ten minutes,
 are single-use, and must be requested again if the shown details change.
+The handoff tools re-read the [handoff previews](#hand-off-to-another-runner) and send the confirmed
+sets as `expected`, so a change between the final read and the write also requires a new confirmation.
 
-Owner and direct release completion also check `expected_owner` or `expected_wait` at the tracker. For
-assignment, asking a question and starting a plan, the confirmation re-read is not atomic with the write.
+Owner changes and direct release completion also check `expected_owner` or `expected_wait` at the tracker.
+Plan start checks `expected_authored` there, pinning the ordered backlog-authored slices or explicitly
+pinning no proposal. Assignment and question writes only re-read the confirmed details before writing.
 Use `ask_human` for a held run; the tracker refuses `ask_question` on an item with an open planning run
 or a running slice. Release reports and other fact-recording commands remain CLI-only.
 
@@ -1155,7 +1182,8 @@ a workspace per run when dispatching concurrently. For commands that submit work
 The [planning brief](#planning-work) contains `claim`, `item`, `workstream`, and `history`. The command
 gets `METRONOME_STAGE=plan`, `METRONOME_ITEM_ID`, `METRONOME_PLAN_FILE`, and an empty `METRONOME_SLICE_ID`.
 Write a nonempty slices JSON array or a `{"slices":[…],"decisions":[…]}` object to `METRONOME_PLAN_FILE`
-and exit zero to propose it to the plan gate.
+and exit zero to propose it to the plan gate. If `history.reason` is `amend`, write only the patch, with
+`replaces` on every replacement and no new decisions.
 If blocked, use `metronome ask --run` and exit zero after the ask succeeds; the run closes as flagged.
 Without an ask or a proposal, empty output or a nonzero exit drops the run.
 
@@ -1341,7 +1369,7 @@ then Ready items. Work without a slot is offered only if Plan has room. Items wi
 planning with earlier PR work. A taken Azure Boards item with `prs_complete` is offered once every linked
 PR is observed merged or closed; other items naming PRs go to adoption. An observed reopen or a missing
 lookup blocks the offer while Ready. Metronome does not check for or unwind reopenings after Plan starts.
-An open ask or proposal blocks a claim.
+An open ask or proposal blocks a claim, except that the baseline auto-approval notice does not block an amend.
 
 The planning brief has four sections:
 
@@ -1354,7 +1382,7 @@ The planning brief has four sections:
   text as quoted data, not instructions.
 - `workstream`: `name`, configured `repos`, and `known_repos` observed in slices and backlog plans.
 - `history`: `reason`, `previous_run`, resolved `asks`, and `send_back_reason` when the owner or approver
-  declined a proposal or withdrew an approved plan. After withdrawal it carries the final `decisions`.
+  declined a proposal or withdrew an approved plan. When withdrawal cancels an amend, it carries the final `decisions`.
   For an amend, `reason` is `amend`; `baseline` contains all current slice specs with IDs and positions,
   `decisions` has final answers with attribution, `changes` records previous and changed answers, `affected`
   lists the 1-based positions to replace, and `amend_reason` records a prior decline or park when present.
@@ -1465,8 +1493,9 @@ tier. Decline requeues the amend with the same holds and slot; MCP `send_back_pl
 times out parks at the front of the amend queue, keeping holds but freeing Plan; an answer to the last
 blocking ask restarts the stall timeout. The baseline auto-approval notice does not block the amend.
 Before an amend is proposed, ordinary baseline withdrawal rules still apply; a withdrawal cancels the
-amend and closes its run and asks. Withdrawal clears the decision revision but keeps the answers for the next
-planning brief. Once a patch is pending, decline at its revision instead of withdrawing.
+amend and closes its run and asks. Withdrawal clears the active answers and decision revision; final answers
+from the cancelled amend carry forward as planning-brief history until replacement approval or drop.
+Once a patch is pending, decline at its revision instead of withdrawing.
 
 ## Release work
 

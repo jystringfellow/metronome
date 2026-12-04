@@ -112,6 +112,39 @@ func TestItemWriteHTTPPreconditions(t *testing.T) {
 	}
 }
 
+func TestPlanStartAuthoredPrecondition(t *testing.T) {
+	engine, _ := boardEngine(t)
+	ctx := t.Context()
+	authored := []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}, {Title: "Import", Repo: "acme/app"}}
+	boardRequireResult(t)(engine.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{
+		{Ref: "ACME-1", Title: "Work", Owner: "pat", Slices: authored},
+	}))
+	server := httptest.NewServer(api.Handler(engine))
+	defer server.Close()
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	const path = "/v1/plan/start"
+	before := engine.LastSeq()
+	for _, itemID := range []string{"", " \t"} {
+		var status *api.StatusError
+		request := api.PlanStartRequest{ItemID: itemID, ExpectedAuthored: &flow.PlanStartAuthored{Propose: true, Slices: authored}}
+		if err := client.Post(ctx, path, "start", request, nil); !errors.As(err, &status) || status.Code != 400 || engine.LastSeq() != before {
+			t.Fatalf("conditioned start with item ID %q: %v", itemID, err)
+		}
+	}
+	for _, expected := range []flow.PlanStartAuthored{{}, {Propose: true, Slices: []flow.SliceSpec{authored[1], authored[0]}}} {
+		request := api.PlanStartRequest{ItemID: "I1", ExpectedAuthored: &expected}
+		wantPreconditionConflict(t, client.Post(ctx, path, "start", request, nil))
+		if engine.LastSeq() != before {
+			t.Fatal("stale plan start appended events")
+		}
+	}
+	var result flow.Result
+	if err := client.Post(ctx, path, "start", api.PlanStartRequest{}, &result); err != nil || result.Duplicate ||
+		len(result.Events) < 2 || result.Events[0].Type != flow.EvPlanStarted || result.Events[1].Type != flow.EvPlanProposed {
+		t.Fatalf("unconditioned next-ready start: %+v (%v)", result, err)
+	}
+}
+
 func TestPlanRevisionPreconditions(t *testing.T) {
 	for _, command := range []string{"approve", "send-back", "decline"} {
 		t.Run(command, func(t *testing.T) {

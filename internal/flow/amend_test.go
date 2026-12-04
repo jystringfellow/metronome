@@ -231,6 +231,15 @@ func TestAmendPropose(t *testing.T) {
 	if replay := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve", "I1", nil, &revision)); !replay.Duplicate {
 		t.Fatal(replay)
 	}
+	seq := h.eng.LastSeq()
+	baseline := h.item("I1").ProposalRevision
+	for _, stale := range []*int64{nil, &baseline} {
+		_, err := h.eng.ApprovePlanAtRevision(ctx(), "pat", "approve", "I1", nil, stale)
+		wantCode(t, err, flow.CodeConflict)
+	}
+	if h.eng.LastSeq() != seq {
+		t.Fatal("stale amend approval replay wrote events")
+	}
 	after, _ := json.Marshal(h.slice("I1.2"))
 	if string(before) != string(after) || !slices.Equal(h.item("I1").Slices, []string{"I1.1", "I1.2", "I1.3"}) ||
 		h.slice("I1.1").Title != patch[0].Title || h.slice("I1.3").Title != patch[1].Title || len(h.slice("I1.1").WaitsOn) != 0 || len(h.slice("I1.3").WaitsOn) != 0 {
@@ -430,18 +439,26 @@ func TestAmendLifecycle(t *testing.T) {
 				h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I2"))
 			}
 			h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Revisit the baseline"))
-			if it := h.item("I1"); it.Amend != nil || len(it.Slices) != 0 || it.DecisionRevision != 0 || it.HoldsPlan != (phase != "parked") || (phase == "parked" && !it.Front) {
+			if it := h.item("I1"); it.Amend != nil || len(it.Slices) != 0 || len(it.Decisions) != 0 || it.DecisionRevision != 0 || it.HoldsPlan != (phase != "parked") || (phase == "parked" && !it.Front) {
 				t.Fatal(it)
 			}
 			if claim.RunID != "" && !handoffRun(h, claim.RunID).Closed {
 				t.Fatal("withdrawal did not close run")
 			}
 			if phase == "parked" {
+				h.eng = h.reload()
+				_, err := h.eng.ClaimPlan(ctx(), "planner", "", "laptop", "", "I1")
+				wantCode(t, err, flow.CodeNoCapacity)
 				h.ok(h.eng.DropPlan(ctx(), "planner", "", "I2"))
 			}
 			next, _ := claimAmend(h, "planner", "", "I1")
-			if history := handoffRun(h, next.RunID).PlanHistory; history.Reason != flow.ResumeSentBack || history.Decisions[1].Answer != "JSON" {
+			history := handoffRun(h, next.RunID).PlanHistory
+			if history.Reason != flow.ResumeSentBack || len(history.Decisions) != 2 || history.Decisions[1].Answer != "JSON" {
 				t.Fatal(history)
+			}
+			h.eng = h.reload()
+			if replayed := handoffRun(h, next.RunID).PlanHistory; !reflect.DeepEqual(history, replayed) {
+				t.Fatal(replayed)
 			}
 		})
 	}

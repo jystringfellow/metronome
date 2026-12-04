@@ -132,11 +132,12 @@ type Item struct {
 	ProposalRevision int64 `json:"proposal_revision,omitempty"`
 	ApprovedRevision int64 `json:"-"`
 
-	ProposalDecisions []PlanDecision     `json:"proposal_decisions,omitempty"`
-	Decisions         []DecisionAnswer   `json:"decisions,omitempty"`
-	DecisionRevision  int64              `json:"decision_revision,omitempty"`
-	Amend             *PlanAmend         `json:"amend,omitempty"`
-	ApprovalOverrides []DecisionOverride `json:"-"`
+	ProposalDecisions  []PlanDecision     `json:"proposal_decisions,omitempty"`
+	Decisions          []DecisionAnswer   `json:"decisions,omitempty"`
+	DecisionRevision   int64              `json:"decision_revision,omitempty"`
+	Amend              *PlanAmend         `json:"amend,omitempty"`
+	ApprovalOverrides  []DecisionOverride `json:"-"`
+	withdrawnDecisions []DecisionAnswer
 
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`

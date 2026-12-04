@@ -33,6 +33,9 @@ func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
 func (s *State) planHistory(it *Item) PlanHistory {
 	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason, Handoff: s.historyHandoff(it)}
 	h.Decisions = slices.Clone(it.Decisions)
+	if len(h.Decisions) == 0 {
+		h.Decisions = slices.Clone(it.withdrawnDecisions)
+	}
 	for index := range h.Decisions {
 		h.Decisions[index].Affects = slices.Clone(h.Decisions[index].Affects)
 	}

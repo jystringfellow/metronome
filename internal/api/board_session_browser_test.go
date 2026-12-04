@@ -430,6 +430,13 @@ func TestBoardPageSessionApproveDecisions(t *testing.T) {
 	page.click(actionSelector("approve"))
 	recorded := boardDialogSection("Decisions")
 	page.waitFor(recorded + `?.textContent.includes('Answer: CSV') && ` + recorded + `?.textContent.includes('Answered by pat') && !` + pending)
+	var decisionRevision int64
+	fixture.eng.View(func(state *flow.State) { decisionRevision = state.Items["I1"].DecisionRevision })
+	boardRequireResult(t)(fixture.eng.DecidePlan(t.Context(), "pat", "", "I1", &decisionRevision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+	page.waitFor(recorded + `?.textContent.includes('Answer: JSON') && ` + boardDialogSection("Plan amend") + `?.textContent.includes('queued')`)
+	fillBoardAction(page, "reason", "Revisit the baseline")
+	page.click(actionSelector("send-back"))
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('Revisit the baseline') && !` + recorded + ` && !` + pending)
 }
 
 func TestBoardPageSessionAmend(t *testing.T) {

@@ -11,7 +11,13 @@ import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
-  return <Box component="section" mt={2}><Typography component="h3" variant="subtitle1" fontWeight={700}>{title}</Typography>{children}</Box>;
+  return <Box component="section" mt={2}>
+    <Typography component="h3" variant="subtitle1" fontWeight={700}
+      sx={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)', mb: 0.75 }}>
+      {title}
+    </Typography>
+    {children}
+  </Box>;
 }
 
 export function EventRow({ event, lookup, prefix = '' }: { event: BoardEvent; lookup: Lookup; prefix?: string }) {
@@ -73,7 +79,18 @@ function Details({ item, lookup, events, selection, actions }: {
       amend?.proposed_by === item.owner || actions.actor === item.owner));
   const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
     args={proposal && { revision: proposal.revision }} />;
-  return <DialogContent dividers sx={{ overflowWrap: 'anywhere', '& pre': { whiteSpace: 'pre-wrap' } }}>
+  return <DialogContent dividers sx={{
+    overflowWrap: 'anywhere',
+    '& pre': {
+      whiteSpace: 'pre-wrap',
+      p: 1.25,
+      my: 1,
+      bgcolor: 'var(--surface-2)',
+      border: '1px solid var(--border)',
+      borderRadius: 'var(--radius-s)',
+      fontSize: '0.8125rem',
+    },
+  }}>
     <ActionScope actions={actions}>
     <Typography color="text.secondary">{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
       data-key="detail:workstream" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>

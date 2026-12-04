@@ -71,6 +71,43 @@ func TestApprovalAskDecisions(t *testing.T) {
 	}
 }
 
+func TestStaleDecisions(t *testing.T) {
+	owner, board := decisionAPIPlan(t, proposalDecisions)
+	planner := owner
+	planner.Actor = "planner"
+	post := func(client api.Client, action string, body any) {
+		t.Helper()
+		if err := client.Post(t.Context(), "/v1/items/I1/plan/"+action, action, body, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(status flow.ItemStatus) flow.Item {
+		t.Helper()
+		var fresh api.Board
+		if err := owner.Get(t.Context(), "/v1/board", &fresh); err != nil || len(fresh.Items) != 1 || fresh.Items[0].Status != status {
+			t.Fatalf("want %s: %+v, %v", status, fresh.Items, err)
+		}
+		return fresh.Items[0]
+	}
+	post(owner, "approve", api.ApproveRequest{Revision: &board.Items[0].ProposalRevision})
+	if item := read(flow.ItemExecuting); len(item.Decisions) != len(proposalDecisions) {
+		t.Fatal(item)
+	}
+	post(owner, "send-back", api.SendBackRequest{Reason: "More detail"})
+	if item := read(flow.ItemPlanning); len(item.Decisions) != 0 {
+		t.Fatal(item)
+	}
+	replacement := []flow.PlanDecision{{Question: "Which delimiter?", Assumed: "Comma"}}
+	post(planner, "propose", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, Decisions: replacement})
+	if item := read(flow.ItemPlanning); len(item.Decisions) != 0 || !reflect.DeepEqual(item.ProposalDecisions, replacement) {
+		t.Fatal(item)
+	}
+	post(owner, "drop", struct{}{})
+	if item := read(flow.ItemDropped); len(item.ProposalDecisions) != 0 || len(item.Decisions) != 0 {
+		t.Fatal(item)
+	}
+}
+
 func TestExecutionBriefDecisions(t *testing.T) {
 	for _, withDecisions := range []bool{false, true} {
 		name := "empty"

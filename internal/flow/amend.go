@@ -364,6 +364,7 @@ func (s *State) applyAmend(e Event) error {
 		s.applyAmendPatch(it)
 		it.Amend, it.HoldsPlan = nil, false
 	case EvAmendCancelled:
+		it.withdrawnDecisions = it.Decisions
 		for _, position := range it.Amend.Affected {
 			s.Slices[it.Slices[position-1]].AmendHold = false
 		}
