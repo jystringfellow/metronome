@@ -300,6 +300,10 @@ work from a failing loop (the pill auto-expands when any loop is failing or stop
 Workstream, item and filter links are shareable; label and Mine filters do not change capacity totals.
 Capacity chips on each overview card and column show used/limit. Over limit uses the danger
 tone, Full and No capacity (0/0) use the warning tone, and below-limit stages show only the counts in the info tone.
+Execute and Review chips count slot holders, not cards. Below each chip, the split shows where holders' slice cards
+are, including holders with no slice card. Expand it to see the slices and open their items. A card hidden by a filter
+keeps its slot and is marked “hidden by filter” rather than counted as here. The header also notes cards that hold
+no slot in their own column, using a plain line instead of a list when usage is zero.
 Needs attention and Recent activity start collapsed with Show/Hide controls, and the workstream rail can be hidden on desktop.
 Item cards show PR check results and merge readiness as chips.
 Star workstreams for Favorites and enter your login, email or runner names in **Me** (shown as removable chips backed by a comma-separated list) to see work that needs

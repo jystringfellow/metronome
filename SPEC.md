@@ -139,6 +139,12 @@ summarizes inherited instance fields on a `NAME from defaults:` line.
 The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
+Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
+are: here, in the other column, in Execute's Up next, or with no slice card. Expand the split for slice IDs, titles,
+locations and item links. Filters do not change reservation totals: a hidden card retains its location with a
+“hidden by filter” mark, not “here,” and its item link still works. The header also notes primary cards that hold no
+slot in their column, qualifying that count if some are filtered out. At zero usage this note is a plain line with
+no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The board turns off transitions and animations when the browser prefers reduced motion.
