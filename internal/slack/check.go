@@ -38,7 +38,7 @@ func allowedEmail(email string, domains []string) bool {
 }
 
 func validSlackID(id string) bool {
-	return id != "" && !strings.ContainsFunc(id, func(char rune) bool {
+	return id != "" && len(id) <= 128 && !strings.ContainsFunc(id, func(char rune) bool {
 		return !(char >= 'A' && char <= 'Z' || char >= '0' && char <= '9')
 	})
 }
@@ -111,6 +111,15 @@ func (c *Client) Check(ctx context.Context, email string, domains []string, repo
 		return err
 	}
 	if checkUser(report, member, email, team) != "" {
+		return fmt.Errorf("Slack identity gate denied the test recipient; no DM sent")
+	}
+	fresh, err := c.userInfo(ctx, member.ID)
+	if err != nil {
+		return err
+	}
+	report("users.info:")
+	passed := checkUser(report, fresh, email, team) == ""
+	if !field(report, "users.info recipient match", fresh != nil && fresh.ID != "", fresh != nil && fresh.ID == member.ID) || !passed {
 		return fmt.Errorf("Slack identity gate denied the test recipient; no DM sent")
 	}
 	if err := c.testDM(ctx, member.ID); err != nil {

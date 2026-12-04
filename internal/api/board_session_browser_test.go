@@ -535,7 +535,7 @@ func TestBoardPageSessionMine(t *testing.T) {
 	ok := boardRequireResult(t)
 	ok(fixture.eng.Assign(ctx, "lee", "", "I2", "pat"))
 	ok(fixture.eng.Assign(ctx, "pat", "", "I3", "lee"))
-	ok(fixture.eng.Assign(ctx, "lee", "", "I4", "PAT"))
+	ok(fixture.eng.Assign(ctx, "PAT", "", "I4", "PAT"))
 	ok(fixture.eng.Assign(ctx, "lee", "", "I5", "pat,lee"))
 	ok(fixture.eng.StartPlan(ctx, "lee", "", "default", "I6"))
 	ok(fixture.eng.ProposePlan(ctx, "planner", "", "I6", []flow.SliceSpec{{Title: "A slice", Repo: "example/app"}}, "pat"))

@@ -142,6 +142,7 @@ func remotePlanRestartConfig(dir, resumable string) map[string]any {
 		test "$METRONOME_PLAN_FILE" = "${METRONOME_BRIEF%/*}/plan.json"
 		test -z "${METRONOME_BRANCH_FILE+x}${METRONOME_REPLIES_FILE+x}"
 		test -z "${METRONOME_SLACK_BOT_TOKEN+x}"
+		test -z "${METRONOME_SLACK_APP_TOKEN+x}"
 		if [ ! -f "$1/restarted" ]; then
 			printf '%s' "${METRONOME_BRIEF%/*}" > "$1/submit-dir"
 			: > "$1/status-blocked"
@@ -187,6 +188,7 @@ func TestServeRemotePlanRestart(t *testing.T) {
 	for _, outcome := range []string{"propose", "ask", "replace", "replace-during-renewal", "drop", "decline", "send-back", "superseded-offline", "execute-dispatcher"} {
 		t.Run(outcome, func(t *testing.T) {
 			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-token")
+			t.Setenv("METRONOME_SLACK_APP_TOKEN", "example-slack-app-token")
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remotePlanRestartConfig(dir, "true")
@@ -221,6 +223,7 @@ func TestServeRemotePlanRestart(t *testing.T) {
 			}
 			writeServeConfig(t, filepath.Join(dir, "restarted"), "")
 			t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-slack-token")
+			t.Setenv("METRONOME_SLACK_APP_TOKEN", "example-slack-app-token")
 			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
 			if outcome == "execute-dispatcher" || outcome == "superseded-offline" {
 				waitFor(t, func() bool {
@@ -332,7 +335,9 @@ func TestServeRemoteReleaseRestart(t *testing.T) {
 			const donePath = "/v1/items/I1/release-done"
 			if outcome == "superseded-offline" {
 				client, _, stop = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "", 1, nil), cli.Deps{})
-				remotePlanPost(t, client, donePath, struct{}{})
+				owner := client
+				owner.Actor = "pat"
+				remotePlanPost(t, owner, donePath, struct{}{})
 				stop()
 			}
 			if outcome == "superseded-before-renewal" {
@@ -367,7 +372,9 @@ func TestServeRemoteReleaseRestart(t *testing.T) {
 					t.Fatalf("invalid resumed release brief: %+v, %v", resumed, err)
 				}
 				if wantClose == flow.CloseSuperseded {
-					remotePlanPost(t, client, donePath, struct{}{})
+					owner := client
+					owner.Actor = "pat"
+					remotePlanPost(t, owner, donePath, struct{}{})
 				}
 				writeServeConfig(t, filepath.Join(dir, "finish"), "")
 				if wantClose == flow.CloseSuperseded {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -264,7 +265,17 @@ func TestItemWriteHTTPPreconditions(t *testing.T) {
 			} else if mode == "empty release" {
 				body = struct{}{}
 			}
+			must(engine.RaiseFlag(ctx, "outsider", "flag", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify?", "outsider"))
+			outsider := client
+			outsider.Actor = "outsider"
+			before := engine.LastSeq()
+			var unauthorized flow.Result
+			wantItemWriteForbidden(t, engine, before, outsider.Post(ctx, path+"release-done", "flag", body, &unauthorized))
 			first := post(path+"release-done", "finish", body)
+			wantItemWriteForbidden(t, engine, engine.LastSeq(), outsider.Post(ctx, path+"release-done", "finish", body, &unauthorized))
+			if unauthorized.Duplicate || len(unauthorized.Events) != 0 {
+				t.Fatal(unauthorized)
+			}
 			for _, event := range first.Events {
 				if event.Type != flow.EvReleaseDone {
 					continue
@@ -290,6 +301,88 @@ func TestItemWriteHTTPPreconditions(t *testing.T) {
 				return
 			}
 			t.Fatal("missing release_done", first)
+		})
+	}
+}
+
+func wantItemWriteForbidden(t *testing.T, engine *flow.Engine, before int64, err error) {
+	t.Helper()
+	var status *api.StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusForbidden || engine.LastSeq() != before {
+		t.Fatalf("want 403 with unchanged sequence %d, got %v at %d", before, err, engine.LastSeq())
+	}
+}
+
+func TestReleaseDoneHTTPAuthorization(t *testing.T) {
+	for _, scenario := range []struct {
+		actor         string
+		signoff, past bool
+	}{
+		{actor: "pat"}, {actor: "approver"}, {actor: "operator"},
+		{actor: "pat", signoff: true}, {actor: "operator", signoff: true}, {actor: "approver", past: true},
+	} {
+		name := scenario.actor
+		if scenario.signoff {
+			name += "/signoff"
+		}
+		if scenario.past {
+			name += "/expired"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now()
+			cfg := operatedConfig()
+			storage := store.NewMemory()
+			engine, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			must := boardRequireResult(t)
+			must(engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: new(2)}}))
+			must(engine.StartPlan(ctx, "pat", "", "", "I1"))
+			must(engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "approver"))
+			must(engine.ApprovePlan(ctx, "pat", "", "I1", new(2)))
+			must(engine.Claim(ctx, "builder", "", "builder", "", "I1.1"))
+			must(engine.Submit(ctx, "builder", "", "R1", "export"))
+			must(engine.PROpened(ctx, "github", "", "I1.1", "acme/app", 7, "head"))
+			must(engine.PRMerged(ctx, "github", "", "I1.1", "pat"))
+			claim, err := engine.ClaimRelease(ctx, "pat", "", flow.ReleaseClaimRequest{Runner: "deploy", Item: "I1"})
+			must(claim, err)
+			if claim.RunToken == "" {
+				t.Fatal("release claim did not issue a run token")
+			}
+			service := api.NewService()
+			service.Ready(engine, storage)
+			post := func(actor, token string, want int) {
+				t.Helper()
+				before := engine.LastSeq()
+				req := httptest.NewRequest(http.MethodPost, "/v1/items/I1/release-done", nil)
+				if token == "" {
+					req.Header.Set(api.HeaderActor, actor)
+				} else {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				response := httptest.NewRecorder()
+				service.ServeHTTP(response, req)
+				if response.Code != want || (want == 403 && engine.LastSeq() != before) {
+					t.Fatalf("%s: want %d, got %d %s (seq %d -> %d)", actor, want, response.Code, response.Body, before, engine.LastSeq())
+				}
+			}
+			post("run token", claim.RunToken, 403)
+			if scenario.signoff {
+				must(engine.ReportRelease(ctx, "pat", "", "R2", flow.ReleaseReport{Outcome: "released", Summary: "Verified", Evidence: "https://example.com/releases/42"}))
+				post("approver", "", 403)
+			}
+			if scenario.past {
+				now = now.Add(cfg.Lease + 1)
+			}
+			post("outsider", "", 403)
+			post(scenario.actor, "", 200)
+			engine.View(func(s *flow.State) {
+				if s.Items["I1"].Status != flow.ItemDone || (scenario.past && s.Runs["R2"].ClosedReason != flow.CloseLeaseExpired) {
+					t.Fatal(s.Items["I1"], s.Runs["R2"])
+				}
+			})
 		})
 	}
 }

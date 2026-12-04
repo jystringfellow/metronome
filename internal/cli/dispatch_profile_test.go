@@ -127,6 +127,7 @@ func TestDispatchProfileRunsStages(t *testing.T) {
 			stages := map[string]any{}
 			wantExecute := flow.SliceQueued
 			if tc.execute {
+				e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 				e.ok("pat@example.com", "assign", executeID, "--runner", "laptop")
 				wantExecute = flow.SliceSubmitted
 				stages["execute"] = map[string]any{
