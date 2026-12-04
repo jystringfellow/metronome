@@ -414,6 +414,24 @@ func TestBoardPageSessionMine(t *testing.T) {
 	checkMine(`#lanes [data-card][data-kind="item"]`)
 }
 
+func TestBoardPageSessionApproveDecisions(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false)
+	boardRequireResult(t)(fixture.eng.ProposePlanWithDecisions(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "example/app"}},
+		[]flow.PlanDecision{{Question: "Which format?", Options: []string{"CSV", "JSON"}, Assumed: "CSV", Affects: []int{1}}}, "pat"))
+	page := fixture.page
+	page.open("/")
+	fixture.signIn()
+	fixture.item("I1", "approve")
+	pending := boardDialogSection("Decisions (assumed answers)")
+	page.check(pending + `?.textContent.includes('Which format?') && ` + pending + `?.textContent.includes('JSON') && ` +
+		pending + `?.textContent.includes('Assumed: CSV') && !` + pending + `?.querySelector('input, select, textarea, button') && ` +
+		actionButton("approve") + `.textContent.includes('and assumed answers') && ` + actionButton("send-back"))
+	page.click(actionSelector("approve"))
+	recorded := boardDialogSection("Decisions")
+	page.waitFor(recorded + `?.textContent.includes('Answer: CSV') && ` + recorded + `?.textContent.includes('Answered by pat') && !` + pending)
+}
+
 func TestBoardPageSessionApprove(t *testing.T) {
 	boardBrowserPath(t)
 	for _, mode := range []string{"success", "replaced", "already approved"} {
