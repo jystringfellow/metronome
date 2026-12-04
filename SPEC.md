@@ -147,7 +147,9 @@ finder rail into collapsible group sections (plus Ungrouped when needed), groups
 and supports shareable `/?group=NAME` scoped views. When no workstream has groups, the board keeps its flat
 finder and overview layout.
 
-The board shows each stage's used/limit as a chip on the overview and column, without usage pips.
+The board shows each stage's used/limit as a chip on overview workstream cards and on the corresponding Kanban
+column header, without usage pips or a repeated strip in the selected workstream header. The five columns fit side
+by side on desktop and stack on narrow screens.
 Usage above the limit is Over limit (danger); a zero limit with no usage is No capacity (warning); usage equal to
 a positive limit is Full (warning); other stages show the counts without a state word (info).
 Execute and Review chips count slot holders, not cards. The column header splits holders by where their slice cards
@@ -167,11 +169,33 @@ that choice, including on reload. The switch labels the mode it will select.
 Built-in mode selectors have the same specificity as `:root` so a later hosted theme can override them in either mode.
 Legacy hosted media queries still follow the browser's preference. Hosted themes can use the
 [scoped selectors](docs/theming.md#stable-theme-properties) to honor the explicit choice as well.
-Summary tiles appear on the overview only (workstreams, needs attention, running, and in review).
-Needs attention and Recent activity start collapsed and expand on demand; loop health appears inline on matching Kanban
-column headers (hover summary and click popover) and as a collapsible workstream pill that auto-expands when a loop is
-failing or stopped; the desktop workstream rail can be hidden (stored under `metronome.rail`); and the local Me filter
-shows removable chips backed by its comma-separated `metronome.me` value.
+The overview alone renders `#tiles`; workstream views omit it. Workstreams counts unique visible workstreams,
+with the group's total as the denominator on group overviews.
+Needs attention counts the scoped asks, leases that need attention, slice issues and over-cap reviewers, with a
+breakdown of nonzero categories. Running totals planning, execution and release runs across visible workstreams
+regardless of item filters. In review counts item-filtered slices in those workstreams whose status is `in_review`,
+not Review reservations. Its approver load/cap note and the standalone reviewer panel are instance-wide, even
+on group views where attention is group-scoped. The tile highlights approver load only when someone exceeds the cap.
+
+Needs attention and Recent activity start collapsed, with a first-item preview and waiting count for attention,
+and a matching count and latest timestamp for activity. Show/Hide controls reveal the full attention list and up
+to 30 newest matching events. Activity respects workstream or group scope and the board filters. When there are
+neither matching nor unplaced events, activity shows only its empty summary, without a disclosure control.
+Live updates refresh the summaries and lists without resetting their disclosure state.
+
+Kanban columns show one loop health dot if any loops applicable to the selected workstream match the column,
+including instance-wide loops: intake for Ready, dispatchers for Plan, Execute and Release by stage, and GitHub
+polling for Review. The dot shows the worst matching state. Hover or focus summarizes the matching loops;
+activating the dot opens details for all of them. The workstream health pill lists all applicable
+loops and the service start time when expanded. It resets on workstream change and opens on initial or newly failing
+or stopped health; a manual collapse survives subsequent polls while health remains unhealthy.
+
+On desktop, `#rail-toggle` hides or shows the workstream rail and saves `hidden` or `open` in `metronome.rail`.
+The narrow drawer ignores that preference. Pressing `/` opens the rail if needed and focuses Search on either layout.
+The local Me input shows one removable chip in `#me-chips` per trimmed nonempty comma-separated name. Removing a chip
+updates the field and `metronome.me`. In a signed-in board session, the field and chips instead show the read-only
+session identity, without changing the local preference. Long run chip text wraps; the item dialog shows labels as
+pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
@@ -595,8 +619,8 @@ records and pending proposals whose pins are not on the board. See [proposed act
 for permissions and audit visibility.
 
 An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
-changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
-already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a Slack address
+that matches ignoring ASCII letter case, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
 configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
@@ -609,7 +633,8 @@ explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remai
 The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
 the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
 can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
-must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+must match its recipient and, ignoring ASCII letter case only, the proposal addressee's lowercase mapped
+address. Under the engine lock,
 both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
 the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
 the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.

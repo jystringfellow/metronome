@@ -175,9 +175,12 @@ func TestBoardPageViews(t *testing.T) {
 		[...document.querySelectorAll('#attention a')].some(link => link.textContent.includes('stale lease') && link.href.includes('workstream=team'))`)
 	page.open("/items/I1?workstream=example")
 	page.waitFor(boardDialogOpen)
-	page.eval(`document.querySelector('[data-key="attention:toggle"]')?.click()`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Which format?')`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.click(`[data-key="attention:toggle"]`)
 	page.waitFor(`document.querySelector('#attention ul')`)
-	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').textContent.includes('Which format?') &&
+	page.check(noBoardWrites + ` &&
 		/lee · F\d+ needs an answer/.test(document.querySelector('#attention').textContent)`)
 	boardSetView(page, "/items/I2?workstream=team")
 	page.waitFor(`document.querySelector('#detail-title').textContent === 'No item I2 on this board'`)
@@ -488,13 +491,16 @@ func TestBoardPageOwnerHandoff(t *testing.T) {
 	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Owner: pat') &&
 		document.querySelector('[role="dialog"]')?.textContent.includes('F1 · pat · answer · I1') &&
 		document.querySelector('[role="dialog"]')?.textContent.includes('Which format?')`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.click(`[data-key="events:toggle"]`)
+	page.click(`[data-card="I1"]`)
 	ok(eng.SetOwner(ctx, "pat", "", "I1", "lee"))
 	items[0].Owner = "lee"
 	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
 	items[0].Owner = "sam"
 	ok(eng.IntakeBacklog(ctx, "intake", "", "default", items))
 	boardRefresh(page)
-	page.eval(`document.querySelector('[data-key="events:toggle"]')?.click()`)
 	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Owner: sam (was lee)') &&
 		document.querySelector('#events').innerText.includes('from lee to sam')`)
 	page.waitFor(`document.querySelector('#columns [data-card="I1"]')?.textContent.includes('Owner: sam (was lee)') &&
@@ -936,6 +942,12 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 			supervise.ReporterFrom(ctx).Summarize("no work to claim")
 			return nil
 		},
+	}, {
+		Name: "dispatch team/reserve", Kind: "dispatch", Workstream: "team", Target: "reserve", Stage: "execute", Every: time.Hour,
+		Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Stopped(errors.New("runner needs a restart"))
+			return nil
+		},
 	}}
 	supervise.Run(ctx, append(dispatchers, poll), options)
 	refresh(`document.querySelector('[data-empty="ready"]').textContent.startsWith('Ready is empty because intake has been failing') &&
@@ -946,6 +958,40 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 		document.querySelector('#finder-health-team').textContent === 'Intake failing' &&
 		document.querySelector('#finder-health-default').textContent === 'GitHub polling failing'`)
 	page.check(`/^Execute is empty: dispatch builder last ran .+ ago; no work to claim\.$/.test(document.querySelector('[data-empty="execute"]').textContent)`)
+	page.waitFor(`document.querySelector('[data-key="health:toggle"][aria-expanded="true"]') &&
+		document.querySelectorAll('.loop-health li').length === 5 && document.querySelector('.loop-health').textContent.includes('Loop health since')`)
+	const executeButton = `[data-stage="execute"] button[aria-label="Execute loop health"]`
+	page.check(`document.querySelectorAll('` + executeButton + `').length === 1 &&
+		document.querySelector('` + executeButton + ` .dot[data-tone="warn"]')`)
+	page.click(executeButton)
+	page.waitFor(`(() => {
+		const rows = [...document.querySelectorAll('[role="dialog"] li')];
+		return rows.length === 2 && rows.some(row => row.textContent.startsWith('Healthy · dispatch builder')) &&
+			rows.some(row => row.textContent.startsWith('Stopped · dispatch reserve') && row.textContent.includes('runner needs a restart'));
+	})()`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": 1, "y": 1}, true)
+	page.eval(`document.activeElement?.blur(); true`)
+	page.waitFor(`!document.querySelector('[role="tooltip"]')`)
+
+	const pollButton = `[data-stage="review"] button[aria-label="Review loop health"]`
+	var point struct{ X, Y float64 }
+	page.decode(page.eval(`(() => {
+		const node = document.querySelector(`+strconv.Quote(pollButton)+`);
+		node.scrollIntoView({block: 'center', inline: 'center'});
+		const rect = node.getBoundingClientRect();
+		return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+	})()`), &point)
+	page.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": point.X, "y": point.Y}, true)
+	page.waitFor(`[...document.querySelectorAll('[role="tooltip"]')].some(tip => tip.textContent.includes('Failing: GitHub polling'))`)
+	page.click(pollButton)
+	page.waitFor(`(() => {
+		const dialog = document.querySelector('[role="dialog"]');
+		return dialog?.textContent.includes('exit 1 <b>bold</b>') && dialog.querySelectorAll('li').length === 1 && !dialog.querySelector('b');
+	})()`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
 
 	intake.Round = func(ctx context.Context) error {
 		supervise.ReporterFrom(ctx).Summarize("found nothing new")
@@ -963,6 +1009,31 @@ func TestBoardPageLoopHealthRefresh(t *testing.T) {
 	boardSetView(page, "/?workstream=default&label=other")
 	page.waitFor(`document.querySelector('[data-stage=ready]').textContent.includes('No matching cards in Ready.') &&
 		document.querySelector('#finder-health-default').textContent === 'Loops healthy'`)
+	page.check(`document.querySelector('[data-stage="review"] button[aria-label="Review loop health"]') &&
+		document.querySelectorAll('#columns button[aria-haspopup="dialog"]').length === 1 &&
+		!document.querySelector('[data-stage="execute"] button[aria-label="Execute loop health"]') &&
+		!document.querySelector('[data-stage="release"] button[aria-label="Release loop health"]') &&
+		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]')`)
+	const pill = `[data-key="health:toggle"]`
+	failPoll := func(message string) {
+		t.Helper()
+		poll.Round = func(context.Context) error { return errors.New(message) }
+		supervise.Run(ctx, []supervise.Loop{poll}, options)
+		refresh(`document.querySelector('[data-empty="review"]').textContent.includes(` + strconv.Quote(message) + `)`)
+	}
+	failPoll("first unhealthy poll")
+	page.waitFor(`document.querySelector('[data-key="health:toggle"][aria-expanded="true"]') &&
+		document.querySelectorAll('.loop-health li').length === 1 && document.querySelector('.loop-health').textContent.includes('GitHub polling')`)
+	page.click(pill)
+	failPoll("still unhealthy")
+	page.check(`document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.querySelector('.loop-health')`)
+	poll.Round = func(context.Context) error { return nil }
+	supervise.Run(ctx, []supervise.Loop{poll}, options)
+	refresh(`document.querySelector('[data-empty="review"]').textContent.startsWith('Nothing in review.')`)
+	page.check(`document.querySelector('[data-key="health:toggle"][aria-expanded="false"]')`)
+	failPoll("later unhealthy poll")
+	page.waitFor(`document.querySelector('[data-key="health:toggle"][aria-expanded="true"]') &&
+		document.querySelector('.loop-health').textContent.includes('later unhealthy poll')`)
 	boardSetView(page, "/?workstream=default&filter=mine")
 	page.waitFor(`document.querySelector('[data-stage=ready]').textContent.includes('No matching cards in Ready.')`)
 	boardSetView(page, "/items/I1?workstream=default")

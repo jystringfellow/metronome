@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 const meKey = 'metronome.me';
 const favoriteKey = 'metronome.favorites';
+const railKey = 'metronome.rail';
 
 function readStorage() {
   try {
@@ -9,9 +10,10 @@ function readStorage() {
     const raw = localStorage.getItem(favoriteKey);
     let parsed: unknown;
     try { parsed = JSON.parse(raw ?? '[]'); } catch { parsed = []; }
-    return { identity, favorites: new Set<string>(Array.isArray(parsed) ? parsed.filter(value => typeof value === 'string') : []), failed: false };
+    return { identity, favorites: new Set<string>(Array.isArray(parsed) ? parsed.filter(value => typeof value === 'string') : []),
+      railHidden: localStorage.getItem(railKey) === 'hidden', failed: false };
   } catch {
-    return { identity: '', favorites: new Set<string>(), failed: true };
+    return { identity: '', favorites: new Set<string>(), railHidden: false, failed: true };
   }
 }
 
@@ -22,23 +24,27 @@ export function usePreferences() {
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
   }, []);
-  function save(key: string, value: string, next: typeof preferences) {
+  const save = useCallback((key: string, value: string, next: Partial<typeof preferences>) => {
+    let failed = false;
     try {
       if (value) localStorage.setItem(key, value);
       else localStorage.removeItem(key);
-    } catch { next.failed = true; }
-    setPreferences(next);
-  }
-  return { ...preferences,
+    } catch { failed = true; }
+    setPreferences(previous => ({ ...previous, ...next, failed: previous.failed || failed }));
+  }, []);
+  const setRailHidden = useCallback((railHidden: boolean) => {
+    save(railKey, railHidden ? 'hidden' : 'open', { railHidden });
+  }, [save]);
+  return { ...preferences, setRailHidden,
     setIdentity(input: string) {
       const identity = input.trim();
-      save(meKey, identity, { ...preferences, identity });
+      save(meKey, identity, { identity });
     },
     toggleFavorite(name: string) {
       const favorites = new Set(preferences.favorites);
       if (favorites.has(name)) favorites.delete(name);
       else favorites.add(name);
-      save(favoriteKey, JSON.stringify([...favorites]), { ...preferences, favorites });
+      save(favoriteKey, JSON.stringify([...favorites]), { favorites });
     },
   };
 }
