@@ -130,6 +130,59 @@ func TestSlackDigestRechecksBeforePost(t *testing.T) {
 	}
 }
 
+func TestSlackDigestRechecksInboxBeforePost(t *testing.T) {
+	t.Run("inbox emptied during lookup", func(t *testing.T) {
+		f := newAskFixture(t)
+		f.digest(digestTestPerson, "1h")
+		flag := f.digestAsk("I1", "closed during lookup", "")
+		f.now = f.now.Add(time.Hour)
+		f.fake.hook = func(method string) {
+			if method == "users.lookupByEmail" {
+				f.must(f.eng.ResolveFlag(t.Context(), digestTestPerson, "", flag, "private answer"))
+			}
+		}
+		counts := f.deliver()
+		if f.fake.calls["users.lookupByEmail"] != 1 || f.fake.calls["conversations.open"] != 0 || f.fake.calls["chat.postMessage"] != 0 || counts.Posted != 0 {
+			t.Fatalf("empty inbox should stop delivery after lookup: %+v, %v", counts, f.fake.calls)
+		}
+		f.fake.hook = nil
+		f.digestAsk("I1", "eligible without another wait", "")
+		if counts := f.deliver(); counts.Posted != 1 {
+			t.Fatalf("empty inbox advanced the digest schedule: %+v", counts)
+		}
+	})
+
+	t.Run("inbox replaced during DM open", func(t *testing.T) {
+		f := newAskFixture(t)
+		basis := f.digest(digestTestPerson, "1h")
+		flag := f.digestAsk("I1", "closed during DM open", "")
+		f.now = f.now.Add(time.Hour)
+		f.fake.hook = func(method string) {
+			if method == "conversations.open" {
+				f.must(f.eng.ResolveFlag(t.Context(), digestTestPerson, "", flag, "private answer"))
+				f.digestAsk("I1", "newly opened ask", "")
+				f.digestAsk("I1", "another newly opened ask", "")
+			}
+		}
+		counts := f.deliver()
+		if counts.Posted != 1 || len(f.fake.writes) != 1 {
+			t.Fatalf("expected one digest for the refreshed inbox: %+v, %+v", counts, f.fake.writes)
+		}
+		text := f.fake.writes[0].text
+		if strings.Contains(text, "closed during DM open") || strings.Contains(text, "private answer") ||
+			!strings.Contains(text, "newly opened ask") || !strings.Contains(text, "another newly opened ask") {
+			t.Fatalf("digest did not reflect the refreshed inbox: %q", text)
+		}
+		events := f.eng.EventsAfter(0, 0)
+		event := events[len(events)-1]
+		var receipt flow.SlackDigestSent
+		if event.Type != flow.EvSlackDigestSent || json.Unmarshal(event.Data, &receipt) != nil ||
+			receipt.SlackDigestKey != basis || receipt.Listed != 2 || receipt.More != 0 {
+			t.Fatalf("receipt did not count the refreshed inbox: %+v", event)
+		}
+	})
+}
+
 func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 	for _, fault := range []string{"reject", "lost ack", "lost ack and read"} {
 		t.Run(fault, func(t *testing.T) {

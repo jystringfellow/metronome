@@ -536,9 +536,17 @@ func TestApprovedSliceNotesDoNotInstallAnItemDependency(t *testing.T) {
 		t.Fatalf("missing structured edge should leave the slice claimable: %+v", claim)
 	}
 	brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I2.1")}, h.item("I2"), h.history(claim.RunID))
-	if brief.Slice.Notes != specs[1].Notes || len(brief.Slice.ItemDependencies) != 0 ||
-		len(brief.Slice.After) != 1 || brief.Slice.After[0].Status != flow.SliceMerged {
-		t.Fatalf("expected prose and a merged positional dependency, but no item edge: %+v", brief.Slice)
+	data, err := json.Marshal(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued api.Brief
+	if err := json.Unmarshal(data, &issued); err != nil {
+		t.Fatal(err)
+	}
+	if issued.Slice.Notes != specs[1].Notes || issued.Slice.ItemDependencies == nil || len(issued.Slice.ItemDependencies) != 0 ||
+		len(issued.Slice.After) != 1 || issued.Slice.After[0].SliceID != "I2.1" || issued.Slice.After[0].Status != flow.SliceMerged {
+		t.Fatalf("issued brief should show the merged sibling and notes, but an empty item_dependencies array: %+v", issued.Slice)
 	}
 }
 
