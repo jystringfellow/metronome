@@ -593,8 +593,8 @@ records and pending proposals whose pins are not on the board. See [proposed act
 for permissions and audit visibility.
 
 An instance can require the literal JSON boolean `email_verified: true` in verified OIDC tokens without
-changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a matching,
-already lowercase Slack address, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
+changing how actors are mapped. [Slack proposal delivery](docs/slack.md) additionally requires a Slack address
+that matches ignoring ASCII letter case, explicit Slack email confirmation, and a non-guest, non-bot, non-deleted
 member of the bot's workspace. A true external, stranger, workflow-bot or app-user flag denies delivery
 even if the other fields match. OIDC verification does not substitute for Slack verification. With Slack
 configured and authentication enabled, a single supervised sender posts generic DMs linking to the pinned
@@ -607,7 +607,8 @@ explicit confirmation of tier zero; unresolved or unknown tiers and tier 3 remai
 The sender records the workspace, recipient, channel, message timestamp, whether buttons were posted, and
 the rendered revision. Slack may accept a post before the receipt commits; only the recorded button message
 can authorize a click. The workspace and message must match the receipt, and a fresh Slack identity lookup
-must match its recipient and the proposal addressee's exact lowercase mapped address. Under the engine lock,
+must match its recipient and, ignoring ASCII letter case only, the proposal addressee's lowercase mapped
+address. Under the engine lock,
 both decisions recheck the receipt, live tier and the existing proposal rules. Authorized history identifies
 the proposer and acting person and records `via: slack` with the Slack team and user IDs. The sender edits
 the recorded DM and removes buttons on the durable outcome, using a linked effect only if one was committed.

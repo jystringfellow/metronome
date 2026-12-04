@@ -60,8 +60,10 @@ metronome slack check --config instance.json --email pat@example.com
 ```
 
 The check reports received, missing, or denied fields without printing email addresses, workspace and
-user IDs, or the token. A recipient must have the same `team_id` as `auth.test` and the same exact,
-already lowercase `profile.email` as the input, with an address domain in `email_domains`. Slack must
+user IDs, or the token. A recipient must have the same `team_id` as `auth.test` and a `profile.email`
+equal to the input once ASCII letters in both are lowercased, so `Pat@Example.com` matches `pat@example.com`
+but no other case folding applies. The input address, which must be lowercase, must have its domain in
+`email_domains`. Slack must
 return `is_email_confirmed: true` and explicit false values for `deleted`, `is_bot`, `is_restricted` and
 `is_ultra_restricted` in its [user object](https://docs.slack.dev/reference/objects/user-object/).
 A true value for any of `is_external`, `is_stranger`, `is_workflow_bot` or `is_app_user` also denies
@@ -75,7 +77,8 @@ in the PR description, not raw Slack responses.
 
 The sender gets the lookup address from the proposal's named recipient. The mapped actor must already be lowercase;
 when `actor_domain` is set the bare actor is combined with that domain, and otherwise the actor must
-already be a full address. A case difference is not normalized into a match. The supervised loop reports
+already be a full address. A case difference in the actor is not normalized into a match; Slack's
+`profile.email` is compared with the address ignoring ASCII letter case only. The supervised loop reports
 aggregate counts by skip reason, without identifying recipients.
 
 Run one active sender per event store. Delivery is at least once: a crash or timeout after Slack accepts

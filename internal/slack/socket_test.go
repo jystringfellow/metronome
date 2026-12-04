@@ -394,7 +394,7 @@ func TestSocketRefusedClicks(t *testing.T) {
 		{name: "reserved key collision"}, {name: "transient append", old: "", replacement: ""},
 		{name: "missing ID", old: `"id":"U123",`, replacement: ""}, {name: "different ID", old: `"U123"`, replacement: `"U456"`},
 		{name: "missing team", old: `"team_id":"T123",`, replacement: ""}, {name: "different home team", old: `"T123"`, replacement: `"T456"`},
-		{name: "uppercase email", old: `pat@example.com`, replacement: `Pat@example.com`},
+		{name: "lookalike email", old: `pat@example.com`, replacement: `p\u0430t@example.com`},
 		{name: "different domain", old: `pat@example.com`, replacement: `pat@example.net`},
 		{name: "unknown confirmation", old: `"is_email_confirmed":true,`, replacement: ""},
 		{name: "ambiguous membership", old: `"deleted":false,`, replacement: ""},

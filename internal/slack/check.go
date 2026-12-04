@@ -37,6 +37,16 @@ func allowedEmail(email string, domains []string) bool {
 	return slices.Contains(domains, domain)
 }
 
+func asciiLower(value string) string {
+	lowered := []byte(value)
+	for index, char := range lowered {
+		if char >= 'A' && char <= 'Z' {
+			lowered[index] = char + 'a' - 'A'
+		}
+	}
+	return string(lowered)
+}
+
 func validSlackID(id string) bool {
 	return id != "" && len(id) <= 128 && !strings.ContainsFunc(id, func(char rune) bool {
 		return !(char >= 'A' && char <= 'Z' || char >= '0' && char <= '9')
@@ -67,7 +77,7 @@ func checkUser(report func(string), member *user, email, team string) string {
 	}
 	check("user.id", member.ID != "", validSlackID(member.ID))
 	check("user.team_id", member.TeamID != "", member.TeamID == team)
-	check("user.profile.email", member.Profile.Email != "", member.Profile.Email == email)
+	check("user.profile.email", member.Profile.Email != "", asciiLower(member.Profile.Email) == asciiLower(email))
 	check("user.is_email_confirmed", member.EmailConfirmed != nil, member.EmailConfirmed != nil && *member.EmailConfirmed)
 	for _, flag := range []struct {
 		name  string
