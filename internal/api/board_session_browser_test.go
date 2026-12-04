@@ -640,9 +640,11 @@ func TestBoardPageSessionAmend(t *testing.T) {
 				}
 				ok(fixture.eng.ProposePlanForRun(ctx, "pat", "", amend.RunID, "I2", patch))
 				if mode == "outsider" {
+					ok(fixture.eng.AddOwner(ctx, "operator", "", "default", "jo"))
 					fixture.issue("jo", time.Now().Add(time.Hour))
 				} else if mode == "named approver" {
 					ok(fixture.eng.ProposePlan(ctx, "pat", "", "I2", patch, "lee"))
+					ok(fixture.eng.AddOwner(ctx, "operator", "", "default", "lee"))
 					fixture.issue("lee", time.Now().Add(time.Hour))
 				}
 			default:
