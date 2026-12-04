@@ -148,10 +148,11 @@ func (pr RegisteredPR) withStagedEnd() RegisteredPR {
 }
 
 type TeamRoute struct {
-	Repo   string    `json:"repo"`
-	Since  time.Time `json:"since"`
-	Team   string    `json:"team,omitempty"`
-	Stages []string  `json:"stages,omitempty"`
+	Repo      string    `json:"repo"`
+	Since     time.Time `json:"since"`
+	Team      string    `json:"team,omitempty"`
+	Stages    []string  `json:"stages,omitempty"`
+	carryOnly bool
 }
 
 type TeamStagesPolicy struct {
@@ -491,8 +492,8 @@ func (e *Engine) TeamNotifyCandidates(routes []TeamRoute, after *PRCursor, carry
 	return result, nil
 }
 
-func (e *Engine) TeamNotifyPathCandidates(repos []string, since time.Time, after *PRCursor, carry, workstreams []string, limit int, policy TeamStagesPolicy) (TeamCandidates, error) {
-	if repos == nil || len(repos) > 200 || since.IsZero() || len(carry) > 100 || limit < 1 || limit > 100 || !policy.RoutePaths || !policy.valid() ||
+func (e *Engine) TeamNotifyPathCandidates(repos, carryRepos []string, since time.Time, after *PRCursor, carry, workstreams []string, limit int, policy TeamStagesPolicy) (TeamCandidates, error) {
+	if repos == nil || len(repos) > 200 || len(carryRepos) > 100 || since.IsZero() || len(carry) > 100 || limit < 1 || limit > 100 || !policy.RoutePaths || !policy.valid() ||
 		after != nil && (!validTeamRepo(after.Repo) || after.Number < 1) {
 		return TeamCandidates{}, fail(CodeInvalid, "invalid path candidates request")
 	}
@@ -500,19 +501,25 @@ func (e *Engine) TeamNotifyPathCandidates(repos []string, since time.Time, after
 	if err != nil {
 		return TeamCandidates{}, err
 	}
-	routes := make(map[string]TeamRoute, len(repos))
+	routes := make(map[string]TeamRoute, len(repos)+len(carryRepos))
 	for _, repo := range repos {
 		if !validTeamRepo(repo) || !routes[repo].Since.IsZero() {
 			return TeamCandidates{}, fail(CodeInvalid, "invalid or duplicate candidate repo")
 		}
 		routes[repo] = TeamRoute{Since: since}
 	}
+	for _, repo := range carryRepos {
+		if !validTeamRepo(repo) || !routes[repo].Since.IsZero() {
+			return TeamCandidates{}, fail(CodeInvalid, "invalid or duplicate carry repo")
+		}
+		routes[repo] = TeamRoute{Since: since, carryOnly: true}
+	}
 	var result TeamCandidates
-	e.View(func(s *State) { result = s.teamNotifyCandidates(routes, after, carry, scope, limit, policy, since) })
+	e.View(func(s *State) { result = s.teamNotifyCandidates(routes, after, carry, scope, limit, policy) })
 	return result, nil
 }
 
-func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCursor, carry []string, scope map[string]bool, limit int, policy TeamStagesPolicy, pathSince ...time.Time) TeamCandidates {
+func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCursor, carry []string, scope map[string]bool, limit int, policy TeamStagesPolicy) TeamCandidates {
 	result := TeamCandidates{Candidates: []TeamCandidate{}}
 	eligible := func(pr RegisteredPR) bool {
 		route, routed := routes[pr.Repo]
@@ -591,18 +598,14 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 		if !ok || seen[key] {
 			continue
 		}
-		wanted := eligible(pr)
-		if policy.RoutePaths {
-			wanted = inTeamScope(pr, scope) && s.owesTeamAck(pr, TeamRoute{Since: pathSince[0]}, policy)
-		}
-		if wanted && !add(key, pr, false) {
+		if eligible(pr) && !add(key, pr, false) {
 			return result
 		}
 	}
 	var fresh []PRCursor
 	for key, pr := range s.prRegistry {
 		position := PRCursor{Repo: pr.Repo, Number: pr.Number}
-		if !seen[key] && eligible(pr) && (after == nil || comparePRCursor(position, *after) > 0) {
+		if !seen[key] && !routes[pr.Repo].carryOnly && eligible(pr) && (after == nil || comparePRCursor(position, *after) > 0) {
 			fresh = append(fresh, position)
 		}
 	}

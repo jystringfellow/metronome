@@ -143,6 +143,22 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 		ids = append(ids, notice.ID)
 	}
 	switch string(mode) {
+	case "deduplicate":
+		ledger := filepath.Join(dir, "delivered")
+		var delivered []string
+		data, err := os.ReadFile(ledger)
+		if !os.IsNotExist(err) {
+			check(err)
+			check(json.Unmarshal(data, &delivered))
+		}
+		for _, id := range ids {
+			if !slices.Contains(delivered, id) {
+				delivered = append(delivered, id)
+			}
+		}
+		data, err = json.Marshal(delivered)
+		check(err)
+		check(os.WriteFile(ledger, data, 0600))
 	case "duplicate":
 		ids = append(ids, ids[0])
 	case "oversized":

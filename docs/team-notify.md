@@ -175,7 +175,7 @@ most three pages and keeps at most 300 filenames or 64 KiB for the encoded `path
 including escaping and separators. Paths are kept in GitHub's order without splitting a filename.
 `paths_truncated` means the list is a prefix: a router should not use the absence of a match as
 proof on that input. A page failure, missing revision metadata, or an incomplete list below
-GitHub's `changedFiles` without truncation skips that PR without carry or fallback. A second PR
+GitHub's `changedFiles` on either read without truncation skips that PR without carry or fallback. A second PR
 read must agree on both head and base, including when the list is empty or capped; its state and
 checks drive the notice. Metronome does not log or persist paths, route stdout or destinations.
 
@@ -189,7 +189,9 @@ revision; a new eligible stage or a revision change triggers lookup on a later v
 
 Discovery uses the earliest of `route_since` and the file teams' cutoffs, including for repos with
 no known route. The local candidates request uses a `repos` allowlist instead of `routes`; the
-two fields cannot appear together. Open PRs remain candidates, even after notices are complete.
+two fields cannot appear together. Carried PRs outside the fresh repo page must be explicitly
+allowed by `carry_repos`, which cannot add fresh work or move the fresh cursor. The same discovery
+cutoff applies to both. Open PRs remain candidates, even after notices are complete.
 An ended PR needs a live read until its end revision has been routed and each marked team's
 matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
 falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
@@ -201,7 +203,8 @@ A round issues at most `min(batch, 100)` `(PR, team, stage)` tuples: carry first
 ordered within each group by repo, PR number and team name. Unissued tuples spill into carry without
 using the three failed-delivery retries. If the receipt write fails after delivery, the next round
 only retries the exact receipts without replacing spill. Restart reconstructs remaining work from
-the registry, markers and receipts; adapters still deduplicate by notice ID.
+the registry, markers and receipts. If a restart occurs before receipt recovery, the loop may
+reissue the same notice IDs; adapters must deduplicate by ID and acknowledge already delivered IDs.
 
 ## Command input and report
 

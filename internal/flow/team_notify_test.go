@@ -121,7 +121,7 @@ func TestTeamNotifyPathTerminalEvidence(t *testing.T) {
 			routes := map[string]TeamRoute{"acme/app": {Since: first}}
 			assert := func(want bool) {
 				t.Helper()
-				page := state.teamNotifyCandidates(routes, nil, nil, nil, 5, policy, first)
+				page := state.teamNotifyCandidates(routes, nil, nil, nil, 5, policy)
 				repos := state.teamNotifyRepos(first, "", nil, nil, 200, policy)
 				if (len(page.Candidates) > 0) != want || (len(repos.Repos) > 0) != want {
 					t.Fatalf("want candidate=%v, got %+v %+v", want, page, repos)
@@ -151,7 +151,7 @@ func TestTeamNotifyPathTerminalDebtAcrossTeams(t *testing.T) {
 	routes := map[string]TeamRoute{"acme/app": {Since: first}}
 	check := func(want bool) {
 		t.Helper()
-		page := state.teamNotifyCandidates(routes, nil, nil, nil, 5, policy, first)
+		page := state.teamNotifyCandidates(routes, nil, nil, nil, 5, policy)
 		repos := state.teamNotifyRepos(first, "", nil, nil, 200, policy)
 		if (len(page.Candidates) > 0) != want || (len(repos.Repos) > 0) != want {
 			t.Fatalf("want candidate=%v, got %+v and %+v", want, page, repos)
@@ -183,10 +183,10 @@ func TestTeamNotifyPathEvidencePaging(t *testing.T) {
 		}}})
 	}
 	policy := TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}}
-	routes := map[string]TeamRoute{"acme/app": {Since: now}}
+	routes := map[string]TeamRoute{"acme/app": {Since: now}, "acme/outside": {Since: now, carryOnly: true}}
 	carry := []string{"acme/outside#1", "acme/outside#1"}
-	first := state.teamNotifyCandidates(routes, nil, carry, nil, 10, policy, now)
-	second := state.teamNotifyCandidates(routes, first.Next, nil, nil, 10, policy, now)
+	first := state.teamNotifyCandidates(routes, nil, carry, nil, 10, policy)
+	second := state.teamNotifyCandidates(routes, first.Next, nil, nil, 10, policy)
 	for idx, page := range []TeamCandidates{first, second} {
 		body, err := json.Marshal(page)
 		if err != nil || len(body) > NotifyRecordBudget || len(page.Candidates) != 1 || page.Exhausted != (idx == 1) {

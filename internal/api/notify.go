@@ -45,6 +45,7 @@ type RuleRecordResponse = flow.RuleRecordResult
 type TeamNotifyCandidatesRequest struct {
 	Routes      []flow.TeamRoute `json:"routes,omitempty"`
 	Repos       *[]string        `json:"repos,omitempty"`
+	CarryRepos  []string         `json:"carry_repos,omitempty"`
 	Since       time.Time        `json:"since,omitzero"`
 	After       *flow.PRCursor   `json:"after,omitempty"`
 	Carry       []string         `json:"carry"`
@@ -55,13 +56,14 @@ type TeamNotifyCandidatesRequest struct {
 
 func (req *TeamNotifyCandidatesRequest) UnmarshalJSON(data []byte) error {
 	var selectors struct {
-		Routes json.RawMessage `json:"routes"`
-		Repos  json.RawMessage `json:"repos"`
+		Routes     json.RawMessage `json:"routes"`
+		Repos      json.RawMessage `json:"repos"`
+		CarryRepos json.RawMessage `json:"carry_repos"`
 	}
 	if err := json.Unmarshal(data, &selectors); err != nil {
 		return err
 	}
-	if selectors.Routes != nil && selectors.Repos != nil {
+	if selectors.Routes != nil && (selectors.Repos != nil || selectors.CarryRepos != nil) {
 		return fmt.Errorf("candidate query cannot mix routes and repos")
 	}
 	type request TeamNotifyCandidatesRequest
@@ -180,9 +182,9 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
 		if req.RoutePaths && req.Repos != nil && req.Routes == nil {
-			return eng.TeamNotifyPathCandidates(*req.Repos, req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+			return eng.TeamNotifyPathCandidates(*req.Repos, req.CarryRepos, req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
 		}
-		if req.Repos != nil || !req.Since.IsZero() {
+		if req.Repos != nil || req.CarryRepos != nil || !req.Since.IsZero() {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "invalid team candidate query"}
 		}
 		return eng.TeamNotifyCandidates(req.Routes, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)

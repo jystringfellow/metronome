@@ -67,9 +67,21 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		}, &repos); err != nil {
 			return errTeamNotifyRepos
 		}
+		asked := make(map[string]bool, len(repos.Repos))
+		for _, repo := range repos.Repos {
+			asked[repo] = true
+		}
+		var carryRepos []string
+		for _, pr := range repos.Carry {
+			repo, _, err := github.ParsePRRef(pr)
+			if err == nil && !asked[repo] {
+				carryRepos = append(carryRepos, repo)
+				asked[repo] = true
+			}
+		}
 		var page flow.TeamCandidates
 		if err := local.client.Post(ctx, teamNotifyPath+"/candidates", "", api.TeamNotifyCandidatesRequest{
-			Repos: &repos.Repos, Since: floor, After: cursor, Carry: repos.Carry, Limit: min(notify.BatchSize(), 100), Workstreams: scope, TeamStagesPolicy: policy,
+			Repos: &repos.Repos, CarryRepos: carryRepos, Since: floor, After: cursor, Carry: repos.Carry, Limit: min(notify.BatchSize(), 100), Workstreams: scope, TeamStagesPolicy: policy,
 		}, &page); err != nil {
 			return errTeamNotifyCandidates
 		}
@@ -79,10 +91,6 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		}
 		visits := make([]teamPathVisit, 0, len(page.Candidates))
 		input := teamRouteInput{}
-		asked := map[string]bool{}
-		for _, repo := range repos.Repos {
-			asked[repo] = true
-		}
 		for _, candidate := range page.Candidates {
 			delete(nextCarry, candidate.PR)
 			visit, routing, ok := readTeamPathVisit(ctx, local, files, cfg, candidate)
@@ -92,7 +100,6 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			visits = append(visits, visit)
 			if visit.lookup {
 				input.PRs = append(input.PRs, routing)
-				asked[candidate.Repo] = true
 			}
 		}
 		var prRoutes map[string][]instance.RoutedTeam
@@ -301,10 +308,10 @@ func (visit teamPathVisit) notice(local *app, team instance.Team, stage string, 
 	}
 	id := flow.TeamNoticeID(strings.Join([]string{candidate.PR, team.Name, stage, keyHead}, "|"))
 	return teamNoticeInput{
-			ID: id, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
-			Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
-			Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
-			SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: pr.HeadSHA,
-		}, flow.TeamStageNotice{TeamNotice: flow.TeamNotice{PR: candidate.PR, Team: team.Name},
-			TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: pr.HeadSHA}}
+		ID: id, PR: candidate.PR, Repo: candidate.Repo, Number: candidate.Number, URL: pr.URL,
+		Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: local.now().UTC(),
+		Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
+		SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, Stage: stage, HeadSHA: pr.HeadSHA,
+	}, flow.TeamStageNotice{TeamNotice: flow.TeamNotice{PR: candidate.PR, Team: team.Name},
+		TeamStageAck: flow.TeamStageAck{Stage: stage, KeyHead: keyHead, Head: pr.HeadSHA}}
 }

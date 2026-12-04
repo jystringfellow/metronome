@@ -217,6 +217,25 @@ func TestTeamNotifyPathObservation(t *testing.T) {
 	if err := client.Post(ctx, candidates, "", request, &page); err != nil || len(page.Candidates) != 1 || !page.Candidates[0].Routed.Matches(head, base) {
 		t.Fatalf("asked repo without a route: %+v (%v)", page, err)
 	}
+	noRepos := []string{}
+	carry := request
+	carry.Repos, carry.Carry = &noRepos, []string{key}
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("unasked carry became a candidate: %+v (%v)", page, err)
+	}
+	carry.CarryRepos = repos
+	page = flow.TeamCandidates{}
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 1 || page.Next != nil {
+		t.Fatalf("asked carry did not stay separate from fresh pagination: %+v (%v)", page, err)
+	}
+	carry.Since = now.Add(time.Nanosecond)
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("carry ignored the discovery floor: %+v (%v)", page, err)
+	}
+	carry.Since, carry.Carry = now, nil
+	if err := client.Post(ctx, candidates, "", carry, &page); err != nil || len(page.Candidates) != 0 {
+		t.Fatalf("carry-only repo supplied fresh work: %+v (%v)", page, err)
+	}
 	request.Routes = []flow.TeamRoute{{Repo: "acme/app", Since: now}}
 	if err := client.Post(ctx, candidates, "", request, nil); flow.CodeOf(err) != flow.CodeInvalid {
 		t.Fatalf("accepted both route and allowlist: %v", err)

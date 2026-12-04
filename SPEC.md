@@ -335,7 +335,8 @@ Humans are a flag and an inbox, not a stage.
   its own identity cutoff and configured stages. Invalid reports do not mutate end, reopen, receipt,
   marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
   team names; a matching marker without an owed reached stage avoids the files read and lookup.
-  Path discovery takes a repo allowlist, not a repo route. Open PRs stay candidates. Ended PRs
+  Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
+  scoped and uses the same discovery cutoff without advancing the fresh cursor. Open PRs stay candidates. Ended PRs
   need a live observation of their routed revision plus a told,
   passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
   time or first registration, not observation time. Closed PRs may still be watched for reopen or
@@ -344,7 +345,8 @@ Humans are a flag and an inbox, not a stage.
   Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
-  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
+  when an undurable receipt causes the same ID to be reissued after restart.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
