@@ -348,6 +348,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		}
 		eng.View(func(st *flow.State) {
 			views := st.WorkstreamViews()
+			for index := range views {
+				views[index].Members = st.WorkstreamMembers(eng.Config(), views[index].Name)
+			}
 			if group == "" {
 				writeJSON(w, http.StatusOK, views)
 				return
@@ -783,6 +786,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		found = true
 		for _, view := range st.WorkstreamViews() {
 			if (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
+				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
 			}

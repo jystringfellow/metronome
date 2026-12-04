@@ -40,6 +40,58 @@ func (a *app) workstreamOwners(ctx context.Context, args []string) error {
 	return usagef("usage: workstream owners list|add|remove WORKSTREAM [ACTOR]")
 }
 
+func (a *app) workstreamMembers(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "list" {
+		var result api.MembersResponse
+		if err := a.client.Get(ctx, workstreamPath(args[1])+"/members", &result); err != nil {
+			return err
+		}
+		for _, member := range result.Members {
+			fmt.Fprintln(a.out, memberText(member))
+		}
+		return nil
+	}
+	if len(args) == 3 && (args[0] == "add" || args[0] == "remove") {
+		return a.post(ctx, workstreamPath(args[1])+"/members/"+args[0], api.OwnerRequest{Actor: args[2]})
+	}
+	return usagef("usage: workstream members list|add|remove WORKSTREAM [ACTOR]")
+}
+
+func memberText(member flow.MemberView) string {
+	if member.Active {
+		return member.Actor
+	}
+	return fmt.Sprintf("%s (inactive: %s)", member.Actor, member.Reason)
+}
+
+func (a *app) workstreamShow(ctx context.Context, args []string) error {
+	fs := newFlags("workstream show")
+	asJSON := fs.Bool("json", false, "")
+	if err := parse(fs, args, 1); err != nil {
+		return err
+	}
+	var views []flow.WorkstreamView
+	if err := a.client.Get(ctx, "/v1/workstreams", &views); err != nil {
+		return err
+	}
+	for _, view := range views {
+		if view.Name != fs.Arg(0) {
+			continue
+		}
+		if *asJSON {
+			return writeJSON(a.out, view)
+		}
+		fmt.Fprintf(a.out, "Workstream: %s\nOwners: %s\n", view.Name, dash(strings.Join(view.Owners, ", ")))
+		members := make([]string, 0, len(view.Members))
+		for _, member := range view.Members {
+			members = append(members, memberText(member))
+		}
+		fmt.Fprintf(a.out, "Members: %s\n", dash(strings.Join(members, ", ")))
+		return nil
+	}
+	return &flow.Error{Code: flow.CodeNotFound, Message: fmt.Sprintf("unknown workstream %q", fs.Arg(0))}
+}
+
 func loopFlag[T any](fs *flag.FlagSet, bind func(string, T, string) *T, name string) func() *T {
 	var zero T
 	value := bind(name, zero, "")

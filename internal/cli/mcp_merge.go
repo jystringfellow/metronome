@@ -15,7 +15,7 @@ import (
 
 type mergeRunner interface {
 	MergePreview(context.Context, github.MergeTarget) (github.MergePreview, error)
-	MergePR(context.Context, github.MergeTarget, string) (github.MergeOutcome, error)
+	MergePR(context.Context, github.MergeTarget, github.MergePreview) (github.MergeOutcome, error)
 }
 
 type mergeInput struct {
@@ -56,10 +56,18 @@ func (s *mcpSession) mergeTarget(ctx context.Context, client api.Client, actor s
 		return flag, github.MergeTarget{}, fmt.Errorf("ask %s is not the current merge ask for a recorded PR", flag.ID)
 	}
 	pr := slice.PR
+	if slice.Status != flow.SliceApproved || pr.HeadSHA == "" || pr.HeadSHA != pr.ApprovedSHA {
+		return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "the current recorded PR head is not approved"}
+	}
 	if input.HeadSHA != "" && input.HeadSHA != pr.HeadSHA {
 		return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "requested head does not match the recorded PR head"}
 	}
-	return flag, github.MergeTarget{Host: s.mergeHost, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers}, nil
+	for _, ws := range board.Workstreams {
+		if ws.Name == slice.Workstream {
+			return flag, github.MergeTarget{Host: s.mergeHost, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers}, nil
+		}
+	}
+	return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "workstream review policy is unavailable"}
 }
 
 func (s *mcpSession) prepareMerge(ctx context.Context, client api.Client, actor string, input mergeInput) (confirmation[mergePin], error) {
@@ -81,10 +89,11 @@ func (s *mcpSession) commitMerge(ctx context.Context, client api.Client, actor s
 	if err != nil {
 		return nil, &flow.Error{Code: flow.CodeConflict, Message: err.Error()}
 	}
-	if flag != pin.Flag || target.Host != pin.Target.Host || target.Repo != pin.Target.Repo || target.Number != pin.Target.Number || !slices.Equal(target.Approvers, pin.Target.Approvers) {
+	if flag != pin.Flag || target.Host != pin.Target.Host || target.Repo != pin.Target.Repo || target.Number != pin.Target.Number ||
+		!slices.Equal(target.Approvers, pin.Target.Approvers) || !slices.Equal(target.RequiredAI, pin.Target.RequiredAI) {
 		return nil, &flow.Error{Code: flow.CodeConflict, Message: "the confirmed merge ask or PR changed"}
 	}
-	result, err := s.mergeGitHub.MergePR(ctx, pin.Target, pin.Preview.Method)
+	result, err := s.mergeGitHub.MergePR(ctx, pin.Target, pin.Preview)
 	if err != nil {
 		return nil, err
 	}

@@ -420,6 +420,14 @@ export function App() {
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
             </Stack>}
           </Stack>
+          {selected && <Box component="section" aria-label="Workstream members">
+            <Typography variant="subtitle2" component="h2">Members</Typography>
+            {selected.members?.length ? <Box component="ul" sx={{ m: 0, pl: 3 }}>
+              {selected.members.map(member => <Typography key={member.actor} component="li" variant="body2">
+                {member.actor}{!member.active && ` (inactive: ${member.reason})`}
+              </Typography>)}
+            </Box> : <Typography variant="body2" color="text.secondary">None</Typography>}
+          </Box>}
           {preferences.failed && <Alert severity="warning">Favorites and identity are not saved in this browser.</Alert>}
           {!board && !error && <CircularProgress aria-label="Loading board" />}
           {error && <Alert role="status" severity="warning">{snapshot ? `Not updated since ${snapshot.updated.toLocaleTimeString()}` : 'Not yet updated'}: {error}</Alert>}
