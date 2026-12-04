@@ -411,8 +411,11 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
   a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
   counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
-  the PR author or viewer comments in that thread strictly later. An unanswered thread with a live trusted fix
-  command or an uncarried recorded fix command does not hold review entry: command rework can answer it.
+  the PR author or poller viewer comments in that thread strictly later. A strictly later reply by a human
+  GitHub account also counts if the login matches the current item owner (ignoring case) and the comment
+  counts under `review.trust`. Metronome matches by name, not through a verified GitHub identity link.
+  An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not hold
+  review entry: command rework can answer it.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
@@ -421,6 +424,13 @@ for replanning, not active answers on the board or in MCP; this history retires 
   scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
+- A complete current-head `threads` round may raise one `reply` ask to the item owner after
+  `review.hold_ask_after` (default 30 minutes, zero disables) on the engine clock since `threads_since`.
+  The ask names the PR and every unanswered thread URL. Ownerless holds are reported in loop health, not sent
+  to fallback approvers. A changed nonempty set updates board evidence, not the open ask. Unknown evidence
+  or a pending round with threads neither raises nor closes the ask; a complete empty set ends the episode
+  and closes the ask even if pending replies still block admission. A subsequent episode earns a new grace
+  period. Admission, other hold endings and disabling hold asks close the ask in the corresponding command.
 - The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
   closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
   branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
@@ -480,14 +490,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
 
 Humans are a flag and an inbox, not a stage.
 
-- Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
+- Every work item can carry a needs-human flag with an ask type, a question or notice, an owner, and time waiting.
 - A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - A driver transfer uses the normal owner-change routing: open asks and plan approvals addressed to the old
   owner move, and pending action proposals on moved asks become stale. If `plan start` transfers ownership
   while proposing an authored plan, the new owner is its approver and receives the approval ask.
   A later source owner change moves that routing but does not make direct approval of a backlog-authored
   plan owner-only. The current-owner guard still applies to approvals of plans proposed with a run token.
-- Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
+- Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge), and automatic Reply (reply to or resolve held review threads on GitHub). Reply asks close automatically, have no timeout and cannot be answered in Metronome.
 - The inbox is a query per person, oldest first, not a column.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
@@ -584,7 +594,7 @@ specific plan revision. Proposing does not answer or approve anything. Only the 
 using their own verified bearer; the tracker then runs the normal command as that actor and records both
 identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, respect
 the same actor rules as direct plan approval, and record the pinned revision when confirmed. Answer proposals
-cannot target item or slice approval, merge, GitHub human review, or release sign-off asks. Closing or
+cannot target item or slice approval, merge, GitHub human review, reply, or release sign-off asks. Closing or
 superseding the pinned ask makes confirmation stale, including when the plan is declined. A timed-out
 pinned answer ask makes a pending proposal stale with reason `timed_out` even before housekeeping closes it.
 Moving the ask to a new owner permanently closes its pending proposals. The CLI previews the pinned target
@@ -857,7 +867,7 @@ Behavior:
   inbox actions, not grant them new privileges.
 
 `get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
-It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
+It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review and reply asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,

@@ -25,7 +25,7 @@ combine `--inherit` with other settings flags. Clearing an already inherited fie
 Use `metronome workstream list --json` for the complete CLI settings view. Its `sources` object, also
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
-- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.trust` (including its login list),
+- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
@@ -502,18 +502,32 @@ Request changes. A note does not create an event, and a restart can report the c
 
 The poller waits to record `ready-for-review` until activity is complete for the recorded PR head, the viewer
 is known, and pending replies on that PR are posted. An unresolved thread opened by a trusted commenter other
-than the PR author or poller viewer is answered only when the author or viewer comments in that thread strictly
-later. An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not
-hold review entry: the rework can answer it. Required AI reviewer status alone does not make a bot trusted.
+than the PR author or poller viewer is answered when the author or viewer comments in that thread strictly
+later. A strictly later reply from a human GitHub account also counts if its login matches the current item
+owner (ignoring case) and the comment counts under `review.trust`. Metronome matches by name, not through a
+verified GitHub identity link. An unanswered thread with a live trusted fix command or an uncarried recorded
+fix command does not hold review entry: the rework can answer it. Required AI reviewer status alone does not
+make a bot trusted.
 Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
 
 The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
-slice in `pr_open` with its Execute slot and does not open an ask. `threads` lists unanswered trusted threads;
+slice in `pr_open` with its Execute slot. `threads` lists unanswered trusted threads;
 `pending` keeps the current list (possibly empty) while replies are queued. `unknown` shows why the poll
 could not decide and marks any previous thread evidence stale. A no-checks snapshot can expose a blocker
 only if green checks are already recorded for that head, and never admits the slice.
+
+After `review.hold_ask_after` (30 minutes by default), a complete current-head `threads` scan can open one
+`reply` ask for the item owner, with the PR and every unanswered thread URL. Set `--hold-ask-after 0` to turn
+it off or `--inherit review.hold_ask_after` to restore inheritance. Ownerless holds appear in poll notes and
+loop health; they never ask fallback approvers. The owner's inbox lists the ask until it closes. Reply to or
+resolve the threads on GitHub, not through `metronome answer`, MCP, or the board.
+
+An incomplete read or a pending-replies round with threads neither opens nor closes the ask. The board shows
+the current thread list even when an open ask still has its original URLs. A complete empty scan closes it
+even if pending replies still hold admission, and new threads on the same head start a new grace period.
+Otherwise the ask closes when the slice enters review, the hold ends, or hold asks are turned off. It has no timeout.
 
 Leaving `pr_open` or changing the recorded PR or head removes the hold, including on manual review entry.
 The poller also clears it when the held PR becomes a draft, closes, merges, or is confirmed missing by PR
@@ -932,7 +946,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 | `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
-| `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review asks have no tool; review the PR on GitHub. Read-only. |
+| `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review and reply asks have no tool; take the requested action on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
 | `renew` | Renews the lease of a held run. |
 | `report` | Records a progress note and renews the lease. |

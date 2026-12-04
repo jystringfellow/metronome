@@ -824,7 +824,7 @@ func TestBoardPageReviewRead(t *testing.T) {
 
 func TestBoardPageReviewHold(t *testing.T) {
 	boardBrowserPath(t)
-	eng, req := reviewHoldBoardFixture(t)
+	eng, req, _ := reviewHoldBoardFixture(t)
 	handler := api.Handler(eng)
 	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
 	if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {

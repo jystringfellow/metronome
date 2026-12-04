@@ -438,7 +438,7 @@ func (reader teamReviewReader) activity(ctx context.Context, pr *github.Snapshot
 	return reader.evidence.activity
 }
 
-func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *github.Snapshot) (flow.Slice, flow.WorkstreamView, bool) {
+func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *github.Snapshot) (flow.Slice, flow.WorkstreamView, string, bool) {
 	board := reader.board()
 	if board != nil {
 		sliceIndex := slices.IndexFunc(board.Slices, func(sl flow.Slice) bool { return sl.ID == candidate.SliceID && sl.Workstream == candidate.Workstream })
@@ -446,11 +446,11 @@ func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *g
 		if sliceIndex >= 0 && streamIndex >= 0 {
 			sl := board.Slices[sliceIndex]
 			if sl.PR != nil && strings.EqualFold(sl.PR.Repo, pr.Repo) && sl.PR.Number == pr.Number && sl.PR.HeadSHA == pr.HeadSHA {
-				return sl, board.Workstreams[streamIndex], true
+				return sl, board.Workstreams[streamIndex], board.ItemOwner(sl.ItemID), true
 			}
 		}
 	}
-	return flow.Slice{}, flow.WorkstreamView{}, false
+	return flow.Slice{}, flow.WorkstreamView{}, "", false
 }
 
 func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {
@@ -480,7 +480,7 @@ func (reader teamReviewReader) reviewReady(ctx context.Context, candidate flow.T
 	}
 	decision := new(github.HumanReviewEvaluation)
 	reader.evidence.ready = decision
-	sl, ws, ok := reader.reviewContext(candidate, &pr)
+	sl, ws, _, ok := reader.reviewContext(candidate, &pr)
 	if !ok || sl.Status != flow.SliceInReview || len(ws.Review.RequiredAIReviewers) == 0 {
 		return *decision
 	}
@@ -515,9 +515,10 @@ func (reader teamReviewReader) allowsNotice(ctx context.Context, candidate flow.
 	}
 	var sl flow.Slice
 	var ws flow.WorkstreamView
+	var owner string
 	if candidate.ReadyRequires == flow.ReadyRequiresNoOpenThreads {
 		var ok bool
-		sl, ws, ok = reader.reviewContext(candidate, pr)
+		sl, ws, owner, ok = reader.reviewContext(candidate, pr)
 		if !ok {
 			return false
 		}
@@ -530,7 +531,7 @@ func (reader teamReviewReader) allowsNotice(ctx context.Context, candidate flow.
 	permission := github.CachedReviewPermission(ctx, reader.app.reviews, pr.Repo, reader.permissions)
 	observed := *pr
 	observed.Repo = sl.PR.Repo
-	result, _ := github.ReviewSettled(ws.Review, sl, &observed, read, permission)
+	result, _ := github.ReviewSettled(ws.Review, sl, owner, &observed, read, permission)
 	return result.Readiness == github.ReadinessReady
 }
 

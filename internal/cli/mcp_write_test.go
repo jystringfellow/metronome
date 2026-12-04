@@ -110,9 +110,14 @@ func TestMCPWriteStartupRefusals(t *testing.T) {
 
 func newWriteEnv(t *testing.T) (*env, *flow.Engine) {
 	t.Helper()
+	return newWriteEnvAt(t, nil)
+}
+
+func newWriteEnvAt(t *testing.T, now func() time.Time) (*env, *flow.Engine) {
+	t.Helper()
 	config := flow.DefaultConfig()
 	config.Operators = []string{"operator"}
-	engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), nil)
+	engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,11 +391,12 @@ func TestMCPHandoffAndPlanStartPostReadRaces(t *testing.T) {
 
 func writeFixture(t *testing.T, tool string) writeScenario {
 	t.Helper()
-	e, eng := newWriteEnv(t)
+	var offset atomic.Int64
+	e, eng := newWriteEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
 	ctx := t.Context()
 	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
 	scenario := writeScenario{env: e, engine: eng}
-	if tool == "review" {
+	if tool == "review" || tool == "reply" {
 		e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
 			[]flow.SliceSpec{{Title: "Export", Repo: "acme/app", Approvers: []string{"rev"}}})
 		e.ok("runner", "next", "--runner", "runner")
@@ -399,6 +405,22 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		check(eng.SetReviewSettings(ctx, "operator", "review-settings", "default", flow.PartialReviewSettings{RequiredAIReviewers: &req.Reviewers}))
 		check(eng.PROpened(ctx, "github", "pr-opened", req.SliceID, req.Repo, req.Number, req.HeadSHA))
 		check(eng.ChecksCompleted(ctx, "github", "checks", req.SliceID, req.HeadSHA, true))
+		if tool == "reply" {
+			target := flow.ReviewHoldTarget{SliceID: req.SliceID, Repo: req.Repo, Number: req.Number, Head: req.HeadSHA}
+			check(eng.RecordReviewHold(ctx, "github", "hold", flow.RecordReviewHoldRequest{ReviewHoldTarget: target,
+				ActivityHead: req.HeadSHA, Kind: flow.ReviewHoldThreads, Reason: flow.ReviewThreadsReason,
+				Threads: []flow.HeldThread{{ID: "T1", URL: "https://example.com/acme/app/pull/7#first"}, {ID: "T2", URL: "https://example.com/acme/app/pull/7#second"}}}))
+			offset.Add(int64(30 * time.Minute))
+			target.Gen++
+			ask := flow.HoldAskRequest{ReviewHoldTarget: target}
+			check(eng.HoldAskNeeded(ctx, "github", ask.RequestID(), ask))
+			flags := e.board().Flags
+			if len(flags) != 1 || flags[0].Ask != flow.AskReply {
+				t.Fatal(flags)
+			}
+			scenario.target = flags[0].ID
+			return scenario
+		}
 		check(eng.ReadyForReview(ctx, "github", "ready-for-review", req.SliceID))
 		key := flow.HumanReviewRaiseID(req.SliceID, req.Repo, req.Number, req.HeadSHA, req.Reviewers, req.AfterAskID)
 		check(eng.HumanReviewNeeded(ctx, "github", key, req))
@@ -1318,6 +1340,7 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, test := range []struct{ kind, tool, actor, reason string }{
 			{"review", "answer_ask", "pat", "review the PR on GitHub — it closes by itself"},
+			{"reply", "answer_ask", "pat", flow.ReplyAskRefusal},
 			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
 			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
@@ -1364,6 +1387,27 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 				assertNoWrite(t, scenario, before)
 			})
 		}
+	}
+}
+
+func TestReplyAskInboxAndCLIAnswer(t *testing.T) {
+	scenario := writeFixture(t, "reply")
+	env := scenario.env
+	inbox := env.ok("pat", "inbox", "pat")
+	for _, text := range []string{scenario.target, "reply", "https://example.com/acme/app/pull/7#first", "https://example.com/acme/app/pull/7#second"} {
+		if !strings.Contains(inbox, text) {
+			t.Fatal(inbox)
+		}
+	}
+	before := scenario.engine.LastSeq()
+	if output, code := env.run("pat", "answer", scenario.target, "done"); code != 1 || !strings.Contains(output, flow.ReplyAskRefusal) || scenario.engine.LastSeq() != before {
+		t.Fatal(output, code)
+	}
+	if output := env.ok("operator", "workstream", "set", "default", "--hold-ask-after", "0"); !strings.Contains(output, `"answer":"hold asks turned off"`) {
+		t.Fatal(output)
+	}
+	if inbox := env.ok("pat", "inbox", "pat"); strings.Contains(inbox, scenario.target) || strings.Contains(inbox, "https://example.com/") {
+		t.Fatal(inbox)
 	}
 }
 

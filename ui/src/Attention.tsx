@@ -15,8 +15,8 @@ export function attentionRows(board: Board, lookup: Lookup, now: number): Attent
   }
   for (const ask of board.flags) {
     const item = subjectItem(ask.subject, lookup);
-    const pr = (ask.ask === 'merge' || ask.ask === 'review') && lookup.slices.get(ask.subject.id)?.pr;
-    const readiness = ask.ask === 'merge' ? 'ready to merge' : 'ready for human review';
+    const pr = (ask.ask === 'merge' || ask.ask === 'review' || ask.ask === 'reply') && lookup.slices.get(ask.subject.id)?.pr;
+    const readiness = ask.ask === 'merge' ? 'ready to merge' : ask.ask === 'review' ? 'ready for human review' : 'has unanswered review threads on';
     const action = item?.release_signoff === ask.id ? 'sign-off' : ask.ask === 'approve' ? 'approval' : 'an answer';
     add(item, `flag:${ask.id}`, 'ask', pr ? `${ask.owner} · ${ask.subject.id} ${readiness} ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
   }

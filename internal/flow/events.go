@@ -458,7 +458,7 @@ func (s *State) apply(e Event) error {
 		}
 		return replaySettings(planGateFields, &ws.OwnPlanGate, &ws.stored.planGate, DefaultPlanGate(), p.Gate, p.Own)
 	case EvWorkstreamReviewSet:
-		var p reviewSettingsSet
+		p := reviewSettingsSet{Settings: ReviewSettings{HoldAskAfterSeconds: DefaultReviewSettings().HoldAskAfterSeconds}}
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}

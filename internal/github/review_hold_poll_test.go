@@ -54,6 +54,95 @@ func TestPollReviewHoldBoard(t *testing.T) {
 	}
 }
 
+func TestPollReplyAskGraceAndAutomaticClose(t *testing.T) {
+	for _, how := range []string{"owner replied", "PR author replied", "resolved"} {
+		t.Run(how, func(t *testing.T) {
+			test := newCommandPollWithReviewDefaults(t, false, flow.PartialReviewSettings{HoldAskAfterSeconds: new(1800), QuietSeconds: new(0)})
+			ctx := t.Context()
+			test.snap.HeadChecks = github.ChecksSuccess
+			first, second := test.unansweredThread(), test.unansweredThread()
+			second.ID = "T2"
+			second.Comments[0].URL = "https://example.com/acme/app/pull/7#comment-2"
+			test.reviews.activity.Threads = []github.Thread{second, first}
+			test.reviews.activity.Author.Login = "lee"
+			test.reviews.activity.Viewer = "example[bot]"
+			test.poll("pr-opened", "checks")
+			board := func() api.Board {
+				t.Helper()
+				var board api.Board
+				if err := test.poller.Client.Get(ctx, "/v1/board", &board); err != nil {
+					t.Fatal(err)
+				}
+				return board
+			}
+			start := board().Slices[0].ReviewHold.ThreadsSince
+			test.poller.Now = func() time.Time { return start.Add(time.Hour) }
+			test.clock = start.Add(30*time.Minute - time.Nanosecond)
+			if out := test.poll(); len(out.Holds) != 0 || len(board().Flags) != 0 {
+				t.Fatal(out)
+			}
+			test.clock = start.Add(30 * time.Minute)
+			out := test.poll()
+			current := board()
+			if len(out.Holds) != 1 || out.Holds[0].Type != flow.EvFlagRaised || len(current.Flags) != 1 {
+				t.Fatal(out, current.Flags)
+			}
+			flag := current.Flags[0]
+			want := "Reply to or resolve the unanswered review threads on acme/app#7:\n" + first.Comments[0].URL + "\n" + second.Comments[0].URL
+			if flag.Owner != "pat" || flag.Ask != flow.AskReply || flag.Question != want {
+				t.Fatal(flag)
+			}
+			sl := current.Slices[0]
+			ask := flow.HoldAskRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, Head: sl.PR.HeadSHA, Gen: sl.ReviewHoldGen}}
+			var retry flow.Result
+			if err := test.poller.Client.Post(ctx, "/v1/github/hold-ask", ask.RequestID(), ask, &retry); err != nil || !retry.Duplicate || len(retry.Events) != 1 || retry.Events[0].ID != out.Holds[0].ID {
+				t.Fatal(retry, err)
+			}
+			if again := test.poll(); len(again.Holds) != 0 || len(board().Flags) != 1 {
+				t.Fatal(again)
+			}
+			test.reviews.activity.Truncated = true
+			unknown := test.heldPoll("review activity incomplete", 1)
+			if len(unknown.Holds) != 1 || board().Flags[0].ID != flag.ID {
+				t.Fatal(unknown)
+			}
+			test.reviews.activity.Truncated = false
+			test.reviews.activity.Threads = []github.Thread{second}
+			test.poll()
+			current = board()
+			if len(current.Flags) != 1 || current.Flags[0] != flag || len(current.Slices[0].ReviewHold.Threads) != 1 || current.Slices[0].ReviewHold.Threads[0].ID != second.ID {
+				t.Fatal(current.Flags, current.Slices[0].ReviewHold)
+			}
+			switch how {
+			case "owner replied":
+				second.Comments = append(second.Comments,
+					github.Comment{ID: "unrelated", Author: github.Author{Login: "sam", Person: true}, Body: "Still needed", CreatedAt: test.clock},
+					github.Comment{ID: "bot", Author: github.Author{Login: "pat[bot]", Bot: true}, Body: "Done", CreatedAt: test.clock})
+				test.reviews.activity.Threads = []github.Thread{second}
+				test.poll()
+				if current := board(); len(current.Flags) != 1 || current.Flags[0] != flag || current.Slices[0].Status != flow.SlicePROpen {
+					t.Fatal(current)
+				}
+				second.Comments = append(second.Comments, github.Comment{ID: "reply", Author: github.Author{Login: "Pat", Person: true}, Body: "Done", CreatedAt: test.clock})
+			case "PR author replied":
+				second.Comments = append(second.Comments, github.Comment{ID: "reply", Author: github.Author{Login: "lee", Person: true}, Body: "Done", CreatedAt: test.clock})
+			case "resolved":
+				second.Resolved = true
+			}
+			test.reviews.activity.Threads = []github.Thread{second}
+			admission := test.poll("ready-for-review").Recorded[0]
+			var admitted flow.Result
+			if err := test.poller.Client.Post(ctx, "/v1/github/ready-for-review", admission.RequestID, admission.Request, &admitted); err != nil || !admitted.Duplicate || len(admitted.Events) != 2 ||
+				admitted.Events[0].Type != flow.EvFlagResolved || !strings.Contains(string(admitted.Events[0].Data), `"answer":"no unanswered trusted review thread"`) || admitted.Events[1].Type != flow.EvPRReadyForReview {
+				t.Fatal(admitted, err)
+			}
+			if current := board(); len(current.Flags) != 0 || current.Slices[0].ReviewHold != nil || current.Slices[0].Status != flow.SliceInReview {
+				t.Fatal(current)
+			}
+		})
+	}
+}
+
 func TestPollReviewHoldChecksNone(t *testing.T) {
 	test := newCommandPoll(t, false)
 	test.poll("pr-opened")
@@ -68,6 +157,10 @@ func TestPollReviewHoldChecksNone(t *testing.T) {
 	result = test.poll()
 	if hold := slice(t, test.engine).ReviewHold; len(result.Holds) != 1 || hold == nil || hold.Kind != "threads" {
 		t.Fatal(result, hold)
+	}
+	test.clock = test.clock.Add(30 * time.Minute)
+	if result := test.poll(); len(result.Holds) != 1 || result.Holds[0].Type != flow.EvFlagRaised || slice(t, test.engine).Status != flow.SlicePROpen {
+		t.Fatal(result)
 	}
 }
 
@@ -84,10 +177,42 @@ func TestPollReviewHoldPendingReplacesThreads(t *testing.T) {
 	if first == nil || first.Kind != "pending" || !first.ThreadsCurrent || len(first.Threads) != 1 || !first.ThreadsSince.Equal(test.clock) {
 		t.Fatal(first)
 	}
-	test.clock = test.clock.Add(time.Minute)
+	test.clock = test.clock.Add(30 * time.Minute)
+	test.reviews.commentErr = errors.New("reply remains unavailable")
+	if out := test.heldPoll(flow.ReviewPendingReason, 1); len(out.Holds) != 0 {
+		t.Fatal(out)
+	}
+	sl := slice(t, test.engine)
+	target := flow.ReviewHoldTarget{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, Head: sl.PR.HeadSHA, Gen: sl.ReviewHoldGen}
+	record := flow.RecordReviewHoldRequest{ReviewHoldTarget: target, ActivityHead: target.Head,
+		Kind: flow.ReviewHoldThreads, Reason: flow.ReviewThreadsReason, Threads: first.Threads}
+	result, err := test.engine.RecordReviewHold(t.Context(), "github", record.RequestID(), record)
+	must(t, result, err)
+	target.Gen++
+	ask := flow.HoldAskRequest{ReviewHoldTarget: target}
+	result, err = test.engine.HoldAskNeeded(t.Context(), "github", ask.RequestID(), ask)
+	must(t, result, err)
+	assertOpen := func(want bool) {
+		t.Helper()
+		var board api.Board
+		if err := test.poller.Client.Get(t.Context(), "/v1/board", &board); err != nil ||
+			(want && (len(board.Flags) != 1 || board.Flags[0].Ask != flow.AskReply)) || (!want && len(board.Flags) != 0) {
+			t.Fatal(board.Flags, err)
+		}
+	}
+	test.reviews.commentErr = errors.New("reply remains unavailable after ask")
+	if out := test.heldPoll(flow.ReviewPendingReason, 1); len(out.Holds) != 1 || out.Holds[0].Type != flow.EvReviewHoldRecorded {
+		t.Fatal(out)
+	}
+	assertOpen(true)
 	test.reviews.activity.Threads = nil
 	test.reviews.commentErr = errors.New("reply still unavailable")
-	test.heldPoll(flow.ReviewPendingReason, 1)
+	out := test.heldPoll(flow.ReviewPendingReason, 1)
+	if len(out.Holds) != 2 || out.Holds[0].Type != flow.EvReviewHoldRecorded || out.Holds[1].Type != flow.EvFlagResolved ||
+		!strings.Contains(string(out.Holds[1].Data), `"answer":"no unanswered trusted review thread"`) {
+		t.Fatal(out)
+	}
+	assertOpen(false)
 	hold := slice(t, test.engine).ReviewHold
 	if hold == nil || hold.Kind != "pending" || !hold.ThreadsCurrent || len(hold.Threads) != 0 || !hold.ThreadsSince.IsZero() || !hold.Since.Equal(first.Since) {
 		t.Fatal(hold)
@@ -267,6 +392,13 @@ func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			test := newCommandPoll(t, false)
 			original := test.startReviewHold()
+			if scenario.admission {
+				test.clock = test.clock.Add(30 * time.Minute)
+				out := test.poll()
+				if len(out.Holds) != 1 || out.Holds[0].Type != flow.EvFlagRaised {
+					t.Fatal(out)
+				}
+			}
 			before := test.engine.LastSeq()
 			bump := func() {
 				req := flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: original.ID, Repo: "acme/app", Number: 7, Head: "head-a", Gen: original.ReviewHoldGen}, Kind: "unknown", Reason: "viewer unknown"}
@@ -331,6 +463,33 @@ func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
 	}
 }
 
+func TestPollReplyAskFencesWrite(t *testing.T) {
+	test := newCommandPoll(t, false)
+	sl := test.startReviewHold()
+	test.clock = test.clock.Add(30 * time.Minute)
+	before := test.engine.LastSeq()
+	var attempted bool
+	test.before = func(request *http.Request) {
+		if request.URL.Path != "/v1/github/hold-ask" {
+			return
+		}
+		attempted = true
+		req := flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, Head: sl.PR.HeadSHA, Gen: sl.ReviewHoldGen},
+			Kind: flow.ReviewHoldUnknown, Reason: "viewer unknown"}
+		result, err := test.engine.RecordReviewHold(t.Context(), "other-poller", req.RequestID(), req)
+		must(t, result, err)
+	}
+	out := test.poll()
+	if !attempted || len(out.Holds) != 0 || test.engine.LastSeq() != before+1 || !strings.Contains(strings.Join(out.Notes, "\n"), "hold-ask: conflict") {
+		t.Fatal(out, attempted, test.engine.EventsAfter(before, 0))
+	}
+	test.before = nil
+	out = test.poll()
+	if len(out.Holds) != 2 || out.Holds[0].Type != flow.EvReviewHoldRecorded || out.Holds[1].Type != flow.EvFlagRaised {
+		t.Fatal(out)
+	}
+}
+
 func TestPollReviewHoldTerminalObservationKeepsOriginalGeneration(t *testing.T) {
 	test := newCommandPoll(t, false)
 	original := test.startReviewHold()
@@ -353,7 +512,7 @@ func TestPollReviewHoldTerminalObservationKeepsOriginalGeneration(t *testing.T) 
 	}
 }
 
-func (test *commandPoll) heldPoll(reason string, errorCount int, events ...string) {
+func (test *commandPoll) heldPoll(reason string, errorCount int, events ...string) github.PollResult {
 	test.t.Helper()
 	result, err := test.poller.Once(test.t.Context())
 	if err != nil || len(result.Errors) != errorCount || !strings.Contains(strings.Join(result.Notes, "\n"), "ready for review held: "+reason) {
@@ -363,6 +522,7 @@ func (test *commandPoll) heldPoll(reason string, errorCount int, events ...strin
 	if sl := slice(test.t, test.engine); sl.Status != flow.SlicePROpen {
 		test.t.Fatal(sl)
 	}
+	return result
 }
 
 func (test *commandPoll) admit(events ...string) github.PollResult {

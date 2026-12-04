@@ -40,6 +40,7 @@ export type Slice = {
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask;
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
+  last_reply_ask_id?: string; reply_asks?: Ask[];
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;

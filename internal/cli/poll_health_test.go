@@ -42,7 +42,9 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), clock)
+	cfg := flow.DefaultConfig()
+	cfg.WorkstreamDefaults.Review.FallbackApprovers = &[]string{"team"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,12 +92,28 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 	if err := app.board(ctx, nil); err != nil || !strings.Contains(output.String(), "I1.1: review held: a trusted review thread is unanswered (1 threads)") {
 		t.Fatal(output.String(), err)
 	}
-	now = now.Add(time.Minute)
+	now = now.Add(31 * time.Minute)
 	source.err = errors.New("activity read failed")
 	if got := round(); got.State != "failing" || got.Failures != 1 || !got.NextRunAt.Equal(now.Add(time.Second)) ||
 		!strings.Contains(got.LastError, "held: 1 on unknown (I1.1: review activity unavailable); first:") {
 		t.Fatal(got)
 	}
+	checkNoFlags := func() {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Flags) != 0 {
+			t.Fatal(board.Flags, err)
+		}
+	}
+	checkNoFlags()
+	eng.View(func(state *flow.State) { state.Items["I1"].Owner = "" })
+	source.err = nil
+	output.Reset()
+	if got := round(); got.State != "healthy" || !strings.Contains(got.Summary, "held: 1 on threads (I1.1 (ownerless))") ||
+		!strings.Contains(output.String(), "no item owner can receive a reply ask") {
+		t.Fatal(got, output.String())
+	}
+	checkNoFlags()
 }
 
 func TestPollHealthReportsRequiredChecksUnavailable(t *testing.T) {
