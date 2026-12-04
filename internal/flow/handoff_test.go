@@ -127,6 +127,12 @@ func TestHandoffConditionedReplay(t *testing.T) {
 				_, err = engine.HandOffExpected(ctx(), "pat", "take", "laptop", "cloud", "", note, true, expected)
 				wantCode(t, err, flow.CodeConflict)
 			}
+			if releaseOnly {
+				h.ok(h.eng.HandOffExpected(ctx(), "pat", "next", "laptop", "cloud", "", "", false, &flow.HandoffExpected{Items: []string{"I1", "I2"}}))
+				if h.item("I1").HandoffID != "H2" || h.item("I2").HandoffID != "H2" {
+					t.Fatal("release-only handoff consumed an ID")
+				}
+			}
 		})
 	}
 }

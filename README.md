@@ -46,7 +46,11 @@ steps as typed tools to a local MCP client over stdio, using the CLI's server an
 lists open asks for the current actor, and `get_item` shows one item, its slices and their open asks in any session.
 
 Start `metronome mcp --write` without a runner, run token or held run to answer asks, approve plans, start
-planning a specified ready item without claiming it, drop planning items, sign off releases, and merge ready PRs.
+planning a specified ready item without claiming it, drop planning items, sign off releases, or merge ready PRs.
+Plan start checks the confirmed backlog-authored proposal scope at write time, including when no proposal was shown.
+You can also change an item's owner, assign or unassign a runner, ask a question on an item or slice, or finish
+a release directly by hand. Owner changes and direct release completion send `expected_owner` and `expected_wait`,
+respectively, so the tracker can reject a stale confirmation. Assignment and ask tools re-read before writing.
 `hand_off` and `take_back_handoff` use the signed-in `GET /v1/handoffs/preview` and
 `GET /v1/handoffs/{id}/take-back/preview` routes. They send the confirmed IDs as `expected`; the tracker
 rejects changed sets after housekeeping and binds conditioned handoff retries to the original request.

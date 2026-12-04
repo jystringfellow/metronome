@@ -21,10 +21,11 @@ func TestHandoffPreviewRoutes(t *testing.T) {
 	}
 	handler := api.NewService(api.AuthOptions{Authenticator: ruleAuthenticator{"person": "pat", "outsider": "sam"}, AnonymousReads: true})
 	handler.Ready(eng, events)
+	requestID := "preview-key"
 	call := func(method, path, body, bearer string, status int) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set(api.HeaderRequestID, "preview-key")
+		req.Header.Set(api.HeaderRequestID, requestID)
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -52,6 +53,9 @@ func TestHandoffPreviewRoutes(t *testing.T) {
 		preview.Items[0].Assignment != nil || preview.Runs[0].ID != "R1" || preview.Runs[0].ItemID != "I1" || eng.LastSeq() != before {
 		t.Fatalf("preview: %s (%v)", data, err)
 	}
+	if repeated := call(http.MethodGet, previewPath+"&release_running=true", "", "person", http.StatusOK); string(repeated) != string(data) || eng.LastSeq() != before {
+		t.Fatalf("repeated handoff preview: %s", repeated)
+	}
 	data = call(http.MethodGet, previewPath, "", "outsider", http.StatusOK)
 	if string(data) != "{\"items\":[],\"runs\":[],\"notes\":[]}\n" {
 		t.Fatal(string(data))
@@ -66,6 +70,7 @@ func TestHandoffPreviewRoutes(t *testing.T) {
 		t.Fatalf("after preview: %s (%v)", data, err)
 	}
 	before = eng.LastSeq()
+	requestID = "restore-preview-key"
 	data = call(http.MethodGet, previewPath, "", "person", http.StatusOK)
 	if err := json.Unmarshal(data, &preview); err != nil || len(preview.Items) != 0 || len(preview.Runs) != 0 ||
 		len(preview.Notes) != 1 || preview.Notes[0] != "ACME-1 (I1): already_on_runner" || eng.LastSeq() != before {
@@ -77,12 +82,17 @@ func TestHandoffPreviewRoutes(t *testing.T) {
 	if err := json.Unmarshal(data, &take); err != nil || len(take.Items) != 1 || take.Items[0].ID != "I1" || take.Items[0].Restored != nil || eng.LastSeq() != before {
 		t.Fatalf("take-back preview: %s (%v)", data, err)
 	}
-	request := httptest.NewRequest(http.MethodPost, takeBackPath, nil)
-	request.Header.Set("Authorization", "Bearer person")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, request)
-	if rec.Code != http.StatusOK || eng.LastSeq() != before+1 {
-		t.Fatal(rec.Code, rec.Body.String())
+	if repeated := call(http.MethodGet, takeBackPath+"/preview", "", "person", http.StatusOK); string(repeated) != string(data) || eng.LastSeq() != before {
+		t.Fatalf("repeated take-back preview: %s", repeated)
+	}
+	call(http.MethodPost, takeBackPath, `{"expected":{}}`, "person", http.StatusConflict)
+	if eng.LastSeq() != before {
+		t.Fatal("mismatched take-back appended events")
+	}
+	data = call(http.MethodPost, takeBackPath, "", "person", http.StatusOK)
+	var restored flow.Result
+	if err := json.Unmarshal(data, &restored); err != nil || restored.Duplicate || eng.LastSeq() != before+1 {
+		t.Fatalf("bodyless take-back: %s (%v)", data, err)
 	}
 	data = call(http.MethodGet, takeBackPath+"/preview", "", "person", http.StatusOK)
 	if err := json.Unmarshal(data, &take); err != nil || len(take.Items) != 0 ||

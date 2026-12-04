@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -45,6 +46,11 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	check(confirmedTool(session, "drop_plan", prepareDropPlan, commitDropPlan)(ctx, request, itemInput{ItemID: "I1"}))
 	check(confirmedTool(session, "sign_off_release", prepareSignoff, commitSignoff)(ctx, request, inboxAskInput{}))
 	check(confirmedTool(session, "merge_pr", session.prepareMerge, session.commitMerge)(ctx, request, mergeInput{}))
+	check(confirmedTool(session, "change_owner", prepareChangeOwner, commitChangeOwner)(ctx, request, changeOwnerInput{}))
+	check(confirmedTool(session, "finish_release", prepareFinishRelease, commitFinishRelease)(ctx, request, itemInput{}))
+	check(confirmedTool(session, "assign_runner", prepareAssignRunner, commitAssignment)(ctx, request, assignRunnerInput{}))
+	check(confirmedTool(session, "unassign_runner", prepareUnassignRunner, commitAssignment)(ctx, request, itemInput{}))
+	check(confirmedTool(session, "ask_question", prepareAskQuestion, commitAskQuestion)(ctx, request, askQuestionInput{}))
 }
 
 func TestMCPCommitResult(t *testing.T) {
@@ -56,6 +62,10 @@ func TestMCPCommitResult(t *testing.T) {
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
 		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},
 		{"sent_back", []string{flow.EvPlanSentBack}},
+		{"owner_changed", []string{flow.EvActionClosed, flow.EvItemOwnerChanged}},
+		{"released", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvReleaseDone}},
+		{"assigned", []string{flow.EvItemAssigned}},
+		{"unassigned", []string{flow.EvItemUnassigned}},
 	} {
 		t.Run(test.status, func(t *testing.T) {
 			for _, duplicate := range []bool{false, true} {
@@ -73,6 +83,32 @@ func TestMCPCommitResult(t *testing.T) {
 				if got := mcpCommitResult(result); !reflect.DeepEqual(got, want) {
 					t.Fatalf("got %+v, want %+v", got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestMCPHandoffCommitStatus(t *testing.T) {
+	release := flow.Event{Type: flow.EvRunClosed, Data: json.RawMessage(`{"via":"handoff"}`)}
+	expiry := flow.Event{Type: flow.EvRunClosed, Data: json.RawMessage(`{"reason":"lease_expired"}`)}
+	move := flow.Event{Type: flow.EvItemHandedOff}
+	restore := flow.Event{Type: flow.EvItemHandoffTakenBack}
+	for _, test := range []struct {
+		name, status string
+		events       []flow.Event
+	}{
+		{"release only", "runs_released", []flow.Event{release}},
+		{"mixed release first", "handed_off", []flow.Event{release, move}},
+		{"mixed move first", "handed_off", []flow.Event{move, release}},
+		{"take back", "taken_back", []flow.Event{restore}},
+		{"unrelated close", "", []flow.Event{expiry}},
+		{"no events", "", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := mcpCommitResult(flow.Result{Events: test.events})
+			status, _ := got["status"].(string)
+			if status != test.status || got["changed"] != (len(test.events) > 0) {
+				t.Fatal(got)
 			}
 		})
 	}

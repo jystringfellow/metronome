@@ -620,8 +620,9 @@ Behavior:
 It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
-`merge_pr`, `hand_off` and `take_back_handoff`. A session with a runner, a run token, or a held run cannot
-use these writes. The MCP client
+`merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
+`hand_off` and `take_back_handoff`.
+A session with a runner, a run token, or a held run cannot use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
@@ -632,15 +633,27 @@ For a pending plan, the owner or named approver can decline it with a reason, un
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
 The tool does not withdraw human-approved plans. `start_plan` names a ready item explicitly (there is no
 fallback to the next ready item) and never claims a run; `drop_plan` drops a planning item. Both re-read
-the shown details before sending the write to the tracker. The tracker also checks whether start would
-propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown.
-Changed details require a new confirmation.
+the shown details before sending the write to the tracker. Start also rechecks eligibility and current PR
+references. The tracker checks whether start would propose a backlog-authored plan and its full ordered
+slice scope, even when no proposal was shown. Changed details require a new confirmation.
 The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
 
 `hand_off` requires an explicit source and destination. It validates the note before requesting a preview
 and shows every move and run release plus any skips; releasing a claim does not stop its local process.
 `take_back_handoff` shows every restore target, including unassigned. Both re-read the signed-in preview
 before posting the confirmed candidate IDs, which the tracker checks atomically as described in §11.
+`change_owner` shows the open asks on the item and its slices that move from the previous owner. Pending proposals
+on those asks become stale. The owner POST checks optional `expected_owner` before deciding the write, including
+when the caller used to own the item. `finish_release` completes a release directly by hand and supersedes any
+open release run. It is distinct from the ask owner's `sign_off_release`. The release-done POST checks optional
+`expected_wait` against the current wait: `run` with `run_id`, `verify` with `flag_id`, or `unclaimed` with neither
+ID. A mismatch returns conflict without applying the action. A conditioned `release_done` event records the wait
+for replay matching. Omitting either precondition from its API command preserves the legacy behavior.
+
+`assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
+`ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
+recipient. These tools re-read the confirmed details, but their commands have no matching
+tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
 
 Merges recheck the recorded PR, head, base, checks, approval and allowed method on GitHub. They use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
