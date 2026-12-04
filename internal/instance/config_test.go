@@ -15,7 +15,28 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/notion"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestReviewSemanticChecksFollowDecode(t *testing.T) {
+	body := []byte(`{"version":1,"workstreams":[{"name":"example","review":{"quiet_period":"bad","trust":[],"fix_command":"bad"}}]}`)
+	cfg, err := Decode(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := &validation.Issues{All: true}
+	cfg.Check(body, issues)
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"workstreams.0.review.quiet_period", "workstreams.0.review.trust", "workstreams.0.review.fix_command"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if _, err := ParseWith(body); err == nil || !strings.Contains(err.Error(), "invalid review quiet_period") {
+		t.Fatalf("fail-fast parse: %v", err)
+	}
+}
 
 func TestBoardOriginConfig(t *testing.T) {
 	for _, test := range []struct{ origin, client, invalid string }{

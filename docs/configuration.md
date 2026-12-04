@@ -51,6 +51,47 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 }
 ```
 
+## Check an instance before startup
+
+Run `metronome config check FILE` to run the pre-database checks without opening a store, starting
+loops, running commands, contacting providers, or changing the environment. It accepts `--db PATH`,
+`--db-env NAME`, repeatable `--secret-file NAME`, `--secret-files-only` and the same `--auth-*`
+overrides listed for `serve` in `metronome help`. Use the global `--as WHO` before `config check`.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Valid; prints `configuration ok`. |
+| `1` | Could not open or read the target `FILE` itself. |
+| `2` | Invalid command or flag syntax, including the wrong number of arguments. |
+| `3` | A validation refusal, including unreadable referenced branding, WIQL, App key or secret files. Conflicting `--db` and `--db-env` exit `3` here, `2` in `serve`. |
+
+Failures go to stderr. Decoding stops at the first issue; after a successful decode the command
+reports independent errors together, with dotted field paths and zero-based list indices. The
+check requires nonblank values for every referenced connector `token_envs` or `token_env` (stricter
+than `serve`), the Slack bot token when Slack is configured, declared secret mounts and explicit
+`--db-env`. The Slack app token is optional. When any of the four `METRONOME_GITHUB_APP_*` trigger
+settings activates the App, the check requires an App ID and exactly one valid local key source;
+the installation ID is optional. The API URL is checked locally only when the App is activated.
+
+Results reflect this invocation's environment and flags, not a target pod's. In particular, omitting
+`actor` falls back to `--as`, then `METRONOME_ACTOR`, then `$USER`: a file can pass on CI with `$USER`
+set and fail in a container without it. Use the pod's flags, environment (including App, Slack and
+connector credentials), file mounts and `--secret-files-only` setting for a faithful pre-check:
+
+```sh
+metronome config check --db-env METRONOME_DB --secret-file METRONOME_DB --secret-files-only instance.json
+```
+
+That example assumes `METRONOME_DB_FILE` points to the mounted URL and `METRONOME_DB` is unset.
+For an offline fixture, use `--as example` and dummy nonblank values for presence-only checks, for
+example `EXAMPLE_BEARER=placeholder metronome --as example config check instance.json`. An activated
+GitHub App still needs a valid local key and files-only mode still requires allowed delivery.
+
+A pass says nothing about DB connection, replay or locks. It cannot check `applyInstance` against
+stored state (limits, release settings, `adopt_label` collisions), owner seeding, stored-loop clashes
+or target drift, Notion's under-eight-byte runtime disable, or live provider checks such as
+`metronome slack check`. See [Operations](operations.md#pre-checking-a-deployment).
+
 ## Serve credentials
 
 Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving

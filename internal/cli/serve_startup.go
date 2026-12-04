@@ -13,6 +13,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 func globalFlags(errOut io.Writer) (fs *flag.FlagSet, server, actor, requestID *string) {
@@ -63,40 +64,57 @@ type serveStartup struct {
 	flagErr, readErr, dbErr, screenErr error
 	snapshot                           secretenv.Snapshot
 	original                           []string
+	diagnosticSecrets                  []string
+	checking                           bool
 }
 
 func parseServeFlags(args []string) *serveStartup {
 	fs := newFlags("serve")
+	startup := instanceStartupFlags(fs)
+	startup.addr = fs.String("addr", "127.0.0.1:7340", "")
+	startup.tick = fs.Duration("tick", 30*time.Second, "")
+	startup.configPath = fs.String("config", "", "")
+	startup.flagErr = parse(fs, args, 0)
+	return startup
+}
+
+func instanceStartupFlags(fs *flag.FlagSet) *serveStartup {
 	startup := &serveStartup{
-		fs: fs, addr: fs.String("addr", "127.0.0.1:7340", ""),
+		fs:     fs,
 		dbPath: fs.String("db", "metronome.db", ""), dbEnv: fs.String("db-env", "", ""),
-		tick: fs.Duration("tick", 30*time.Second, ""), configPath: fs.String("config", "", ""),
-		mergeAuth: authFlags(fs),
+		filesOnly: fs.Bool("secret-files-only", false, ""), mergeAuth: authFlags(fs),
 	}
 	fs.Func("secret-file", "", func(name string) error {
 		startup.secretNames = append(startup.secretNames, name)
 		return nil
 	})
-	startup.filesOnly = fs.Bool("secret-files-only", false, "")
-	startup.flagErr = parse(fs, args, 0)
 	return startup
 }
 
 func (startup *serveStartup) validateDB(config []byte) error {
+	issues := &validation.Issues{}
+	startup.checkDBConfig(config, issues)
+	return issues.First()
+}
+
+func (startup *serveStartup) checkDBConfig(config []byte, issues *validation.Issues) {
 	directSet, envSet := dbFlagSelection(startup.fs, "db", "db-env")
 	if !envSet {
-		return nil
+		return
 	}
 	if slices.Contains(instance.TokenEnvNames(config), *startup.dbEnv) {
-		return usagef("connector token environment variable cannot also be used by --db-env")
+		if issues.Add("--db-env", usagef("connector token environment variable cannot also be used by --db-env")) {
+			return
+		}
 	}
 	if directSet {
-		return usagef("--db and --db-env are mutually exclusive")
+		if issues.Add("--db-env", usagef("--db and --db-env are mutually exclusive")) {
+			return
+		}
 	}
 	if !instance.ValidDBEnv(*startup.dbEnv) {
-		return usagef("invalid or reserved --db-env name")
+		issues.Add("--db-env", usagef("invalid or reserved --db-env name"))
 	}
-	return nil
 }
 
 func validReceivedFiles(names []string, snapshot secretenv.Snapshot) bool {
@@ -195,7 +213,7 @@ func (a *app) useCapturedAppEnv() {
 			return value
 		}
 		if a.received != nil || !a.auth.customGetenv {
-			if entry, ok := a.startup.snapshot.Entries[name]; ok {
+			if entry, ok := a.startup.snapshot.Entries[name]; ok || a.startup.checking {
 				return entry.Value
 			}
 		}
@@ -208,7 +226,7 @@ func (a *app) serveGetenv(name string) string {
 		return value
 	}
 	if a.startup != nil {
-		if entry, ok := a.startup.snapshot.Entries[name]; ok {
+		if entry, ok := a.startup.snapshot.Entries[name]; ok || a.startup.checking {
 			return entry.Value
 		}
 	}

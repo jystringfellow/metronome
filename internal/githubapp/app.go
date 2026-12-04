@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const prefix = "METRONOME_GITHUB_APP_"
@@ -90,29 +92,70 @@ type Source struct {
 }
 
 func Load(getenv func(string) string, readFile func(string) ([]byte, error)) (*Source, error) {
+	issues := &validation.Issues{}
+	source := LoadWith(getenv, readFile, issues)
+	return source, issues.First()
+}
+
+func LoadWith(getenv func(string) string, readFile func(string) ([]byte, error), issues *validation.Issues) *Source {
 	id, installation := getenv(prefix+"ID"), getenv(prefix+"INSTALLATION_ID")
 	key, path := getenv(prefix+"PRIVATE_KEY"), getenv(prefix+"PRIVATE_KEY_FILE")
 	if id == "" && installation == "" && key == "" && path == "" {
-		return nil, nil
+		return nil
 	}
+	before := len(issues.List)
 	if id == "" || strings.ContainsFunc(id, unicode.IsSpace) {
-		return nil, fmt.Errorf("%sID must be nonempty and contain no whitespace", prefix)
+		if issues.Add(prefix+"ID", fmt.Errorf("%sID must be nonempty and contain no whitespace", prefix)) {
+			return nil
+		}
 	}
 	number, err := strconv.ParseUint(installation, 10, 64)
 	if installation != "" && (err != nil || number == 0 || strings.ContainsFunc(installation, func(r rune) bool { return r < '0' || r > '9' })) {
-		return nil, fmt.Errorf("%sINSTALLATION_ID must be a positive decimal integer", prefix)
+		if issues.Add(prefix+"INSTALLATION_ID", fmt.Errorf("%sINSTALLATION_ID must be a positive decimal integer", prefix)) {
+			return nil
+		}
 	}
+	var private *rsa.PrivateKey
 	if (key == "") == (path == "") {
-		return nil, fmt.Errorf("give exactly one of %sPRIVATE_KEY or %sPRIVATE_KEY_FILE", prefix, prefix)
+		if issues.Add(prefix+"PRIVATE_KEY", fmt.Errorf("give exactly one of %sPRIVATE_KEY or %sPRIVATE_KEY_FILE", prefix, prefix)) {
+			return nil
+		}
+	} else {
+		private = loadKey(key, path, readFile, issues)
+		if issues.Stopped() {
+			return nil
+		}
 	}
+	base := getenv("METRONOME_GITHUB_API_URL")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback(parsed.Hostname()))) {
+		issues.Add("METRONOME_GITHUB_API_URL", fmt.Errorf("METRONOME_GITHUB_API_URL must be an absolute HTTPS URL (HTTP only on loopback)"))
+	}
+	if len(issues.List) != before {
+		return nil
+	}
+	if installation != "" {
+		installation = strconv.FormatUint(number, 10)
+	}
+	return &Source{appID: id, installationID: installation, apiURL: strings.TrimRight(base, "/"), key: private, enterprise: !strings.EqualFold(parsed.Hostname(), "api.github.com"), installations: make(map[installationKey]*installationState), owners: make(map[string]*ownerLookup), issued: make(map[string]time.Time), Now: time.Now, Wait: wait, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+func loadKey(key, path string, readFile func(string) ([]byte, error), issues *validation.Issues) *rsa.PrivateKey {
 	data := []byte(key)
+	field := prefix + "PRIVATE_KEY"
 	if path != "" {
+		field += "_FILE"
 		if readFile == nil {
 			readFile = os.ReadFile
 		}
+		var err error
 		data, err = readFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("cannot read %sPRIVATE_KEY_FILE", prefix)
+			issues.Add(field, fmt.Errorf("cannot read %sPRIVATE_KEY_FILE", prefix))
+			return nil
 		}
 	}
 	block, _ := pem.Decode(data)
@@ -125,20 +168,10 @@ func Load(getenv func(string) string, readFile func(string) ([]byte, error)) (*S
 		}
 	}
 	if private == nil || private.Validate() != nil {
-		return nil, fmt.Errorf("%sPRIVATE_KEY is not a PEM RSA private key", prefix)
+		issues.Add(field, fmt.Errorf("%sPRIVATE_KEY is not a PEM RSA private key", prefix))
+		return nil
 	}
-	base := getenv("METRONOME_GITHUB_API_URL")
-	if base == "" {
-		base = "https://api.github.com"
-	}
-	parsed, err := url.Parse(base)
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback(parsed.Hostname()))) {
-		return nil, fmt.Errorf("METRONOME_GITHUB_API_URL must be an absolute HTTPS URL (HTTP only on loopback)")
-	}
-	if installation != "" {
-		installation = strconv.FormatUint(number, 10)
-	}
-	return &Source{appID: id, installationID: installation, apiURL: strings.TrimRight(base, "/"), key: private, enterprise: !strings.EqualFold(parsed.Hostname(), "api.github.com"), installations: make(map[installationKey]*installationState), owners: make(map[string]*ownerLookup), issued: make(map[string]time.Time), Now: time.Now, Wait: wait, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return private
 }
 
 func loopback(host string) bool {

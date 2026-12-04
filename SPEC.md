@@ -813,6 +813,23 @@ registered intake command without an explicit or inferred GitHub owner gets no G
 mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
+**Offline instance pre-check.** `metronome config check FILE` shares `serve`'s local pre-database
+validation and accepts `--db`, `--db-env`, repeatable `--secret-file`, `--secret-files-only` and
+`--auth-*` overrides. It reports one path-bearing decode error, then no further errors, or collects
+independent post-decode errors. Exit `0` means valid; `1` means unreadable target `FILE`; `2` means
+invocation syntax; `3` means validation failed, including unreadable referenced branding, WIQL,
+key or secret files. `serve` retains fail-fast startup and exits `2` on validation refusals.
+The check also requires nonblank referenced connector credentials (stricter than `serve`), the
+Slack bot token when configured, declared mounts and explicit `--db-env`, and validates an activated
+`METRONOME_GITHUB_APP_*` configuration. It uses the invoking flags and environment, including files-only
+policy and actor fallback (`--as`, `METRONOME_ACTOR`, `$USER` when `actor` is omitted); a CI runner's
+`$USER` can mask a container's missing actor. Use pod flags/env/mounts for parity or `--as` and dummy
+nonblank placeholders for presence-only checks. It changes no environment, opens no DB, starts no
+loops and makes no network calls. It cannot check replay or locks, post-replay `applyInstance` limits,
+release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, the
+Notion under-eight-byte token runtime disable or live-provider checks such as `metronome slack check`.
+See [checking an instance](docs/configuration.md#check-an-instance-before-startup).
+
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
 without changing the process environment or trimming the bytes. The base must be an uppercase identifier
 without the `_FILE` suffix; reserved process names are refused except the four GitHub CLI token names,

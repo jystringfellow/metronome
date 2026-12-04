@@ -21,6 +21,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/notion"
 	"github.com/jystringfellow/metronome/internal/processenv"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Connector struct {
@@ -66,7 +67,8 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 	case "notion":
 		allowed = append(allowed, "databases", "token_env", "publish", "status_map")
 	}
-	for field, value := range fields {
+	for _, field := range slices.Sorted(maps.Keys(fields)) {
+		value := fields[field]
 		key := strings.ToLower(field)
 		if !slices.Contains(allowed, key) {
 			return fmt.Errorf("field %q is not allowed on a %s connector", field, c.Kind)
@@ -241,127 +243,200 @@ func (p *LoopRegistry) connectorValue(value string) bool {
 		!strings.HasPrefix(strings.TrimSpace(value), "-") && p.safe(value)
 }
 
-func (p *LoopRegistry) validateConnector(c *Connector, app bool) error {
-	if c.Actor != "" && !flow.ValidActor(c.Actor) {
-		return fmt.Errorf("invalid actor")
+func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *validation.Issues) {
+	if !issues.All && c.Actor != "" && !flow.ValidActor(c.Actor) {
+		if issues.Add("actor", fmt.Errorf("invalid actor")) {
+			return
+		}
 	}
-	for _, value := range []string{c.Assignee, c.Org, c.GitHubOwner} {
-		if !p.connectorValue(value) || strings.TrimSpace(value) != value {
-			return fmt.Errorf("invalid operator-bound field")
+	for _, field := range []struct{ name, value string }{{"assignee", c.Assignee}, {"org", c.Org}, {"github_owner", c.GitHubOwner}} {
+		if !p.connectorValue(field.value) || strings.TrimSpace(field.value) != field.value {
+			if issues.Add(field.name, fmt.Errorf("invalid operator-bound field")) {
+				return
+			}
 		}
 	}
 	if (c.Kind == "github" || c.Kind == "ado") && !github.InstanceName.MatchString(c.Instance) {
-		return fmt.Errorf("invalid claim instance")
+		if issues.Add("instance", fmt.Errorf("invalid claim instance")) {
+			return
+		}
 	}
 	if c.Kind != "http" && (c.AllowedPrefixes != nil || c.TokenEnvs != nil) {
-		return fmt.Errorf("HTTP policy requires an HTTP connector")
+		if issues.Add("allowed_prefixes", fmt.Errorf("HTTP policy requires an HTTP connector")) {
+			return
+		}
 	}
 	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.Publish || c.StatusMap != nil) {
-		return fmt.Errorf("Notion settings require a Notion connector")
+		if issues.Add("databases", fmt.Errorf("Notion settings require a Notion connector")) {
+			return
+		}
 	}
 	if c.Kind != "ado" && !c.StateMap.IsZero() {
-		return fmt.Errorf("state_map requires an Azure DevOps connector")
+		if issues.Add("state_map", fmt.Errorf("state_map requires an Azure DevOps connector")) {
+			return
+		}
 	}
 	switch c.Kind {
 	case "github":
-		if c.Org != "" || c.Process != "" || c.WIQL != nil || len(c.Repos) == 0 ||
-			(c.GitHubOwner != "" && !githubapp.ValidOwner(c.GitHubOwner)) || (app && len(c.Projects) > 0 && c.Assignee == "") {
-			return fmt.Errorf("invalid GitHub profile (GitHub App publishing requires assignee)")
-		}
-		for _, repo := range c.Repos {
-			if !github.ValidRepo(repo) || !p.connectorValue(repo) {
-				return fmt.Errorf("invalid GitHub repository")
+		for _, field := range []struct {
+			name    string
+			invalid bool
+			reason  string
+		}{
+			{"org", c.Org != "", "not allowed for GitHub"}, {"process", c.Process != "", "not allowed for GitHub"},
+			{"wiql", c.WIQL != nil, "not allowed for GitHub"}, {"repos", len(c.Repos) == 0, "at least one repository is required"},
+			{"github_owner", c.GitHubOwner != "" && !githubapp.ValidOwner(c.GitHubOwner), "invalid GitHub owner"},
+			{"assignee", status == AppActive && len(c.Projects) > 0 && c.Assignee == "", "GitHub App publishing requires assignee"},
+		} {
+			if field.invalid && issues.Add(field.name, fmt.Errorf("invalid GitHub profile (GitHub App publishing requires assignee)"), field.reason) {
+				return
 			}
 		}
-		for _, project := range c.Projects {
+		for index, repo := range c.Repos {
+			if !github.ValidRepo(repo) || !p.connectorValue(repo) {
+				if issues.Add(validation.Path("repos", index), fmt.Errorf("invalid GitHub repository")) {
+					return
+				}
+			}
+		}
+		for index, project := range c.Projects {
 			ref, err := github.ParseProject(project)
 			if err != nil || !githubapp.ValidOwner(ref.Owner) || !p.connectorValue(project) {
-				return fmt.Errorf("invalid GitHub project")
+				if issues.Add(validation.Path("projects", index), fmt.Errorf("invalid GitHub project")) {
+					return
+				}
 			}
 		}
 	case "ado":
 		org, err := url.Parse(c.Org)
-		if err != nil || (org.Scheme != "http" && org.Scheme != "https") || org.Hostname() == "" || org.User != nil || org.ForceQuery || org.RawQuery != "" || strings.Contains(c.Org, "#") ||
-			c.Repos != nil || c.GitHubOwner != "" || c.Assignee == "" || len(c.Projects) == 0 {
-			return fmt.Errorf("invalid Azure DevOps profile")
+		badOrg := err != nil || (org.Scheme != "http" && org.Scheme != "https") || org.Hostname() == "" || org.User != nil || org.ForceQuery || org.RawQuery != "" || strings.Contains(c.Org, "#")
+		for _, field := range []struct {
+			name    string
+			invalid bool
+		}{
+			{"org", badOrg}, {"repos", c.Repos != nil}, {"github_owner", c.GitHubOwner != ""}, {"assignee", c.Assignee == ""}, {"projects", len(c.Projects) == 0},
+		} {
+			if field.invalid && issues.Add(field.name, fmt.Errorf("invalid Azure DevOps profile")) {
+				return
+			}
 		}
-		c.Org = strings.TrimRight(org.String(), "/")
+		if !badOrg {
+			c.Org = strings.TrimRight(org.String(), "/")
+		}
 		if c.Process == "" {
 			c.Process = "scrum"
 		}
 		if _, ok := ado.ProcessMapping(c.Process); !ok {
-			return fmt.Errorf("invalid Azure DevOps process")
-		}
-		if err := p.validateStateMap(c.StateMap); err != nil {
-			return err
-		}
-		for _, project := range c.Projects {
-			if project == "" || strings.TrimSpace(project) != project || !p.connectorValue(project) {
-				return fmt.Errorf("invalid Azure DevOps project")
+			if issues.Add("process", fmt.Errorf("invalid Azure DevOps process")) {
+				return
 			}
 		}
-		for name, path := range c.WIQL {
+		p.checkStateMap(c.StateMap, issues.Scope("state_map", ""))
+		if issues.Stopped() {
+			return
+		}
+		for index, project := range c.Projects {
+			if project == "" || strings.TrimSpace(project) != project || !p.connectorValue(project) {
+				if issues.Add(validation.Path("projects", index), fmt.Errorf("invalid Azure DevOps project")) {
+					return
+				}
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(c.WIQL)) {
+			path := c.WIQL[name]
 			base := filepath.Base(path)
 			if !paramName.MatchString(name) || !filepath.IsAbs(path) || base == ".env" || strings.HasSuffix(base, ".pem") {
-				return fmt.Errorf("invalid WIQL entry")
+				if issues.Add(validation.Path("wiql", name), fmt.Errorf("invalid WIQL entry")) {
+					return
+				}
+				continue
 			}
 			info, err := os.Stat(path)
 			if err != nil || !info.Mode().IsRegular() {
-				return fmt.Errorf("WIQL entry must reference a readable nonempty file")
+				if issues.Add(validation.Path("wiql", name), fmt.Errorf("WIQL entry must reference a readable nonempty file")) {
+					return
+				}
+				continue
 			}
 			data, err := os.ReadFile(path)
 			if err != nil || strings.TrimSpace(string(data)) == "" {
-				return fmt.Errorf("WIQL entry must reference a readable nonempty file")
+				if issues.Add(validation.Path("wiql", name), fmt.Errorf("WIQL entry must reference a readable nonempty file")) {
+					return
+				}
+				continue
 			}
 		}
 	case "http":
 		if c.Instance != "" || c.Assignee != "" || c.Org != "" || c.Process != "" || c.GitHubOwner != "" || c.Repos != nil || c.Projects != nil || c.WIQL != nil || len(c.AllowedPrefixes) == 0 {
-			return fmt.Errorf("invalid intake-only HTTP profile")
-		}
-		for _, prefix := range c.AllowedPrefixes {
-			if _, err := parseHTTP(prefix, true); err != nil || !p.connectorValue(prefix) {
-				return fmt.Errorf("invalid HTTP prefix")
+			if issues.Add("allowed_prefixes", fmt.Errorf("invalid intake-only HTTP profile")) {
+				return
 			}
 		}
-		for _, name := range c.TokenEnvs {
+		for index, prefix := range c.AllowedPrefixes {
+			if _, err := parseHTTP(prefix, true); err != nil || !p.connectorValue(prefix) {
+				if issues.Add(validation.Path("allowed_prefixes", index), fmt.Errorf("invalid HTTP prefix")) {
+					return
+				}
+			}
+		}
+		for index, name := range c.TokenEnvs {
 			if !configuredTokenEnv(name) || !p.connectorValue(name) {
-				return fmt.Errorf("invalid HTTP token environment name")
+				if issues.Add(validation.Path("token_envs", index), fmt.Errorf("invalid HTTP token environment name")) {
+					return
+				}
 			}
 		}
 	case "notion":
 		if c.Instance != "" || c.Assignee != "" || c.Org != "" || c.Process != "" || c.GitHubOwner != "" || c.Repos != nil || c.Projects != nil || c.WIQL != nil {
-			return fmt.Errorf("invalid Notion profile")
+			if issues.Add("kind", fmt.Errorf("invalid Notion profile")) {
+				return
+			}
 		}
 		if len(c.Databases) == 0 {
-			return fmt.Errorf("Notion databases are required")
+			if issues.Add("databases", fmt.Errorf("Notion databases are required")) {
+				return
+			}
 		}
 		databases := make([]string, 0, len(c.Databases))
-		for _, database := range c.Databases {
+		for index, database := range c.Databases {
 			id, ok := notion.ID(database)
 			if !ok || !p.connectorValue(database) || !p.connectorValue(id) || slices.Contains(databases, id) {
-				return fmt.Errorf("invalid or duplicate Notion database")
+				if issues.Add(validation.Path("databases", index), fmt.Errorf("invalid or duplicate Notion database")) {
+					return
+				}
+				continue
 			}
 			databases = append(databases, id)
 		}
 		c.Databases = databases
 		if !configuredTokenEnv(c.TokenEnv) || !p.connectorValue(c.TokenEnv) {
-			return fmt.Errorf("invalid Notion token environment name")
+			if issues.Add("token_env", fmt.Errorf("invalid Notion token environment name")) {
+				return
+			}
 		}
 		if c.StatusMap != nil && !c.Publish {
-			return fmt.Errorf("status_map requires publish")
+			if issues.Add("status_map", fmt.Errorf("status_map requires publish")) {
+				return
+			}
 		}
-		for transition, value := range c.StatusMap {
+		for _, transition := range slices.Sorted(maps.Keys(c.StatusMap)) {
+			value := c.StatusMap[transition]
 			if !github.KnownTransition(transition) || value == "" || strings.TrimSpace(value) != value || !p.connectorValue(value) {
-				return fmt.Errorf("invalid Notion status_map entry")
+				if issues.Add(validation.Path("status_map", transition), fmt.Errorf("invalid Notion status_map entry")) {
+					return
+				}
 			}
 		}
 		if c.StatusMap["planning"] != "" && c.StatusMap["ready"] == "" {
-			return fmt.Errorf("status_map maps planning without ready")
+			if issues.Add("status_map.ready", fmt.Errorf("status_map maps planning without ready")) {
+				return
+			}
 		}
 	default:
-		return fmt.Errorf("connector kind must be github, ado, http or notion")
+		if issues.Add("kind", fmt.Errorf("connector kind must be github, ado, http or notion")) {
+			return
+		}
 	}
-	return nil
 }
 
 func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (ResolvedSource, error) {

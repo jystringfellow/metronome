@@ -27,7 +27,32 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestLoadWithCollectsActivatedAppErrors(t *testing.T) {
+	values := map[string]string{"METRONOME_GITHUB_API_URL": "invalid"}
+	getenv := func(name string) string { return values[name] }
+	issues := &validation.Issues{All: true}
+	if source := LoadWith(getenv, nil, issues); source != nil || issues.Count() != 0 {
+		t.Fatal("API URL alone activated the App")
+	}
+	values[prefix+"INSTALLATION_ID"] = "invalid"
+	if source := LoadWith(getenv, nil, issues); source != nil {
+		t.Fatal("invalid App produced a source")
+	}
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !reflect.DeepEqual(paths, []string{prefix + "ID", prefix + "INSTALLATION_ID", prefix + "PRIVATE_KEY", "METRONOME_GITHUB_API_URL"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if _, err := Load(getenv, nil); err == nil || !strings.HasPrefix(err.Error(), prefix+"ID") {
+		t.Fatalf("fail-fast load: %v", err)
+	}
+}
 
 func fixture(t *testing.T) (*rsa.PrivateKey, map[string]string) {
 	t.Helper()

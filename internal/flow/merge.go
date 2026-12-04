@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -61,6 +63,12 @@ type PartialMergeSettings struct {
 }
 
 func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, error) {
+	issues := &validation.Issues{}
+	result := p.MergeWith(settings, issues, "")
+	return result, issues.First()
+}
+
+func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validation.Issues, path string) MergeSettings {
 	if p.OnConflict != nil {
 		settings.OnConflict = *p.OnConflict
 	}
@@ -74,18 +82,26 @@ func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, erro
 		settings.UpdateBehind = *p.UpdateBehind
 	}
 	if settings.OnConflict != "rework" && settings.OnConflict != "ignore" {
-		return settings, fail(CodeInvalid, "invalid on_conflict")
+		if issues.Add(validation.Path(path, "on_conflict"), fail(CodeInvalid, "invalid on_conflict")) {
+			return settings
+		}
 	}
 	if settings.OnBehind != "update" && settings.OnBehind != "rework" && settings.OnBehind != "ignore" {
-		return settings, fail(CodeInvalid, "invalid on_behind")
+		if issues.Add(validation.Path(path, "on_behind"), fail(CodeInvalid, "invalid on_behind")) {
+			return settings
+		}
 	}
 	if settings.OnRedAfterApproval != "rerun_then_rework" && settings.OnRedAfterApproval != "rework" {
-		return settings, fail(CodeInvalid, "invalid on_red_after_approval")
+		if issues.Add(validation.Path(path, "on_red_after_approval"), fail(CodeInvalid, "invalid on_red_after_approval")) {
+			return settings
+		}
 	}
 	if settings.UpdateBehind != "approved" && settings.UpdateBehind != "always" {
-		return settings, fail(CodeInvalid, "invalid update_behind")
+		if issues.Add(validation.Path(path, "update_behind"), fail(CodeInvalid, "invalid update_behind")) {
+			return settings
+		}
 	}
-	return settings, nil
+	return settings
 }
 
 type mergeSettingsSet struct {

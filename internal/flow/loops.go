@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -85,33 +87,38 @@ func DefaultDispatcherSettings() DispatcherSettings {
 }
 
 func (d DispatcherSettings) Validate(every string, executable bool) error {
+	issues := &validation.Issues{}
+	d.Check(every, executable, issues)
+	return issues.First()
+}
+
+func (d DispatcherSettings) Check(every string, executable bool, issues *validation.Issues) {
 	idle, _ := time.ParseDuration(d.Idle)
 	maximum, _ := time.ParseDuration(d.MaxIdle)
 	poll, _ := time.ParseDuration(d.Poll)
 	interval, _ := time.ParseDuration(every)
-	switch {
-	case strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl):
-		return errors.New("runner must be nonempty without control characters")
-	case d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release":
-		return errors.New("stage must be execute, plan or release")
-	case !executable:
-		return errors.New("command must have a nonempty executable")
-	case d.Concurrency < 1 || d.Concurrency > 64:
-		return errors.New("concurrency must be 1 to 64")
-	case d.MaxFailures < 1:
-		return errors.New("max-failures must be positive")
-	case idle <= 0 || maximum < idle:
-		return errors.New("idle and max-idle must be positive and idle <= max-idle")
-	case interval <= 0:
-		return errors.New("every must be a positive duration")
-	case d.Poll != "" && (!d.Remote || poll <= 0):
-		return errors.New("poll must be positive and requires remote")
-	case d.OpenPR && d.Stage != "execute":
-		return errors.New("open-pr requires stage execute")
-	case !d.OpenPR && (d.Draft || d.PRBase != ""):
-		return errors.New("pr-base and draft require open-pr")
+	for _, rule := range []struct {
+		field   string
+		invalid bool
+		reason  string
+	}{
+		{"runner", strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl), "runner must be nonempty without control characters"},
+		{"stage", d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release", "stage must be execute, plan or release"},
+		{"command", !executable, "command must have a nonempty executable"},
+		{"concurrency", d.Concurrency < 1 || d.Concurrency > 64, "concurrency must be 1 to 64"},
+		{"max_failures", d.MaxFailures < 1, "max-failures must be positive"},
+		{"idle", idle <= 0, "idle and max-idle must be positive and idle <= max-idle"},
+		{"max_idle", (idle > 0 && maximum < idle) || (issues.All && maximum <= 0), "idle and max-idle must be positive and idle <= max-idle"},
+		{"every", interval <= 0, "every must be a positive duration"},
+		{"poll", d.Poll != "" && (!d.Remote || poll <= 0), "poll must be positive and requires remote"},
+		{"open_pr", d.OpenPR && d.Stage != "execute", "open-pr requires stage execute"},
+		{"draft", !d.OpenPR && d.Draft, "pr-base and draft require open-pr"},
+		{"pr_base", !d.OpenPR && d.PRBase != "", "pr-base and draft require open-pr"},
+	} {
+		if rule.invalid && issues.Add(rule.field, errors.New(rule.reason)) {
+			return
+		}
 	}
-	return nil
 }
 
 type DispatcherSpec struct {

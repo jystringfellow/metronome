@@ -49,6 +49,10 @@ func dbFlagSelection(fs *flag.FlagSet, directFlag, envFlag string) (bool, bool) 
 }
 
 func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string, getenv func(string) string) (string, error) {
+	return resolveDBWith(fs, directFlag, direct, envFlag, env, getenv, false)
+}
+
+func resolveDBWith(fs *flag.FlagSet, directFlag, direct, envFlag, env string, getenv func(string) string, nonblank bool) (string, error) {
 	directSet, envSet := dbFlagSelection(fs, directFlag, envFlag)
 	if !envSet {
 		return direct, nil
@@ -57,11 +61,13 @@ func resolveDB(fs *flag.FlagSet, directFlag, direct, envFlag, env string, getenv
 		return "", usagef("--%s and --%s are mutually exclusive", directFlag, envFlag)
 	}
 	value := getenv(env)
-	if value == "" {
+	if value == "" || (nonblank && strings.TrimSpace(value) == "") {
 		return "", usagef("environment variable %q is unset or empty", env)
 	}
 	return value, nil
 }
+
+var openSQLite = store.OpenSQLite
 
 func openEventStore(ctx context.Context, db string) (eventStore, string, error) {
 	if isPostgres(db) {
@@ -74,7 +80,7 @@ func openEventStore(ctx context.Context, db string) (eventStore, string, error) 
 	if err := validateSQLitePath(db); err != nil {
 		return nil, "", err
 	}
-	st, err := store.OpenSQLite(ctx, db)
+	st, err := openSQLite(ctx, db)
 	return st, db, err
 }
 

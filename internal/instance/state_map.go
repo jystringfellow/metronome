@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type StateMap struct {
@@ -100,32 +103,41 @@ func (m *StateMap) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (p *LoopRegistry) validateStateMap(m StateMap) error {
-	validate := func(mapping map[string]string) error {
-		for transition, state := range mapping {
+func (p *LoopRegistry) checkStateMap(m StateMap, issues *validation.Issues) {
+	check := func(mapping map[string]string, path string) {
+		for _, transition := range slices.Sorted(maps.Keys(mapping)) {
+			state := mapping[transition]
 			if !github.KnownTransition(transition) || state == "" || strings.TrimSpace(state) != state || !p.connectorValue(state) {
-				return fmt.Errorf("invalid state_map transition or State")
+				if issues.Add(validation.Path(path, transition), fmt.Errorf("invalid state_map transition or State")) {
+					return
+				}
 			}
 		}
-		return nil
 	}
-	if err := validate(m.Flat); err != nil {
-		return err
+	check(m.Flat, "")
+	if issues.Stopped() {
+		return
 	}
 	var seen []string
-	for name, mapping := range m.ByType {
+	for _, name := range slices.Sorted(maps.Keys(m.ByType)) {
+		mapping := m.ByType[name]
 		if !ado.ValidStateMapType(name) || !p.connectorValue(name) || mapping == nil {
-			return fmt.Errorf("invalid state_map work item type or map")
+			if issues.Add(name, fmt.Errorf("invalid state_map work item type or map")) {
+				return
+			}
 		}
 		for _, previous := range seen {
 			if strings.EqualFold(previous, name) {
-				return fmt.Errorf("duplicate state_map work item type")
+				if issues.Add(name, fmt.Errorf("duplicate state_map work item type")) {
+					return
+				}
+				break
 			}
 		}
 		seen = append(seen, name)
-		if err := validate(mapping); err != nil {
-			return err
+		check(mapping, name)
+		if issues.Stopped() {
+			return
 		}
 	}
-	return nil
 }
