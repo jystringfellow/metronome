@@ -151,7 +151,7 @@ func TestRemoteTaskAdoptionPredicateAndExpiry(t *testing.T) {
 
 func TestRemoteTaskStageAttribution(t *testing.T) {
 	h := newHarness(t, nil)
-	h.backlog(2)
+	h.backlog(3)
 	h.approvedItem("I1", 1)
 	h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
 	ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"}
@@ -160,20 +160,25 @@ func TestRemoteTaskStageAttribution(t *testing.T) {
 	assertDispatcherEvent(t, plan, flow.EvPlanClaimed, &ref)
 	planned, _ := flow.PlanClaimFrom(plan)
 	h.ok(h.eng.RecordRemoteTask(hosted, "planner", "", planned.RunID, "T1", []string{"status"}))
+	release := h.ok(h.eng.ClaimRelease(hosted, "planner", "", flow.ReleaseClaimRequest{Runner: "planner", Workstream: "default"}))
+	assertDispatcherEvent(t, release, flow.EvReleaseClaimed, &ref)
+	released, _ := flow.ReleaseClaimFrom(release)
+	h.ok(h.eng.RecordRemoteTask(hosted, "planner", "", released.RunID, "T2", []string{"status"}))
+	h.approvedItem("I3", 1)
+	executed, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "planner", "", "planner", "default", "I3.1")))
+	h.ok(h.eng.RecordRemoteTask(hosted, "planner", "", executed.RunID, "T3", []string{"status"}))
 	replayed := h.reload()
-	if got := replayed.RecoverableRuns(ref, "planner", "plan", h.clock.now); len(got) != 1 || got[0].RunID != planned.RunID || got[0].Stage != "plan" {
-		t.Fatalf("recoverable plans = %+v", got)
-	}
-	if got := replayed.RecoverableRuns(ref, "planner", "execute", h.clock.now); len(got) != 0 {
-		t.Fatalf("plan exposed to execute dispatcher: %+v", got)
+	for selector, runID := range map[string]string{"plan": planned.RunID, "release": released.RunID, "execute": executed.RunID} {
+		if got := replayed.RecoverableRuns(ref, "planner", selector, h.clock.now); len(got) != 1 || got[0].RunID != runID {
+			t.Fatalf("recoverable %s runs = %+v, want only %s", selector, got, runID)
+		}
 	}
 	h.ok(h.eng.DropPlan(ctx(), "pat", "", "I2"))
 	if got := h.reload().RecoverableRuns(ref, "planner", "plan", h.clock.now); len(got) != 0 {
 		t.Fatalf("superseded plan is recoverable: %+v", got)
 	}
-	release := h.ok(h.eng.ClaimRelease(hosted, "releaser", "", flow.ReleaseClaimRequest{Runner: "releaser", Workstream: "default"}))
-	assertDispatcherEvent(t, release, flow.EvReleaseClaimed, &ref)
-	released, _ := flow.ReleaseClaimFrom(release)
-	_, err := h.eng.RecordRemoteTask(hosted, "releaser", "", released.RunID, "T1", []string{"status"})
-	wantCode(t, err, flow.CodeConflict)
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+	if got := h.reload().RecoverableRuns(ref, "planner", "release", h.clock.now); len(got) != 0 {
+		t.Fatalf("superseded release is recoverable: %+v", got)
+	}
 }

@@ -1040,8 +1040,8 @@ limits simultaneous runs in this process, not tracker-wide capacity. The tracker
 claim. There are no `--slice`, `--item` or global `--request-id` overrides. Each run has its own brief and
 files but **not its own checkout**: allocate a separate workspace per run ID before editing concurrently.
 Children have null stdin, separate process groups and output prefixed by run ID; dispatch status is on stderr.
-The usual lease (`--every 5m`) and close semantics apply. Where supported, `--remote` polls every 30s
-by default, and `--open-pr` is for execute runs only. Release dispatch is local and does not open PRs.
+The usual lease (`--every 5m`) and close semantics apply. `--remote` polls every 30s by default for
+execute, plan, and release. `--open-pr` is for execute runs only.
 
 On no work, no capacity, a conflict or a transient error, wait between half and all of `--idle` (30s),
 doubling the window up to `--max-idle` (5m). Completing a child can wake the wait; a claim resets the window.
@@ -1062,13 +1062,13 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
-It leaves recorded resumable remote execute and planning runs open for the next service to adopt.
+It leaves recorded resumable remote execute, planning, and release runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
 --runner RUNNER` (on one shell line), `dispatcher set WS NAME`, `dispatcher list WS --json`, or
 `dispatcher remove WS NAME`. `--stage` accepts `plan`, `execute` or `release`, with the same restrictions
-as standalone dispatch: release is local only, and `--open-pr` requires execute. Add and set use the same
+as standalone dispatch: remote polling is available for every stage, and `--open-pr` requires execute. Add and set use the same
 assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
 registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
@@ -1140,7 +1140,7 @@ If no stage names a workstream, dispatch skips the lookup.
 | `idle`, `max_idle` | Initial and maximum backoff windows. Defaults `30s` and `5m`. |
 | `max_failures` | Stop this stage after this many consecutive failures. Default `3`. |
 | `every` | Lease renewal interval. Default `5m`. |
-| `remote`, `poll` | Not for release. Remote mode defaults to `false`. `poll` requires `remote` and defaults to `30s` in that mode. |
+| `remote`, `poll` | Remote mode defaults to `false`. `poll` requires `remote` and defaults to `30s` in that mode. |
 | `open_pr`, `pr_base`, `draft` | Execute only. `open_pr` defaults to `false`; `pr_base` (repository default if empty) and `draft` (default `false`) apply only with `open_pr`. |
 
 Each dispatcher prefixes its output with its stage, then the run ID for child output (for example
@@ -1214,12 +1214,13 @@ using each brief comment ID at most once; see [review comments](#review-comments
 
 The [release brief](#release-work) contains `claim`, `item` (owner, confirmed tier, intent, details, criteria and
 labels), `prs` (repository, number, URL, merge commit and merge time), and `history` (earlier attempts
-and resolved failure asks). The command runs locally and gets `METRONOME_STAGE=release`,
+and resolved failure asks). The command gets `METRONOME_STAGE=release`,
 `METRONOME_ITEM_ID`, and `METRONOME_RELEASE_FILE` alongside `METRONOME_BRIEF`. It gets no branch,
 replies, plan or summary file.
 
 Write one `{"outcome":"released","summary":"…","evidence":"…"}` or `{"outcome":"failed","reason":"…"}`
-object to `METRONOME_RELEASE_FILE` and exit zero. Either recorded outcome counts as dispatch success.
+object to `METRONOME_RELEASE_FILE` and exit zero. In remote mode the status adapter writes the file
+before returning `succeeded`. Either recorded outcome counts as dispatch success.
 A nonzero exit or an empty or invalid file drops the run. A `released` report for tier 2 or 3 raises
 a verify ask for the item owner. Runners must not sign off or use `metronome release-done`.
 
@@ -1272,12 +1273,13 @@ to stdout, for example `{"task":"T1","status":["./status.sh"]}`. The reference i
 directly, not by a shell. Unknown object fields are ignored; trailing data is invalid. Both commands
 send diagnostics to stderr; stdout is reserved for the protocol (at most 64 KiB per invocation).
 
-Hosted remote execute and planning dispatchers can opt in to restart recovery with the JSON literal
+Hosted remote execute, planning, and release dispatchers can opt in to restart recovery with the JSON literal
 `"resumable":true`. Omitting it or using any other value, including `"true"`, keeps the usual drop
-on shutdown. Standalone wrappers do not record recovery information, and release dispatchers are local only.
+on shutdown. Standalone wrappers do not record recovery information.
 The service stores the task reference and status arguments before polling. The status command must be able to
 run from a fresh run directory with the rebuilt stage-specific brief and current dispatcher environment. Use
-the new `$METRONOME_BRANCH_FILE` for a shipped branch or `$METRONOME_PLAN_FILE` for a plan. Do not embed temporary
+the new `$METRONOME_BRANCH_FILE` for a shipped branch, `$METRONOME_PLAN_FILE` for a plan, or
+`$METRONOME_RELEASE_FILE` for a release report. Do not embed temporary
 run paths in the task reference or argument vector. Neither may contain a run token, GitHub token or other secret. The
 event log and backups contain the private arguments, but API event views and command results omit them.
 If recovery is refused because the task reference contains a credential or run directory, wrapper
@@ -1305,6 +1307,7 @@ For each status call, exit zero and write one line:
 | `running` | Keep polling; any reason is ignored. | — |
 | `succeeded` (execute) | Submit the shipped branch from the host branch file; drop if empty or if it contains a credential, without printing that branch. | 0 on successful close; 1 if the branch contains a credential |
 | `succeeded` (plan) | Propose the plan from the host plan file; drop if empty or invalid. After restart, propose as the original claimant without automatic approval. | 0 on successful close; 1 for an invalid plan |
+| `succeeded` (release) | Record `released` or `failed` from the host release file on the current release run. Drop with `invalid release report` if the file is empty or invalid. After restart, report on the original run as the claimant. | 0 for either recorded outcome; 1 for an invalid report |
 | `failed REASON` | Record the failure and drop. | 1 |
 | `cancelled REASON` | Record the cancellation and drop. | 1 |
 
@@ -1466,6 +1469,7 @@ again with `metronome next --stage plan --runner laptop --item I1`, revise the p
 ```sh
 metronome next --stage release --runner releaser --workstream example --json
 metronome run --stage release --runner releaser --item I1 -- ./watch-deploy
+metronome run --stage release --runner releaser --remote --poll 10s -- ./submit-release
 ```
 
 An item must hold a Release slot and have all slices merged. Use `--item I1` to choose an item,
@@ -1492,8 +1496,10 @@ Write exactly one of these reports to the release file and exit zero:
 ```
 
 Either recorded outcome counts as a successful dispatch operation; the release itself may still have
-failed. A nonzero exit or an empty or invalid file drops the run. `--remote` and `--open-pr` are not
-available for release. To report under a standalone claim, use:
+failed. A nonzero exit or an empty or invalid file drops the run. In [remote mode](#run-on-a-remote-execution-platform),
+the status adapter writes the report to the current `METRONOME_RELEASE_FILE` before printing `succeeded`.
+The platform statuses `failed REASON` and `cancelled REASON` instead drop the run and count as dispatch
+failures, even if the adapter wrote a report. Release does not support `--open-pr`. To report under a standalone claim, use:
 
 ```sh
 metronome release report --run R7 --outcome released --summary "Deployment verified" --evidence https://example.com/deployments/42
@@ -1501,6 +1507,7 @@ metronome release report --run R7 --outcome failed --reason "Deployment did not 
 ```
 
 The wrapper sends `release report` with the fresh claim token on HTTPS or loopback when available.
+After hosted recovery it reports as the original claimant, without a run token or a new claim.
 For tiers 2 and 3 a successful report creates a verify ask in the owner's `inbox`. The owner uses
 `metronome answer FLAG "Signed off"` in a separate request without a run token. The owner may have
 launched the runner for a token-verified or historical run report. For a new report made without a
@@ -1525,7 +1532,9 @@ or expiring a release claim returns the item to the queue without freeing its sl
 prioritize retries after an answered failure ask or a first drop or lease expiry. After two drops
 or lease expiries without a report, the item goes behind other eligible release work until its next
 report. `--item` can still claim it. A person can use `metronome release-done ITEM` after all the PRs
-merge to finish by hand and close any open release run and item asks.
+merge to finish by hand and close any open release run and item asks. The superseded run's history
+records that it was superseded, not a deployment report. A late platform result cannot create a report
+or an ask; a run superseded while the service was down is not polled after restart.
 
 Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
 ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,

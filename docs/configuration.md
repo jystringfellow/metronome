@@ -226,7 +226,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
   also claim unassigned items, but never another runner's assignments.
   `concurrency` defaults to 1 (maximum 64). `every` is the lease renewal interval (5m), not a dispatch schedule.
-  Set `remote: true` to enable polling (`poll` defaults to 30s); release dispatchers run locally only. `idle`, `max_idle` and `max_failures` default
+  Set `remote: true` to enable polling for execute, plan, or release (`poll` defaults to 30s). A release
+  status adapter writes `METRONOME_RELEASE_FILE` before returning `succeeded`. `idle`, `max_idle` and `max_failures` default
   to `30s`, `5m` and 3. `open_pr: true` enables execute PRs; `pr_base` and `draft` override their defaults.
   Dispatchers run continuously and stay stopped after the failure limit until restart. Children receive the
   real listening URL and the dispatcher's actor. See [Dispatch](runners.md#dispatch) for workspace and signal rules.
@@ -303,8 +304,10 @@ or prevent adoption, and loop health reports the open run count even at capacity
 Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
-the database. Recorded [resumable remote execute and planning runs](runners.md#run-on-a-remote-execution-platform)
-stay open and are adopted by a matching dispatcher of the same stage on restart if their leases are still live.
+the database. Hosted remote execute, planning, and release runs whose submit output includes the JSON
+boolean `"resumable":true` can [stay open across restart](runners.md#run-on-a-remote-execution-platform).
+A matching dispatcher of the same stage adopts recorded runs with live leases, without another claim,
+submit, or run token. The recovered status adapter gets a fresh brief and stage-specific output path.
 File changes take effect on restart; file loops do not live-reload. Removing a file loop stops it
 on restart without resetting its cursor. Running without `--config` leaves the loops to the operator as before.
 

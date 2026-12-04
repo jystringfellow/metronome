@@ -327,13 +327,11 @@ func TestRunReleaseDropsOnEmptyInvalidOrNonzeroExit(t *testing.T) {
 	}
 }
 
-func TestReleaseWrappersRefuseExecuteAndRemoteOptions(t *testing.T) {
+func TestReleaseWrappersRefuseOpenPR(t *testing.T) {
 	e := newEnv(t)
 	for _, command := range []string{"run", "dispatch"} {
-		for _, opt := range []string{"--open-pr", "--remote"} {
-			if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", opt, "--", "true"); code != 2 {
-				t.Fatal(command, opt, code, out)
-			}
+		if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", "--open-pr", "--", "true"); code != 2 {
+			t.Fatal(command, code, out)
 		}
 	}
 }

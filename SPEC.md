@@ -79,10 +79,13 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   item ID. This applies to scheduled, explicit, and pre-command ticks, and to items already waiting even
   if the current policy is `none`. Lowering a limit never revokes a slot. At runtime, an explicit increase,
   including one from clearing an override, fills in the settings command's commit.
-  Once all PRs merge, a local runner can claim an item holding a slot with a renewable lease
+  Once all PRs merge, a local or remote runner can claim an item holding a slot with a renewable lease
   and report a release with evidence or a failure with a reason. Success needs a separate owner's sign-off
   at tiers 2 and 3; opted-in lower tiers finish on a successful report. Failures, drops and expired
-  leases leave the item holding its slot. A person can still record completion with `release-done`.
+  leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
+  reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
+  as a dispatch failure. A person can still record completion with `release-done`, which supersedes an
+  open release claim and prevents a late report or ask.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
   the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
@@ -558,11 +561,14 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
-- Hosted remote Execute and Plan dispatchers can record a resumable task and its private status command. On restart,
+- Hosted remote Execute, Plan, and Release dispatchers can record a task and its private status command when
+  submit opts in with the JSON boolean `"resumable":true`. On restart,
   a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
   issuing a new run token. A resumed planning result is proposed on the original run with claimant provenance,
-  without automatic approval or an extra plan revision. The host status command has no run token and cannot ask
-  on the run; the remote agent can still ask with the original token. A superseded run cannot record a late result,
+  without automatic approval or an extra plan revision. A resumed release result uses the original run and
+  claimant provenance; a sign-off owner must be distinct from the claimant and reporter. The host status
+  command has no run token and cannot ask on the run; the remote agent can still ask with the original token.
+  A superseded run cannot record a late result,
   and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
   a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
   close note; it does not cancel the task.
