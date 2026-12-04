@@ -1421,8 +1421,8 @@ slices that would change if the answer changed. Omit it when changing the answer
 Approval accepts the assumptions by default. The board displays them read-only. To override an answer, use
 `metronome plan approve I1 --revision N --decide K=TEXT`, repeating `--decide` as needed. Get `N` from the board
 or `my_inbox`; `K` is the 1-based decision number. The API takes `revision` and `decisions` entries with
-`decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts. In this
-slice a changed answer with `affects` also conflicts without changing the pending plan; use
+`decision` and `answer`; MCP confirms the displayed revision and overrides. A stale revision conflicts.
+A changed answer with `affects` also conflicts without changing the pending plan or its revision; use
 `metronome plan send-back I1 --reason TEXT` and explain what needs to change instead. Then claim planning
 again with `metronome next --stage plan --runner laptop --item I1`, revise the plan, and run
 `metronome plan propose I1 --run NEW --slices plan.json` using the new claim's run ID in place of `NEW`.

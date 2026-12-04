@@ -256,11 +256,12 @@ or send `decisions: [{"decision": K, "answer": "TEXT"}]` with the proposal revis
 MCP `approve_plan` shows and pins overrides with the revision before confirmation; the board accepts the
 assumptions without an override control. `K` is the 1-based decision position. Overrides without a revision or
 an unknown position are invalid. A stale revision conflicts. An exact retry with the same request ID is a
-duplicate; changing the overrides, including adding or removing one, or dropping a pinned revision on retry
-conflicts. Approvals originally made without a revision still support revisionless retries.
+duplicate; changing the overrides, including adding or removing one, or dropping the revision from an override-carrying retry conflicts.
+Override-free command replays still support revisionless retries, subject to existing request-identity checks
+(board sessions still require a proposal revision and match the signed-in request fingerprint).
 
-In this slice, changing an answer that affects any slices conflicts without changing the proposal or its revision.
-Send the plan back with the reason instead; automatic amendment is not part of this slice.
+Changing an answer that affects any slices conflicts without changing the proposal or its revision.
+Send the plan back with the reason instead.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -268,11 +269,12 @@ Send the plan back with the reason instead; automatic amendment is not part of t
   proposer is also the owner and sole approver, they can replace the proposal with `plan propose`, naming another approver.
   A decline leaves the item in Plan with its slot. The owner or recorded approver can withdraw a person-approved
   plan; only the owner can withdraw an automatic approval. Either withdrawal requires that no slice has been claimed
-  and no slice has a PR. Withdrawal returns the item to Plan or to the front of Ready if Plan is full.
+  and no slice has a PR. Withdrawal clears recorded decisions and returns the item to Plan or to the front of
+  Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
   block send-back on started items. The next planner receives the reason, and later run proposals require
-  human approval. Dropping the plan frees its slot.
+  human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
   the next step for an open ask. If withdrawal is unavailable, an open automatic-approval notice in the
   dialog only asks for acknowledgement; the stored notice is unchanged.

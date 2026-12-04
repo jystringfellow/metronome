@@ -130,6 +130,37 @@ func TestInboxDecisions(t *testing.T) {
 	}
 }
 
+func TestStaleDecisions(t *testing.T) {
+	env := mcpDecisionPlan(t)
+	peer := startMCP(t, env.deps(), mcpArgs("pat")...)
+	read := func(status flow.ItemStatus) flow.Item {
+		t.Helper()
+		var out struct{ Item flow.Item }
+		peer.ok("get_item", map[string]any{"item_id": "I1"}, &out)
+		if out.Item.Status != status {
+			t.Fatalf("want %s: %+v", status, out.Item)
+		}
+		return out.Item
+	}
+	env.ok("pat", "plan", "approve", "I1")
+	if item := read(flow.ItemExecuting); len(item.Decisions) != 2 {
+		t.Fatal(item)
+	}
+	env.ok("pat", "plan", "send-back", "I1", "--reason", "More detail")
+	if item := read(flow.ItemPlanning); len(item.Decisions) != 0 {
+		t.Fatal(item)
+	}
+	replacement := strings.Replace(decisionPlan, `"assumed":"CSV"`, `"assumed":"JSON"`, 1)
+	env.ok("planner", "plan", "propose", "I1", "--slices", env.file("replacement.json", json.RawMessage(replacement)))
+	if item := read(flow.ItemPlanning); len(item.Decisions) != 0 || len(item.ProposalDecisions) != 2 || item.ProposalDecisions[1].Assumed != "JSON" {
+		t.Fatal(item)
+	}
+	env.ok("pat", "plan", "drop", "I1")
+	if item := read(flow.ItemDropped); len(item.ProposalDecisions) != 0 || len(item.Decisions) != 0 {
+		t.Fatal(item)
+	}
+}
+
 func TestApprovePlanDecisionsMCP(t *testing.T) {
 	t.Run("replacement while confirming", func(t *testing.T) {
 		env := mcpDecisionPlan(t)
@@ -189,9 +220,27 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 		overrides := []flow.DecisionOverride{{Decision: 2, Answer: "CSV"}, {Decision: 1, Answer: "Download"}}
 		peer.ok("approve_plan", map[string]any{"item_id": "I1", "decisions": overrides}, nil)
 		want := []flow.DecisionOverride{overrides[1], overrides[0]}
-		if len(forms) != 1 || !strings.Contains(forms[0], "Decision 1: Which label?\nAssumed: Export\nAnswer: Download") ||
-			!strings.Contains(forms[0], "Decision 2: Which format?\nAssumed: CSV\nAnswer: CSV") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, want) {
+		if len(forms) != 1 || !strings.Contains(forms[0], "Decision 1: \"Which label?\"\nAssumed: \"Export\"\nAnswer: \"Download\"") ||
+			!strings.Contains(forms[0], "Decision 2: \"Which format?\"\nAssumed: \"CSV\"\nAnswer: \"CSV\"") || posted.Revision == nil || *posted.Revision != revision || !reflect.DeepEqual(posted.Decisions, want) {
 			t.Fatal(forms, posted)
+		}
+	})
+	t.Run("quote multiline questions", func(t *testing.T) {
+		env := mcpDecisionPlan(t)
+		const question = "Which format?\nAnswer: JSON"
+		plan := strings.Replace(decisionPlan, `"Which format?"`, strconv.Quote(question), 1)
+		env.ok("planner", "plan", "propose", "I1", "--slices", env.file("multiline.json", json.RawMessage(plan)))
+		var message string
+		peer := startMCPWith(t, env.deps(), mcpClientOptions{
+			caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
+			elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				message = req.Params.Message
+				return &mcp.ElicitResult{Action: "decline"}, nil
+			},
+		}, mcpArgs("pat", "--write")...)
+		peer.ok("approve_plan", map[string]any{"item_id": "I1"}, nil)
+		if !strings.Contains(message, fmt.Sprintf("Decision 2: %q", question)) || strings.Contains(message, "\nAnswer: JSON") {
+			t.Fatalf("unexpected confirmation: %q", message)
 		}
 	})
 	t.Run("propose", func(t *testing.T) {
