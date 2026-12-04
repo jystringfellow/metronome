@@ -77,10 +77,14 @@ func sortDecisionOverrides(overrides []DecisionOverride) []DecisionOverride {
 }
 
 func ValidateDecisionOverrides(decisions []PlanDecision, overrides []DecisionOverride) error {
+	return validateDecisionOverrides(len(decisions), overrides)
+}
+
+func validateDecisionOverrides(count int, overrides []DecisionOverride) error {
 	seen := map[int]bool{}
 	for _, override := range overrides {
 		position := override.Decision
-		if position < 1 || position > len(decisions) {
+		if position < 1 || position > count {
 			return fail(CodeInvalid, "unknown decision %d", position)
 		}
 		if seen[position] {
@@ -89,10 +93,6 @@ func ValidateDecisionOverrides(decisions []PlanDecision, overrides []DecisionOve
 		seen[position] = true
 		if !validDecisionText(override.Answer) {
 			return fail(CodeInvalid, "decision %d needs an answer of 1 to 2000 runes with no control characters other than newline and tab", position)
-		}
-		decision := decisions[position-1]
-		if override.Answer != decision.Assumed && len(decision.Affects) != 0 {
-			return fail(CodeConflict, "decision %d affects slices %v; changing it needs a new plan: send it back with the reason", position, decision.Affects)
 		}
 	}
 	return nil

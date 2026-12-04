@@ -53,6 +53,13 @@ docker run -d --name metronome -p 127.0.0.1:7340:7340 \
 Keep one server per database/schema and use a stop-then-start rollout. See [operations](operations.md)
 for PostgreSQL setup, migration and backups. The image still defaults to SQLite for small installations.
 
+`serve` removes captured DB and connector credentials from its own initial environment before serving;
+it cannot remove values from the container's `tini` PID 1. A same-UID reader may still find injected
+environment secrets in `/proc/1/environ`. Account for that when allowing same-UID commands, or mount
+secrets as files where supported (for example the GitHub App key). See [startup secret handling](operations.md#startup-secret-handling)
+for the handoff limit, failure messages and other exclusions. Standalone loop containers do not perform
+the `serve` handoff.
+
 Use a supporting image tag or digest before adopting these flags (for Helm, `image.digest` overrides
 `image.tag`). An older image exits nonzero on the unknown flag before serving. You can use the same
 pattern with SQLite and `GH_TOKEN_FILE` plus `--secret-file GH_TOKEN` for a configured GitHub loop.

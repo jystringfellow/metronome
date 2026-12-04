@@ -59,8 +59,10 @@ func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview,
 	}
 	var pr struct {
 		ghPR
-		Title string `json:"title"`
-		Base  string `json:"baseRefName"`
+		Title          string  `json:"title"`
+		Base           string  `json:"baseRefName"`
+		IsDraft        *bool   `json:"isDraft"`
+		ReviewDecision *string `json:"reviewDecision"`
 	}
 	if err := json.Unmarshal(data, &pr); err != nil {
 		return MergePreview{}, fmt.Errorf("cannot read the GitHub PR: %w", err)
@@ -71,6 +73,10 @@ func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview,
 	if pr.Base == "" || pr.Base == "." || pr.Base == ".." || pr.Title == "" {
 		return MergePreview{}, errors.New("the GitHub PR title or base is unavailable")
 	}
+	if pr.IsDraft == nil || pr.ReviewDecision == nil {
+		return MergePreview{}, errors.New("the GitHub PR draft or review status is unavailable")
+	}
+	pr.ghPR.IsDraft, pr.ghPR.ReviewDecision = *pr.IsDraft, *pr.ReviewDecision
 	snap := snapshotOf(target.Repo, pr.ghPR)
 	if snap.State != PROpen || snap.Draft {
 		return MergePreview{}, errors.New("PR is not open and ready for review")
@@ -178,7 +184,7 @@ type mergeBranchRule struct {
 	Type       string `json:"type"`
 	Parameters struct {
 		AllowedMethods    []string             `json:"allowed_merge_methods"`
-		RequiredApprovals int                  `json:"required_approving_review_count"`
+		RequiredApprovals *int                 `json:"required_approving_review_count"`
 		RequiredChecks    []mergeRequiredCheck `json:"required_status_checks"`
 	} `json:"parameters"`
 }
@@ -213,8 +219,12 @@ func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string
 				return mergePolicy{}, errors.New("unknown merge queue status: an unreadable base branch rule; use GitHub")
 			case "merge_queue":
 				return mergePolicy{}, errors.New("this base branch uses a merge queue; use GitHub")
+			case "creation", "deletion", "non_fast_forward":
 			case "pull_request":
-				policy.Approvals = max(policy.Approvals, rule.Parameters.RequiredApprovals)
+				if rule.Parameters.RequiredApprovals == nil || *rule.Parameters.RequiredApprovals < 0 {
+					return mergePolicy{}, errors.New("required review rules are incomplete")
+				}
+				policy.Approvals = max(policy.Approvals, *rule.Parameters.RequiredApprovals)
 				if allowed := rule.Parameters.AllowedMethods; allowed != nil {
 					methods = slices.DeleteFunc(methods, func(method string) bool { return !slices.Contains(allowed, method) })
 				}
@@ -226,6 +236,8 @@ func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string
 					return mergePolicy{}, errors.New("required status check rules are incomplete")
 				}
 				policy.Checks = append(policy.Checks, checks...)
+			default:
+				return mergePolicy{}, errors.New("unsupported base branch rule; use GitHub")
 			}
 		}
 	}

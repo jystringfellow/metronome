@@ -80,6 +80,39 @@ which older servers also reject as unknown fields.
 If `GET /v1/board` has no `review_reads` field, the poller skips posting incomplete-review notes and keeps
 reporting review-read errors as before. An older poller never sends these notes, even to an upgraded server.
 
+## Startup secret handling
+
+On Linux and macOS, `serve` captures the `--db-env` value, the four GitHub App settings (ID,
+installation ID, private key and key-file path), `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN`, both Slack tokens, and the configured HTTP and Notion bearer variables. With any nonempty
+captured value it replaces its image in place, keeping its PID, and hands the already-read configuration
+and values to the new image through a private pipe. Process tests on both platforms check that the
+captured names and values are gone from the serving image's initial environment (`/proc/<pid>/environ`
+on Linux, `ps eww -p <pid>` on macOS). The internal handoff marker is not a secret and is not inherited
+by children. A FIFO configuration only needs one writer; `serve` does not reopen it after replacement.
+
+The database URL and HTTP bearers no longer go to unrelated children. A `--db-env` name cannot be
+a reserved process, GitHub, App or Metronome setting, or a configured HTTP or Notion token name.
+Before upgrading, check custom `--db-env` names: prefixes `GO`, `LD_`, `SSH_`, `XDG_`, `LC_` and `GIT_`
+and the suffix `_PROXY` are now rejected. For example, move `GOOGLE_SQL_URL` to `METRONOME_DB`.
+An invalid name is a usage error (exit 2). If the handoff cannot start or the new
+image rejects it, startup fails before listening (exit 1) with `startup secret handoff failed` or
+`invalid startup secret handoff`, respectively. Neither message includes secret values. If the handoff exceeds
+64 KiB, startup reports only its byte size and the limit. This is a combined limit for the config,
+captured values, declared file values and protocol fields. Reduce configuration or credential sizes, or
+switch to supported file delivery and remove direct captured values so no handoff is needed. Without a
+handoff there is no 64 KiB config limit, and `--secret-file` retains its 1 MiB per-file limit. A declared
+name that is also set directly (even to an empty value) and a nonempty direct secret refused by
+`--secret-files-only` both produce usage errors (exit 2), before replacement.
+
+This is not a same-UID security boundary. It does not prevent reads before the exec, same-user
+ptrace or debuggers, or access to process memory through `/proc/<pid>/mem`. On macOS the executable
+path is checked for replacement before exec, and a participating replacement checks the build identity;
+a nonparticipating binary swapped in between the check and exec is outside the guarantee. The
+container's `tini` PID 1 can retain injected secrets in `/proc/1/environ`: account for that in the
+same-UID threat model or mount credentials as files where supported. Standalone `intake`, `poll` and
+`publish` do not perform the `serve` handoff.
+
 ## PostgreSQL
 
 This version upgrades PostgreSQL event schemas from v1 to v2 under the writer lock. The new column
@@ -92,8 +125,8 @@ Set `METRONOME_DB` to the connection URL using your secret store, and start Metr
 metronome serve --db-env METRONOME_DB --config instance.json
 ```
 
-Using `--db-env` keeps the URL out of process arguments; Metronome does not print connection credentials
-or the URL. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
+Using `--db-env` keeps the URL out of process arguments; Metronome does not print the PostgreSQL URL or its
+credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
 The database role needs permission to create tables and write events in that schema. Use a direct or
@@ -144,7 +177,8 @@ curl -i http://127.0.0.1:7340/readyz
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
 - Other routes return 503 with `Retry-After: 1` until replay completes.
 
-Supervised loop health is on the board, not in the probes.
+Supervised loop health is on the board. `/healthz` also includes aggregate [Slack ask counts](slack.md#ask-dms)
+after the first configured Slack pass; those counts do not change its liveness status.
 
 `metronome --server URL version [--json]` shows both the CLI build and the server's `/healthz` build.
 It sends no Metronome credentials, refuses URLs containing userinfo, and does not follow redirects.

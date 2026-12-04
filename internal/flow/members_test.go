@@ -37,7 +37,7 @@ func TestMemberMutationAndReplay(t *testing.T) {
 			return eng.RemoveMember(ctx(), who, id, "example", actor)
 		},
 	} {
-		for _, actor := range []string{"", " example", strings.Repeat("é", 101), secret, "mrt_R1_" + strings.Repeat("x", 43), "ghp_" + strings.Repeat("x", 30)} {
+		for _, actor := range []string{"", " example", "example ", "example\tactor", "\xff", strings.Repeat("é", 101), secret, "mrt_R1_" + strings.Repeat("x", 43), "ghp_" + strings.Repeat("x", 30)} {
 			result, err := change("pat", "member-request", actor)
 			assertRejected(flow.CodeInvalid, result, err)
 			if actor != "" && strings.Contains(err.Error(), actor) {

@@ -74,6 +74,7 @@ func TestMCPCommitResult(t *testing.T) {
 		types  []string
 	}{
 		{"plan_declined", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvPlanDeclined}},
+		{"amend_declined", []string{flow.EvFlagResolved, flow.EvAmendDeclined}},
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvItemOwnerChanged, flow.EvActionClosed}},
 		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},

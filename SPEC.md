@@ -220,12 +220,29 @@ shows removable chips backed by its comma-separated `metronome.me` value.
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
   The integration writes no claim marker or assignment. The `notion` connector binds databases and a token
-  environment name at the operator level. The server unsets a directly supplied token before starting loops;
-  a file-delivered token never enters its environment. Both go only to the matching stored Notion children.
+  environment name at the operator level. The server removes the directly supplied token from its initial
+  environment; a file-delivered token never enters it. Both go only to matching stored Notion children.
   Stored loops do not start unless the token is nonblank and at
   least eight bytes, so every bearer they use is eligible for global runtime redaction. Publishing is opt-in;
   an explicit `status_map` replaces the defaults.
   See [Notion intake and publishing](docs/intake.md#built-in-notion).
+- Startup secret isolation: on Linux and macOS, `serve` snapshots the configuration once and, if any captured
+  value is nonempty, replaces its image with the same PID. A private, bounded pipe carries the exact config bytes
+  and the captured `--db-env`, four GitHub App settings, four ambient GitHub token names, both Slack tokens,
+  and configured HTTP and Notion bearer values. Process tests inspect the serving image's initial environment on both platforms. Startup
+  rejects reserved DB names and DB/connector collisions as usage errors. An invalid or unavailable handoff is a
+  fixed failure before listening; oversize failures report only the size and 64 KiB limit. The limit applies to
+  the combined handoff, including declared file values at a mixed start, not to starts that need no handoff;
+  reduce the payload or use supported file-backed credentials without direct captured values.
+  Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
+  just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
+  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
+  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
+  from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
+  a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
+  secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
+  and publish are not covered. See [startup secret handling](docs/operations.md#startup-secret-handling).
 - Takeover snapshot (2026-12-03): intake can record the source assignee and state on add or on the first Ready
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
@@ -302,8 +319,50 @@ duplicate; changing the overrides, including adding or removing one, or dropping
 Override-free command replays still support revisionless retries, subject to existing request-identity checks
 (board sessions still require a proposal revision and match the signed-in request fingerprint).
 
-Changing an answer that affects any slices conflicts without changing the proposal or its revision.
-Send the plan back with the reason instead.
+An approval override that changes an affecting answer materialises the whole baseline, retains its Plan slot,
+and queues an amend holding only the union of affected positions. Other slices can be claimed immediately.
+After approval, the owner can record answers with `plan decide ITEM --revision N --decide K=TEXT` or
+`POST /v1/items/{id}/plan/decide`. Supply the displayed `decision_revision` as `revision`, with one or more
+numbered `decisions` entries. The decision pin starts at the approved plan revision and advances on answer
+edits, independently of the baseline and amend proposal pins. Run tokens cannot decide. Stale edits conflict.
+An unchanged or non-affecting answer needs no amend. If any affected slice is no longer replaceable, record
+the answer without amending those slices. Replacement requires a queued slice that has never been claimed
+(even by a dropped run) and has no PR or adopted work. Only future
+execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
+exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
+
+An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
+queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
+or automatically. An amend claim has an ordinary planning lease and a frozen `history` with `reason: amend`,
+the whole current baseline (specs, IDs and positions), final decisions, changed answers and affected positions.
+Amend patches replace every affected position exactly once with `replaces: N`, preserving its slice ID;
+entries without `replaces` append at the end. No removals or new decisions are allowed. Dependencies use
+final positions, must be acyclic, and already merged siblings do not block new or replaced slices. Approval
+changes only the patch and leaves the baseline approval and tier intact.
+
+An amend is never auto-approved. Approval and send-back both require its exact positive revision; the
+baseline or superseded amend revision conflicts. Only the current owner can approve an amend proposed
+through a run, in a separate person request. If the run proposal was made without a token, the proposer
+cannot approve or decline it, and an outsider cannot approve in the owner's place. This is stricter than
+the ordinary baseline rule. An owner who proposed without a token can replace the pending patch using
+`plan propose ITEM --approver OTHER --slices FILE`. Only the named approver can approve that hand
+replacement, and the new revision supersedes the old one.
+An owner transfer passes approval and decline authority for a run proposal to the new owner, subject to
+the tokenless proposer restriction. A hand replacement keeps its named approver and leaves the approval
+ask in that person's inbox.
+Approval clears the holds and frees the slot. Decline keeps the holds and slot and requeues the amend with
+the reason. A dropped or expired amend run can be reclaimed; after the stall timeout or an answer-ask timeout,
+only the amend parks at the front of its queue, freeing Plan but keeping holds. A blocking ask suspends
+retry and an answer to the last blocker restarts the stall clock. The baseline auto-approval verify notice
+does not block the amend and is not closed by parking it.
+
+While an amend proposal is pending, the baseline cannot be withdrawn. The board and MCP show the patch and
+pin approval and decline to it. They offer those actions only to eligible actors; the tokenless owner-proposer
+still sees recovery guidance. The automatic approval notice is then acknowledgement-only. MCP has no
+`plan decide` tool. A queued or running amend is cancelled if the eligible baseline is withdrawn; its run
+and applicable asks close, any held Plan slot is retained, and final decisions appear in the next planning brief.
+Withdrawal clears the active answers and decision revision. The cancelled amend's final answers are history
+for replanning, not active answers on the board or in MCP; this history retires on replacement approval or drop.
 
 - Plan rejected: the owner or named approver can decline a pending plan with a reason. A hand or tokenless
   run proposer cannot approve or decline their own plan; the ask names the proposer and says so. A self-decline
@@ -436,16 +495,41 @@ Humans are a flag and an inbox, not a stage.
   This setting neither enables staged mode nor delays terminal notices.
   A closed end can be upgraded to merged or cleared by a live open read; a merged end never clears.
   Staged discovery recognizes recorded merges after legacy closes without changing legacy eligibility.
-  A recorded merge without a reach timestamp can be revisited based on when it was recorded, not when
-  the PR closed. The staged loop revisits PRs while a receipt can be owed and retries undurable receipts
-  before issuing new ones.
+  Outside path mode, a recorded merge without a reach timestamp can be skipped if it was already
+  known to be merged before the cutoff. A later merge observation can prompt a live read, but does
+  not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
+  can be owed and retries undurable receipts before issuing new ones.
+  `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
+  even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
+  page (including a duplicated filename), or a change to either head or base on the recheck skips
+  the PR without carry.
+  A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
+  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
+  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
+  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
+  invocation per round that needs a lookup.
+  Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
+  scoped and uses the same discovery cutoff without advancing the fresh cursor. Open PRs stay candidates. Ended PRs
+  need a live observation of their routed revision plus a told,
+  passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
+  time or first registration, not observation time. A current closed PR is watched when a marked
+  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
+  Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
+  counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries
+  once it advances past them. Paths, route stdout and destinations are never logged or stored.
   Each PR is checked at its
   own final read before the command starts and can still close after that read. The loop rotates a
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
-  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID.
+  command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
+  when an undurable receipt causes the same ID to be reissued after restart.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
-  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, and `pr_reopened` are forward-only events.
+  `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
   and copy live shared rules in a workstream. Rules start private; only their owner may share,
@@ -505,7 +589,22 @@ Socket Mode acknowledges the envelope before a bounded worker tries to commit. A
 a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
 automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
 decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
-starting with `slack:` are reserved at the HTTP and MCP boundaries.
+starting with `slack:` or `slack-ask:` are reserved at the HTTP and MCP boundaries.
+
+The same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
+and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
+resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
+former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
+open asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
+their own native Slack ask preference to `off` or `each` (default).
+The ask work budget limits when a write can start, not how long an already-started write can wait for
+Slack's acknowledgement within the normal request timeout.
+Identity rejections take precedence over `off`; unchecked mappings and Slack transport failures are
+not identity skips. Opting out does not prevent edits of already sent DMs.
+There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+only: operators still configure the instance and control the notify command, and the setting affects
+neither proposal DMs nor the notify-command protocol.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
@@ -531,8 +630,9 @@ set; the instance file contributes a separate per-workstream list. Reads return 
 file/runtime provenance and active status. Runtime removal clears only the runtime entry; it reports
 when the file still keeps it, and file-only removal conflicts without writing. Service identities and
 current `run_as` values anywhere in the instance block runtime adds and mark existing entries inactive,
-without blocking startup. Invalid identities and credentials are rejected, including dynamic connector
-secrets. Membership itself grants neither a board session nor approvals, driver or assignment rights.
+without blocking startup. Invalid identities and credentials are rejected. Startup checks file members
+against captured connector credentials before opening the store; runtime adds and removes use the
+same check. Membership itself grants neither a board session nor approvals, driver or assignment rights.
 The union is visible on the board and regular workstream reads under `anonymous_reads`; the member
 management routes still require OIDC in sign-in mode and never accept run tokens.
 
@@ -703,7 +803,9 @@ Assembly rules:
 scoped to the installation's granted permissions in the read set. Read-only minting fails closed. Commands
 can opt into the full installation grant with `github_permissions: write`. Only the built-in GitHub publisher
 invoked as Metronome's own binary, or through a paired-source GitHub connector, gets the full token by default;
-`github_permissions: read` overrides that default for a configured publisher. Metronome's own `gh` calls
+`github_permissions: read` overrides that default for a configured publisher. In discovery mode, a stored
+registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
+mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
@@ -720,6 +822,7 @@ and optional app token are direct environment values; Slack cannot be configured
 Generated paths cannot double as connector credential names. This keeps the values out of initial
 container/PID 1 environment, but does not
 isolate mounted files, protect intentionally inherited credentials, or detect all neutral credential names.
+Both the direct-definition check and files-only guard use the original environment before any replacement.
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
@@ -747,9 +850,9 @@ A session with a runner, a run token, or a held run cannot use these writes. The
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
 does not write. Plan approval and send-back pin the proposal revision, and flag writes pin the owner
-and flag ID. For an automatic approval, the inbox offers send-back and the tool requests confirmation only
-for the item owner, unless the plan was authored in the backlog or a slice has been claimed or has a PR.
-The verify notice can still be answered if it is open.
+and flag ID. For an automatic approval, the inbox offers baseline send-back and the tool requests confirmation
+only for the item owner, unless the plan was authored in the backlog, a slice has been claimed or has a PR,
+or an amend proposal is pending. The verify notice can still be answered if it is open.
 For a pending plan, the owner or named approver can decline it with a reason, unless they proposed it or the
 plan was authored in the backlog. The inbox suggests send-back only when that actor can decline the plan.
 The tool does not withdraw human-approved plans. Direct `approve_plan` shows assumed decision answers and any
@@ -759,7 +862,8 @@ planning item. Both re-read the shown details before sending the write to the tr
 backlog-authored slice specs, eligibility and current PR references. The tracker checks whether start would
 propose a backlog-authored plan and its full ordered slice scope, even when no proposal was shown. Changed
 details require a new confirmation.
-The tracker's optional send-back revision applies to declines, withdrawals and automatic-approval send-backs alike.
+The tracker's optional baseline send-back revision applies to declines, withdrawals and automatic-approval
+send-backs alike. Amend approval and decline always require the exact amend revision, as described in §4.
 
 `hand_off` requires an explicit source and destination. It validates the note before requesting a preview
 and shows every move and run release plus any skips; releasing a claim does not stop its local process.
@@ -791,8 +895,8 @@ any required GitHub App source. Missing evidence blocks the merge even when GitH
 The confirmed base and allowed method must still match. This is stricter than poller readiness heuristics
 and does not change the tracker merge-ask gate. These merges use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
-Merge queues, classic branch protection and unknown queue status are refused. A merge does not update
-the tracker directly; its usual GitHub observation records the result.
+Merge queues, classic branch protection, and unreadable or unsupported branch rules are refused.
+A merge does not update the tracker directly; its usual GitHub observation records the result.
 
 With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
 form-confirmed `propose_action`, `confirm_proposal`, `decline_proposal`, `withdraw_proposal`, `add_rule`,

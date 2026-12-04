@@ -22,6 +22,64 @@ func testPostgres(t *testing.T, url string) *Postgres {
 	return s
 }
 
+type loseSlackAskCommitAck struct {
+	*Postgres
+	admin *pgx.Conn
+}
+
+func (st loseSlackAskCommitAck) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
+	if len(events) != 1 || events[0].Type != flow.EvSlackAskMessage {
+		return st.Postgres.Append(ctx, events)
+	}
+	event := events[0]
+	_, err := st.admin.Exec(ctx, `INSERT INTO events (seq,id,type,at,actor,data,auth)
+		SELECT COALESCE(MAX(seq),0)+1,$1,$2,$3,$4,$5,'' FROM events`,
+		event.ID, event.Type, event.At.UTC().Format(time.RFC3339Nano), event.Actor, []byte(event.Data))
+	if err != nil {
+		return nil, err
+	}
+	return nil, errors.New("simulated lost commit acknowledgement")
+}
+
+func TestPostgresFencedSlackAskReceiptRequiresReopen(t *testing.T) {
+	url := pgtest.URL(t)
+	ctx := t.Context()
+	st := testPostgres(t, url)
+	cfg := flow.DefaultConfig()
+	eng, err := flow.NewEngine(ctx, cfg, loseSlackAskCommitAck{st, adminConnection(t, url)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Question", ""); err != nil {
+		t.Fatal(err)
+	}
+	span := eng.SlackAsks()[0].SlackAskSpan
+	message := flow.SlackAskMessage{SlackAskSpan: span, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "123.456"}}
+	if result, err := eng.RecordSlackAskMessage(ctx, message); !errors.Is(err, ErrFenced) || result.Duplicate || eng.Seen(message.RequestID()) {
+		t.Fatalf("treated a fenced append as confirmed: %+v, %v", result, err)
+	}
+	if _, err := eng.SetOwner(ctx, "pat", "move", "I1", "sam"); !errors.Is(err, ErrFenced) || eng.Seen("move") {
+		t.Fatalf("normal append bypassed the writer fence: %v", err)
+	}
+	if result, err := eng.RecordSlackAskMessage(ctx, message); !errors.Is(err, ErrFenced) || result.Duplicate {
+		t.Fatalf("retry bypassed the writer fence: %+v, %v", result, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := testPostgres(t, url)
+	eng, err = flow.NewEngine(ctx, cfg, reopened, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := eng.RecordSlackAskMessage(ctx, message); err != nil || !result.Duplicate {
+		t.Fatalf("controlled reopen did not find committed receipt: %+v, %v", result, err)
+	}
+}
+
 func adminConnection(t *testing.T, url string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), url)

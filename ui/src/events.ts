@@ -71,6 +71,14 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'plan_auto_approved': text = `Plan for ${name} approved automatically by the workstream's plan gate (${planGateText(data.gate)}) at tier ${data.tier}`; break;
       case 'plan_sent_back': text = `${actor} sent the plan for ${name} back to planning: “${data.reason}”`; break;
       case 'plan_declined': text = `${actor} declined the plan for ${name}: “${data.reason}”`; break;
+      case 'plan_decided': text = `${actor} recorded decision answers for ${name}`; break;
+      case 'amend_queued': text = `An amend was queued for ${name}`; break;
+      case 'amend_started': text = `${actor} started an amend for ${name}`; break;
+      case 'amend_proposed': text = `${actor} proposed an amend for ${name}`; break;
+      case 'amend_approved': text = `${actor} approved the amend for ${name}`; break;
+      case 'amend_declined': text = `${actor} declined the amend for ${name}: “${data.reason}”`; break;
+      case 'amend_parked': text = `The amend for ${name} was parked: “${data.reason}”`; break;
+      case 'amend_cancelled': text = `The amend for ${name} was cancelled`; break;
       case 'plan_dropped': text = `${actor} dropped the plan for ${name}`; break;
       case 'item_parked': text = `${name} went back to the front of Ready`; break;
       case 'item_awaits_release': text = `${name} is awaiting release`; break;

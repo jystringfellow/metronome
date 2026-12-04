@@ -24,6 +24,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
@@ -1790,14 +1791,20 @@ func TestServeStoredMembersRestartAndClash(t *testing.T) {
 }
 
 func TestServeMembersRejectConnectorCredentials(t *testing.T) {
-	for _, kind := range []string{"http", "notion"} {
-		t.Run(kind, func(t *testing.T) {
-			const name, token = "EXAMPLE_VALUE", "opaque-connector-fixture-8719"
-			t.Setenv(name, token)
+	for _, test := range []struct{ name, kind, token string }{
+		{"captured HTTP", "http", "opaque-connector-fixture-8719"},
+		{"captured Notion", "notion", "zQ9v"},
+		{"file HTTP", "http", "zV7w"},
+		{"file Notion", "notion", "[redacted]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const name = "EXAMPLE_VALUE"
+			token := test.token
+			t.Setenv(name, "")
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
-			connector := map[string]any{"name": "example", "kind": kind}
-			if kind == "http" {
+			connector := map[string]any{"name": "example", "kind": test.kind}
+			if test.kind == "http" {
 				connector["allowed_prefixes"] = []string{"https://example.com/"}
 				connector["token_envs"] = []string{name}
 			} else {
@@ -1806,24 +1813,39 @@ func TestServeMembersRejectConnectorCredentials(t *testing.T) {
 			}
 			ws := map[string]any{"name": "default", "owners": []string{"owner"}, "members": []string{token}}
 			data := map[string]any{"version": 1, "actor": "instance", "workstreams": []any{ws}, "connectors": []any{connector}}
-			body, err := json.Marshal(data)
-			if err != nil {
-				t.Fatal(err)
+			var deps cli.Deps
+			var extraArgs []string
+			if strings.HasPrefix(test.name, "file ") {
+				serveSecretFile(t, name, token)
+				extraArgs = []string{"--secret-file=" + name}
+			} else {
+				deps.Received = &secretenv.Snapshot{ConfigPresent: true, Entries: map[string]secretenv.Entry{name: {Set: true, Value: token}}}
 			}
-			if err := os.WriteFile(config, body, 0600); err != nil {
-				t.Fatal(err)
+			writeConfig := func() {
+				body, err := json.Marshal(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(config, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if deps.Received != nil {
+					deps.Received.Config = body
+				}
 			}
+			writeConfig()
 			var out bytes.Buffer
-			if code := cli.Run(t.Context(), []string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db}, &out, &out); code != 2 ||
+			args := append([]string{"serve", "--config", config, "--addr", "127.0.0.1:0", "--db", db}, extraArgs...)
+			if code := cli.RunWithDeps(t.Context(), args, &out, &out, deps); code != 2 ||
 				!strings.Contains(out.String(), "members: invalid member identity") || strings.Contains(out.String(), token) {
 				t.Fatal("file member did not fail with a safe diagnostic")
 			}
 			if _, err := os.Stat(db); !os.IsNotExist(err) {
 				t.Fatal("opened the store before member validation", err)
 			}
-			t.Setenv(name, token)
 			delete(ws, "members")
-			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			writeConfig()
+			client, log, stop := startStoredLoopService(t, db, config, data, deps, extraArgs...)
 			const base = "/v1/workstreams/default/members"
 			for _, action := range []string{"add", "remove"} {
 				for _, actor := range []string{token, "ghp_" + strings.Repeat("a", 32), "mrt_R1_" + strings.Repeat("b", 43)} {

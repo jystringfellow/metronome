@@ -22,23 +22,32 @@ func globalEnvSecret(value string) bool {
 }
 
 func (a *app) takeSlackTokens() (bot, application string, err error) {
-	a.envSecrets = a.environmentSecrets()
-	take := func(name string) (string, error) {
-		value := os.Getenv(name)
-		if strings.TrimSpace(value) == "" {
-			value = ""
-		} else {
-			a.envSecrets = append(a.envSecrets, value)
-		}
-		return value, os.Unsetenv(name)
-	}
-	bot, botErr := take(processenv.SlackBotToken)
-	application, appErr := take(processenv.SlackAppToken)
-	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	bot, application = a.redactSlackTokens(os.Getenv)
+	botErr := os.Unsetenv(processenv.SlackBotToken)
+	appErr := os.Unsetenv(processenv.SlackAppToken)
 	if botErr != nil {
 		return "", "", botErr
 	}
 	return bot, application, appErr
+}
+
+func (a *app) serveSlackTokens() (string, string) {
+	return a.redactSlackTokens(a.serveGetenv)
+}
+
+func (a *app) redactSlackTokens(getenv func(string) string) (string, string) {
+	a.envSecrets = a.environmentSecrets()
+	read := func(name string) string {
+		value := getenv(name)
+		if strings.TrimSpace(value) == "" {
+			return ""
+		}
+		a.envSecrets = append(a.envSecrets, value)
+		return value
+	}
+	bot, application := read(processenv.SlackBotToken), read(processenv.SlackAppToken)
+	sortSecrets(a.envSecrets)
+	return bot, application
 }
 
 func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecrets *[]string) map[string]string {
@@ -51,17 +60,16 @@ func (a *app) captureNotionTokens(profiles []instance.Connector, connectorSecret
 		if _, seen := tokens[name]; seen {
 			continue
 		}
-		value := a.secretLookup(name)
+		value := a.serveGetenv(name)
 		tokens[name] = value
-		if globalEnvSecret(value) {
-			a.envSecrets = append(a.envSecrets, value)
+		if strings.TrimSpace(value) != "" {
 			*connectorSecrets = append(*connectorSecrets, value)
 		}
-		if _, delivered := a.fileSecrets[name]; !delivered {
-			_ = os.Unsetenv(name)
+		if globalEnvSecret(value) {
+			a.envSecrets = append(a.envSecrets, value)
 		}
 	}
-	sort.Slice(a.envSecrets, func(i, j int) bool { return len(a.envSecrets[i]) > len(a.envSecrets[j]) })
+	sortSecrets(a.envSecrets)
 	return tokens
 }
 
@@ -79,8 +87,12 @@ func environmentSecrets(environ []string) []string {
 			}
 		}
 	}
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	sortSecrets(secrets)
 	return secrets
+}
+
+func sortSecrets(secrets []string) {
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 }
 
 func redactSecrets(value string, secrets []string) string {

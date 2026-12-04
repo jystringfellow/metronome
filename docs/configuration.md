@@ -57,7 +57,10 @@ Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounte
 `NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
 non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
 process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
-unreadable, empty, over-1-MiB or NUL-containing files fail startup. Restart after rotation.
+unreadable, empty, over-1-MiB or NUL-containing files fail startup. Setting `NAME` directly, even to an
+empty value, is also an error. Restart after rotation. If a directly supplied credential requires a
+handoff, the file values count toward the same 64 KiB limit; a file-only start without any captured
+direct values keeps the per-file limit instead.
 
 For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
 For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
@@ -69,7 +72,8 @@ the selected `--db-env` name, configured connector names or names that look secr
 declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
 Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
 in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
-It does not find every credential under a neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
+The guard checks the original environment before any handoff. It does not find every credential under a
+neutral name. See [Kubernetes file mode](kubernetes.md#secret-file-mode-and-upgrades)
 for chart checks and image upgrades.
 
 ## File contract
@@ -92,13 +96,17 @@ for chart checks and image upgrades.
   argv, not `github_poll`. A nonzero RFC 3339 `route_since` is required with `route_command` and
   refused without it. Command routes override the file and use the later of `route_since` and their
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
-  without falling back to the file or moving the cursors. Optional `stages` is a nonempty ordered,
-  duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`, `merge_ready`, then `merged` and/or
-  `closed`. It defaults to `["ready"]`. `per_head` is a boolean (default false) for repeated `checks_green` and `review_ready` notices
-  on new heads. Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
+  without falling back to the file or moving the cursors. Optional `route_paths` (default false)
+  requires `route_command` when true, permits multiple teams per PR based on changed paths, and
+  opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
+  `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
+  (default false) for repeated `checks_green` and `review_ready` notices on new heads.
+  Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
   opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or
   `2` (also opts into staged mode, array of receipt objects with optional thread handles).
+  With `route_paths` and `report_version: 2`, thread handles are tracked independently per PR and team.
   Without any staged setting, delivery keeps legacy behavior. See [team notices](team-notify.md#stages).
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
@@ -116,7 +124,10 @@ for chart checks and image upgrades.
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. Optional `params` entries have a lowercase `name`, a Go regex
+  `github_owner` and `github_permissions` apply only to intake. In GitHub App discovery mode, a stored
+  registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
+  configured installation even when no owner is named.
+  Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
@@ -172,7 +183,9 @@ for chart checks and image upgrades.
 - `members`: optional per-workstream list of identities, for example `["pat@example.com"]`. Entries
   must be unique, nonempty, valid UTF-8 of at most 200 bytes, without surrounding whitespace or
   control characters. Credentials, including run tokens, GitHub tokens and configured connector
-  secrets, are not identities and are rejected.
+  secrets, are not identities and are rejected. Startup checks file members against the effective
+  connector secrets (including secret files) before opening the store. Runtime adds and removes
+  use the same check.
   The visible list is the union of this file and persistent runtime entries. Owners and operators
   can use `metronome workstream members list|add|remove NAME [ACTOR]`. Adding a file entry at runtime
   gives it both sources; runtime removal clears only the runtime entry and reports if the file
@@ -290,10 +303,16 @@ tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or con
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings or minted App tokens;
 the host uses the installation for `open_pr`.
-Never put secret values in the file or command arguments. There is no `env` or token field. Commands inherit
-the service environment and their [intake and publish](intake.md) or [manager](manager.md) variables. Arguments are passed
-directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice; scripts
-must still read secrets from their environment. Commands must not print secrets or include them in output.
+Never put secret values in the file or command arguments. There is no `env` or token field.
+Commands inherit the service environment **minus captured startup values** and get their
+[intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
+`--db-env` value or HTTP bearers. If a custom command relied on those values, configure a separate,
+least-privilege credential for that command, for example through a mounted secret file. Without an App,
+GitHub consumers, registered commands and runners still receive the ambient GitHub tokens where allowed;
+notify commands do not. See [startup secret handling](operations.md#startup-secret-handling) for which
+variables are captured, the 64 KiB handoff limit and what this does not protect. Arguments are passed
+directly to the executable, without shell expansion. An explicit `sh -c` is the operator's choice.
+Commands must not print secrets or include them in output.
 `serve` removes `METRONOME_SLACK_BOT_TOKEN` and `METRONOME_SLACK_APP_TOKEN` before starting work, even
 without a Slack block, and retains their values in memory for operation and redaction. Child launchers
 also filter both for standalone commands.
@@ -392,12 +411,15 @@ connector actor counts as a configured intake actor for applying source owner ch
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
   segments. `token_envs` optionally lists uppercase environment variable names the source may use as
-  bearer credentials. Do not use Metronome or GitHub credential variables. The profile authorizes
-  those credentials for the profile's allowed endpoints; use separate profiles for unrelated feeds.
+  bearer credentials. Reserved process (for example `PATH` or `LD_PRELOAD`), Metronome and GitHub
+  variables are not allowed. `serve` captures these values and passes only the selected, nonempty bearer to
+  its stored HTTP child. Even short bearers are masked in loop diagnostics and in stderr from intake commands
+  hosted by `serve`, including unrelated registered commands. An unset or empty bearer is a loop failure.
+  Standalone `http items --token-env` is unchanged. Use separate profiles for unrelated feeds.
 - `notion`: bind at least one ID in `databases` and an uppercase `token_env`. Dashed and 32-hex
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
-  profile's token name, or the name passed to `serve --db-env`. After validation, `serve` captures
-  and unsets the variable, passes it only to the stored Notion children for that token, and redacts
+  profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,
+  removes it from its startup environment, passes it only to the stored Notion children for that token, and redacts
   its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
   disables the loop before any child starts or any Notion request is made.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default

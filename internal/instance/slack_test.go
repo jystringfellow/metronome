@@ -45,7 +45,7 @@ func TestSlackConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, err := parse(strings.NewReader(valid), []func(*Config){func(cfg *Config) { cfg.Auth = nil }}); err == nil {
+	if _, err := ParseWith([]byte(valid), func(cfg *Config) { cfg.Auth = nil }); err == nil {
 		t.Fatal("an override that disables authentication must reject Slack config")
 	}
 }

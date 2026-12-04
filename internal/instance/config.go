@@ -309,23 +309,31 @@ func (poll Poll) Budget() int {
 }
 
 func Load(path string, override ...func(*Config)) (Config, error) {
-	file, err := os.Open(path)
+	data, err := ReadConfig(path)
 	if err != nil {
 		return Config{}, err
 	}
+	return ParseWith(data, override...)
+}
+
+func ReadConfig(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
 	defer file.Close()
-	return parse(file, override)
+	return io.ReadAll(file)
 }
 
 func Parse(reader io.Reader) (Config, error) {
-	return parse(reader, nil)
-}
-
-func parse(reader io.Reader, override []func(*Config)) (Config, error) {
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return Config{}, err
 	}
+	return ParseWith(data)
+}
+
+func ParseWith(data []byte, override ...func(*Config)) (Config, error) {
 	var cfg Config
 	wire := struct {
 		*Config
@@ -433,7 +441,7 @@ func (cfg Config) validate() error {
 	}
 	names := map[string]bool{}
 	var labels []string
-	for _, ws := range cfg.Workstreams {
+	for index, ws := range cfg.Workstreams {
 		if !flow.ValidWorkstreamName(ws.Name) || names[ws.Name] {
 			return fmt.Errorf("invalid or duplicate workstream name %q", ws.Name)
 		}
@@ -444,7 +452,7 @@ func (cfg Config) validate() error {
 		members := map[string]bool{}
 		for _, member := range ws.Members {
 			if !flow.ValidMember(member) || members[member] {
-				return fmt.Errorf("workstream %s members: invalid or duplicate member identity", ws.Name)
+				return fmt.Errorf("workstream %d members: invalid or duplicate member identity", index+1)
 			}
 			members[member] = true
 		}

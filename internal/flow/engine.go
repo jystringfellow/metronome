@@ -105,6 +105,8 @@ type Engine struct {
 	transitions []Transition
 	byID        map[string]int
 	changed     chan struct{}
+
+	uncertainSlackAsk *Event
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
@@ -187,6 +189,9 @@ func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, err
 	defer e.mu.Unlock()
 	if i, ok := e.requestStart(requestID); ok {
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if e.events[j].Type == EvPersonSettingSet {
+				return Result{}, fail(CodeConflict, "request ID belongs to a personal settings operation")
+			}
 			if ruleCommandEvent(e.events[j]) {
 				return Result{}, errRuleReplay
 			}
@@ -249,6 +254,12 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	}
 	if i, ok := e.requestStart(requestID); ok {
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if e.events[j].Type == EvPersonSettingSet {
+				if lifetimeErr != nil {
+					return Result{}, lifetimeErr
+				}
+				return Result{}, fail(CodeConflict, "request ID belongs to a personal settings operation")
+			}
 			if ruleCommandEvent(e.events[j]) {
 				if lifetimeErr != nil {
 					return Result{}, lifetimeErr
@@ -394,6 +405,9 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	if len(d.events) == 0 {
 		return Result{Events: []Event{}, Notes: d.notes}, nil
 	}
+	if err := e.reconcileSlackAskAppend(ctx); err != nil {
+		return Result{}, err
+	}
 	if auth := AuthFrom(ctx); auth != nil {
 		for i := range d.events {
 			if !d.gateEvents[i] {
@@ -405,10 +419,17 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("append events: %w", err)
 	}
+	if err := e.projectAppend(stored); err != nil {
+		return Result{}, err
+	}
+	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken, ProposalID: d.proposalID}, nil
+}
+
+func (e *Engine) projectAppend(stored []Event) error {
 	for _, ev := range stored {
 		transitions, err := e.state.ApplyTransitions(ev)
 		if err != nil {
-			return Result{}, err
+			return err
 		}
 		e.transitions = append(e.transitions, transitions...)
 		e.record(ev)
@@ -417,7 +438,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 		close(e.changed)
 		e.changed = make(chan struct{})
 	}
-	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken, ProposalID: d.proposalID}, nil
+	return nil
 }
 
 func (e *Engine) newDecider(now time.Time, actor, requestID string) *decider {
