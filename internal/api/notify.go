@@ -53,6 +53,23 @@ type TeamNotifyCandidatesRequest struct {
 	flow.TeamStagesPolicy
 }
 
+func (req *TeamNotifyCandidatesRequest) UnmarshalJSON(data []byte) error {
+	var selectors struct {
+		Routes json.RawMessage `json:"routes"`
+		Repos  json.RawMessage `json:"repos"`
+	}
+	if err := json.Unmarshal(data, &selectors); err != nil {
+		return err
+	}
+	if selectors.Routes != nil && selectors.Repos != nil {
+		return fmt.Errorf("candidate query cannot mix routes and repos")
+	}
+	type request TeamNotifyCandidatesRequest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*request)(req))
+}
+
 type TeamNotifyReposRequest struct {
 	Since       time.Time `json:"since"`
 	After       string    `json:"after,omitempty"`

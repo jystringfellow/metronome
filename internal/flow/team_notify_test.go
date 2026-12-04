@@ -140,6 +140,34 @@ func TestTeamNotifyPathTerminalEvidence(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathTerminalDebtAcrossTeams(t *testing.T) {
+	const key, head, base = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	first := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	ended := first.Add(time.Hour)
+	state := NewState()
+	applyNotifyEvent(t, state, EvPRAdopted, first, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+	applyNotifyEvent(t, state, EvPREnded, ended, prEnded{PR: key, State: "merged", Staged: true, Head: head, Base: base, ReachAt: ended})
+	policy := TeamStagesPolicy{RoutePaths: true, Stages: []string{"merged"}, TeamStages: map[string][]string{"watch": {"ready"}}}
+	routes := map[string]TeamRoute{"acme/app": {Since: first}}
+	check := func(want bool) {
+		t.Helper()
+		page := state.teamNotifyCandidates(routes, nil, nil, nil, 5, policy, first)
+		repos := state.teamNotifyRepos(first, "", nil, nil, 200, policy)
+		if (len(page.Candidates) > 0) != want || (len(repos.Repos) > 0) != want {
+			t.Fatalf("want candidate=%v, got %+v and %+v", want, page, repos)
+		}
+	}
+	check(true)
+	applyNotifyEvent(t, state, EvPRRouted, ended, PRRouted{PR: key, Head: head, Base: base, Teams: []string{"alpha", "bravo", "watch"}})
+	for _, receipt := range []struct{ team, stage string }{{"alpha", "merged"}, {"bravo", "closed"}, {"bravo", "merged"}} {
+		check(true)
+		applyNotifyEvent(t, state, EvPRStageNoticesRecorded, ended, prStageNoticesRecorded{Notices: []TeamStageNotice{{
+			TeamNotice: TeamNotice{PR: key, Team: receipt.team}, TeamStageAck: TeamStageAck{Stage: receipt.stage, Head: head},
+		}}})
+	}
+	check(false)
+}
+
 func TestTeamNotifyPathEvidencePaging(t *testing.T) {
 	state := NewState()
 	now := time.Now().UTC()

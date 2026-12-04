@@ -335,7 +335,8 @@ Humans are a flag and an inbox, not a stage.
   its own identity cutoff and configured stages. Invalid reports do not mutate end, reopen, receipt,
   marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
   team names; a matching marker without an owed reached stage avoids the files read and lookup.
-  Open PRs stay candidates. Ended PRs need a live observation of their routed revision plus a told,
+  Path discovery takes a repo allowlist, not a repo route. Open PRs stay candidates. Ended PRs
+  need a live observation of their routed revision plus a told,
   passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
   time or first registration, not observation time. Closed PRs may still be watched for reopen or
   merge. Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without

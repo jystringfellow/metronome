@@ -188,10 +188,11 @@ PR read aside from existing read retries. Mapping edits alone are not picked up 
 revision; a new eligible stage or a revision change triggers lookup on a later visit.
 
 Discovery uses the earliest of `route_since` and the file teams' cutoffs, including for repos with
-no known route. Open PRs remain candidates, even after notices are complete. An ended PR needs a
-live read until its end revision has been routed and each marked team's matching terminal stage is
-told, passed or not configured. The cutoff uses the live end timestamp, falling back to first
-registration, never the time Metronome observed the end. A completed `closed` notice does not
+no known route. The local candidates request uses a `repos` allowlist instead of `routes`; the
+two fields cannot appear together. Open PRs remain candidates, even after notices are complete.
+An ended PR needs a live read until its end revision has been routed and each marked team's
+matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
+falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
 satisfy `merged`. A current closed PR can remain under a cheap live-state watch if it can still
 reopen and resume notices; this is not outstanding terminal delivery. A final settled merge leaves
 the scan, including after restart.

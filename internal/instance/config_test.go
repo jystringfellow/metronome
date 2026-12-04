@@ -254,6 +254,7 @@ func TestTeamNotifyRoutePaths(t *testing.T) {
 		{}, {fields: `,"route_paths":false`}, {fields: `,"route_paths":true`, invalid: true},
 		{fields: `,"route_paths":null`, invalid: true}, {fields: `,"route_paths":"true"`, invalid: true},
 		{fields: `,"route_paths":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
+		{fields: `,"route_paths":true,"per_head":true,"route_command":["route"],"route_since":"2026-12-03T00:00:00Z"`, staged: true},
 	} {
 		var cfg Config
 		body := `{"team_notify":{"every":"1m","command":["tell"]` + test.fields + `},"teams":[{"name":"example","repos":["acme/app"],"channel":"room","mention":"team","since":"2026-12-03T00:00:00Z"}]}`
@@ -263,6 +264,9 @@ func TestTeamNotifyRoutePaths(t *testing.T) {
 		}
 		if (err != nil) != test.invalid || err == nil && (cfg.TeamStaged() != test.staged || !slices.Equal(cfg.TeamStages("example"), []string{"ready"})) {
 			t.Fatalf("%s: staged=%v err=%v", test.fields, cfg.TeamStaged(), err)
+		}
+		if err == nil && !slices.Equal(cfg.TeamStages("unconfigured"), []string{"ready"}) {
+			t.Fatalf("%s: command-only team lost the ready default", test.fields)
 		}
 	}
 }
@@ -282,11 +286,21 @@ func TestParsePathRouteReport(t *testing.T) {
 		}
 	}
 	second := func(value string) string { return good + "," + entry(`"acme/app#2"`, value) }
+	var teams []string
+	for index := range 11 {
+		teams = append(teams, strings.Replace(team, `"example"`, fmt.Sprintf(`"team-%d"`, index), 1))
+	}
+	teamList := func(count int) string { return `[` + strings.Join(teams[:count], ",") + `]` }
+	_, byPR, err := ParsePathRouteReport([]byte(`{"routes":[],"pr_routes":[`+second(teamList(10))+`]}`), repos, prs)
+	if err != nil || len(byPR["acme/app#2"]) != 10 {
+		t.Fatalf("ten distinct teams: %v (%v)", byPR, err)
+	}
 	for _, list := range []string{
 		`null`, `[null]`, `[` + good + `,` + good + `]`,
 		`[` + entry(`"Acme/app#1"`, `[`+team+`]`) + `]`, `[` + entry(`"acme/app#3"`, `[`+team+`]`) + `]`,
 		`[` + second(`[]`) + `]`, `[` + second(`null`) + `]`, `[` + second(`[`+team+`,`+team+`]`) + `]`,
-		`[` + second(`[`+strings.Repeat(team+`,`, 10)+team+`]`) + `]`,
+		`[` + second(teamList(11)) + `]`,
+		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"repo":"acme/app"}]`) + `]`,
 		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"stages":["ready"]}]`) + `]`,
 		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"workstreams":["default"]}]`) + `]`,
 		`[` + second(`[`+strings.TrimSuffix(team, `}`)+`,"team":"dup"}]`) + `]`,

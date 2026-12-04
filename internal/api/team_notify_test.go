@@ -169,8 +169,13 @@ func TestTeamNotifyPathObservation(t *testing.T) {
 	service.Ready(eng, storage)
 	client := &api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(service), Actor: "instance"}
 	obs := flow.PRRouteObservation{PR: key, Head: head, Base: base, State: "open", Routed: &flow.PRRouted{PR: key, Head: head, Base: base, Teams: []string{"other", "example"}}}
+	closing := obs
+	closing.State = "closed"
+	bad := obs
+	bad.PR = "acme/app#2"
 	const observe = "/v1/team-notify/observe"
 	for _, invalid := range []any{
+		api.TeamNotifyObserveRequest{Observations: []flow.PRRouteObservation{closing, bad}},
 		api.TeamNotifyObserveRequest{Observations: []flow.PRRouteObservation{obs, obs}},
 		api.TeamNotifyObserveRequest{Observations: make([]flow.PRRouteObservation, 101)},
 		json.RawMessage(`{"observations":[{"pr_routed":{"paths":["private"]}}]}`),
@@ -190,6 +195,9 @@ func TestTeamNotifyPathObservation(t *testing.T) {
 	}
 	count := 0
 	for _, event := range events {
+		if event.Type == flow.EvPREnded {
+			t.Fatal("valid close from an invalid batch was committed")
+		}
 		if event.Type == flow.EvPRRouted {
 			count++
 			want := fmt.Sprintf(`{"pr":%q,"head":%q,"base":%q,"teams":["example","other"]}`, key, head, base)
@@ -212,6 +220,14 @@ func TestTeamNotifyPathObservation(t *testing.T) {
 	request.Routes = []flow.TeamRoute{{Repo: "acme/app", Since: now}}
 	if err := client.Post(ctx, candidates, "", request, nil); flow.CodeOf(err) != flow.CodeInvalid {
 		t.Fatalf("accepted both route and allowlist: %v", err)
+	}
+	for _, request := range []json.RawMessage{
+		json.RawMessage(fmt.Sprintf(`{"repos":["acme/app"],"routes":null,"since":%q,"route_paths":true,"stages":["ready"]}`, now.Format(time.RFC3339Nano))),
+		json.RawMessage(fmt.Sprintf(`{"repos":null,"routes":[{"repo":"acme/app","since":%q}]}`, now.Format(time.RFC3339Nano))),
+	} {
+		if err := client.Post(ctx, candidates, "", request, nil); flow.CodeOf(err) != flow.CodeInvalid {
+			t.Fatalf("accepted mixed route and allowlist with an explicit null: %v", err)
+		}
 	}
 }
 
