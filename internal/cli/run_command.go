@@ -76,19 +76,22 @@ func (output *commandOutput) closeWriters() {
 func (output *commandOutput) finish() (forced bool, result error) {
 	timer := time.NewTimer(min(serverStopGrace, 5*time.Second))
 	defer timer.Stop()
-	for _, pipe := range output.pipes {
+	forcedClose := make([]bool, len(output.pipes))
+	for index, pipe := range output.pipes {
 		var err error
 		select {
 		case err = <-pipe.done:
 		case <-timer.C:
 			forced = true
-			for _, pending := range output.pipes {
-				_ = pending.reader.Close()
+			for pendingIndex, pending := range output.pipes {
+				// A reader closed before the deadline can already have a genuine
+				// error queued. Suppress only errors from readers we close here.
+				forcedClose[pendingIndex] = pending.reader.Close() == nil
 			}
 			err = <-pipe.done
 		}
 		var readErr commandReadError
-		if !(forced && errors.As(err, &readErr) && errors.Is(readErr.error, os.ErrClosed)) {
+		if !(forcedClose[index] && errors.As(err, &readErr) && errors.Is(readErr.error, os.ErrClosed)) {
 			result = errors.Join(result, err)
 		}
 		_ = pipe.reader.Close()

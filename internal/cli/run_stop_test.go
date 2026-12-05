@@ -462,6 +462,33 @@ func TestCommandOutputForcedDrain(t *testing.T) {
 	}
 }
 
+// A genuine read error can already be queued when another stream reaches the
+// drain deadline. Only the readers closed by finish may have errors suppressed.
+func TestCommandOutputForcedDrainPreservesQueuedReadError(t *testing.T) {
+	old := serverStopGrace
+	serverStopGrace = 20 * time.Millisecond
+	defer func() { serverStopGrace = old }()
+	cmd := exec.Command("sh", "-c", "exit 0")
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	var output commandOutput
+	if err := output.prepare(cmd); err != nil {
+		t.Fatal(err)
+	}
+	defer output.closeWriters()
+	// Leave stdout open and ensure stderr's independent error is queued before
+	// finish reaches stdout's deadline, without depending on goroutine scheduling.
+	if err := output.pipes[1].reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err := <-output.pipes[1].done
+	output.pipes[1].done <- err
+	forced, err := output.finish()
+	var readErr commandReadError
+	if !forced || !errors.As(err, &readErr) || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("forced=%t err=%v; want the independent stderr read error", forced, err)
+	}
+}
+
 type failingCommandWriter struct{}
 
 func (failingCommandWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
