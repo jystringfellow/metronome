@@ -129,7 +129,10 @@ workstream's own value wins, then any instance-wide default for that field, then
 This includes runtime-created workstreams and the implicit `default`. Setting a field pins it even if it
 already has that effective value; `workstream set NAME --inherit FIELD,...` clears the named overrides.
 Instance defaults come from the instance file's `workstream_defaults`, apply on restart, and have no
-runtime API or event. File declarations reapply their overrides at restart. Startup application holds
+runtime API or dedicated event. Live-eligible `slice_claimed` events snapshot effective review settings at
+claim time, so changed defaults on restart do not alter an already-claimed run's live review scope.
+Legacy claims without the snapshot retain replay-time inheritance. File declarations reapply their overrides
+at restart. Startup application holds
 Release admission until the first tick after startup completes, whether scheduled, explicit, or implicit
 before a command.
 The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, `defaults`, or `built_in`
@@ -559,6 +562,9 @@ for replanning, not active answers on the board or in MCP; this history retires 
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
   submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
+  Claims eligible for live feedback persist their effective review settings; legacy claims without the snapshot
+  retain replay-time resolution of inherited defaults. Unknown reply IDs reject submission without recording replies,
+  listing at most 20 unknown IDs in submission order with quoted tokens capped at 100 bytes and a remaining count.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -929,9 +935,12 @@ Bundle layers (kind, resolver rank in parentheses):
 - Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
   at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
   remainder. When there is unstored feedback, brief pages 3 and up read it live from GitHub using claim-time
-  eligibility and the rework-time cutoff. Unresolved threads can predate the PR's first observation;
+  eligibility, review settings persisted at claim, and the rework-time cutoff. Legacy claims without settings
+  retain the fallback to replay-time settings, including inherited defaults. Activity and permissions remain live.
+  Unresolved threads can predate the PR's first observation;
   live conversation comments and review bodies cannot. Submit verifies replies to live entries with
-  a fresh GitHub read and records only the entry metadata needed to post them.
+  a fresh GitHub read and records only the entry metadata needed to post them. Unknown-ID errors display at most
+  20 quoted IDs, each at most 100 bytes including escapes, and the count of further unknown IDs.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
