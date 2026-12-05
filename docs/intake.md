@@ -461,6 +461,35 @@ gh issue list --repo acme/app --label ready --limit 1000 --json number,title,bod
 If more issues exist than the command can read, treat that as a failure or paginate to completion rather
 than returning a truncated list.
 
+### Example: a Beads source
+
+[Beads](https://github.com/gastownhall/beads) is an agent-facing task graph. Treat it as a source, like any
+other: it supplies ranked, unblocked work and Metronome decides what runs. This command reads `bd ready`,
+which already excludes in-progress, blocked and deferred issues, and does not write back to Beads.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+limit=500
+bd ready --json --limit "$limit" --label ready |
+  jq --argjson limit "$limit" 'if length >= $limit then error("source may be truncated") else
+        {items: (sort_by(.priority) | map({
+           ref: .id, title, intent: (.description // ""),
+           criteria: [(.acceptance_criteria // "") | split("\n")[] | select(length > 0)],
+           owner: (.assignee // .owner // "team"), owner_defaulted: ((.assignee // "") == ""),
+           labels: (.labels // [])}))}
+      end'
+```
+
+Notes:
+
+- The `ready` label is an example opt-in convention: it keeps agents' scratch beads out of the backlog.
+- Beads priority 0 is highest, so ascending priority gives Metronome's rank order.
+- `ready` hides blocked beads, so a blocked bead appears only after its blockers close. To keep a blocked bead
+  visible and ordered, map its `blocks` dependencies to `after` and read all open beads instead.
+- A bead's status is not Metronome's status. Do not mirror Metronome's progress into Beads; a runner may use
+  Beads privately inside a slice.
+
 ## Publishing back to the source
 
 ```sh
