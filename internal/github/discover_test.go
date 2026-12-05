@@ -3,12 +3,35 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestForkPRExactHeadAcrossPages(t *testing.T) {
+	var entries []string
+	for number := 1; number <= 100; number++ {
+		entries = append(entries, fmt.Sprintf(`{"number":%d,"state":"open","head":{"ref":"topic/x","repo":{"full_name":"other/app"}}}`, number))
+	}
+	pages := "[" + strings.Join(entries, ",") + "]\n" + `[{"number":101,"state":"open","head":{"ref":"topic/x","repo":{"full_name":"example/app"}}}]`
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/pulls?head=example%3Atopic%2Fx&per_page=100&state=all"}) {
+			return []byte(pages), nil
+		}
+		if len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "101", "--repo", "acme/app", "--json"}) {
+			return []byte(`{"number":101,"state":"OPEN","headRefName":"topic/x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true}`), nil
+		}
+		t.Fatalf("unexpected lookup: %v", args)
+		return nil, nil
+	}}
+	pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic/x", false)
+	if err != nil || pr == nil || pr.Number != 101 {
+		t.Fatal(pr, err)
+	}
+}
 
 func TestParseBranchPRCandidates(t *testing.T) {
 	data := `[{"number":1,"state":"open","updated_at":"2026-11-26T12:00:00Z","merged_at":null,"head":{"ref":"topic","repo":null}}]

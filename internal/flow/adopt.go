@@ -35,6 +35,7 @@ type AdoptedPR struct {
 }
 
 type prAdopted struct {
+	HeadRepo      string   `json:"head_repo,omitempty"`
 	Workstream    string   `json:"workstream"`
 	ItemID        string   `json:"item_id"`
 	Ref           string   `json:"ref,omitempty"`
@@ -85,8 +86,17 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 		if a.Branch == "" || a.HeadSHA == "" || (a.ItemID == "" && (a.Author == "" || a.Title == "")) {
 			return fail(CodeInvalid, "adoption needs branch, head SHA, author and title")
 		}
+		if _, err := NormalisePRs([]string{a.HeadRepo + "#1"}); err != nil {
+			return fail(CodeInvalid, "%s has missing or invalid head repository", ref)
+		}
 		if !strings.EqualFold(a.HeadRepo, a.Repo) {
-			return fail(CodeInvalid, "%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, a.HeadRepo)
+			fork := d.cfg.Forks[strings.ToLower(a.Repo)]
+			if fork == "" {
+				return fail(CodeInvalid, "%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, a.HeadRepo)
+			}
+			if !strings.EqualFold(a.HeadRepo, fork) {
+				return fail(CodeInvalid, "%s comes from %s, not the configured fork %s", ref, a.HeadRepo, fork)
+			}
 		}
 		for _, sl := range sortedSlices(d.s) {
 			if sl.PR != nil && strings.EqualFold(sl.PR.Repo, a.Repo) && sl.PR.Number == a.Number {
@@ -95,11 +105,16 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			}
 		}
 		for _, sl := range sortedSlices(d.s) {
-			if sl.Status != SliceMerged && strings.EqualFold(sl.Repo, a.Repo) && sl.Branch == a.Branch {
+			pushRepo := sl.PushRepo
+			if pushRepo == "" {
+				pushRepo = sl.Repo
+			}
+			if sl.Status != SliceMerged && strings.EqualFold(sl.Repo, a.Repo) && strings.EqualFold(pushRepo, a.HeadRepo) && sl.Branch == a.Branch {
 				return fail(CodeConflict, "branch %s of %s is already followed by slice %s", a.Branch, a.Repo, sl.ID)
 			}
 		}
 		p := prAdopted{Workstream: a.Workstream, ItemID: a.ItemID, Repo: strings.ToLower(a.Repo), Number: a.Number, Branch: a.Branch, HeadSHA: a.HeadSHA, Author: a.Author, Criteria: []string{}, Approvers: []string{}}
+		p.HeadRepo = strings.ToLower(a.HeadRepo)
 		if a.ItemID == "" {
 			if p.Workstream == "" {
 				p.Workstream = DefaultWorkstream

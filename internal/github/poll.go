@@ -185,7 +185,45 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	var err error
 	var discovered bool
 	finder, canDiscover := p.Source.(BranchPRFinder)
-	if sl.Adopted != nil && p.Adopt != nil {
+	fork := sl.PushRepo != "" && !strings.EqualFold(sl.PushRepo, sl.Repo)
+	if fork {
+		var pr *PullRequest
+		if sl.PR != nil || sl.Adopted != nil {
+			if p.Adopt == nil {
+				err = fmt.Errorf("recorded fork PR lookup is unavailable")
+			} else {
+				number := 0
+				repo := sl.Repo
+				if sl.PR != nil {
+					number = sl.PR.Number
+					repo = sl.PR.Repo
+				}
+				if sl.Adopted != nil {
+					number = sl.Adopted.Number
+					repo = sl.Adopted.Repo
+				}
+				pr, err = p.Adopt.PR(ctx, repo, number)
+				if err == nil && pr != nil {
+					err = CheckForkHead(pr, sl.Repo, sl.PushRepo, sl.Branch)
+				}
+			}
+		}
+		if err == nil && sl.Adopted == nil && (pr == nil || pr.State == PRClosed) {
+			forkFinder, ok := p.Source.(ForkPRFinder)
+			if !ok {
+				err = fmt.Errorf("fork PR lookup is unavailable")
+			} else {
+				var replacement *PullRequest
+				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false)
+				if pr == nil || (replacement != nil && replacement.State == PROpen) {
+					pr, discovered = replacement, true
+				}
+			}
+		}
+		if pr != nil {
+			snap = &pr.Snapshot
+		}
+	} else if sl.Adopted != nil && p.Adopt != nil {
 		var pr *PullRequest
 		pr, err = p.Adopt.PR(ctx, sl.Adopted.Repo, sl.Adopted.Number)
 		if pr != nil {
@@ -213,7 +251,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		res.repoError(repo, sl.ID, err)
 		return
 	}
-	if p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && canMergeRework(sl) &&
+	if !fork && p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && canMergeRework(sl) &&
 		(snap == nil || snap.Repo != sl.PR.Repo || snap.Number != sl.PR.Number) {
 		pr, err := p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
 		if err != nil {
@@ -781,7 +819,7 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			res.Notes = append(res.Notes, it.ID+": "+err.Error())
 			continue
 		}
-		if pr.CrossRepository || !strings.EqualFold(pr.Repo, pr.HeadRepo) {
+		if !adoptableHead(b.Forks, pr) {
 			res.Notes = append(res.Notes, FormatPRRef(pr.Repo, pr.Number)+" comes from a fork; runners cannot push to it; not adopted")
 			continue
 		}
@@ -819,13 +857,17 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 					res.Notes = append(res.Notes, ref+" has multiple workstream adoption labels; a person must decide")
 					continue
 				}
-				if entry.CrossRepository {
+				if entry.CrossRepository && b.Forks[strings.ToLower(repo)] == "" {
 					res.Notes = append(res.Notes, ref+" is labelled "+ws.AdoptLabel+" but comes from a fork; runners cannot push to it; not adopted")
 					continue
 				}
 				pr, err := p.Adopt.PR(ctx, repo, entry.Number)
 				if err != nil {
 					res.repoError(repo, "", err)
+					continue
+				}
+				if pr != nil && !adoptableHead(b.Forks, pr) {
+					res.Notes = append(res.Notes, ref+" comes from a fork; runners cannot push to it; not adopted")
 					continue
 				}
 				req, err := AdoptionFor(pr)
@@ -838,6 +880,10 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			}
 		}
 	}
+}
+
+func adoptableHead(forks map[string]string, pr *PullRequest) bool {
+	return ValidRepo(pr.HeadRepo) && ((!pr.CrossRepository && strings.EqualFold(pr.Repo, pr.HeadRepo)) || strings.EqualFold(forks[strings.ToLower(pr.Repo)], pr.HeadRepo))
 }
 
 func (p Poller) observeSourcePRs(ctx context.Context, it flow.Item, res *PollResult) (flow.Item, []*PullRequest, int64, bool) {

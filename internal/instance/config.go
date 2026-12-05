@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -19,6 +21,7 @@ import (
 )
 
 type Config struct {
+	Forks              map[string]string   `json:"forks,omitempty"`
 	Operators          []string            `json:"operators"`
 	Commands           []RegisteredCommand `json:"commands"`
 	Connectors         []Connector         `json:"connectors"`
@@ -393,6 +396,11 @@ func ParseWith(data []byte, override ...func(*Config)) (Config, error) {
 		return Config{}, fmt.Errorf("workstream_defaults: %w", err)
 	}
 	cfg.WorkstreamDefaults = defaults
+	forks := make(map[string]string, len(cfg.Forks))
+	for repo, fork := range cfg.Forks {
+		forks[strings.ToLower(repo)] = strings.ToLower(fork)
+	}
+	cfg.Forks = forks
 	return cfg, nil
 }
 
@@ -413,7 +421,7 @@ func Decode(data []byte, override ...func(*Config)) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("expected exactly one JSON value")
 	}
-	if err := rejectDuplicateKeys(data, "teams", "team_notify", "board_url", "slack"); err != nil {
+	if err := rejectDuplicateKeys(data, "teams", "team_notify", "board_url", "slack", "forks"); err != nil {
 		return Config{}, err
 	}
 	if wire.Operators != nil {
@@ -462,6 +470,20 @@ func (defaults *WorkstreamDefaults) check(issues *validation.Issues) {
 }
 
 func (cfg Config) Check(data []byte, issues *validation.Issues) {
+	if len(cfg.Forks) > 50 && issues.Add("forks", fmt.Errorf("forks: at most 50 entries are allowed")) {
+		return
+	}
+	seenForks := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Forks)) {
+		fork := cfg.Forks[repo]
+		key := strings.ToLower(repo)
+		if !github.ValidRepo(repo) || !github.ValidRepo(fork) || strings.EqualFold(repo, fork) || seenForks[key] {
+			if issues.Add("forks", fmt.Errorf("forks: invalid or duplicate mapping %q to %q", repo, fork)) {
+				return
+			}
+		}
+		seenForks[key] = true
+	}
 	checkReviews(data, issues)
 	if issues.Stopped() {
 		return

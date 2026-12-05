@@ -42,6 +42,95 @@ func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 	return h
 }
 
+func TestClaimPinsPushRepository(t *testing.T) {
+	for _, fork := range []string{"", "example/app"} {
+		h := newHarness(t, nil)
+		h.backlog(1)
+		h.approvedItem("I1", 1)
+		if h.slice("I1.1").PushRepo != "" {
+			t.Fatal("slice pinned before claim")
+		}
+		if fork != "" {
+			h.cfg.Forks = map[string]string{"acme/app": fork}
+		}
+		h.eng = h.reload()
+		claim := h.claim("runner")
+		want := fork
+		if want == "" {
+			want = "acme/app"
+		}
+		if got := h.slice(claim.SliceID).PushRepo; got != want {
+			t.Fatalf("push repo = %q; want %q", got, want)
+		}
+		for _, event := range h.eng.EventsAfter(0, 100) {
+			if event.Type == flow.EvSliceClaimed {
+				var payload map[string]any
+				if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+					t.Fatal(payload, err)
+				}
+			}
+		}
+		h.cfg.Forks = nil
+		h.eng = h.reload()
+		if h.slice(claim.SliceID).PushRepo != want {
+			t.Fatal("pin lost without config")
+		}
+		h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
+		h.ok(h.eng.PROpened(ctx(), "github", "", claim.SliceID, "acme/app", 7, "abc"))
+		h.ok(h.eng.ChecksCompleted(ctx(), "github", "", claim.SliceID, "abc", false))
+		h.cfg.Forks = map[string]string{"acme/app": "team/app"}
+		h.eng = h.reload()
+		if got := h.slice(claim.SliceID).PushRepo; got != want {
+			t.Fatalf("replayed push repo = %q; want %q", got, want)
+		}
+		next := h.claim("runner")
+		if got := h.slice(next.SliceID).PushRepo; got != want {
+			t.Fatalf("rework push repo = %q; want %q", got, want)
+		}
+	}
+}
+
+func TestHistoricalPushRepoReplay(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		h := newHarness(t, nil)
+		if adopted {
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", adoption()))
+		} else {
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			h.claim("runner")
+		}
+		events, err := h.store.Load(ctx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, event := range events {
+			if event.Type != flow.EvSliceClaimed && event.Type != flow.EvPRAdopted {
+				continue
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(event.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			delete(payload, "push_repo")
+			delete(payload, "head_repo")
+			events[index].Data, err = json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.store = store.NewMemory()
+		if _, err := h.store.Append(ctx(), events); err != nil {
+			t.Fatal(err)
+		}
+		h.cfg.Forks = map[string]string{"acme/app": "example/app"}
+		h.eng = h.reload()
+		if got := h.slice("I1.1").PushRepo; got != "acme/app" {
+			t.Fatal(got)
+		}
+	}
+}
+
 func (h *harness) reload() *flow.Engine {
 	h.t.Helper()
 	eng, err := flow.NewEngine(ctx(), h.cfg, h.store, h.clock.Now)

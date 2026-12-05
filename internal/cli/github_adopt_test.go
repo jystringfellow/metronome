@@ -12,7 +12,35 @@ import (
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestConfiguredForkAdoptionBrief(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		cfg := operatedConfig()
+		cfg.Forks = map[string]string{"acme/app": "example/app"}
+		e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+		pr := adoptablePR()
+		pr.CrossRepository = true
+		pr.HeadRepo = "example/app"
+		pr.HeadChecks = github.ChecksFailure
+		if out, code := e.adoptionCommand(adoptionPRs{12: pr}, "adopt", "acme/app#12"); code != 0 {
+			t.Fatal(code, out)
+		}
+		args := []string{"next", "--runner", "example", "--slice", "I1.1"}
+		if format == "json" {
+			args = append(args, "--json")
+		}
+		out := e.ok("sam", args...)
+		if format == "json" {
+			if decodeBrief(t, out)["slice"]["push_repo"] != "example/app" {
+				t.Fatal(out)
+			}
+		} else if !strings.Contains(out, "push to:   example/app") {
+			t.Fatal(out)
+		}
+	}
+}
 
 type adoptionPRs map[int]*github.PullRequest
 

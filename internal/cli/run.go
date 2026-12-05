@@ -282,7 +282,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {
 	if files.summary != nil && options.openPR && result.branch != "" {
 		if err := a.openSubmittedPR(ctx, b, result.branch, files.summary, options); err != nil {
-			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), result.branch, b.Slice.Repo)
+			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), prHead(b, result.branch), b.Slice.Repo)
 			*runErr = exitStatus(1)
 		}
 	}

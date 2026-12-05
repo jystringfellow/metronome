@@ -122,6 +122,12 @@ for chart checks and image upgrades.
 
 ## File contract
 
+- `forks`: optional map from upstream `OWNER/NAME` to a distinct fork `OWNER/NAME`, for example
+  `{"acme/app":"example/app"}`. At most 50 mappings are allowed; names are validated and lowercased,
+  and duplicate upstream names ignoring case are refused. The first execute claim or PR adoption pins
+  the push repository for that slice. Changing the map does not redirect existing claims or rework.
+  Fork contributors without upstream write access should configure workstream `review.trust` with an array
+  of explicit trusted reviewer logins (the `logins` trust mode), instead of requiring collaborator permission reads.
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `teams`: requires `team_notify`; optional when `team_notify.route_command` is set. Team names are unique and use

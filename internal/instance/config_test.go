@@ -18,6 +18,43 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+func TestForksConfig(t *testing.T) {
+	for _, example := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{}`, true},
+		{`{"Acme/App":"Example/APP"}`, true},
+		{`{"acme/app":"acme/APP"}`, false},
+		{`{"acme/app":"example/app","Acme/App":"example/other"}`, false},
+		{`{"acme":"example/app"}`, false},
+		{`{"acme/app":"invalid"}`, false},
+		{`{"acme/app":null}`, false},
+	} {
+		cfg, err := ParseWith([]byte(`{"version":1,"actor":"example","forks":` + example.body + `}`))
+		if (err == nil) != example.valid {
+			t.Fatalf("%s: %v", example.body, err)
+		}
+		if example.valid && len(cfg.Forks) > 0 && cfg.Forks["acme/app"] != "example/app" {
+			t.Fatal(cfg.Forks)
+		}
+	}
+	for _, count := range []int{50, 51} {
+		forks := map[string]string{}
+		for index := range count {
+			forks[fmt.Sprintf("acme/app%d", index)] = "example/app"
+		}
+		body, err := json.Marshal(Config{Version: 1, Actor: "example", Forks: forks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ParseWith(body)
+		if (err == nil) != (count == 50) {
+			t.Fatalf("%d entries: %v", count, err)
+		}
+	}
+}
+
 func TestReviewSemanticChecksFollowDecode(t *testing.T) {
 	body := []byte(`{"version":1,"workstreams":[{"name":"example","review":{"quiet_period":"bad","trust":[],"fix_command":"bad"}}]}`)
 	cfg, err := Decode(body)

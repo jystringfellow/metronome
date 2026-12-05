@@ -638,3 +638,12 @@ func TestCanWritePermission(t *testing.T) {
 		}
 	}
 }
+
+func TestCanWritePermissionHint(t *testing.T) {
+	denied := errors.New("HTTP 403")
+	gh := GH{Run: func(context.Context, ...string) ([]byte, error) { return nil, denied }}
+	allowed, err := gh.CanWrite(t.Context(), "acme/app", "pat")
+	if allowed || !errors.Is(err, denied) || !strings.Contains(err.Error(), "review.trust") {
+		t.Fatal(allowed, err)
+	}
+}

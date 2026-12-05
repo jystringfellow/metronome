@@ -102,6 +102,7 @@ metronome next --runner laptop --json
   "slice": {
     "id": "I1.1",
     "repo": "acme/app",
+    "push_repo": "acme/app",
     "title": "Export records",
     "criteria": ["Records can be saved as a file"],
     "approvers": [],
@@ -149,6 +150,7 @@ metronome next --runner laptop --json
   assigned runner and assigner, and are empty for unassigned work. Changes do not affect an existing claim
   or a retry of that claim.
 - `slice`: the work to deliver, its repository, title, acceptance criteria and named approvers.
+  `push_repo` is the pinned branch destination; `repo` remains upstream.
   `adopted` is `null` for fresh work, or an object with `repo`, `number`, `branch` and `author` for an adopted PR.
   `item_dependencies` lists the item-level and slice-specific prerequisites with `ref`, `item_id`, `status`
   and optional `reason` when a prerequisite is no longer waited on. A successful claim has no waiting
@@ -740,7 +742,10 @@ holding its slots. Another claim can resume it. Do not keep working under the ol
 metronome submit R2 --branch metronome/I1.1
 ```
 
-Use the current run ID. `--branch` is required. The work must arrive on that branch in the slice's repository.
+Use the current run ID. `--branch` is required. The work must arrive on that branch in `slice.push_repo`.
+`slice.repo` remains the upstream repository; `slice.push_repo` is pinned on the first claim or adoption
+and stays the same for rework. An older brief without this field means `slice.repo`. Text briefs show
+`push to:` only when the repositories differ.
 `metronome/<slice id>` is a naming convention, not a requirement. Submit closes the run as submitted. It does
 not push the branch, open the PR, approve it or merge it.
 
@@ -784,6 +789,8 @@ An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
+The instance can adopt open PRs from upstream or its explicitly configured fork. The fork setting is not
+proof of push permission: runners must actually have permission to push to the recorded head repository.
 An adopted slice follows a PR someone else opened, and others may keep pushing to its branch. On a rework
 claim, read `slice.adopted` and fetch the latest commits on its recorded branch before changing code.
 Bring your checkout up to date with those commits without losing anyone's work or force-pushing. If you
@@ -906,6 +913,12 @@ credentials; it does not give the child an App token for PR creation. No PR is o
 expired lease, or planning run. A remote status command can write the same branch and summary files.
 
 An open PR for the branch is reused without edits, including if another opener wins the creation race.
+For a fork slice, push to `slice.push_repo`; the host opens the PR against `slice.repo` with an owner-qualified
+head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
+The poller follows that PR in upstream. Without upstream write access, automatic branch updates or check
+reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
+resolve the thread: the poller reports the error, leaves the posted reply and keeps acknowledgement pending.
+Retries reuse the reply marker without duplicates; an authorised person can resolve the thread upstream.
 If the branch has only closed or merged PRs, no new one is created. A new PR targets the repository's
 default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
 flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.

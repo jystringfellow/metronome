@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -8,6 +9,30 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestConfiguredForkAdoption(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+	req := adoption()
+	for _, head := range []string{"", "other/app"} {
+		req.HeadRepo = head
+		_, err := h.eng.AdoptPR(ctx(), "github", "", req)
+		wantCode(t, err, flow.CodeInvalid)
+		if head != "" && (!strings.Contains(err.Error(), head) || !strings.Contains(err.Error(), "example/app")) {
+			t.Fatal(err)
+		}
+	}
+	req.HeadRepo = "example/app"
+	result := h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+	var payload map[string]any
+	if err := json.Unmarshal(result.Events[0].Data, &payload); err != nil || payload["head_repo"] != req.HeadRepo {
+		t.Fatal(payload, err)
+	}
+	h.cfg.Forks = nil
+	h.eng = h.reload()
+	if h.slice("I1.1").PushRepo != req.HeadRepo {
+		t.Fatal(h.slice("I1.1"))
+	}
+}
 
 func adoption() flow.Adoption {
 	return flow.Adoption{Repo: "acme/app", Number: 12, HeadRepo: "acme/app", Branch: "feature-x", HeadSHA: "abc", Author: "pat", Title: "Export"}
