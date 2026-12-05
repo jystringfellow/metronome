@@ -628,7 +628,8 @@ changing the interval sets a new basis; saving the same interval does not. A dur
 only if its `basis_seq` still matches the current schedule. Wait a full interval from the basis event. Empty
 inboxes do not send or advance the basis. A digest covers open, unexpired asks from all workstreams, oldest
 first, with no more than 20 ask lines and 3,500 escaped UTF-8 bytes including an overflow count and
-`board_url` link. There are no digest edits, separate reminders or catch-up bursts. Receipts store only
+`board_url` link. Recheck the rendered inbox and basis before posting; if either changed, defer to a later
+poll. There are no digest edits, separate reminders or catch-up bursts. Receipts store only
 person, basis sequence, channel, timestamp, and listed and overflow counts. No individual ask or
 notify-command receipt is written. After a Slack acknowledgement, retry recording the exact receipt under
 `slack-digest:<person>:<basis_seq>`. While it is pending, do not post another digest for that person, even

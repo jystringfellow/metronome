@@ -3,6 +3,8 @@ package flow_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +18,24 @@ func itemDependencyView(h *harness, id string) flow.Slice {
 	var view flow.Slice
 	h.eng.View(func(s *flow.State) { view = s.SliceView(id) })
 	return view
+}
+
+func issuedDependencyBrief(h *harness, runID string) api.Brief {
+	h.t.Helper()
+	service := api.NewService()
+	service.Ready(h.eng, h.store)
+	request := httptest.NewRequestWithContext(h.t.Context(), http.MethodGet, "/v1/runs/"+runID+"/brief", nil)
+	request.Header.Set(api.HeaderActor, "pat")
+	response := httptest.NewRecorder()
+	service.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		h.t.Fatalf("run brief returned %d: %s", response.Code, response.Body)
+	}
+	var brief api.Brief
+	if err := json.Unmarshal(response.Body.Bytes(), &brief); err != nil {
+		h.t.Fatal(err)
+	}
+	return brief
 }
 
 func TestSupersededPlannedDependenciesAreNotActive(t *testing.T) {
@@ -536,16 +556,10 @@ func TestApprovedSliceNotesDoNotInstallAnItemDependency(t *testing.T) {
 		if !ok || claim.SliceID != "I2.2" {
 			t.Fatalf("missing structured edge should leave the slice claimable (requested %q): %+v", requested, claim)
 		}
-		brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I2.1")}, h.item("I2"), h.history(claim.RunID))
-		data, err := json.Marshal(brief)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var issued api.Brief
-		if err := json.Unmarshal(data, &issued); err != nil {
-			t.Fatal(err)
-		}
-		if issued.Slice.Notes != specs[1].Notes || issued.Slice.ItemDependencies == nil || len(issued.Slice.ItemDependencies) != 0 ||
+		h.eng = h.reload()
+		issued := issuedDependencyBrief(h, claim.RunID)
+		if issued.Claim.RunID != claim.RunID || issued.Slice.Notes != specs[1].Notes ||
+			issued.Slice.ItemDependencies == nil || len(issued.Slice.ItemDependencies) != 0 ||
 			len(issued.Slice.After) != 1 || issued.Slice.After[0].SliceID != "I2.1" || issued.Slice.After[0].Status != flow.SliceMerged {
 			t.Fatalf("issued brief should show the merged sibling and notes, but an empty item_dependencies array (requested %q): %+v", requested, issued.Slice)
 		}
@@ -582,6 +596,7 @@ func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
 				t.Fatalf("fixture needs a merged sibling and only a prose dependency on an unreleased item: %+v", view)
 			}
 			var activeRun string
+			var issuedSlice api.BriefSlice
 			if scenario.claimedOnce {
 				claimed, ok := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I1.2")))
 				if !ok {
@@ -591,9 +606,10 @@ func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
 					h.ok(h.eng.ReleaseRun(ctx(), "pat", "", claimed.RunID))
 				} else {
 					activeRun = claimed.RunID
-					brief := api.ExecutionBrief(claimed, itemDependencyView(h, claimed.SliceID), []flow.Slice{h.slice("I1.1")}, h.item("I1"), h.history(claimed.RunID))
-					if len(brief.Slice.ItemDependencies) != 0 || len(brief.Slice.After) != 1 || brief.Slice.After[0].Status != flow.SliceMerged {
-						t.Fatalf("expected the merged sibling but no structured item dependency in the claim brief: %+v", brief.Slice)
+					issuedSlice = issuedDependencyBrief(h, activeRun).Slice
+					if issuedSlice.ItemDependencies == nil || len(issuedSlice.ItemDependencies) != 0 ||
+						len(issuedSlice.After) != 1 || issuedSlice.After[0].Status != flow.SliceMerged {
+						t.Fatalf("expected the merged sibling but no structured item dependency in the issued brief: %+v", issuedSlice)
 					}
 				}
 			}
@@ -605,6 +621,11 @@ func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
 				}
 				if run := h.slice("I1.2").RunID; run != activeRun {
 					t.Fatalf("an answer change replaced or cleared the claim: got %q, want %q", run, activeRun)
+				}
+				if activeRun != "" {
+					if brief := issuedDependencyBrief(h, activeRun); !reflect.DeepEqual(brief.Slice, issuedSlice) {
+						t.Fatalf("an answer change rewrote the issued slice: before=%+v after=%+v", issuedSlice, brief.Slice)
+					}
 				}
 				return
 			}
@@ -637,7 +658,8 @@ func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
 			if claim.SliceID != "I1.2" {
 				t.Fatal(claim)
 			}
-			brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I1.1")}, h.item("I1"), h.history(claim.RunID))
+			h.eng = h.reload()
+			brief := issuedDependencyBrief(h, claim.RunID)
 			if deps := brief.Slice.ItemDependencies; len(deps) != 1 || deps[0].Ref != "ACME-2" || deps[0].Status != flow.ItemDone ||
 				len(brief.Slice.After) != 1 || brief.Slice.After[0].SliceID != "I1.1" || brief.Slice.After[0].Status != flow.SliceMerged {
 				t.Fatalf("fresh execution brief did not prove both prerequisites: %+v", brief.Slice)

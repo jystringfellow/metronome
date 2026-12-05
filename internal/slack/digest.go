@@ -114,7 +114,7 @@ func (sender *AskSender) deliverDigest(ctx, phaseCtx context.Context, eng *flow.
 		counts.Failed++
 		return
 	}
-	if phaseCtx.Err() != nil {
+	if !slices.Equal(asks, eng.SlackDigestInbox(key)) || phaseCtx.Err() != nil {
 		return
 	}
 	ts, err := sender.client.writeDM(ctx, channel, "", text, "")

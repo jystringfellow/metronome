@@ -119,9 +119,10 @@ inbox sends nothing; later open asks can go out on the next Slack poll. Each dig
 unexpired ask flags across all workstreams, including ones with an individual DM, oldest first. It lists up
 to 20 single-line summaries with bounded question previews and no answers. The complete escaped text fits
 within 3,500 UTF-8 bytes, including the `and N more` count when truncated and a link to `board_url`. Digests
-have no buttons and are not edited when asks close or move. A later scheduled digest may include asks that
-are still open, but there are no separate reminders or catch-up bursts. Individual DMs already sent still
-get move/close edits.
+have no buttons and are not edited when asks close, move or expire. The sender rechecks the rendered inbox
+and schedule before posting; if they changed, it leaves delivery to a later poll. A later scheduled digest
+may include asks that are still open, but there are no separate reminders or catch-up bursts. Individual DMs
+already sent still get move/close edits.
 
 In `/healthz`, `slack_asks.skipped` gives last-observed counts of open asks whose current owner has not
 received a DM. Digest-mode asks are excluded, even if Slack identity lookup would fail. Posts with a receipt

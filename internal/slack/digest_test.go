@@ -144,6 +144,25 @@ func TestSlackDigestNoEmptyPostOrOffCadenceEdits(t *testing.T) {
 	}
 }
 
+func TestSlackDigestExpiryDoesNotEditOrRemind(t *testing.T) {
+	f := newAskFixture(t)
+	basis := f.digest(digestTestPerson, "1h")
+	f.raise("")
+	expires := f.now.Add(f.eng.Config().AskTimeout)
+	f.now = expires.Add(-time.Minute)
+	if counts := f.deliver(); counts.Posted != 1 || len(f.fake.writes) != 1 || !f.eng.Seen(basis.RequestID()) {
+		t.Fatalf("expected a digest before the ask expired: %+v, %+v", counts, f.fake.writes)
+	}
+	f.now = expires
+	f.must(f.eng.Tick(t.Context()))
+	for _, advance := range []time.Duration{0, time.Minute, time.Hour} {
+		f.now = expires.Add(advance)
+		if counts := f.deliver(); counts.Posted != 0 || counts.Updated != 0 || len(f.fake.writes) != 1 {
+			t.Fatalf("the expired ask caused a new Slack write: %+v, %+v", counts, f.fake.writes)
+		}
+	}
+}
+
 func TestSlackDigestEmptyInboxWithPriorSlackTraffic(t *testing.T) {
 	f := newAskFixture(t)
 	ctx := t.Context()
@@ -221,6 +240,36 @@ func TestSlackDigestRechecksBeforePost(t *testing.T) {
 }
 
 func TestSlackDigestRechecksInboxBeforePost(t *testing.T) {
+	t.Run("ask expires after the rendered snapshot", func(t *testing.T) {
+		f := newAskFixture(t)
+		basis := f.digest(digestTestPerson, "1h")
+		f.raise("")
+		expires := f.now.Add(f.eng.Config().AskTimeout)
+		f.now = expires.Add(-time.Nanosecond)
+		var opened bool
+		checks := 0
+		eng, err := flow.NewEngine(t.Context(), f.eng.Config(), f.st, func() time.Time {
+			if opened {
+				checks++
+				if checks > 1 {
+					return expires
+				}
+			}
+			return f.now
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.eng = eng
+		f.fake.hook = func(method string) {
+			if method == "conversations.open" {
+				opened = true
+			}
+		}
+		if counts := f.deliver(); !opened || checks < 2 || counts.Posted != 0 || f.fake.calls["chat.postMessage"] != 0 || f.eng.Seen(basis.RequestID()) {
+			t.Fatalf("expired snapshot posted or changed the basis: opened=%v checks=%d counts=%+v", opened, checks, counts)
+		}
+	})
 	t.Run("inbox emptied during lookup", func(t *testing.T) {
 		f := newAskFixture(t)
 		f.digest(digestTestPerson, "1h")
@@ -276,7 +325,8 @@ func TestSlackDigestRechecksInboxBeforePost(t *testing.T) {
 func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 	for _, fault := range []string{"reject", "lost ack", "lost ack and read"} {
 		t.Run(fault, func(t *testing.T) {
-			storage, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "events.db"))
+			path := filepath.Join(t.TempDir(), "events.db")
+			storage, err := store.OpenSQLite(t.Context(), path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -341,6 +391,15 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 			if result := f.must(f.eng.RecordSlackDigestSent(t.Context(), want)); !result.Duplicate || f.eng.Changed() != watch {
 				t.Fatal("an acknowledged receipt retry projected or notified again")
 			}
+			if err := storage.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := store.OpenSQLite(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			f.st.Store = reopened
 			f.restart()
 			var receipts int
 			for _, event := range f.eng.EventsAfter(0, 0) {
@@ -529,14 +588,22 @@ func TestSlackDigestDeliveryStopsAtByteBudget(t *testing.T) {
 func TestSlackDigestReceiptSizeIndependentOfInbox(t *testing.T) {
 	var sizes []int
 	for _, size := range []int{1, 1000} {
-		f := newAskFixture(t)
+		storage, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "events.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer storage.Close()
+		f := newAskFixtureWithStore(t, storage)
 		basis := f.digest(digestTestPerson, "1h")
 		for index := range size {
 			f.digestAsk("I1", fmt.Sprintf("ask %d", index), "")
 		}
 		f.now = f.now.Add(time.Hour)
 		f.deliver()
-		events := f.eng.EventsAfter(0, 0)
+		events, err := storage.Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
 		var found int
 		for _, ev := range events {
 			switch ev.Type {
