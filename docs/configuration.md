@@ -183,11 +183,11 @@ for chart checks and image upgrades.
   paths resolve against the instance file's directory. Files are read and validated once before
   startup; invalid files prevent the instance from starting. See [theming](theming.md).
 - `auth`: optional OIDC authentication. Set `issuer` (HTTPS, or loopback HTTP), `audience`, and `actor_claim`.
-  Optional fields are `actor_domain`, `client_id` (required for CLI and board sign-in), `cli_token` (`access_token`
+  Optional fields are `actor_domain`, `client_id` (required for CLI and device board sign-in), `cli_token` (`access_token`
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
   fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
-  requires `client_id`. It must be the exact external HTTPS origin (HTTP only on loopback), with a
+  requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a
   lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
   HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's
   trailing colon. `board_sign_in_timeout` limits pending device sign-in from registration; it defaults
@@ -195,7 +195,15 @@ for chart checks and image upgrades.
   list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
   peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
   supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
-  only, with no serve flags. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  only, with no serve flags. `board_client_id` (instance-file only, backend only until the board UI uses
+  it) switches board sign-in to an authorization code flow with PKCE for that public client. It requires
+  `board_origin` and `openid` in the effective `scopes`, must differ from `audience` and from a non-empty
+  `client_id`, and lets `board_origin` work without `client_id`. It also makes API bearers whose `aud`
+  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) allows silent
+  `prompt=none` starts and requires `board_client_id`. Redirect flows and sessions live on one replica,
+  so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
+  (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
+  [redirect sign-in](authentication.md#redirect-sign-in-backend-only). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).

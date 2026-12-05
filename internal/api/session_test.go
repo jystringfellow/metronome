@@ -57,6 +57,7 @@ type boardFixture struct {
 	expires    atomic.Int64
 	tokens     atomic.Int64
 	issuerHook atomic.Pointer[func(*http.Request)]
+	code       atomic.Pointer[func(url.Values) map[string]any]
 }
 
 func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
@@ -135,6 +136,9 @@ func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
 		}
 	}
 	f.issuer.Token = func(form url.Values) map[string]any {
+		if code := f.code.Load(); code != nil && form.Get("grant_type") == "authorization_code" {
+			return (*code)(form)
+		}
 		if form.Get("device_code") != "example-device" {
 			t.Error("wrong device code sent to issuer")
 		}

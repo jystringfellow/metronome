@@ -29,6 +29,9 @@ func (c Claims) text(name string) string {
 	return value
 }
 
+// Text returns the named claim when it is a JSON string, and "" otherwise.
+func (c Claims) Text(name string) string { return c.text(name) }
+
 func (c Claims) number(name string) (float64, bool) {
 	var value *float64
 	if json.Unmarshal(c[name], &value) != nil || value == nil {
@@ -66,7 +69,10 @@ func Expiry(raw string) time.Time {
 type Verifier struct {
 	Keys     *KeySet
 	Audience string
-	Mapping  Mapping
+	// ExcludeAudience, when set, refuses tokens whose aud names it, so a token minted for the board's
+	// browser client is never accepted as an API bearer even if it also names Audience.
+	ExcludeAudience string
+	Mapping         Mapping
 }
 
 func (v Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
@@ -96,6 +102,9 @@ func (v Verifier) verify(ctx context.Context, parts []string, claims Claims) (Cl
 	}
 	var aud []string
 	if claims.text("aud") != v.Audience && (json.Unmarshal(claims["aud"], &aud) != nil || !slices.Contains(aud, v.Audience)) {
+		return nil, errors.New("wrong audience")
+	}
+	if v.ExcludeAudience != "" && (claims.text("aud") == v.ExcludeAudience || slices.Contains(aud, v.ExcludeAudience)) {
 		return nil, errors.New("wrong audience")
 	}
 	exp, ok := claims.number("exp")

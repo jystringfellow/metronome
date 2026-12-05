@@ -813,6 +813,82 @@ Walk the ordered chain from right to left, skip trusted CIDRs and use the first 
 hop encountered during the walk or a chain with no untrusted IP falls back to the peer. Forwarded
 headers are untrusted everywhere else, including for identity, authorization and origin checks.
 Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
+
+Board redirect sign-in (backend only until the board UI uses it). Setting the instance-file-only
+`auth.board_client_id` alongside `board_origin` switches board sign-in from the device flow to an
+authorization code flow with PKCE (S256) for that public client. `board_client_id` requires `board_origin`
+and `openid` in the effective `scopes`, and must differ from `audience` and from a non-empty `client_id`;
+with it, `board_origin` no longer requires `client_id`. `auth.board_auto_sign_in` requires
+`board_client_id` and allows silent starts. `/v1/auth/config` reports `board_sign_in` as `device` or
+`redirect` whenever browser sessions are on, and `board_auto_sign_in: true` only in redirect mode with
+the setting on; the client ID itself is not exposed. Without `board_client_id` the device flow is
+unchanged, except that `/v1/session/callback` now returns `404` for every method.
+
+`POST /v1/session/start` keeps the device-mode Origin, marker and no-Authorization checks and strictly
+decodes an optional JSON body of at most 4 KiB with only `return_to` (a same-origin path of at most
+2 KiB, default `/`) and `silent` (default `false`); unknown fields, `null`, wrong types and trailing
+values are refused with `400`. A silent start without `board_auto_sign_in` is refused with `400` before
+any state changes. It returns `authorization_url` (`response_type=code`, `response_mode=query`, the
+`redirect_uri` `<board_origin>/v1/session/callback`, the configured scopes without `offline_access`,
+a 32-byte `state`, a `nonce`, the S256 `code_challenge` and, only for silent starts, `prompt=none`;
+other query parameters on the issuer's `authorization_endpoint` are kept, a preexisting `prompt` is
+dropped on interactive starts) and `expires_in`. Discovery reads `authorization_endpoint` tolerantly, so
+an absent or malformed value never affects CLI, device or JWKS callers; only a redirect start requires
+it to be a secure URL.
+
+Each start registers a pending flow with its own cookie, `[__Host-]metronome-redirect-<random suffix>`,
+holding a 256-bit secret stored only as a SHA-256 hash. The cookie is `HttpOnly`, `Path=/`,
+`SameSite=Lax` (so the issuer's top-level redirect carries it; session cookies stay `Strict`), `Secure`
+with the `__Host-` prefix on HTTPS, and lives exactly as long as the flow: `board_sign_in_timeout` for
+interactive flows and 60 seconds for silent ones, with no idle deadline. Separate cookies keep
+concurrent tabs from overwriting each other. Redirect flows share the device flow's caps of 4 per client
+and 64 per replica. An interactive start replaces the live interactive flows whose cookies it presents,
+freeing their slots and expiring each of their cookies; silent starts replace nothing. Abandoned flows
+hold their slot until their lifetime ends. The start snapshots the session cookies it carries, because
+the cross-site callback cannot carry `Strict` cookies; a successful callback replaces those sessions and
+any session cookies on the callback, before capacity eviction. In redirect mode `POST /v1/session/poll`
+returns `404`.
+
+Callback routing. For an external request in redirect mode whose path is exactly `/v1/session/callback`
+(no encoded path), the callback guards run before the run-token check, in this order: startup (both
+bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method other than GET returns
+`405` with `Allow: GET`; any `Authorization` header, including a run token, returns `400`; and more than
+20 callbacks per client per minute return `429`. The callback limiter is a fixed one-minute window per
+client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
+in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
+and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
+`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+mode and every other route keep the JSON `503` while starting.
+
+Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
+`state` and the flow's pending-cookie secret in constant time before it looks at `error` or `code`. An
+unmatched callback (missing, duplicated or unknown state, wrong or missing cookie, expired, replayed or
+already consumed flow) redirects `303` to `/` without issuer I/O and leaves any live flow and its cookie
+untouched; a rate-limited callback likewise consumes nothing. A match removes the flow atomically, so
+concurrent and replayed callbacks become unmatched, and every outcome from then on expires that flow's
+cookie. Duplicate `code` or `iss`, an `iss` other than the configured issuer (RFC 9207), any `error`
+(such as `login_required`) or a missing `code` is a refusal. The code is exchanged with
+`grant_type=authorization_code`, `code`, the exact `redirect_uri`, `client_id=<board_client_id>` and
+`code_verifier`, with no client secret, under a 10-second bound tied to the request and the server.
+A missing `id_token` is refused. The ID token is checked by a board-only verifier that never
+authenticates API requests: signature, `RS256`/`ES256` only, `iss`, `aud` containing the board client,
+`exp`/`nbf` with the usual 60-second skew, a non-empty matching `nonce`, a non-empty `sub`, and `at_hash`
+when present. Deviation from OpenID Connect Core: when `azp` is present it must be the board client ID
+as a string, even with a single audience, and it is required when `aud` has several values. With
+`cli_token: id_token` the identity comes from the ID token; with `access_token` it comes solely from
+the access token verified as an API bearer, which must have the same `iss` and non-empty `sub` as the ID
+token, and the session expires at the earlier of the two tokens. The API verifier refuses any token whose
+`aud` names `board_client_id` (`ExcludeAudience`), so board ID tokens are never accepted as bearers.
+Before eligibility, replacement, eviction or install, a session that has already expired (possible
+within the verifier's skew) is refused. Eligibility is the device flow's operator or current owner rule.
+Success sets the `Strict` session cookie and redirects `303` to the start's `return_to`, validated again.
+A refusal after a match never reveals the issuer's `error_description`, the code or any token: a silent
+flow redirects `303` quietly to its `return_to`, and an interactive flow gets the HTML page with an
+escaped link back to it. Refusals leave existing sessions intact.
+
+Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
+one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -1231,6 +1307,12 @@ Unverified (check):
 
 - Per-tool support for MCP, hooks, and background sessions in each tool above.
 - Whether any hosted policy-file approver can run advisory-only, report a tier, and fit data-retention constraints.
+- Board redirect sign-in against a live issuer: that `prompt=none` returns `login_required` or
+  `interaction_required` to the callback without showing any UI.
+- That the issuer accepts a public-client PKCE code exchange with no client secret and the exact `redirect_uri`.
+- The `aud` and `azp` shape of the issuer's ID tokens for the board client, and that its API access tokens
+  never name the board client in `aud`.
+- Whether the issuer sends the RFC 9207 `iss` response parameter and honours `response_mode=query`.
 
 ## 13. Build order and how to work
 
