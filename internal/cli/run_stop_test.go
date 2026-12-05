@@ -566,34 +566,47 @@ func TestDispatchUnreapedExitCountsAsFailure(t *testing.T) {
 
 // A stopped leader must still receive server-stop TERM and the KILL deadline.
 func TestCommandExitedWhileStopped(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "kill -STOP $$; exit 0")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	var status syscall.WaitStatus
-	for {
-		_, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED, nil)
-		if errors.Is(err, syscall.EINTR) {
-			continue
-		}
-		if err != nil || !status.Stopped() {
-			t.Fatalf("observe stopped child: status=%v err=%v", status, err)
-		}
-		break
-	}
-	exited, err := commandExited(cmd.Process.Pid)
-	if err != nil || exited {
-		t.Fatalf("stopped child reported exited=%t err=%v", exited, err)
-	}
-	oldGrace := serverStopGrace
-	serverStopGrace = 50 * time.Millisecond
-	defer func() { serverStopGrace = oldGrace }()
-	stop := make(chan struct{})
-	close(stop)
-	a := app{errOut: io.Discard}
-	outcome := a.waitLocalCommand(t.Context(), cmd, nil, false, stop)
-	if !outcome.stopped || outcome.code != 128+int(syscall.SIGKILL) || outcome.err != nil {
-		t.Fatalf("stopped-child teardown: %+v", outcome)
+	for _, group := range []bool{false, true} {
+		t.Run(map[bool]string{false: "standalone", true: "dispatch"}[group], func(t *testing.T) {
+			// Darwin can terminate a stopped process on a default-action TERM.
+			// Ignore TERM explicitly so escalation is required on either platform.
+			cmd := exec.Command("sh", "-c", "trap '' TERM; kill -STOP $$; exit 0")
+			if group {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+			var status syscall.WaitStatus
+			for {
+				_, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED, nil)
+				if errors.Is(err, syscall.EINTR) {
+					continue
+				}
+				if err != nil || !status.Stopped() {
+					t.Fatalf("observe stopped child: status=%v err=%v", status, err)
+				}
+				break
+			}
+			exited, err := commandExited(cmd.Process.Pid)
+			if err != nil || exited {
+				t.Fatalf("stopped child reported exited=%t err=%v", exited, err)
+			}
+			oldGrace := serverStopGrace
+			serverStopGrace = 50 * time.Millisecond
+			defer func() { serverStopGrace = oldGrace }()
+			stop := make(chan struct{})
+			close(stop)
+			a := app{group: group, errOut: io.Discard}
+			start := time.Now()
+			outcome := a.waitLocalCommand(t.Context(), cmd, nil, false, stop)
+			if !outcome.stopped || outcome.code != 128+int(syscall.SIGKILL) || outcome.err != nil {
+				t.Fatalf("stopped-child teardown: %+v", outcome)
+			}
+			if elapsed := time.Since(start); elapsed < serverStopGrace {
+				t.Fatalf("escalated before grace deadline: %s", elapsed)
+			}
+		})
 	}
 }
