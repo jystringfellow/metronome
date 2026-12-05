@@ -178,7 +178,7 @@ type itemUpdated struct {
 	PRs         []string  `json:"prs,omitempty"`
 	PRsComplete bool      `json:"prs_complete,omitempty"`
 	ItemID      string    `json:"item_id"`
-	Rank        int       `json:"rank"`
+	Rank        int       `json:"rank,omitempty"`
 	Title       string    `json:"title"`
 	Intent      string    `json:"intent"`
 	Details     string    `json:"details,omitempty"`
@@ -652,13 +652,21 @@ func (s *State) apply(e Event) error {
 		if e.Type == EvItemRestored {
 			want = ItemShelved
 		}
-		if it.Status != want {
+		planningRefresh := e.Type == EvItemUpdated && s.canRefreshInPlanning(it)
+		if it.Status != want && !planningRefresh {
 			return fail(CodeConflict, "item %s is %s, not %s", it.ID, it.Status, want)
 		}
-		it.Rank, it.Title, it.Intent = p.Rank, p.Title, p.Intent
+		if it.SendBackReason != "" && (it.Intent != p.Intent || !slices.Equal(it.Criteria, p.Criteria)) {
+			it.SendBackReasonStale = true
+		}
+		it.Title, it.Intent = p.Title, p.Intent
 		it.Details = p.Details
 		it.Criteria = slices.Clone(p.Criteria)
 		it.Labels = append([]string{}, p.Labels...)
+		if planningRefresh {
+			break
+		}
+		it.Rank = p.Rank
 		if e.Type == EvItemRestored || !slices.Equal(it.PRs, p.PRs) || it.PRsComplete != p.PRsComplete {
 			it.resetPRCheck()
 		}
@@ -836,6 +844,7 @@ func (s *State) apply(e Event) error {
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 		it.ProposedBy, it.ProposalRun = "", ""
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
+		it.SendBackReasonStale = false
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 	case EvPlanSentBack:
 		var p planSentBack
@@ -881,6 +890,7 @@ func (s *State) apply(e Event) error {
 		it.ApprovalOverrides = nil
 		it.Decisions = nil
 		it.PlanSentBack, it.SendBackReason = true, p.Reason
+		it.SendBackReasonStale = false
 		it.PlanResume, it.PlanStalledAt = ResumeSentBack, e.At
 		if p.Queued {
 			it.Status, it.HoldsPlan, it.Front, it.PlanStalledAt = ItemReady, false, true, time.Time{}

@@ -77,11 +77,9 @@ func TestIntakeCarriesDetails(t *testing.T) {
 		t.Fatalf("replayed details: %q", got)
 	}
 	h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I1"))
-	items[0].Details = "Not mirrored while planning"
-	h.intake(items...)
-	if got := h.item("I1").Details; got != "Returned with a proposal" {
-		t.Fatalf("planning details changed: %q", got)
-	}
+	items[0].Details = "Mirrored while idle in planning"
+	check(flow.EvItemUpdated, items[0].Details)
+	wantEventTypes(t, h.intake(items...))
 }
 
 func TestLogsWithoutDetailsReplayUnchanged(t *testing.T) {
@@ -286,16 +284,210 @@ func TestIntakeNeverDropsItemsInPlanOrLater(t *testing.T) {
 	h.approvedItem("I2", 1)
 	h.claim("laptop")
 	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
-	first, second := h.item("I1"), h.item("I2")
+	second := h.item("I2")
 	items := sourceItems(2, 1)
 	items[0].Title, items[1].Title = "changed", "changed"
-	wantEventTypes(t, h.intake(items...))
+	wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+	first := h.item("I1")
 	result := h.intake()
 	wantEventTypes(t, result)
 	wantNote(t, result, "ACME-1 (I1, planning) is no longer in the source")
 	wantNote(t, result, "ACME-2 (I2, executing) is no longer in the source")
 	if !reflect.DeepEqual(first, h.item("I1")) || !reflect.DeepEqual(second, h.item("I2")) {
 		t.Fatal("authored items changed")
+	}
+}
+
+func TestIdlePlanningRefreshAfterSendBack(t *testing.T) {
+	h := newHarness(t, nil)
+	items := sourceItems(1)
+	items[0].Criteria = []string{"original criterion"}
+	h.intake(items...)
+	claim := claimGatePlan(h)
+	items[0].Title = "new title"
+	wantEventTypes(t, h.intake(items...))
+	proposeWithToken(h, claim)
+	wantEventTypes(t, h.intake(items...))
+	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "More detail"))
+	h.ok(h.eng.Assign(ctx(), "pat", "", "I1", "held"))
+	items[0].Details = "new details"
+	items[0].Labels = []string{"report"}
+	wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+	if it := h.item("I1"); it.SendBackReasonStale || it.Title != items[0].Title || it.Details != items[0].Details {
+		t.Fatal(it)
+	}
+	items[0].Criteria = nil
+	items[0].Labels = nil
+	wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+	wantEventTypes(t, h.intake(items...))
+	if it := h.item("I1"); !it.SendBackReasonStale || !it.PlanSentBack || it.SendBackReason != "More detail" || it.Criteria != nil || !reflect.DeepEqual(it.Labels, []string{}) {
+		t.Fatal(it)
+	}
+	items[0].Intent = "new intent"
+	items[0].Criteria = []string{"new criterion"}
+	wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+	before := h.item("I1")
+	if !before.SendBackReasonStale {
+		t.Fatal(before)
+	}
+	h.eng = h.reload()
+	if !reflect.DeepEqual(before, h.item("I1")) {
+		t.Fatal("refresh replay differs")
+	}
+	next, ok := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "pat", "", "held", "default", "I1")))
+	if !ok {
+		t.Fatal("missing next claim")
+	}
+	brief := issuedDependencyBrief(h, next.RunID)
+	if !reflect.DeepEqual(brief.Item.Criteria, items[0].Criteria) || brief.Item.Intent != items[0].Intent {
+		t.Fatal(brief)
+	}
+	h.eng.View(func(state *flow.State) {
+		history, ok := state.PlanHistoryOf(next.RunID)
+		if !ok || !history.SendBackReasonStale || history.SendBackReason != "More detail" || !state.Items["I1"].PlanSentBack {
+			t.Fatal(history)
+		}
+	})
+}
+
+func TestPlanningRefreshExclusions(t *testing.T) {
+	for _, scenario := range []string{"run", "proposal", "ask", "approved", "foreign"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newHarness(t, nil)
+			items := sourceItems(1)
+			h.intake(items...)
+			h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I1"))
+			switch scenario {
+			case "run":
+				claimGatePlan(h)
+			case "proposal", "approved":
+				proposeWithToken(h, claimGatePlan(h))
+				if scenario == "approved" {
+					h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+				}
+			case "ask":
+				h.ok(h.eng.RaiseFlag(ctx(), "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
+			case "foreign":
+				items[0].ClaimedBy = "other"
+			}
+			before := h.item("I1")
+			items[0].Title, items[0].Intent, items[0].Details = "changed", "changed", "changed"
+			items[0].Criteria, items[0].Labels = []string{"changed"}, []string{"changed"}
+			result := h.intake(items...)
+			wantEventTypes(t, result)
+			if !reflect.DeepEqual(before, h.item("I1")) {
+				t.Fatal(h.item("I1"))
+			}
+			if scenario == "foreign" {
+				wantNote(t, result, "is claimed by other in the source")
+				return
+			}
+			state := flow.NewState()
+			for _, event := range h.eng.EventsAfter(0, 0) {
+				if err := state.Apply(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantCode(t, state.Apply(flow.Event{Type: flow.EvItemUpdated, Data: json.RawMessage(`{"item_id":"I1","title":"changed"}`)}), flow.CodeConflict)
+			if scenario == "ask" {
+				h.ok(h.eng.ResolveFlag(ctx(), "pat", "", "F1", "CSV"))
+				wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+			}
+		})
+	}
+}
+
+func TestPlanningRefreshPreservesOperationalFields(t *testing.T) {
+	h := newHarness(t, nil)
+	items := sourceItems(1, 2)
+	items[0] = coveredPRItem()
+	items[0].Started = "Active"
+	h.intake(items...)
+	observeItem(h, 1, observedPR(items[0].PRs[0], "MERGED", h.clock.Now()))
+	h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I1"))
+	before := h.item("I1")
+	items[0].Title = "changed"
+	items[0].PRs, items[0].PRsComplete = nil, false
+	items[0].After, items[0].Started = []string{"ACME-2"}, ""
+	items[0].Takeover = &flow.Takeover{Assignee: "sam", State: "Active"}
+	result := h.intake(items[1], items[0])
+	wantNote(t, result, "source names PRs")
+	wantNote(t, result, "source changed after")
+	after := h.item("I1")
+	before.Title = "changed"
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("operational fields changed: before %+v after %+v", before, after)
+	}
+	result = h.intake(items[1])
+	wantNote(t, result, "I1, planning) is no longer in the source")
+	if !reflect.DeepEqual(after, h.item("I1")) {
+		t.Fatal(h.item("I1"))
+	}
+}
+
+func TestSendBackRefreshStalenessLifecycle(t *testing.T) {
+	for _, scenario := range []string{"planning", "queued", "parked", "restored"} {
+		for _, reset := range []string{"decline", "withdraw"} {
+			t.Run(scenario+"/"+reset, func(t *testing.T) {
+				h := newHarness(t, nil)
+				items := sourceItems(1, 2)
+				h.intake(items...)
+				if scenario == "queued" {
+					h.approvedItem("I1", 1)
+					h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Plan: intp(1)}))
+					h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I2"))
+				} else {
+					proposeWithToken(h, claimGatePlan(h))
+				}
+				h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Original reason"))
+				if scenario == "parked" || scenario == "restored" {
+					h.clock.advance(h.cfg.StallTimeout)
+					h.ok(h.eng.Tick(ctx()))
+				}
+				if scenario != "planning" && h.item("I1").Status != flow.ItemReady {
+					t.Fatal(h.item("I1"))
+				}
+				if scenario == "restored" {
+					wantEventTypes(t, h.intake(items[1]), flow.EvItemShelved, flow.EvItemUpdated)
+				}
+				items[0].Intent = "changed intent only"
+				result := h.intake(items...)
+				if scenario == "restored" {
+					wantEventTypes(t, result, flow.EvItemUpdated, flow.EvItemRestored)
+				}
+				check := func(stale bool, reason string) {
+					t.Helper()
+					before := h.item("I1")
+					if before.SendBackReasonStale != stale || !before.PlanSentBack || before.SendBackReason != reason {
+						t.Fatal(before)
+					}
+					h.eng = h.reload()
+					if !reflect.DeepEqual(before, h.item("I1")) {
+						t.Fatal("replay differs")
+					}
+				}
+				check(true, "Original reason")
+				items[0].Intent = ""
+				wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+				check(true, "Original reason")
+				if scenario == "queued" {
+					h.ok(h.eng.DropPlan(ctx(), "pat", "", "I2"))
+				}
+				claim := claimGatePlan(h)
+				wantSentBackHistory(h, claim, "Original reason")
+				h.eng.View(func(state *flow.State) {
+					if history, _ := state.PlanHistoryOf(claim.RunID); !history.SendBackReasonStale {
+						t.Fatal(history)
+					}
+				})
+				proposeWithToken(h, claim)
+				if reset == "withdraw" {
+					h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+				}
+				h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "New reason"))
+				check(false, "New reason")
+			})
+		}
 	}
 }
 
