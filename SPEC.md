@@ -1191,12 +1191,13 @@ The fresh check catches ungated changes committed before it; arbitrary concurren
 the protocol after validation is outside this guarantee.
 
 Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
-ready after startup, and 503 draining or fenced. Startup registers the stored source reader before
-publishing the complete handler in one Ready transition, then starts loops. Bootstrap keeps that
-reader unavailable to local management calls. External requests wait through standby and takeover
-for up to `--standby-hold` (25s), before authentication; timeout or failed startup returns 503 with
-`Retry-After: 1`. The rollout client latency budget is 27s. With readiness measurement interval M,
-routing propagation P and overlap S, the supported routing condition is `P <= M + S` and `S < drain`.
+ready after startup, and 503 draining or fenced. After configuration and owner seeding, startup
+reconciles stored loops (registering them in health and starting their supervision) and registers the
+stored source reader before publishing the complete handler in one Ready transition. Configured
+loops start after Ready. Bootstrap keeps the source reader unavailable to local management calls.
+External requests wait through standby and takeover for up to `--standby-hold` (25s), before
+authentication; timeout or failed startup returns 503 with `Retry-After: 1`. The rollout client latency
+budget is 27s. With readiness measurement interval M, routing propagation P and overlap S, the supported routing condition is `P <= M + S` and `S < drain`.
 The default `--drain-delay` is 3s; a signal marks readiness draining immediately but serves ordinary
 requests during that interval. Parent cancellation does not add a drain. The shutdown budget is 15s
 after drain: stop HTTP admission, shut down HTTP (up to 5s), finish admitted handlers, cancel and join

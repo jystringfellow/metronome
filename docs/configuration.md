@@ -10,13 +10,14 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
 candidate replays the log and applies the instance file and owner seeds locally while external
-requests wait. The stored source reader is registered before the single Ready transition, so held
-source-adoption requests use the complete handler when they wake. Bootstrap exposes only local
-management calls and no source reader. The loops only start after successful startup; a failed startup wakes held requests
-with 503 (`Retry-After: 1`) and releases the writer lock. `/readyz` intentionally reports 200
-`standby` after compatibility/holder checks and 200 `taking_over` through config application and
-owner seeding. A request's hold is measured once from arrival across both states, before sign-in
-checks; local startup calls use the trusted local transport and retain their normal authorization
+requests wait. After configuration and owner seeding, stored loops are reconciled, registered in
+health and started before the single Ready transition; the stored source reader is also registered
+before Ready, so held source-adoption requests use the complete handler when they wake. Bootstrap
+exposes only local management calls and no source reader. Configured loops start after Ready. A
+failed startup wakes held requests with 503 (`Retry-After: 1`) and releases the writer lock. `/readyz`
+intentionally reports 200 `standby` after compatibility/holder checks and 200 `taking_over` through
+config application and owner seeding. A request's hold is measured once from arrival across both
+states, before sign-in checks; local startup calls use the trusted local transport and retain their normal authorization
 rules. A positive drain advertises handoff capability even without `--standby`; zero drain disables
 that advertisement and is unsuitable as an incumbent for overlap. Parent cancellation skips the
 signal drain. See [operations](operations.md) for shutdown budgets and rollout prerequisites.

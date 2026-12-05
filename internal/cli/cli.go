@@ -820,9 +820,9 @@ func (a *app) serve(parent context.Context) (result error) {
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	loopCtx := withServiceLifetime(ctx)
 	stored := &storedLoops{app: a, registry: registry, super: serveSuperviseNew(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
+	changed := stored.reconcile(eng)
 	svc.Sources(stored.readSource)
 	svc.Ready(eng, st)
-	changed := stored.reconcile(eng)
 	loopsDone := make(chan struct{})
 	go func() {
 		defer close(loopsDone)
