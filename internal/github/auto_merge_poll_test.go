@@ -12,6 +12,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type approvalReviews struct {
@@ -178,6 +179,103 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 			if approved.Status != flow.SliceApproved || approved.PR.ApprovedKind != "delegate" || approved.PR.ApprovedBy != "other-delegate" || approved.MergeAsk == nil {
 				t.Fatalf("complete required review did not release delegate approval: %+v", approved)
 			}
+		})
+	}
+}
+
+// Conflict recovery must discard old approval evidence and carry the item policy
+// through review admission into the later verdict pass.
+func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, login, kind                string
+		auto, person, excluded, required bool
+		calls                            int
+	}{
+		{name: "delegate from activity", login: "rev", auto: true, kind: "delegate"},
+		{name: "verified human", login: "rev", auto: true, person: true, kind: "human", calls: 1},
+		{name: "default manual", login: "rev", person: true},
+		{name: "named approver excludes delegate", login: "team", auto: true, excluded: true},
+		{name: "delegate waits for required review", login: "rev", auto: true, required: true, kind: "delegate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test := newCommandPoll(t, true)
+			if tc.auto {
+				tiers, logins := []int{1}, []string{tc.login}
+				result, err := test.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &logins})
+				must(t, result, err)
+			}
+			result, err := test.engine.PRApprovedWith(t.Context(), "github", "", "I1.1", "head-a", "rev", "User", true)
+			must(t, result, err)
+			test.conflict()
+			test.snap.HeadSHA, test.snap.Mergeable, test.snap.MergeState = "head-b", "MERGEABLE", "CLEAN"
+			test.snap.HeadChecks = github.ChecksPending
+			reviews := &approvalReviews{fakeReviews: test.reviews, write: true}
+			test.poller.Reviews = reviews
+			// The snapshot deliberately lacks account type; current-head activity supplies it.
+			at := test.clock.Add(-time.Second)
+			test.snap.Reviews = []github.Review{
+				{ID: "old", Author: "rev", CommitSHA: "head-a", State: github.ReviewApproved, SubmittedAt: at},
+			}
+			test.poll("rework-cleared")
+			assertUnapproved := func(status flow.SliceStatus) {
+				t.Helper()
+				sl := slice(t, test.engine)
+				if sl.Status != status || sl.PR.HeadSHA != "head-b" || sl.PR.ApprovedSHA != "" || sl.PR.ApprovedBy != "" || sl.PR.ApprovedKind != "" || openMergeAsk(test.engine) != nil {
+					t.Fatalf("recovery reused approval or bypassed readiness: %+v", sl)
+				}
+			}
+			assertUnapproved(flow.SlicePROpen)
+			test.snap.HeadChecks = github.ChecksSuccess
+			test.poll("checks", "ready-for-review")
+			assertUnapproved(flow.SliceInReview)
+			test.snap.Reviews = append(test.snap.Reviews, github.Review{ID: "new", Author: tc.login, CommitSHA: "head-b", State: github.ReviewApproved, SubmittedAt: test.clock})
+			test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "new", Author: github.Author{Login: tc.login, Person: tc.person, Bot: !tc.person}, CreatedAt: test.clock}, State: github.ReviewApproved, CommitSHA: "head-b"}}
+			test.reviews.activity.Truncated = true
+			incomplete, err := test.poller.Once(t.Context())
+			if err != nil || len(incomplete.Recorded) != 0 {
+				t.Fatal(incomplete, err)
+			}
+			assertUnapproved(flow.SliceInReview)
+			test.reviews.activity.Truncated = false
+			if tc.required {
+				required := []string{"review-agent"}
+				result, err := test.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: &required})
+				must(t, result, err)
+				test.poll()
+				assertUnapproved(flow.SliceInReview)
+				test.reviews.activity.ReviewBodies = append(test.reviews.activity.ReviewBodies, github.ReviewBody{Comment: github.Comment{ID: "required", Author: github.Author{Login: "review-agent", Bot: true}, CreatedAt: test.clock}, State: github.ReviewCommented, CommitSHA: "head-b"})
+			}
+			if tc.excluded {
+				test.poll()
+				assertUnapproved(flow.SliceInReview)
+			} else {
+				test.poll("approved", "merge-ready")
+			}
+			check := func(engine *flow.Engine) {
+				t.Helper()
+				sl := slice(t, engine)
+				if !tc.excluded && (sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != "head-b" || sl.PR.ApprovedBy != tc.login || sl.PR.ApprovedKind != tc.kind || openMergeAsk(engine) == nil) {
+					t.Fatalf("recovered approval lost policy: %+v", sl)
+				}
+				engine.View(func(s *flow.State) {
+					if !s.Items[sl.ItemID].PlanConfirmedTier {
+						t.Fatal("recovery lost plan confirmation")
+					}
+				})
+			}
+			check(test.engine)
+			if reviews.calls != tc.calls {
+				t.Fatalf("permission calls = %d, want %d", reviews.calls, tc.calls)
+			}
+			memory := store.NewMemory()
+			if _, err := memory.Append(t.Context(), test.engine.EventsAfter(0, 0)); err != nil {
+				t.Fatal(err)
+			}
+			replayed, err := flow.NewEngine(t.Context(), test.engine.Config(), memory, func() time.Time { return test.clock })
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(replayed)
 		})
 	}
 }

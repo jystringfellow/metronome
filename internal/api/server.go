@@ -289,6 +289,8 @@ type GitHubRequest struct {
 	Held           bool                 `json:"held,omitempty"`
 	By             string               `json:"by"`
 
+	ExpectedHeadSHA string `json:"expected_head_sha,omitempty"`
+
 	Command *flow.RecordedCommand `json:"command,omitempty"`
 
 	Overflow        []flow.ReviewComment `json:"overflow,omitempty"`
@@ -642,6 +644,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			cmd := *req.Command
 			cmd.Repo, cmd.Number = req.Repo, req.Number
 			return eng.ReviewCommandRecorded(ctx, c.actor, c.requestID, req.SliceID, cmd)
+		case "rework-cleared":
+			return eng.ClearConflictRework(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.ExpectedHeadSHA, req.HeadSHA, req.By)
 		case "rework-fixed":
 			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
 		case "merged":

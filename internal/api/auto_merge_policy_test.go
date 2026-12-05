@@ -29,6 +29,8 @@ func TestAutoMergeSettingsAPI(t *testing.T) {
 		{"other", `{"auto_merge_delay":"1s"}`, 403},
 		{"pat", `{"auto_tiers":[4]}`, 400},
 		{"pat", `{"approvers":["bad/login"]}`, 400},
+		{"pat", `{"auto_merge_delay":"2s","approvers":["bad-"]}`, 400},
+		{"pat", `{"auto_merge_delay":"2s","approvers":["bad-[bot]"]}`, 400},
 		{"pat", `{"auto_merge_delay":"500ms"}`, 400},
 		{"pat", `{"auto_tiers":[3,1,1],"approvers":[" Team[bot] ","team"],"auto_merge_delay":"600s"}`, 200},
 		{"operator", `{"auto_tiers":[],"approvers":[]}`, 200},

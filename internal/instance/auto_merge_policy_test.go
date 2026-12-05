@@ -41,3 +41,26 @@ func TestAutoMergePolicyConfigChecksOffline(t *testing.T) {
 		t.Fatal(cfg)
 	}
 }
+
+func TestMergeApproverTrailingHyphenConfigRefused(t *testing.T) {
+	for _, tc := range []struct{ body, path string }{
+		{`{"version":1,"actor":"example","workstream_defaults":{"merge":{"approvers":["bad-"]}}}`, "workstream_defaults.merge.approvers.0"},
+		{`{"version":1,"actor":"example","workstreams":[{"name":"team","merge":{"approvers":["bad-"]}}]}`, "workstreams.0.merge.approvers.0"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			body := []byte(tc.body)
+			cfg, err := Decode(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issues := &validation.Issues{All: true}
+			cfg.Check(body, issues)
+			if len(issues.List) != 1 || issues.List[0].Path != tc.path {
+				t.Fatalf("config check accepted malformed merge approver: %+v", issues.List)
+			}
+			if _, err := ParseWith(body); err == nil {
+				t.Fatal("startup accepted malformed merge approver")
+			}
+		})
+	}
+}

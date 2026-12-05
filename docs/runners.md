@@ -366,8 +366,10 @@ and `--auto-merge-delay 10m` through `workstream set` or `POST /v1/workstreams/{
 (`auto_tiers`, `approvers`, `auto_merge_delay`). Run tokens are refused. Lists default to empty, each key
 inherits independently, and explicit empty lists pin empty rather than inherit. Tiers are sorted unique
 integers 0..3; logins are trimmed, lowercased, terminal `[bot]` removed, sorted and deduplicated, and
-validated locally by syntax with no account-existence lookup. Delay is a whole-second Go duration from
-1s through 168h, default 10m0s, separate from conflict hold_timeout (4h0m0s).
+validated locally: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and single
+hyphens between alphanumeric groups. Leading, trailing and consecutive hyphens are refused, with no
+account-existence lookup. Delay is a whole-second Go duration from 1s through 168h, default 10m0s, separate
+from conflict hold_timeout (4h0m0s).
 
 Delegation is eligible only on a plan-confirmed tier listed in `auto_tiers`: human and plan-gate approval
 both count, send-back resets confirmation, and adopted items remain manual. A configured delegate can
@@ -846,7 +848,15 @@ to Execute makes it available for another claim as rework. The new brief identif
 `history.changes_requested_by`.
 The runner must not enter GitHub events by hand.
 
-A slice waiting for rework (queued or stalled) whose recorded PR gets a new green head, for example when a
+For `conflicts_with_base` rework waiting in `queued` or `stalled`, a new mergeable head on the
+recorded open, non-draft PR clears the rework into `pr_open`, regardless of checks. The head must differ
+from the conflict-causing head. GitHub must report `MERGEABLE`, with neither mergeability field `UNKNOWN`
+and merge state other than `DIRTY`; `BLOCKED` is allowed. Unknown or conflicting observations leave the
+slice waiting at its recorded head and retry on later polls, even when checks are green. Normal checks,
+review-entry holds and behind-base policy then apply. Any held Execute slot stays held until review entry;
+Review capacity is kept or restored. Running and flagged rework do not clear this way.
+
+A slice waiting for other rework (queued or stalled) whose recorded PR gets a new green head, for example when a
 person pushes a fix, returns to review without a runner and is no longer claimable. The poller records the
 head commit's author as the pusher when available. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.

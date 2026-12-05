@@ -970,7 +970,8 @@ func TestPollDoesNotScanResolvedCommandsOutsideHold(t *testing.T) {
 	test.reviews.activity.Threads = []github.Thread{{ID: "T1", Resolved: true,
 		Comments: []github.Comment{test.comment("A", "sam", "Do not record")}}}
 	test.poll()
-	test.conflict()
+	result, err := test.engine.PRChangesRequested(t.Context(), "github", "", "I1.1", "rev")
+	must(t, result, err)
 	test.poll()
 	if sl := slice(t, test.engine); len(sl.ReviewCommands) != 0 {
 		t.Fatal(sl.ReviewCommands)

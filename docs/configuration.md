@@ -332,7 +332,9 @@ for chart checks and image upgrades.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
-  settings, with no GitHub account-existence lookup. A syntactically valid misspelling simply never matches.
+  settings: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and single
+  hyphens between alphanumeric groups (no leading, trailing or consecutive hyphens). There is no GitHub account-existence
+  lookup. A syntactically valid misspelling simply never matches.
   `auto_merge_delay` is a positive whole-second Go duration from `1s` through `168h`, default `10m0s`,
   stored canonically. It is separate from the conflict `hold_timeout` above.
   All three keys inherit independently from `workstream_defaults.merge`. Explicit `[]` pins empty lists;

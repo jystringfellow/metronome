@@ -28,12 +28,13 @@ func TestWorkstreamAutoMergePolicyCLI(t *testing.T) {
 	check(2, 1)
 	e.ok("pat", "workstream", "set", "team", "--auto-tiers", "", "--merge-approvers", "")
 	check(0, 0)
-	for _, args := range [][]string{{"--auto-tiers", "4"}, {"--auto-tiers", "bad"}, {"--merge-approvers", "bad/login"}, {"--auto-merge-delay", "0s"}, {"--auto-merge-delay", ""}, {"--auto-tiers", "1", "--inherit", "merge.approvers"}} {
+	for _, args := range [][]string{{"--auto-tiers", "4"}, {"--auto-tiers", "bad"}, {"--merge-approvers", "bad/login"}, {"--merge-approvers", "bad-", "--auto-merge-delay", "2s"}, {"--merge-approvers", "bad-[bot]"}, {"--auto-merge-delay", "0s"}, {"--auto-merge-delay", ""}, {"--auto-tiers", "1", "--inherit", "merge.approvers"}} {
 		output, code := e.run("pat", append([]string{"workstream", "set", "team"}, args...)...)
 		if code == 0 {
 			t.Fatal(args, output)
 		}
 	}
+	check(0, 0)
 	output, code := e.run("other", "workstream", "set", "team", "--auto-tiers", "1")
 	if code == 0 || !strings.Contains(output, "owner or operator") {
 		t.Fatal(code, output)

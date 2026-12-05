@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -234,5 +235,35 @@ func TestNilAutoTiersCanonicalizeToEmpty(t *testing.T) {
 	defaults, err := (flow.WorkstreamDefaults{Merge: partial}).Canonical()
 	if err != nil || defaults.Merge.AutoTiers == nil || *defaults.Merge.AutoTiers == nil {
 		t.Fatal(defaults, err)
+	}
+}
+
+func TestMergeApproverLoginSyntax(t *testing.T) {
+	for _, login := range []string{"bad-", " Bad-[bot] ", "bad--login", "-bad", strings.Repeat("a", 40)} {
+		t.Run(login, func(t *testing.T) {
+			logins, delay := []string{login}, "2s"
+			partial := flow.PartialMergeSettings{Approvers: &logins, AutoMergeDelay: &delay}
+			_, err := partial.Merge(flow.DefaultMergeSettings())
+			wantCode(t, err, flow.CodeInvalid)
+			issues := &validation.Issues{All: true}
+			(flow.WorkstreamDefaults{Merge: partial}).CanonicalWith(issues)
+			if len(issues.List) != 1 || issues.List[0].Path != "merge.approvers.0" {
+				t.Fatal(issues.List)
+			}
+			h := newHarness(t, nil)
+			before := h.eng.LastSeq()
+			_, err = h.eng.SetMergeSettings(ctx(), "operator", "", "default", partial)
+			wantCode(t, err, flow.CodeInvalid)
+			if h.eng.LastSeq() != before {
+				t.Fatal("invalid approver update wrote settings")
+			}
+		})
+	}
+	for _, login := range []string{"a", "7", "a-b", "a-b-c", strings.Repeat("a", 39), " Team-Bot[bot] "} {
+		logins := []string{login}
+		got, err := (flow.PartialMergeSettings{Approvers: &logins}).Merge(flow.DefaultMergeSettings())
+		if err != nil || !slices.Equal(got.Approvers, []string{flow.NormalizeBotLogin(login)}) {
+			t.Fatal(login, got, err)
+		}
 	}
 }

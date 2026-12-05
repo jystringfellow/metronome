@@ -1710,3 +1710,244 @@ func TestPollEmptyBaseBranchUpdateResolution(t *testing.T) {
 		})
 	}
 }
+
+func newConflictClearPoll(t *testing.T) *commandPoll {
+	t.Helper()
+	test := newCommandPoll(t, true)
+	test.conflict()
+	test.snap.HeadSHA, test.snap.Mergeable, test.snap.MergeState = "head-b", "MERGEABLE", "BLOCKED"
+	test.snap.HeadAuthor = "pat"
+	return test
+}
+
+func TestPollClearsConflictBeforeChecksAndReview(t *testing.T) {
+	for _, mode := range []string{"pending", "green held", "behind", "failed", "dropped", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			test := newConflictClearPoll(t)
+			if mode == "dropped" || mode == "expired" {
+				run := test.claim()
+				var result flow.Result
+				var err error
+				if mode == "dropped" {
+					result, err = test.engine.ReleaseRun(t.Context(), "runner", "", run.RunID)
+				} else {
+					test.clock = run.LeaseUntil
+					result, err = test.engine.Tick(t.Context())
+				}
+				must(t, result, err)
+				if sl := slice(t, test.engine); sl.Status != flow.SliceStalled || !sl.HoldsExecute {
+					t.Fatal(sl)
+				}
+			}
+			test.snap.HeadChecks = github.ChecksPending
+			want := []string{"rework-cleared"}
+			switch mode {
+			case "green held":
+				test.snap.HeadChecks = github.ChecksSuccess
+				test.reviews.activity.Author.Login = "writer"
+				test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
+				want = append(want, "checks")
+			case "behind":
+				test.snap.MergeState = "BEHIND"
+				policy := "rework"
+				result, err := test.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{OnBehind: &policy})
+				must(t, result, err)
+				want = append(want, "pr-rework")
+			case "failed":
+				test.snap.HeadChecks = github.ChecksFailure
+				want = append(want, "checks")
+			}
+			before := slice(t, test.engine)
+			out := test.poll(want...)
+			clear := out.Recorded[0]
+			if clear.Request.ExpectedHeadSHA != "head-a" || clear.Request.HeadSHA != "head-b" {
+				t.Fatal(clear)
+			}
+			sl := slice(t, test.engine)
+			if mode == "behind" || mode == "failed" {
+				reason := flow.ResumeBehindBase
+				if mode == "failed" {
+					reason = flow.ResumeChecksFailed
+				}
+				if !sl.Rework || sl.ReworkReason != reason || sl.PR.HeadSHA != "head-b" {
+					t.Fatal(sl)
+				}
+				return
+			}
+			if sl.Status != flow.SlicePROpen || sl.Rework || sl.ReworkReason != "" || sl.PR.HeadSHA != "head-b" ||
+				!sl.HoldsReview || sl.HoldsExecute != before.HoldsExecute || !sl.ReworkCycle {
+				t.Fatal(sl)
+			}
+			test.poll()
+			if mode == "green held" {
+				if sl.ReviewHold == nil || sl.ReviewHold.Kind != "threads" {
+					t.Fatal(sl.ReviewHold)
+				}
+				test.clock = test.clock.Add(time.Second)
+				test.reviews.activity.Threads[0].Comments = append(test.reviews.activity.Threads[0].Comments, github.Comment{
+					ID: "answer", Author: github.Author{Login: "writer", Person: true}, Body: "Addressed", CreatedAt: test.clock,
+				})
+				test.poll("ready-for-review")
+			} else {
+				test.snap.HeadChecks = github.ChecksSuccess
+				test.poll("checks", "ready-for-review")
+			}
+			if sl = slice(t, test.engine); sl.Status != flow.SliceInReview || sl.HoldsExecute || !sl.HoldsReview || sl.ReworkCycle {
+				t.Fatal(sl)
+			}
+			test.poll()
+		})
+	}
+}
+
+func TestPollConflictMergeabilityRetriesSameHead(t *testing.T) {
+	for _, state := range []struct{ mergeable, state string }{
+		{"UNKNOWN", "BLOCKED"}, {"MERGEABLE", "UNKNOWN"}, {"CONFLICTING", "DIRTY"}, {"MERGEABLE", "DIRTY"}, {"", "CLEAN"},
+	} {
+		t.Run(state.mergeable+"/"+state.state, func(t *testing.T) {
+			test := newConflictClearPoll(t)
+			test.snap.Mergeable, test.snap.MergeState = state.mergeable, state.state
+			test.poll()
+			sl := slice(t, test.engine)
+			if sl.Status != flow.SliceQueued || sl.PR.HeadSHA != "head-a" || sl.ReworkReason != flow.ResumeConflictsWithBase {
+				t.Fatal(sl)
+			}
+			test.snap.Mergeable, test.snap.MergeState = "MERGEABLE", "BLOCKED"
+			test.poll("rework-cleared", "checks", "ready-for-review")
+			if sl = slice(t, test.engine); sl.Status != flow.SliceInReview || sl.PR.HeadSHA != "head-b" {
+				t.Fatal(sl)
+			}
+		})
+	}
+}
+
+func TestPollConflictClearStaleHeadAndRecovery(t *testing.T) {
+	test := newConflictClearPoll(t)
+	var seq int64
+	test.before = func(request *http.Request) {
+		if request.URL.Path != "/v1/github/rework-cleared" {
+			return
+		}
+		test.before = nil
+		result, err := test.engine.PROpened(t.Context(), "github", "concurrent-head", "I1.1", "acme/app", 7, "head-c")
+		must(t, result, err)
+		seq = test.engine.LastSeq()
+	}
+	out, err := test.poller.Once(t.Context())
+	if err != nil || len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "expected prior head") {
+		t.Fatal(out, err)
+	}
+	wantRecorded(t, out)
+	for _, event := range test.engine.EventsAfter(seq, 0) {
+		if event.Type == flow.EvPROpened || event.Type == flow.EvReworkCleared || event.Type == flow.EvChecksCompleted || event.Type == flow.EvPRReadyForReview {
+			t.Fatal("stale poll advanced lifecycle", event)
+		}
+	}
+	sl := slice(t, test.engine)
+	if sl.Status != flow.SliceQueued || sl.PR.HeadSHA != "head-c" || sl.FailedHead != "head-a" || sl.PR.ChecksRecorded {
+		t.Fatal(sl)
+	}
+	// The original conflict head must not clear even though it differs from recorded C.
+	test.snap.HeadSHA = "head-a"
+	test.poll()
+	if sl = slice(t, test.engine); sl.Status != flow.SliceQueued || sl.PR.HeadSHA != "head-c" {
+		t.Fatal(sl)
+	}
+	test.snap.HeadSHA = "head-c"
+	seq = test.engine.LastSeq()
+	test.poll("rework-cleared", "checks", "ready-for-review")
+	for _, event := range test.engine.EventsAfter(seq, 0) {
+		if event.Type == flow.EvPROpened {
+			t.Fatal("fresh poll reconstructed recorded head C")
+		}
+	}
+	if sl = slice(t, test.engine); sl.Status != flow.SliceInReview || sl.PR.HeadSHA != "head-c" {
+		t.Fatal(sl)
+	}
+}
+
+func TestPollConflictClearPreservesAndCapturesCommands(t *testing.T) {
+	test := newConflictClearPoll(t)
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "sam", "Address A")}
+	test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
+	test.poll("review-command", "rework-cleared", "checks")
+	sl := slice(t, test.engine)
+	if sl.Status != flow.SlicePROpen || !sl.ReworkCycle || len(sl.ReviewCommands) != 1 || !sl.TracksReviewCommands("acme/app", 7) {
+		t.Fatal(sl)
+	}
+	tracking := sl.CommandTracking
+	test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, test.comment("B", "sam", "Address B"))
+	test.poll("review-command")
+	sl = slice(t, test.engine)
+	if len(sl.ReviewCommands) != 2 || sl.CommandTracking.Since != tracking.Since || !sl.ReworkCycle {
+		t.Fatal(sl)
+	}
+	test.reviews.activity.Threads[0].Resolved = true
+	test.poll("ready-for-review", "review-rework")
+	if sl = slice(t, test.engine); sl.ReworkReason != flow.ResumeReviewCommand || len(sl.ReviewCommands) != 2 {
+		t.Fatal(sl)
+	}
+}
+
+func TestPollNonConflictReworkNeedsGreenHead(t *testing.T) {
+	for _, reason := range []string{"comments", "command", "changes", "checks", "behind"} {
+		t.Run(reason, func(t *testing.T) {
+			test := newCommandPoll(t, true)
+			var result flow.Result
+			var err error
+			switch reason {
+			case "changes":
+				result, err = test.engine.PRChangesRequested(t.Context(), "github", "", "I1.1", "rev")
+			case "checks":
+				result, err = test.engine.ChecksCompleted(t.Context(), "github", "", "I1.1", "head-a", false)
+			case "behind":
+				result, err = test.engine.PRRework(t.Context(), "github", "", "I1.1", "head-a", flow.ResumeBehindBase, "", flow.ReworkOutcome{})
+			default:
+				result, err = test.engine.ReviewRework(t.Context(), "github", "", "I1.1", "head-a", reason, "sam", []flow.ReviewComment{
+					{ID: "note", Kind: "conversation", Author: "sam", Text: "Address this", CreatedAt: test.clock},
+				})
+			}
+			must(t, result, err)
+			prior := slice(t, test.engine)
+			test.snap.HeadSHA, test.snap.Mergeable, test.snap.MergeState, test.snap.HeadChecks = "head-b", "MERGEABLE", "BLOCKED", github.ChecksPending
+			test.poll()
+			if sl := slice(t, test.engine); sl.Status != prior.Status || sl.PR.HeadSHA != "head-a" || sl.ReworkReason != prior.ReworkReason {
+				t.Fatal(sl)
+			}
+			test.snap.HeadChecks = github.ChecksSuccess
+			test.poll("rework-fixed")
+			if sl := slice(t, test.engine); sl.Status != flow.SliceInReview || sl.PR.HeadSHA != "head-b" {
+				t.Fatal(sl)
+			}
+		})
+	}
+}
+
+func TestPollDoesNotClearActiveConflictRun(t *testing.T) {
+	for _, flagged := range []bool{false, true} {
+		t.Run(fmt.Sprint(flagged), func(t *testing.T) {
+			test := newConflictClearPoll(t)
+			run := test.claim()
+			if flagged {
+				result, err := test.engine.FlagRun(t.Context(), "runner", "", run.RunID, flow.AskDecide, "Proceed?", "pat")
+				must(t, result, err)
+			}
+			before := slice(t, test.engine)
+			test.poll()
+			if sl := slice(t, test.engine); sl.Status != before.Status || sl.PR.HeadSHA != "head-a" || !sl.Rework {
+				t.Fatal(sl)
+			}
+		})
+	}
+}
+
+func TestPollUnknownConflictStillCapturesCommands(t *testing.T) {
+	test := newConflictClearPoll(t)
+	test.snap.Mergeable = "UNKNOWN"
+	test.reviews.activity.Conversation = []github.Comment{test.comment("A", "sam", "Address A")}
+	test.poll("review-command")
+	sl := slice(t, test.engine)
+	if sl.Status != flow.SliceQueued || sl.PR.HeadSHA != "head-a" || len(sl.ReviewCommands) != 1 || !sl.ReworkCycle {
+		t.Fatal(sl)
+	}
+}
