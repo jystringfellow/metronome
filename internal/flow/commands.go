@@ -1026,6 +1026,9 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 	if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
 		return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
 	}
+	if f.Ask == AskAutoMergeHold {
+		return fail(CodeConflict, "auto-merge holds cannot be answered; use merge veto with a reason")
+	}
 	if f.Ask == AskMerge {
 		return fail(CodeConflict, "merge asks close themselves when the PR merges, closes or stops being ready")
 	}
@@ -1326,7 +1329,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 				}
 			}
 		}
-		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason)) && r.History.Branch != "" && branch != r.History.Branch {
+		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason) || r.History.ReworkReason == ResumeAutoMergeVeto) && r.History.Branch != "" && branch != r.History.Branch {
 			return fail(CodeConflict, "rework must be submitted on the recorded PR branch")
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch})
@@ -1364,7 +1367,7 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		if repo == "" || number <= 0 || headSHA == "" {
 			return fail(CodeInvalid, "a PR needs a repo, a number and a head SHA")
 		}
-		if sl.Status == SliceApproved && headSHA == sl.PR.HeadSHA {
+		if sl.Status == SliceApproved && repo == sl.PR.Repo && number == sl.PR.Number && headSHA == sl.PR.HeadSHA {
 			return fail(CodeConflict, "slice %s is approved at %s; only a new head withdraws the approval", sl.ID, headSHA)
 		}
 		opened := prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA}
@@ -1379,6 +1382,11 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		}
 		d.closeReviewAsks(sl.ID, reason)
 		d.closeReplyAsks(sl.ID, reason)
+		if sl.PR != nil && (sl.PR.Repo != repo || sl.PR.Number != number || sl.PR.HeadSHA != headSHA) {
+			for _, id := range d.s.Items[sl.ItemID].Slices {
+				d.cancelAutoMergeHold(d.s.Slices[id], reason)
+			}
+		}
 		d.emit(EvPROpened, opened)
 		if sl.Status == SliceApproved {
 			d.withdrawApproval(sl, headSHA)
@@ -1401,6 +1409,7 @@ func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, slic
 			return fail(CodeConflict, "checks are for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
 		}
 		if !success {
+			d.closeItemMergeAsks(d.s.Items[sl.ItemID], "PR checks failed")
 			d.closeReviewAsks(sl.ID, "PR checks failed")
 			d.closeReplyAsks(sl.ID, "PR checks failed")
 		}
@@ -1495,7 +1504,15 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) er
 		d.emit(EvReviewReworkRequested, request)
 		return nil
 	}
-	d.approve(sl, headSHA, sl.keptApproval.By, sl.keptApproval.Kind)
+	ws := d.s.Workstreams[sl.Workstream]
+	authorType, canWrite := "", false
+	if sl.keptApproval.Kind == "human" {
+		authorType, canWrite = "User", true
+	}
+	kind, allowed := ws.MergeSettings().ApprovalKind(*d.s.Items[sl.ItemID], ws.ReviewSettings(), sl.Approvers, sl.keptApproval.By, authorType, canWrite)
+	if allowed && (sl.keptApproval.Kind != "delegate" || kind == "delegate") {
+		d.approve(sl, headSHA, sl.keptApproval.By, kind)
+	}
 	return nil
 }
 
@@ -1541,6 +1558,17 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 }
 
 func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, headSHA, by, authorType string, canWrite bool) (Result, error) {
+	var veto bool
+	e.View(func(s *State) {
+		if sl := s.Slices[sliceID]; sl != nil {
+			veto = sl.AutoMergeVeto != nil
+		}
+	})
+	var fence string
+	var evidence []ApprovalEvidence
+	if veto && !e.Seen(requestID) {
+		fence, evidence = e.liveApprovals(ctx, sliceID, by)
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1557,6 +1585,13 @@ func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, 
 		kind, allowed := ws.MergeSettings().ApprovalKind(*d.s.Items[sl.ItemID], ws.ReviewSettings(), sl.Approvers, by, authorType, canWrite)
 		if !allowed {
 			return fail(CodeConflict, "%s is not eligible to approve slice %s", by, sl.ID)
+		}
+		if sl.AutoMergeVeto != nil {
+			if fence != string(approvalSnapshotJSON(d.s, sliceID)) || len(evidence) != 1 || evidence[0].Kind != "human" {
+				return fail(CodeConflict, "standing veto requires a verified GitHub human approval")
+			}
+			kind = "human"
+			d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: sl.ID, HeadSHA: headSHA, Manual: true})
 		}
 		d.approve(sl, headSHA, by, kind)
 		return nil
@@ -1631,6 +1666,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		if (pr.Repo != "" && pr.Repo != sl.PR.Repo) || (pr.Number != 0 && pr.Number != sl.PR.Number) {
 			return fail(CodeConflict, "merged PR %s#%d is not slice %s's recorded PR %s#%d", pr.Repo, pr.Number, sl.ID, sl.PR.Repo, sl.PR.Number)
 		}
+		d.cancelAutoMergeHold(sl, "PR merged")
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
 		d.closeReviewAsks(sl.ID, "PR merged")
 		d.closeReplyAsks(sl.ID, "PR merged")
@@ -1871,6 +1907,7 @@ func (d *decider) tick() {
 			parked[sl.ID] = true
 			d.closeReviewAsks(sl.ID, "slice parked")
 			d.closeReplyAsks(sl.ID, "slice parked")
+			d.cancelAutoMergeHold(sl, "slice parked")
 			d.emit(EvSliceParked, sliceRef{SliceID: sl.ID})
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "slice parked")
 		}
@@ -1976,7 +2013,7 @@ func (d *decider) tick() {
 
 func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string) {
 	var timeout time.Time
-	if ask != AskReview && ask != AskReply {
+	if ask != AskAutoMergeHold && ask != AskReview && ask != AskReply {
 		timeout = d.now.Add(d.cfg.AskTimeout)
 	}
 	d.emit(EvFlagRaised, flagRaised{

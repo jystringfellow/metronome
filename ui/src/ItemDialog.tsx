@@ -178,6 +178,8 @@ function Details({ item, lookup, events, selection, actions }: {
       return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
         <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
         <SliceState {...{ slice, lookup }} dialog />
+        {actions && slice.auto_merge_hold && <ActionForm name="veto" path={`/v1/slices/${encodeURIComponent(slice.id)}/auto-merge/veto`} field="reason" label="Veto" />}
+        {slice.pr?.approved_by && <Typography variant="body2">Approved by {slice.pr.approved_by}{slice.pr.approved_kind && ` (${slice.pr.approved_kind})`}</Typography>}
         {!!slice.review_hold?.threads?.length && <Box component="ul" sx={{ my: 0.5, pl: 2.5 }} aria-label="Review threads">
           {slice.review_hold.threads.map(thread => {
             const label = threadLocation(thread);

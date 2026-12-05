@@ -388,7 +388,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		sameHead := sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
 		inReview := (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
 		recovering := sameHead && sameHeadRecovery(sl, snap)
-		usesReviews := sameHead && (inReview || recovering || sl.Status == flow.SliceApproved || sl.MergeAsk != nil || len(target.AskIDs) != 0)
+		usesReviews := sameHead && (inReview || recovering || sl.Status == flow.SliceApproved || (sl.MergeAsk != nil || sl.AutoMergeHold != nil) || len(target.AskIDs) != 0)
 		if p.Reviews != nil && (inReview || (recovering && sl.TracksReviewCommands(snap.Repo, snap.Number)) || (wroteReplies && usesReviews)) {
 			capture(readFull)
 			p.readActivity(ctx, snap, &read, readFull)
@@ -437,7 +437,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
 	reconciled = ok && !merged && !replacement
-	if !deferred && !merged && (sl.MergeAsk != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
+	if !deferred && !merged && ((sl.MergeAsk != nil || sl.AutoMergeHold != nil) || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, res)
 	}
 }
@@ -669,7 +669,7 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 			req.Reason = readiness.Reason
 		} else {
 			known := readiness.Readiness == ReadinessReady
-			if p.Reviews == nil || (sl.MergeAsk == nil && (!known || sl.Status != flow.SliceApproved)) {
+			if p.Reviews == nil || ((sl.MergeAsk == nil && sl.AutoMergeHold == nil) && (!known || sl.Status != flow.SliceApproved)) {
 				return
 			}
 			p.readActivity(ctx, snap, read, readFull)
@@ -691,17 +691,33 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 			}
 		}
 	}
+	if req.Success && sl.AutoMergeHold != nil {
+		hold := sl.AutoMergeHold
+		if !p.now().Before(hold.ExpiresAt) {
+			req.AutoMergeHoldGen = hold.Generation
+			p.recordActions(ctx, []Action{{Event: "auto-merge-hold-expire", RequestID: fmt.Sprintf("github:%s:hold-expire:%d", sl.ID, hold.Generation), Request: req}}, res)
+		}
+		return
+	}
 	prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
 	var fact string
 	switch {
-	case req.Success && sl.MergeAsk == nil && sl.Status == flow.SliceApproved:
+	case req.Success && (sl.MergeAsk == nil && sl.AutoMergeHold == nil) && sl.Status == flow.SliceApproved:
 		after := sl.LastMergeAskID
 		if after == "" {
 			after = "none"
 		}
-		fact = "merge-ready:" + req.HeadSHA + ":after:" + after
-	case !req.Success && sl.MergeAsk != nil:
-		fact = "merge-unready:" + sl.MergeAsk.ID
+		fact = fmt.Sprintf("merge-ready:%s:after:%s:hold-gen:%d", req.HeadSHA, after, sl.AutoMergeHoldGen)
+	case !req.Success && (sl.MergeAsk != nil || sl.AutoMergeHold != nil):
+		if sl.MergeAsk != nil {
+			fact = "merge-unready:" + sl.MergeAsk.ID
+		} else {
+			if sl.AutoMergeHoldAsk != nil {
+				req.AfterAskID = sl.AutoMergeHoldAsk.ID
+				req.HeadSHA = sl.PR.HeadSHA
+			}
+			fact = fmt.Sprintf("merge-unready:%s:hold-gen:%d", req.HeadSHA, sl.AutoMergeHoldGen)
+		}
 	default:
 		return
 	}

@@ -95,8 +95,8 @@ func TestPollApprovalPolicyEvidence(t *testing.T) {
 						}
 					}
 				})
-				if !found {
-					t.Fatal("manual merge ask missing", res)
+				if !found || sl.AutoMergeHold != nil {
+					t.Fatal("ineligible slice must have a manual merge ask and no hold", res, sl)
 				}
 			}
 		})

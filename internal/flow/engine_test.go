@@ -952,7 +952,7 @@ func TestAWithdrawalRestoresReviewEvenOverTheLimit(t *testing.T) {
 	h.wantSlots(2, 0)
 }
 
-func TestTheSameHeadOnAnApprovedSliceIsRefusedAndChangesNothing(t *testing.T) {
+func TestTheSamePRAndHeadOnAnApprovedSliceIsRefusedAndChangesNothing(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
 	h.approvedItem("I1", 1)
@@ -960,12 +960,10 @@ func TestTheSameHeadOnAnApprovedSliceIsRefusedAndChangesNothing(t *testing.T) {
 	before, usage := h.slice(id), h.usage()
 	pr := *before.PR
 	before.PR = &pr
-	for _, number := range []int{10, 11} {
-		res, err := h.eng.PROpened(ctx(), "github", "", id, "acme/app", number, pr.HeadSHA)
-		wantCode(t, err, flow.CodeConflict)
-		if len(res.Events) != 0 || !reflect.DeepEqual(h.slice(id), before) || !reflect.DeepEqual(h.usage(), usage) {
-			t.Fatalf("same head changed approval or slots: %+v", res)
-		}
+	res, err := h.eng.PROpened(ctx(), "github", "", id, pr.Repo, pr.Number, pr.HeadSHA)
+	wantCode(t, err, flow.CodeConflict)
+	if len(res.Events) != 0 || !reflect.DeepEqual(h.slice(id), before) || !reflect.DeepEqual(h.usage(), usage) {
+		t.Fatalf("same PR and head changed approval or slots: %+v", res)
 	}
 }
 

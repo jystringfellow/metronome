@@ -178,6 +178,7 @@ People:
   release-done ITEM               finish a release by hand
 
 GitHub:
+  merge veto [--clear] SLICE [--reason TEXT]  veto auto-merge or clear a standing veto
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
@@ -482,6 +483,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.migrateStore(ctx, args)
 	case "board":
 		return a.board(ctx, args)
+	case "merge":
+		return a.mergeVeto(ctx, args)
 	case "merge-hold":
 		if len(args) != 2 || args[0] != "release" || args[1] == "" {
 			return usagef("usage: merge-hold release SLICE_ID")
@@ -662,6 +665,9 @@ func (a *app) serve(ctx context.Context) error {
 			}
 		}
 		a = &local
+	}
+	if a.reviews != nil {
+		engineConfig.ApprovalVerifier = github.LiveReviews{Source: a.reviews}
 	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {

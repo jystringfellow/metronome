@@ -361,8 +361,15 @@ for chart checks and image upgrades.
   With empty `merge.approvers`, `merge.auto_tiers` still requires a write-access human approval and only
   skips the merge click once automated execution arrives. Unset settings preserve current manual
   `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
-  Interim: this slice stores policy and approval evidence; hold lifecycle and automated execution come
-  in later slices, so all merges still require a person's action. Existing checks and review gates remain.
+  Eligible items now enter `auto_merge_hold` for `auto_merge_delay` after all readiness gates and live
+  GitHub approval verification for every unmerged sibling pass. Adopted, unverified and multi-repository
+  items stay manual. Holds release Execute/Review slots; they have no ask timeout and cannot be answered.
+  Review settings changes cancel holds; losing effective auto-tier/delegate eligibility cancels them too,
+  including through inheritance. A cancelled hold can restart on the same head with a fresh delay.
+  The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
+  rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
+  approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual
+  merge ask. No GitHub merge write occurs until Slice 3. Existing checks and review gates remain.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`

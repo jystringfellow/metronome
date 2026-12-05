@@ -25,6 +25,7 @@ func (l Limits) readyRefillBelow(readyLimit int) int {
 }
 
 type Config struct {
+	ApprovalVerifier   ApprovalVerifier    `json:"-"`
 	WorkstreamDefaults WorkstreamDefaults  `json:"-"`
 	Operators          []string            `json:"-"`
 	IntakeActors       []string            `json:"-"`

@@ -358,6 +358,31 @@ gates still apply; existing Slack eligibility for auto-approved and adopted item
 
 ## Merge readiness
 
+On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository items can enter an
+`auto_merge_hold` once every PR is approved, checks are green and review activity is settled. Human
+and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
+reviews for every unmerged sibling; recorded approval fields alone are insufficient. Holds release
+Execute/Review slots and appear on the board with a countdown and approval provenance. They cannot
+be answered through `answer`, proposals or MCP; Slack includes the veto command.
+
+An item owner, named item/slice approver, workstream owner or operator may use:
+
+```sh
+metronome merge veto I1.1 --reason "Please revise the implementation"
+metronome merge veto --clear I1.1
+```
+
+Run tokens cannot veto or clear. Veto withdraws approval and queues `auto_merge_veto` rework. Its
+reason is in `history.auto_merge_veto_reason`; submit the recorded PR branch. New heads do not clear
+the veto. Explicit clear restores no approval; a real write-access human GitHub approval can also clear
+it and requests manual merge on that head, even after the auto tier setting is removed. Delegates
+cannot override a veto. Signed-in board sessions can submit a Veto reason, with the same actor checks.
+
+Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
+that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
+not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
+
+
 The poller continues checking approved PRs. Current unset settings use manual `AskMerge` at every tier,
 including tier 0; SPEC §6 describes the tier-0 auto-merge design.
 
@@ -382,10 +407,10 @@ as verified humans; bots, read-only Users and permission failures cannot delegat
 lists unset, there are zero extra permission calls and the existing manual behavior is preserved.
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
-skips the merge click when automated execution is available. Interim: hold lifecycle and automated merge
-execution arrive in later slices; policy alone does not merge a PR. Green checks, settled complete review,
-no blocking findings and every PR of the item approved remain required. Runner credentials must not
-approve PRs; GitHub already prevents PR author self-approval.
+skips the merge click when automated execution is available. The hold lifecycle is available now; due
+holds fall back to manual merge. Automatic merge execution is deferred to Slice 3; policy alone does not
+merge a PR. Green checks, settled complete review, no blocking findings and every PR of the item approved
+remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
 
 Workstreams choose these readiness policies with `workstream set`:
 

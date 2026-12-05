@@ -5,6 +5,11 @@ export function shellArg(value: string) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+export function autoMergeHoldText(hold: import('./api').AutoMergeHold, now: number) {
+ const seconds = (Date.parse(hold.expires_at) - now) / 1000;
+ return `Auto-merge hold · ${seconds > 0 ? `${duration(Math.ceil(seconds))} left` : 'due; awaiting poller for manual merge'} · ${(hold.approvals ?? []).map(approval => `${approval.by} (${approval.kind})`).join(', ')} · auto tiers ${(hold.policy?.auto_tiers ?? []).join(', ')}`;
+}
+
 export function mergeHoldText(hold: MergeHold) {
   return `Merge held: waits on #${hold.waits_on_pr}`;
 }
@@ -44,6 +49,10 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
       wait?.kind === 'unclaimed' ? wait.text : 'Waiting for a release runner.', manual];
   }
   if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
+  const auto = slices.find(slice => slice.auto_merge_hold);
+  if (auto?.auto_merge_hold) return [`metronome merge veto ${shellArg(auto.id)} --reason TEXT`, autoMergeHoldText(auto.auto_merge_hold, now)];
+  const vetoed = slices.find(slice => slice.auto_merge_veto);
+  if (vetoed?.auto_merge_veto) return ['', `Auto-merge vetoed: ${vetoed.auto_merge_veto.reason}`];
   const ready = slices.find(slice => !slice.merge_hold && slice.merge_ask && slice.pr);
   if (ready?.merge_ask && ready.pr) {
     const ask = ready.merge_ask;

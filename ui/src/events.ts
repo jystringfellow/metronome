@@ -2,6 +2,7 @@ import type { Board, Gate, Subject } from './api';
 import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
 
 type EventData = {
+ hold?: import('./api').AutoMergeHold; veto?: import('./api').AutoMergeVeto; approved_by?: string; approved_kind?: string;
   handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
   restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
@@ -91,6 +92,14 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
   }
   if (slice) {
     switch (event.type) {
+      case 'auto_merge_hold_started': text = `${slice} started an auto-merge hold until ${data.hold?.expires_at}${data.hold?.approvals?.length ? `; approved by ${data.hold.approvals.map(a => `${a.by} (${a.kind})`).join(', ')}` : ''}`; break;
+      case 'auto_merge_hold_cancelled': text = `${slice} cancelled its auto-merge hold: ${data.reason}`; break;
+      case 'auto_merge_hold_expired': text = `${slice} auto-merge hold expired; merge manually`; break;
+      case 'auto_merge_vetoed': text = `${actor} vetoed auto-merge for ${slice}: ${data.veto?.reason}`; break;
+      case 'auto_merge_veto_cleared': text = `${actor} cleared the auto-merge veto for ${slice}`; break;
+      case 'auto_merge_attempted': text = `${slice} attempted auto-merge${data.approved_by ? ` approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
+      case 'auto_merge_merged':
+      case 'auto_merge_completed': text = `${slice} merged automatically${data.approved_by ? ` approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
       case 'slice_claimed': if (run && data.runner_id) text = `${data.runner_id} claimed ${slice} as run ${run}`; break;
       case 'slice_parked': text = `${slice} was parked`; break;
       case 'pr_opened': if (data.repo && data.number) text = `${actor} recorded PR ${data.repo}#${data.number} for ${slice}`; break;
@@ -104,7 +113,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'review_rework_requested': text = `${slice} needs review rework (${data.trigger})`; break;
       case 'review_replies_submitted': text = `Review replies submitted for ${slice}`; break;
       case 'review_replies_posted': text = `Review replies posted for ${slice}`; break;
-      case 'pr_merged': text = `${slice} was merged`; break;
+      case 'pr_merged': text = `${slice} was merged${data.approved_by ? ` automatically; approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
     }
   }
   switch (event.type) {
@@ -113,12 +122,12 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
     case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits?.[stage.toLowerCase()]}`).join(', ')}`; break;
-    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'merge' ?
+    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'auto_merge_hold' ? `${data.subject.id} entered an auto-merge hold; ${data.owner} may veto` : data.ask === 'merge' ?
       `${data.subject.id} ready to merge, asked ${data.owner}` : data.ask === 'review' ? `${data.subject.id} ready for human review, asked ${data.owner}` :
       `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
     case 'flag_resolved': if (flag && data.answer !== undefined) {
       const raised = lookup.flags.get(flag);
-      text = raised?.ask === 'merge' || raised?.ask === 'review' || raised?.ask === 'reply' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
+      text = raised?.ask === 'auto_merge_hold' || raised?.ask === 'merge' || raised?.ask === 'review' || raised?.ask === 'reply' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
     } break;
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;

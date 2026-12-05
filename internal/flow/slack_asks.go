@@ -110,7 +110,7 @@ func (s *State) slackAsk(f *Flag, index int, now time.Time) (SlackAsk, bool) {
 			}
 		}
 	default:
-		if f.answerTimedOut(now) || !(f.Ask.Valid() || f.Ask == AskMerge || f.Ask == AskReview) {
+		if f.answerTimedOut(now) || !(f.Ask.Valid() || f.Ask == AskAutoMergeHold || f.Ask == AskMerge || f.Ask == AskReview) {
 			return SlackAsk{}, false
 		}
 		_, item := s.waitSubject(f.Subject)

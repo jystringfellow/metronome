@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/jystringfellow/metronome/internal/validation"
 )
@@ -343,6 +344,13 @@ func (e *Engine) InheritWorkstreamSettings(ctx context.Context, actor, requestID
 			return err
 		}
 		d.emit(EvWorkstreamSettingsInherited, settingsInherited{Workstream: workstream, Fields: cleared})
+		d.cancelIneligibleAutoHolds(workstream, after.MergeSettings())
+		for _, field := range cleared {
+			if strings.HasPrefix(field, "review.") {
+				d.cancelWorkstreamAutoHolds(workstream, "review settings changed")
+				break
+			}
+		}
 		if ws.MergeSettings().LandOlderFirst && !after.MergeSettings().LandOlderFirst {
 			d.liftWorkstreamMergeHolds(workstream)
 		}

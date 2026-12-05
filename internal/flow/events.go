@@ -1233,6 +1233,8 @@ func (s *State) apply(e Event) error {
 		}
 		sl.MergeHold, sl.MergeHoldBypassHead = nil, fact.BypassHead
 		sl.Version++
+	case EvAutoMergeHoldStarted, EvAutoMergeHoldCancelled, EvAutoMergeHoldExpired, EvAutoMergeVetoed, EvAutoMergeVetoCleared:
+		return s.applyAutoMerge(e)
 	case EvPROpened:
 		var p prOpened
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1244,6 +1246,7 @@ func (s *State) apply(e Event) error {
 		}
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
+			sl.AutoMergeManualHead = ""
 			sl.clearKeptApproval()
 			if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number {
 				sl.mergeHoldHandoff = nil

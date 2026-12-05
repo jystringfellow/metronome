@@ -187,6 +187,9 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	if err != nil {
 		return confirmation[askPin]{}, err
 	}
+	if flag.Ask == flow.AskAutoMergeHold {
+		return confirmation[askPin]{}, errors.New("auto-merge holds cannot be answered; use metronome merge veto SLICE --reason TEXT")
+	}
 	if flag.Ask == flow.AskReply {
 		return confirmation[askPin]{}, errors.New(flow.ReplyAskRefusal)
 	}
@@ -397,7 +400,7 @@ func prepareDropPlan(ctx context.Context, client api.Client, _ string, input ite
 	}
 	for _, flag := range board.Flags {
 		if flag.Closed || !(flag.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: item.ID}) ||
-			flag.Subject.Kind == flow.SubjectSlice && flag.Ask == flow.AskMerge && slices.Contains(item.Slices, flag.Subject.ID)) {
+			flag.Subject.Kind == flow.SubjectSlice && (flag.Ask == flow.AskMerge || flag.Ask == flow.AskAutoMergeHold) && slices.Contains(item.Slices, flag.Subject.ID)) {
 			continue
 		}
 		pin.Asks = append(pin.Asks, askWork{ID: flag.ID, Type: flag.Ask, Owner: flag.Owner, Subject: flag.Subject, Question: flag.Question})

@@ -1,0 +1,348 @@
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	EvAutoMergeHoldStarted   = "auto_merge_hold_started"
+	EvAutoMergeHoldCancelled = "auto_merge_hold_cancelled"
+	EvAutoMergeHoldExpired   = "auto_merge_hold_expired"
+	EvAutoMergeVetoed        = "auto_merge_vetoed"
+	EvAutoMergeVetoCleared   = "auto_merge_veto_cleared"
+	ResumeAutoMergeVeto      = "auto_merge_veto"
+)
+
+// ApprovalVerifier reads authoritative current-head review evidence. It must not
+// trust caller-supplied author or permission fields. It runs outside the writer lock.
+type ApprovalVerifier interface {
+	VerifyApproval(context.Context, ApprovalScope) (ApprovalEvidence, error)
+}
+type ApprovalScope struct {
+	Item           Item
+	Slice          Slice
+	Merge          MergeSettings
+	Review         ReviewSettings
+	By             string
+	RequireSettled bool
+}
+type ApprovalEvidence struct {
+	SliceID    string `json:"slice_id"`
+	ReviewID   string `json:"review_id"`
+	HeadSHA    string `json:"head_sha"`
+	By         string `json:"by"`
+	AuthorType string `json:"author_type"`
+	CanWrite   bool   `json:"can_write"`
+	Kind       string `json:"kind"`
+}
+type AutoMergeHold struct {
+	Repo       string             `json:"repo"`
+	Number     int                `json:"number"`
+	HeadSHA    string             `json:"head_sha"`
+	Generation int                `json:"generation"`
+	StartedAt  time.Time          `json:"started_at"`
+	ExpiresAt  time.Time          `json:"expires_at"`
+	Policy     MergeSettings      `json:"policy"`
+	Approvals  []ApprovalEvidence `json:"approvals"`
+}
+type AutoMergeVeto struct {
+	By      string    `json:"by"`
+	Reason  string    `json:"reason"`
+	At      time.Time `json:"at"`
+	Repo    string    `json:"repo"`
+	Number  int       `json:"number"`
+	HeadSHA string    `json:"head_sha"`
+}
+type autoMergeEvent struct {
+	SliceID string         `json:"slice_id"`
+	Hold    *AutoMergeHold `json:"hold,omitempty"`
+	Veto    *AutoMergeVeto `json:"veto,omitempty"`
+	HeadSHA string         `json:"head_sha,omitempty"`
+	Reason  string         `json:"reason,omitempty"`
+	Manual  bool           `json:"manual,omitempty"`
+}
+
+func vetoReason(sl *Slice) string {
+	if sl.AutoMergeVeto != nil {
+		return sl.AutoMergeVeto.Reason
+	}
+	return ""
+}
+
+// The snapshot fences all siblings and resolved policy, including veto and hold
+// generations. Replay uses the recorded evidence and performs no network reads.
+type approvalSnapshot struct {
+	Item   Item
+	Slices []Slice
+	Merge  MergeSettings
+	Review ReviewSettings
+}
+
+func approvalSnapshotJSON(s *State, id string) []byte {
+	sl := s.Slices[id]
+	if sl == nil {
+		return nil
+	}
+	it := s.Items[sl.ItemID]
+	ws := s.Workstreams[sl.Workstream]
+	snap := approvalSnapshot{Item: *it, Merge: ws.MergeSettings(), Review: ws.ReviewSettings()}
+	for _, sibling := range it.Slices {
+		snap.Slices = append(snap.Slices, s.SliceView(sibling))
+	}
+	data, _ := json.Marshal(snap)
+	return data
+}
+func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []ApprovalEvidence) {
+	var data []byte
+	e.View(func(s *State) { data = approvalSnapshotJSON(s, id) })
+	if data == nil || e.cfg.ApprovalVerifier == nil {
+		return "", nil
+	}
+	var snap approvalSnapshot
+	if json.Unmarshal(data, &snap) != nil {
+		return "", nil
+	}
+	if by == "" && (!snap.Item.PlanConfirmedTier || !snap.Merge.AutoTierAllowed(snap.Item.ConfirmedTier)) {
+		return "", nil
+	}
+	fence := ""
+	var evidence []ApprovalEvidence
+	for _, sl := range snap.Slices {
+		if sl.Status == SliceMerged {
+			continue
+		}
+		if by != "" && sl.ID != id {
+			continue
+		}
+		if sl.PR == nil {
+			return fence, nil
+		}
+		author := sl.PR.ApprovedBy
+		if by != "" {
+			author = by
+		}
+		fence = string(data)
+		got, err := e.cfg.ApprovalVerifier.VerifyApproval(ctx, ApprovalScope{Item: snap.Item, Slice: sl, Merge: snap.Merge, Review: snap.Review, By: author, RequireSettled: by == ""})
+		if err != nil || got.ReviewID == "" || got.By != author || got.HeadSHA != sl.PR.HeadSHA || got.SliceID != sl.ID {
+			return fence, nil
+		}
+		kind, allowed := snap.Merge.ApprovalKind(snap.Item, snap.Review, sl.Approvers, got.By, got.AuthorType, got.CanWrite)
+		if !allowed || kind == "" || got.Kind != kind {
+			return fence, nil
+		}
+		evidence = append(evidence, got)
+	}
+	return fence, evidence
+}
+func (d *decider) autoMergeEligible(sl *Slice, it *Item, evidence []ApprovalEvidence) bool {
+	settings := d.s.Workstreams[sl.Workstream].MergeSettings()
+	if !it.PlanConfirmedTier || !settings.AutoTierAllowed(it.ConfirmedTier) || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == sl.PR.HeadSHA {
+		return false
+	}
+	repo := sl.PR.Repo
+	count := 0
+	for _, id := range it.Slices {
+		sib := d.s.Slices[id]
+		if sib.Status == SliceMerged {
+			continue
+		}
+		if sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != repo || sib.AutoMergeVeto != nil || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
+			return false
+		}
+		kind := sib.PR.ApprovedKind
+		if kind != "human" && (kind != "delegate" || !settings.ApproverMatches(sib.PR.ApprovedBy)) {
+			return false
+		}
+		if !slices.ContainsFunc(evidence, func(ev ApprovalEvidence) bool {
+			return ev.SliceID == id && ev.Kind == kind && ev.HeadSHA == sib.PR.HeadSHA && ev.By == sib.PR.ApprovedBy
+		}) {
+			return false
+		}
+		count++
+	}
+	return count > 0
+}
+func (d *decider) startAutoMergeHold(sl *Slice, evidence []ApprovalEvidence) {
+	if sl.AutoMergeHold != nil {
+		return
+	}
+	settings := d.s.Workstreams[sl.Workstream].MergeSettings()
+	delay, _ := time.ParseDuration(settings.AutoMergeDelay)
+	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "auto-merge hold started")
+	hold := &AutoMergeHold{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, Generation: sl.AutoMergeHoldGen + 1, StartedAt: d.now, ExpiresAt: d.now.Add(delay), Policy: settings, Approvals: evidence}
+	d.emit(EvAutoMergeHoldStarted, autoMergeEvent{SliceID: sl.ID, Hold: hold})
+	d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, AskAutoMergeHold, d.mergeAskOwner(sl), fmt.Sprintf("Auto-merge hold for %s#%d until %s. Veto with metronome merge veto %s --reason TEXT.", hold.Repo, hold.Number, hold.ExpiresAt.Format(time.RFC3339), sl.ID))
+}
+func (d *decider) mergeAskOwner(sl *Slice) string {
+	it := d.s.Items[sl.ItemID]
+	if it.Approver != "" {
+		return it.Approver
+	}
+	if it.Owner != "" {
+		return it.Owner
+	}
+	return d.actor
+}
+func (d *decider) cancelAutoMergeHold(sl *Slice, reason string) {
+	if sl.AutoMergeHold == nil {
+		return
+	}
+	for _, event := range d.events {
+		if event.Type == EvAutoMergeHoldCancelled || event.Type == EvAutoMergeHoldExpired {
+			var p autoMergeEvent
+			_ = json.Unmarshal(event.Data, &p)
+			if p.SliceID == sl.ID {
+				return
+			}
+		}
+	}
+	d.emit(EvAutoMergeHoldCancelled, autoMergeEvent{SliceID: sl.ID, HeadSHA: sl.AutoMergeHold.HeadSHA, Reason: reason})
+	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskAutoMergeHold, reason)
+}
+func (d *decider) cancelWorkstreamAutoHolds(ws, reason string) {
+	for _, sl := range sortedSlices(d.s) {
+		if sl.Workstream == ws {
+			d.cancelAutoMergeHold(sl, reason)
+		}
+	}
+}
+func (d *decider) cancelIneligibleAutoHolds(ws string, settings MergeSettings) {
+	for _, sl := range sortedSlices(d.s) {
+		if sl.Workstream != ws || sl.AutoMergeHold == nil {
+			continue
+		}
+		it := d.s.Items[sl.ItemID]
+		eligible := it.PlanConfirmedTier && settings.AutoTierAllowed(it.ConfirmedTier)
+		for _, id := range it.Slices {
+			sib := d.s.Slices[id]
+			if sib.Status != SliceMerged && sib.PR != nil && sib.PR.ApprovedKind == "delegate" && !settings.ApproverMatches(sib.PR.ApprovedBy) {
+				eligible = false
+			}
+		}
+		if !eligible {
+			d.cancelAutoMergeHold(sl, "merge policy eligibility changed")
+		}
+	}
+}
+func (s *State) applyAutoMerge(e Event) error {
+	var p autoMergeEvent
+	if err := json.Unmarshal(e.Data, &p); err != nil {
+		return err
+	}
+	sl := s.Slices[p.SliceID]
+	if sl == nil {
+		return errUnknown("slice", p.SliceID)
+	}
+	switch e.Type {
+	case EvAutoMergeHoldStarted:
+		sl.AutoMergeHold = p.Hold
+		sl.AutoMergeHoldGen++
+		sl.HoldsExecute, sl.HoldsReview = false, false
+	case EvAutoMergeHoldCancelled, EvAutoMergeHoldExpired:
+		sl.AutoMergeHold = nil
+		sl.AutoMergeHoldGen++
+		if e.Type == EvAutoMergeHoldExpired {
+			sl.AutoMergeManualHead = p.HeadSHA
+		}
+	case EvAutoMergeVetoed:
+		sl.AutoMergeVeto = p.Veto
+	case EvAutoMergeVetoCleared:
+		sl.AutoMergeVeto = nil
+		if p.Manual {
+			sl.AutoMergeManualHead = p.HeadSHA
+		}
+	}
+	return nil
+}
+func (e *Engine) autoMergeAuthority(ctx context.Context, actor, id string) commandCheck {
+	return commandCheck{precheck: func(s *State, who string) error {
+		if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+			return fail(CodeForbidden, "run tokens cannot veto or clear auto-merge")
+		}
+		sl := s.Slices[id]
+		if sl == nil {
+			return errUnknown("slice", id)
+		}
+		it := s.Items[sl.ItemID]
+		if who != "" && (who == it.Owner || who == it.Approver || slices.Contains(sl.Approvers, who) || slices.Contains(s.Workstreams[sl.Workstream].Owners, who) || e.cfg.isOperator(who)) {
+			return nil
+		}
+		return fail(CodeForbidden, "auto-merge veto requires an owner, named approver or operator")
+	}, matchRetry: func(events []Event, who string) bool { return false }}
+}
+func (e *Engine) VetoAutoMerge(ctx context.Context, actor, requestID, id, reason string) (Result, error) {
+	reason = strings.TrimSpace(reason)
+	check := e.autoMergeAuthority(ctx, actor, id)
+	check.matchRetry = func(events []Event, who string) bool {
+		return matchesCommandEvent(events, who, []string{EvAutoMergeVetoed}, func(p autoMergeEvent) bool { return p.SliceID == id && p.Veto != nil && p.Veto.Reason == reason })
+	}
+	return e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
+		sl, err := d.sliceWithPR(id)
+		if err != nil {
+			return err
+		}
+		it := d.s.Items[sl.ItemID]
+		if reason == "" {
+			return fail(CodeInvalid, "a veto needs a reason")
+		}
+		if err := ValidateReplyNotes([]ReviewReply{{Note: reason}}); err != nil {
+			return err
+		}
+		if sl.Status != SliceApproved || it.Status == ItemDropped || it.Status == ItemDone {
+			return fail(CodeConflict, "only an approved PR can be vetoed")
+		}
+		d.withdrawApproval(sl, sl.PR.HeadSHA)
+		d.closeReviewAsks(id, "auto-merge vetoed")
+		d.closeReplyAsks(id, "auto-merge vetoed")
+		d.emit(EvAutoMergeVetoed, autoMergeEvent{SliceID: id, Veto: &AutoMergeVeto{By: d.actor, Reason: reason, At: d.now, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}})
+		d.emit(EvPRReworkRequested, mergeRequest{SliceID: id, HeadSHA: sl.PR.HeadSHA, Reason: ResumeAutoMergeVeto, Detail: reason})
+		return nil
+	})
+}
+func (e *Engine) ClearAutoMergeVeto(ctx context.Context, actor, requestID, id string) (Result, error) {
+	check := e.autoMergeAuthority(ctx, actor, id)
+	check.matchRetry = func(events []Event, who string) bool {
+		return matchesCommandEvent(events, who, []string{EvAutoMergeVetoCleared}, func(p autoMergeEvent) bool { return p.SliceID == id && !p.Manual })
+	}
+	return e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
+		sl := d.s.Slices[id]
+		if sl.AutoMergeVeto == nil {
+			return nil
+		}
+		if sl.Status == SliceMerged {
+			return fail(CodeConflict, "PR already merged")
+		}
+		d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: id})
+		return nil
+	})
+}
+func (e *Engine) ExpireAutoMergeHold(ctx context.Context, actor, requestID, id, repo string, number int, head string, generation int) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl := d.s.Slices[id]
+		if sl == nil {
+			return errUnknown("slice", id)
+		}
+		hold := sl.AutoMergeHold
+		if hold == nil || hold.Repo != repo || hold.Number != number || hold.HeadSHA != head || hold.Generation != generation || d.now.Before(hold.ExpiresAt) {
+			return nil
+		}
+		it := d.s.Items[sl.ItemID]
+		reason := d.mergeReadinessBlocker(sl, it, head)
+		if it.Status == ItemDropped || it.Status == ItemDone {
+			reason = "item ended"
+		}
+		if reason != "" {
+			d.cancelAutoMergeHold(sl, reason)
+			return nil
+		}
+		d.emit(EvAutoMergeHoldExpired, autoMergeEvent{SliceID: id, HeadSHA: head, Reason: "hold expired; manual merge required"})
+		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, AskAutoMergeHold, "hold expired; manual merge required")
+		d.raiseFlag(Subject{Kind: SubjectSlice, ID: id}, AskMerge, d.mergeAskOwner(sl), fmt.Sprintf("%s#%d is ready; auto-merge hold expired. Merge manually.", repo, number))
+		return nil
+	})
+}

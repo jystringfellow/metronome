@@ -1,0 +1,300 @@
+package github_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+)
+
+func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
+	for _, mode := range []string{"valid human", "valid delegate", "absent", "wrong head", "wrong author", "unknown type", "changes requested", "old changes requested", "unsettled hold", "unsettled approval", "dismissed", "superseded", "incomplete", "permission error", "read only", "required reviewer missing"} {
+		t.Run(mode, func(t *testing.T) {
+			author := github.Author{Login: "pat", Person: true}
+			activity := &github.Activity{HeadSHA: "head", Viewer: "poller", ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "review-1", Author: author, CreatedAt: time.Now()}, State: github.ReviewApproved, CommitSHA: "head"}}}
+			reviews := &approvalReviews{fakeReviews: &fakeReviews{activity: *activity}, write: true}
+			scope := flow.ApprovalScope{RequireSettled: true, By: "pat", Item: flow.Item{PlanConfirmedTier: true, ConfirmedTier: 1}, Slice: flow.Slice{ID: "I1.1", PR: &flow.PR{Repo: "acme/app", Number: 1, HeadSHA: "head"}}, Merge: flow.DefaultMergeSettings(), Review: flow.DefaultReviewSettings()}
+			scope.Merge.AutoTiers = []int{1}
+			switch mode {
+			case "valid delegate":
+				scope.By = "example[bot]"
+				scope.Merge.Approvers = []string{"example"}
+				activity.ReviewBodies[0].Author = github.Author{Login: "example[bot]", Bot: true}
+				reviews.write = false
+				reviews.err = errors.New("bots are not collaborators")
+			case "old changes requested":
+				activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{Comment: github.Comment{ID: "block", Author: github.Author{Login: "other", Person: true}}, State: github.ReviewChangesRequested, CommitSHA: "old"})
+			case "unsettled hold", "unsettled approval":
+				scope.RequireSettled = mode == "unsettled hold"
+				activity.Threads = []github.Thread{{Comments: []github.Comment{{ID: "thread", Author: author, CreatedAt: time.Now()}}}}
+			case "absent":
+				activity.ReviewBodies = nil
+			case "wrong head":
+				activity.ReviewBodies[0].CommitSHA = "old-head"
+			case "wrong author":
+				activity.ReviewBodies[0].Author.Login = "other"
+			case "unknown type":
+				activity.ReviewBodies[0].Author = github.Author{Login: "pat"}
+			case "changes requested":
+				activity.ReviewBodies[0].State = github.ReviewChangesRequested
+			case "dismissed":
+				activity.ReviewBodies[0].State = github.ReviewDismissed
+			case "superseded":
+				later := activity.ReviewBodies[0]
+				later.ID = "review-2"
+				later.CreatedAt = later.CreatedAt.Add(time.Minute)
+				later.State = github.ReviewChangesRequested
+				activity.ReviewBodies = append(activity.ReviewBodies, later)
+			case "incomplete":
+				activity.Truncated = true
+			case "permission error":
+				reviews.err = errors.New("permission unavailable")
+			case "read only":
+				reviews.write = false
+			case "required reviewer missing":
+				scope.Merge.Approvers = []string{"pat"}
+				scope.Review.RequiredAIReviewers = []string{"reviewer"}
+				reviews.write = false
+			}
+			reviews.activity = *activity
+			got, err := (github.LiveReviews{Source: reviews}).VerifyApproval(t.Context(), scope)
+			valid := mode == "valid human" || mode == "valid delegate" || mode == "unsettled approval"
+			if (err == nil) != valid || (got.ReviewID != "") != valid {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
+func TestPollAutoMergeHoldExpiresManuallyAndReentersAfterCancel(t *testing.T) {
+	at := time.Now().Add(-time.Minute)
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "r1", Author: "pat", AuthorPerson: true, CommitSHA: "abc", State: github.ReviewApproved, SubmittedAt: at}}}
+	reviews := &approvalReviews{fakeReviews: settledReviews(snap), write: true}
+	reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r1", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "abc"}}
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+	now := time.Now()
+	eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+	result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1}), AutoMergeDelay: new("1s")})
+	must(t, result, err)
+	writes := 0
+	handler := api.Handler(eng)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			writes++
+			t.Error("unexpected GitHub merge PUT")
+		}
+		handler.ServeHTTP(w, r)
+	})}}}
+	poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews, Now: func() time.Time { return now }}
+	poll := func() github.PollResult {
+		t.Helper()
+		r, err := poller.Once(t.Context())
+		if err != nil || len(r.Errors) > 0 {
+			t.Fatal(r, err)
+		}
+		return r
+	}
+	poll()
+	sl := slice(t, eng)
+	if sl.AutoMergeHold == nil {
+		t.Fatal(sl)
+	}
+	first := sl.AutoMergeHold.Generation
+	result, err = eng.MergeReadiness(t.Context(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA, "", false, "checks pending")
+	must(t, result, err)
+	poll()
+	sl = slice(t, eng)
+	if sl.AutoMergeHold == nil || sl.AutoMergeHold.Generation <= first {
+		t.Fatal(sl)
+	}
+	now = now.Add(time.Hour)
+	r := poll()
+	found := false
+	for _, action := range r.Recorded {
+		if action.Event == "auto-merge-hold-expire" {
+			found = true
+		}
+	}
+	if !found || writes != 0 {
+		t.Fatal(r, writes)
+	}
+}
+
+// The candidate has a real review only in the sibling case; the sibling's
+// caller-supplied classification must still be corroborated independently.
+type siblingApprovalReviews struct{ *approvalReviews }
+
+func (r siblingApprovalReviews) Activity(ctx context.Context, repo string, number int) (*github.Activity, error) {
+	activity, err := r.approvalReviews.Activity(ctx, repo, number)
+	if err != nil {
+		return nil, err
+	}
+	copy := *activity
+	if number == 7 {
+		copy.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "real", Author: github.Author{Login: "pat", Person: true}, CreatedAt: time.Now().Add(-time.Minute)}, State: github.ReviewApproved, CommitSHA: "abc"}}
+	}
+	return &copy, nil
+}
+
+func TestForgedApprovedAPIRequestCannotStartAutoMergeHold(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint("slices=", count), func(t *testing.T) {
+			reviews := &approvalReviews{fakeReviews: &fakeReviews{activity: github.Activity{HeadSHA: "abc", Viewer: "poller"}}, write: true}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			if count == 2 {
+				cfg.ApprovalVerifier = github.LiveReviews{Source: siblingApprovalReviews{reviews}}
+			}
+			specs := []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}
+			if count == 2 {
+				specs = append(specs, flow.SliceSpec{Title: "Sibling", Repo: "acme/app"})
+			}
+			eng := discoveryEngineWithConfig(t, cfg, nil, specs...)
+			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
+			must(t, result, err)
+			writes := 0
+			handler := api.Handler(eng)
+			client := api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					writes++
+				}
+				handler.ServeHTTP(w, r)
+			})}}}
+			for i := 1; i <= count; i++ {
+				id := fmt.Sprintf("I1.%d", i)
+				for _, entry := range []struct {
+					event   string
+					request api.GitHubRequest
+				}{
+					{"pr-opened", api.GitHubRequest{SliceID: id, Repo: "acme/app", Number: 6 + i, HeadSHA: "abc"}},
+					{"checks", api.GitHubRequest{SliceID: id, HeadSHA: "abc", Success: true}},
+					{"ready-for-review", api.GitHubRequest{SliceID: id}},
+					{"approved", api.GitHubRequest{SliceID: id, HeadSHA: "abc", By: "pat", AuthorType: "User", AuthorCanWrite: true}},
+				} {
+					if err := client.Post(context.Background(), "/v1/github/"+entry.event, fmt.Sprintf("forged:%s:%s", id, entry.event), entry.request, nil); err != nil {
+						t.Fatal(entry.event, err)
+					}
+				}
+			}
+			if err := client.Post(t.Context(), "/v1/github/merge-ready", "ready", api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "abc", Success: true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if sl := slice(t, eng); sl.AutoMergeHold != nil || sl.Status != flow.SliceApproved || sl.PR.ApprovedKind != "human" || openMergeAsk(eng) == nil || writes != 0 {
+				t.Fatal("forged approval escaped verification", sl, writes)
+			}
+		})
+	}
+}
+
+func TestPollVetoApprovalLifecycle(t *testing.T) {
+	for _, delegate := range []bool{false, true} {
+		t.Run(fmt.Sprint("delegate=", delegate), func(t *testing.T) {
+			at := time.Now().Add(-time.Minute)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "r1", Author: "pat", AuthorPerson: true, CommitSHA: "abc", State: github.ReviewApproved, SubmittedAt: at}}}
+			reviews := &approvalReviews{fakeReviews: settledReviews(snap), write: true}
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r1", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "abc"}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1}), Approvers: new([]string{"example"})})
+			must(t, result, err)
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			poll := func() github.PollResult {
+				t.Helper()
+				r, e := poller.Once(t.Context())
+				if e != nil || len(r.Errors) > 0 {
+					t.Fatal(r, e)
+				}
+				return r
+			}
+			poll()
+			if slice(t, eng).AutoMergeHold == nil {
+				t.Fatal("initial hold missing")
+			}
+			result, err = eng.VetoAutoMerge(t.Context(), "pat", "", "I1.1", "Please revise")
+			must(t, result, err)
+			result, err = eng.Claim(t.Context(), "laptop", "", "laptop", "", "I1.1")
+			must(t, result, err)
+			result, err = eng.Submit(t.Context(), "laptop", "", "R2", "metronome/I1.1")
+			must(t, result, err)
+			snap.HeadSHA = "next"
+			login := "pat"
+			if delegate {
+				login = "example[bot]"
+			} else {
+				result, err = eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})})
+				must(t, result, err)
+			}
+			// Admit review before a later approval arrives with an unanswered thread.
+			snap.Reviews = nil
+			reviews.activity.HeadSHA = "next"
+			reviews.activity.ReviewBodies = nil
+			poll()
+			snap.Reviews = []github.Review{{ID: "r2", Author: login, AuthorPerson: !delegate, AuthorBot: delegate, CommitSHA: "next", State: github.ReviewApproved, SubmittedAt: at}}
+			reviews.activity.HeadSHA = "next"
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r2", Author: github.Author{Login: login, Person: !delegate, Bot: delegate}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "next"}}
+			// An unanswered thread must gate merging, not the human's veto override.
+			if !delegate {
+				reviews.activity.Threads = []github.Thread{{Comments: []github.Comment{{ID: "thread", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}}}}
+			}
+			reviews.calls = 0
+			for range 2 {
+				r := poll()
+				if delegate {
+					for _, a := range r.Recorded {
+						if a.Event == "approved" {
+							t.Fatal("vetoed delegate approved", r)
+						}
+					}
+				}
+			}
+			sl := slice(t, eng)
+			if delegate {
+				if sl.AutoMergeVeto == nil || sl.Status != flow.SliceInReview || sl.PR.ApprovedSHA != "" {
+					t.Fatal(sl)
+				}
+			} else {
+				if reviews.calls == 0 || sl.AutoMergeVeto != nil || sl.Status != flow.SliceApproved || sl.PR.ApprovedKind != "human" || sl.AutoMergeHold != nil || openMergeAsk(eng) != nil {
+					t.Fatal(reviews.calls, sl)
+				}
+				reviews.activity.Threads = nil
+				poll()
+				if openMergeAsk(eng) == nil || slice(t, eng).AutoMergeHold != nil {
+					t.Fatal("human override did not yield manual merge")
+				}
+			}
+		})
+	}
+}
+
+func TestPollClosedDifferentHeadCancelsAutoMergeHold(t *testing.T) {
+	at := time.Now().Add(-time.Minute)
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "r1", Author: "pat", AuthorPerson: true, CommitSHA: "abc", State: github.ReviewApproved, SubmittedAt: at}}}
+	reviews := &approvalReviews{fakeReviews: settledReviews(snap), write: true}
+	reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r1", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "abc"}}
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+	eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+	r, e := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
+	must(t, r, e)
+	p := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+	for i := 0; i < 2; i++ {
+		result, err := p.Once(t.Context())
+		if err != nil || len(result.Errors) > 0 {
+			t.Fatal(result, err)
+		}
+		sl := slice(t, eng)
+		if (sl.AutoMergeHold != nil) != (i == 0) {
+			t.Fatal(sl)
+		}
+		snap.HeadSHA = "new-closed-head"
+		snap.State = github.PRClosed
+	}
+}

@@ -418,3 +418,13 @@ func TestParkingClearsMergeHoldAndBypass(t *testing.T) {
 		}
 	}
 }
+
+func TestManualMergeReadinessHousekeepingDoesNotFence(t *testing.T) {
+	h, hold := heldMergeFixture(t)
+	h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+	h.clock.advance(time.Minute)
+	h.ok(h.eng.MergeReadiness(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, hold.HeadSHA, "", true, ""))
+	if got := mergeHoldView(h); got.MergeHold != nil || got.MergeAsk == nil {
+		t.Fatal(got)
+	}
+}
