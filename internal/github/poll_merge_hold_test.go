@@ -730,7 +730,7 @@ func TestPollForkMergeHoldOrdering(t *testing.T) {
 
 func TestPollForkMergeHoldBlockerIdentity(t *testing.T) {
 	for _, method := range []string{"once", "follow"} {
-		for _, mode := range []string{"wrong number", "wrong upstream", "wrong fork", "wrong branch", "missing head repo", "missing head branch", "missing PR", "read error", "closed", "merged"} {
+		for _, mode := range []string{"wrong number", "wrong upstream", "foreign URL closed", "foreign URL merged", "wrong fork", "wrong branch", "missing head repo", "missing head branch", "missing PR", "read error", "closed", "merged"} {
 			t.Run(method+"/"+mode, func(t *testing.T) {
 				fixture := newMergeHoldPollWithFork(t, false, true)
 				source := &forkDiscoverySource{}
@@ -756,6 +756,11 @@ func TestPollForkMergeHoldBlockerIdentity(t *testing.T) {
 						pr.Number = 20
 					case "wrong upstream":
 						pr.Repo = "other/app"
+					case "foreign URL closed", "foreign URL merged":
+						pr.URL = "https://github.com/other/app/pull/1"
+						if mode == "foreign URL merged" {
+							pr.State, pr.MergedBy = github.PRMerged, "pat"
+						}
 					case "wrong fork":
 						pr.HeadRepo = "other/app"
 					case "wrong branch":

@@ -974,6 +974,8 @@ An open PR for the branch is reused without edits, including if another opener w
 For a fork slice, push to `slice.push_repo`; the host opens the PR against `slice.repo` with an owner-qualified
 head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
 The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
+When GitHub returns a PR URL, its repository and PR number must also match the lookup. An inconsistent
+URL is a poll error: it cannot record a merge or establish that a merge-order blocker has closed.
 For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
 When merge ordering is enabled or a hold or hold recheck is active, replacement requires confirmed closure.
 A missing or still-open recorded PR keeps its identity and age, including after rework changes branch.

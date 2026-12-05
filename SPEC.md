@@ -54,9 +54,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   the complete head repository and branch, and adoption accepts only upstream or the configured fork.
   Creation includes both the owner-qualified head and full head repository, including for same-owner forks.
   New adoptions with missing or invalid head metadata are refused; this does not change historical replay.
-  Recorded fork PRs are followed by number and verified against the pinned head. A missing or closed
-  non-adopted PR may be replaced by an open PR on that same head repository and branch; subsequent polls
-  follow the replacement number. While merge-order evaluation is active (ordering enabled, a hold, or a
+  Recorded fork PRs are followed by number and verified against the pinned head. When a PR URL is
+  returned, its repository and PR number must agree with the lookup before any facts are recorded.
+  A missing or closed non-adopted PR may be replaced by an open PR on that same head repository and branch;
+  subsequent polls follow the replacement number. While merge-order evaluation is active (ordering enabled, a hold, or a
   pending hold recheck), replacement requires confirmed closure: a missing or still-open recorded PR keeps
   its identity and age, even after a rework submission changes branch. A recorded PR's merge remains
   authoritative on its original branch; its number, upstream and pinned fork must still match and its

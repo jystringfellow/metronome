@@ -86,6 +86,44 @@ func TestBranchUpdateRefusalKeepsEarlierSliceViewUnchanged(t *testing.T) {
 	}
 }
 
+func TestSliceViewDetachesPRState(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	view := func() (out flow.Slice) {
+		h.eng.View(func(state *flow.State) { out = state.SliceView(id) })
+		return out
+	}
+	if got := view(); got.PR != nil {
+		t.Fatalf("unsubmitted slice has a PR: %+v", got.PR)
+	}
+	h.ok(h.eng.Submit(ctx(), "runner", "", h.slice(id).RunID, "metronome/"+id))
+	h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 10, "head"))
+	before := view()
+	want := *before.PR
+
+	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", id, "head", true, true))
+	if *before.PR != want {
+		t.Fatalf("checks mutated the earlier PR snapshot: got %+v, want %+v", *before.PR, want)
+	}
+	after := view()
+	if !after.PR.ChecksGreen || !after.PR.ChecksRecorded || after.PR.ReadySince.IsZero() {
+		t.Fatalf("fresh view is missing checks: %+v", after.PR)
+	}
+	h.eng.View(func(state *flow.State) {
+		if before.PR == state.Slices[id].PR || after.PR == state.Slices[id].PR || before.PR == after.PR {
+			t.Fatal("PR snapshots share mutable tracker state")
+		}
+	})
+	want = *after.PR
+	after.PR.HeadSHA = "changed-by-reader"
+	after.PR.ChecksGreen = false
+	if got := view(); *got.PR != want {
+		t.Fatalf("mutating a view changed the tracker: got %+v, want %+v", *got.PR, want)
+	}
+}
+
 func TestLegacyBranchUpdateAndReworkReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)

@@ -149,6 +149,10 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.PR != nil {
+		pr := *sl.PR
+		sl.PR = &pr
+	}
 	if sl.ReviewHold != nil {
 		hold := *sl.ReviewHold
 		hold.Threads = slices.Clone(hold.Threads)

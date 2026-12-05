@@ -408,6 +408,58 @@ func TestPollForkDiscoveryAndRecordedMerge(t *testing.T) {
 	}
 }
 
+func TestPollRecordedForkRejectsInconsistentURL(t *testing.T) {
+	for _, badURL := range []string{
+		"https://github.com/other/app/pull/91",
+		"https://github.com/acme/app/pull/92",
+		"https://github.com/%zz",
+	} {
+		t.Run(badURL, func(t *testing.T) {
+			cfg := flow.DefaultConfig()
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			state, link := "OPEN", "https://github.com/acme/app/pull/91"
+			listReads, detailReads := 0, 0
+			source := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch {
+				case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/pulls?head=example%3Ametronome%2FI1.1&per_page=100&state=all"}):
+					listReads++
+					return []byte(`[{"number":91,"state":"open","head":{"ref":"metronome/I1.1","repo":{"full_name":"example/app"}}}]`), nil
+				case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "91", "--repo", "acme/app", "--json"}):
+					detailReads++
+					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
+				case len(args) > 1 && args[0] == "api" && args[1] == "graphql":
+					return requiredNodesPage("abc", `{"__typename":"StatusContext","context":"CI","state":"PENDING","isRequired":true}`), nil
+				default:
+					t.Fatalf("unexpected GitHub command: %v", args)
+					return nil, nil
+				}
+			}}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Adopt: source}
+			poll := func() github.PollResult {
+				t.Helper()
+				res, err := poller.Once(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			wantRecorded(t, poll(), "pr-opened")
+			before, seq := slice(t, eng), eng.LastSeq()
+			state, link = "MERGED", badURL
+			res := poll()
+			if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "acme/app#91") || len(res.Recorded) != 0 || eng.LastSeq() != seq || !reflect.DeepEqual(slice(t, eng), before) {
+				t.Fatalf("inconsistent URL changed recorded PR: result=%+v slice=%+v", res, slice(t, eng))
+			}
+			link = "https://github.com/ACME/App/pull/91"
+			wantRecorded(t, poll(), "merged")
+			if got := slice(t, eng); got.Status != flow.SliceMerged || listReads != 1 || detailReads != 3 {
+				t.Fatal(got, listReads, detailReads)
+			}
+		})
+	}
+}
+
 func TestPollRecordedForkHeadRefusals(t *testing.T) {
 	for _, field := range []string{"missing repo", "missing branch", "wrong repo", "wrong upstream", "wrong branch", "wrong number"} {
 		t.Run(field, func(t *testing.T) {

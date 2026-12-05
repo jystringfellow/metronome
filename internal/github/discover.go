@@ -62,6 +62,14 @@ func (g GH) ForkPR(ctx context.Context, repo, pushRepo, branch string, includeCl
 }
 
 func CheckForkHead(pr *PullRequest, repo, pushRepo, branch string) error {
+	// Repo is supplied by the lookup; a returned URL must independently agree with it.
+	if pr.URL != "" {
+		link, err := url.Parse(pr.URL)
+		path := fmt.Sprintf("/%s/pull/%d", repo, pr.Number)
+		if err != nil || link.Host == "" || (link.Scheme != "https" && link.Scheme != "http") || !strings.EqualFold(link.Path, path) {
+			return fmt.Errorf("%s URL %q does not match its upstream repository and number", FormatPRRef(repo, pr.Number), pr.URL)
+		}
+	}
 	if !strings.EqualFold(pr.Repo, repo) || !strings.EqualFold(pr.HeadRepo, pushRepo) || pr.HeadRef != branch {
 		return fmt.Errorf("%s head does not match %s:%s", FormatPRRef(repo, pr.Number), pushRepo, branch)
 	}
