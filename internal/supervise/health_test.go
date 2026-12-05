@@ -1,9 +1,30 @@
 package supervise
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
+
+func TestReporterMergeHoldCounts(t *testing.T) {
+	health := NewHealth(nil, nil)
+	loop := Loop{Name: "poll", Kind: "github_poll"}
+	generation := health.register(loop)
+	reporter := &Reporter{health: health, name: loop.Name, generation: generation}
+	for _, step := range []struct {
+		count int
+		had   bool
+	}{{3, false}, {1, true}, {0, true}, {0, false}} {
+		if had := reporter.MergeHoldCount(step.count); had != step.had {
+			t.Fatalf("previous hold visibility = %t, want %t", had, step.had)
+		}
+		loop := health.Snapshot().Loops[0]
+		data, err := json.Marshal(loop)
+		if loop.MergeHolds != step.count || err != nil || !strings.Contains(string(data), `"merge_holds":`) {
+			t.Fatalf("health projection: %s, %v", data, err)
+		}
+	}
+}
 
 func TestReporterDiagnostic(t *testing.T) {
 	reporter := &Reporter{

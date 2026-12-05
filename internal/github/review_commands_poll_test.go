@@ -48,7 +48,7 @@ func newCommandPollWithReviewDefaults(t *testing.T, ready bool, review flow.Part
 	t.Helper()
 	test := &commandPoll{t: t, clock: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	now := func() time.Time { return test.clock }
-	cfg := flow.DefaultConfig()
+	cfg := operatedConfig()
 	cfg.WorkstreamDefaults.Review = review
 	test.engine = discoveryEngineWithConfig(t, cfg, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
 	test.snap = &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksPending}

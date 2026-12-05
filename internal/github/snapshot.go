@@ -96,7 +96,7 @@ type GH struct {
 	Holds            func([]byte) bool
 }
 
-const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,closedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision"
+const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,closedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision,changedFiles"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)

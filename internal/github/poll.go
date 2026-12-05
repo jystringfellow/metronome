@@ -19,6 +19,7 @@ import (
 )
 
 type Poller struct {
+	MergeFiles MergeChangedFilesSource
 	Merges     MergeSource
 	Reviews    ReviewSource
 	Skipped    *SkippedCommands
@@ -53,6 +54,10 @@ func (s *SkippedCommands) first(sliceID, commentID string) bool {
 }
 
 type PollResult struct {
+	MergeHolds                int
+	MergeOrdering             bool
+	mergeObservations         map[string]mergeObservation
+	mergeIdentities           map[mergePRKey]mergeObservation
 	RequiredChecksUnavailable []string
 	pollID                    string
 	mergeSettings             map[string]flow.MergeSettings
@@ -78,6 +83,7 @@ func (res *PollResult) reviewSettings(board api.Board) {
 	for _, ws := range board.Workstreams {
 		res.settings[ws.Name] = ws.Review
 		res.mergeSettings[ws.Name] = ws.Merge
+		res.MergeOrdering = res.MergeOrdering || ws.Merge.LandOlderFirst
 	}
 }
 
@@ -113,6 +119,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 	if p.Adopt != nil {
 		p.adoptAll(ctx, b, &res)
 		if len(res.Recorded) > 0 {
+			b = api.Board{}
 			if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 				return res, err
 			}
@@ -143,6 +150,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 		}
 		p.follow(ctx, sl, waiters, &res)
 	}
+	p.evaluateMergeHolds(ctx, b, &res)
 	return res, nil
 }
 
@@ -159,11 +167,13 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 			break
 		}
 	}
+	p.evaluateMergeHolds(ctx, b, &res)
 	return res, nil
 }
 
 func (p Poller) newPollResult() PollResult {
-	res := PollResult{missing: map[string]bool{}, Held: map[string]HeldReview{}}
+	res := PollResult{missing: map[string]bool{}, Held: map[string]HeldReview{}, mergeObservations: map[string]mergeObservation{},
+		mergeIdentities: map[mergePRKey]mergeObservation{}}
 	if p.PollID != nil {
 		res.pollID = p.PollID()
 	} else {
@@ -201,6 +211,14 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	}
 	var snap *Snapshot
 	var err error
+	var reconciled bool
+	deferred := res.mergeSettings[sl.Workstream].LandOlderFirst || sl.MergeHold != nil || sl.MergeHoldRecheck
+	if deferred {
+		id := sl.ID
+		defer func() {
+			res.mergeObservations[id] = mergeObservation{snap: snap, err: err, read: read, reconciled: reconciled}
+		}()
+	}
 	var discovered bool
 	finder, canDiscover := p.Source.(BranchPRFinder)
 	if sl.Adopted != nil && p.Adopt != nil {
@@ -231,16 +249,39 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		res.repoError(repo, sl.ID, err)
 		return
 	}
-	if p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && canMergeRework(sl) &&
-		(snap == nil || snap.Repo != sl.PR.Repo || snap.Number != sl.PR.Number) {
-		pr, err := p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
+	replacement := false
+	if p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && (deferred || canMergeRework(sl)) && !matchesMergePR(sl, snap) {
+		var pr *PullRequest
+		pr, err = p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
+		var observed *Snapshot
+		if deferred {
+			observed = res.cacheMergeIdentity(sl, pr, err).snap
+		}
 		if err != nil {
 			res.repoError(sl.PR.Repo, fmt.Sprintf("%s %s#%d", sl.ID, sl.PR.Repo, sl.PR.Number), err)
 			return
 		}
-		if pr != nil && pr.State == PRMerged {
+		if deferred {
+			if observed == nil {
+				return
+			}
+			switch observed.State {
+			case PROpen, PRMerged:
+				snap, discovered = observed, false
+			case PRClosed:
+				replacement = snap != nil && snap.State == PROpen
+				if !replacement {
+					snap, discovered = observed, false
+				}
+			default:
+				return
+			}
+		} else if pr != nil && pr.State == PRMerged {
 			snap = &pr.Snapshot
 		}
+	}
+	if deferred && !replacement && sl.PR != nil && snap != nil && !matchesMergePR(sl, snap) {
+		return
 	}
 	if reader, ok := p.Source.(RequiredCheckReader); ok && snap != nil && snap.State == PROpen {
 		if err := reader.RequiredChecks(ctx, snap); err != nil {
@@ -389,7 +430,8 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
-	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
+	reconciled = ok && !merged && !replacement
+	if !deferred && !merged && (sl.MergeAsk != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, res)
 	}
 }
@@ -596,6 +638,18 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 	if sl.PR == nil {
 		return
 	}
+	_, gated := res.mergeObservations[sliceID]
+	if gated && (sl.MergeHold != nil || sl.MergeHoldRecheck || !matchesMergeHead(sl, snap)) {
+		return
+	}
+	if !gated || !res.mergeSettings[sl.Workstream].LandOlderFirst {
+		for _, ws := range board.Workstreams {
+			if ws.Name == sl.Workstream && ws.Merge.LandOlderFirst {
+				p.withdrawMergeAsk(ctx, sl, "merge hold evaluation deferred after settings change", res)
+				return
+			}
+		}
+	}
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}
 	if snap == nil || snap.Repo != req.Repo || snap.Number != req.Number {
 		req.Reason = "PR not found"
@@ -681,8 +735,11 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 			res.Errors = append(res.Errors, action.String()+": "+err.Error())
 			return merged, false
 		}
-		if action.Event == "human-review" {
+		if action.Event == "human-review" || action.Event == "merge-hold" {
 			res.Notes = append(res.Notes, out.Notes...)
+		}
+		if out.Duplicate && (action.Event == "merge-hold" || action.Event == "merge-hold-lifted") {
+			return merged, false
 		}
 		if out.Duplicate && action.Event == "changes-requested" {
 			res.Notes = append(res.Notes, action.Request.SliceID+": the change request from "+action.Request.By+" on this head was already acted on; waiting for them to review again")

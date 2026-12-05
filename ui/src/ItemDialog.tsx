@@ -6,7 +6,7 @@ import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
 import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
-import { amendActions, nextStep, proposalText, shellArg } from './nextStep';
+import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
@@ -185,9 +185,9 @@ function Details({ item, lookup, events, selection, actions }: {
           })}
         </Box>}
         {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
-        {slice.pr && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_ask} /> · {slice.pr.checks_recorded ?
+        {slice.pr && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_hold ? undefined : slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
-          {slice.merge_ask && ` · Ready to merge · for @${slice.merge_ask.owner}`}</Typography>}
+          {slice.merge_hold ? ` · ${mergeHoldText(slice.merge_hold)}` : slice.merge_ask && ` · Ready to merge · for @${slice.merge_ask.owner}`}</Typography>}
         {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography variant="body2" color="text.secondary">Last run: {slice.last_run_id}</Typography>}
       </Box>;
     })}</Box> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>

@@ -55,6 +55,9 @@ func (s *mcpSession) mergeTarget(ctx context.Context, client api.Client, actor s
 	if slice == nil || slice.PR == nil || slice.MergeAsk == nil || slice.MergeAsk.ID != flag.ID {
 		return flag, github.MergeTarget{}, fmt.Errorf("ask %s is not the current merge ask for a recorded PR", flag.ID)
 	}
+	if slice.MergeHold != nil {
+		return flag, github.MergeTarget{}, fmt.Errorf("%s", slice.MergeHold.Status())
+	}
 	pr := slice.PR
 	if slice.Status != flow.SliceApproved || pr.HeadSHA == "" || pr.HeadSHA != pr.ApprovedSHA {
 		return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "the current recorded PR head is not approved"}

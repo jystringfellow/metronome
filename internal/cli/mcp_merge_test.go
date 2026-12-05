@@ -185,6 +185,7 @@ func TestMCPMergePinsTrackerApproval(t *testing.T) {
 		mutate func(*api.Board)
 	}{
 		{"recorded approval mismatch", false, func(board *api.Board) { board.Slices[0].PR.ApprovedSHA = strings.Repeat("a", 40) }},
+		{"held despite an open ask", false, func(board *api.Board) { board.Slices[0].MergeHold = &flow.MergeHold{WaitsOnPR: 6} }},
 		{"recorded target changed", true, func(board *api.Board) { board.Slices[0].PR.Number++ }},
 		{"required AI policy changed", true, func(board *api.Board) { board.Workstreams[0].Review.RequiredAIReviewers = []string{"review-bot"} }},
 	} {
@@ -258,6 +259,106 @@ func TestMCPMergeAskRefusals(t *testing.T) {
 				t.Fatal("ineligible merge accessed GitHub")
 			}
 		})
+	}
+	for _, event := range []string{"merge-hold", "merge-ready"} {
+		for _, phase := range []string{"prepare", "confirm"} {
+			t.Run(event+"/"+phase, func(t *testing.T) {
+				scenario, request := mergeHoldWriteFixture(t)
+				client := api.Client{BaseURL: scenario.env.serverURL(), HTTP: scenario.env.http, Actor: "github"}
+				withdraw := func(ctx context.Context) error {
+					return client.Post(ctx, "/v1/github/"+event, "withdraw-ask", request, nil)
+				}
+				var before int64
+				var logs string
+				if phase == "prepare" {
+					if err := withdraw(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					before = scenario.engine.LastSeq()
+				}
+				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					if phase != "confirm" {
+						t.Error("withdrawn ask should not reach confirmation")
+						return nil, fmt.Errorf("unexpected confirmation")
+					}
+					if err := withdraw(ctx); err != nil {
+						t.Errorf("withdraw during confirmation: %v", err)
+						return nil, err
+					}
+					before, logs = scenario.engine.LastSeq(), scenario.fake.log(t)
+					return acceptMCP(ctx, req)
+				}}, mcpArgs("pat", "--write")...)
+				peer.fails("merge_pr", scenario.args)
+				if before == 0 || (phase == "confirm" && logs == "") {
+					t.Fatal("did not exercise withdrawal at the requested phase")
+				}
+				assertNoWrite(t, scenario, before)
+				if scenario.fake.log(t) != logs {
+					t.Fatal("withdrawn merge ask accessed GitHub")
+				}
+			})
+		}
+	}
+}
+
+func mergeHoldWriteFixture(t *testing.T) (writeScenario, api.GitHubRequest) {
+	t.Helper()
+	env, eng := newWriteEnv(t)
+	ctx := t.Context()
+	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+	for index, number := range []int{6, 7} {
+		item := fmt.Sprintf("I%d", index+1)
+		id := item + ".1"
+		check(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-" + item, Title: item, Owner: "pat",
+			Slices: []flow.SliceSpec{{Title: item, Repo: "acme/app", Approvers: []string{"rev"}}}}}))
+		check(eng.StartPlan(ctx, "pat", "", "", item))
+		check(eng.ApprovePlan(ctx, "pat", "", item, nil))
+		check(eng.Claim(ctx, "runner", "", "runner", "", id))
+		check(eng.Submit(ctx, "runner", "", fmt.Sprintf("R%d", index+1), "feature-"+item))
+		check(eng.PROpened(ctx, "github", "", id, "acme/app", number, mcpMergeHead))
+		check(eng.ChecksCompleted(ctx, "github", "", id, mcpMergeHead, true))
+		check(eng.ReadyForReview(ctx, "github", "", id))
+	}
+	on := true
+	check(eng.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{LandOlderFirst: &on}))
+	check(eng.PRApproved(ctx, "github", "", "I2.1", mcpMergeHead, "rev"))
+	check(eng.MergeReadiness(ctx, "github", "seed-merge-ask", "I2.1", "acme/app", 7, mcpMergeHead, "", true, ""))
+	flags := env.board().Flags
+	if len(flags) != 1 || flags[0].Ask != flow.AskMerge {
+		t.Fatalf("no open merge ask: %+v", flags)
+	}
+	ask := flags[0].ID
+	return writeScenario{env: env, engine: eng, fake: setupFakeMergeGH(t), target: ask, args: map[string]any{"ask_id": ask}},
+		api.GitHubRequest{SliceID: "I2.1", Repo: "acme/app", Number: 7, HeadSHA: mcpMergeHead, WaitsOnSlice: "I1.1", WaitsOnPR: 6, AfterAskID: ask}
+}
+
+func TestMergeHoldBoardAndReleaseCLI(t *testing.T) {
+	scenario, request := mergeHoldWriteFixture(t)
+	client := api.Client{BaseURL: scenario.env.serverURL(), HTTP: scenario.env.http, Actor: "github"}
+	if err := client.Post(t.Context(), "/v1/github/merge-hold", "publish-hold", request, nil); err != nil {
+		t.Fatal(err)
+	}
+	output := scenario.env.ok("pat", "board")
+	if !strings.Contains(output, "merge held: waits on #6") || strings.Contains(output, "ready to merge") {
+		t.Fatal(output)
+	}
+	if output, code := scenario.env.run("pat", "merge-hold", "release", "I2.1"); code == 0 {
+		t.Fatalf("non-manager released hold: %s", output)
+	}
+	t.Setenv("METRONOME_TOKEN", "operator-token")
+	t.Setenv("METRONOME_RUN_TOKEN", "mrt_inherited")
+	scenario.env.url = "https://metronome.test"
+	transport := scenario.env.http.Transport
+	scenario.env.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/slices/I2.1/merge-hold/release" && req.Header.Get("Authorization") != "Bearer operator-token" {
+			t.Fatal("release did not use operator credentials")
+		}
+		return transport.RoundTrip(req)
+	})
+	scenario.env.ok("operator", "merge-hold", "release", "I2.1")
+	board := scenario.env.ok("operator", "board", "--json")
+	if strings.Contains(board, `"merge_hold"`) || strings.Contains(board, "MergeHoldBypassHead") {
+		t.Fatal(board)
 	}
 }
 
