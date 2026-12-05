@@ -348,7 +348,28 @@ pills and slices and asks as inset bordered list cards.
   `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
   seven days, stored in canonical form. Both fields independently resolve from workstream override to
   `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
-  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
+  In the same workstream and repo, a newer PR waits on the oldest applicable open PR that is GitHub
+  `DIRTY`/conflicting or in tracker `conflicts_with_base` rework. Exact changed-path overlap (including
+  both names of a rename) is a conservative proxy for conflicts. The poller brackets paginated path
+  reads with live PR identity, open state, head, changed-file count and base-ref checks. Missing file
+  sources or counts, incomplete files or rename data, stale heads and uncertain blocker observations
+  cannot prove safety. Disjoint PRs can proceed through the ordinary readiness checks.
+  A hold is recorded against the newer head and closes its merge ask atomically. If safety is uncertain
+  and a hold cannot be recorded, the poller retries withdrawal via a merge-unready fact, never ready.
+  If neither write succeeds, tracker state is unchanged until a later write succeeds. MCP refuses held
+  or withdrawn asks before GitHub access and without writing to the tracker.
+  A hold lifts when the blocker merges, its recorded PR is confirmed closed, it resolves or becomes
+  disjoint, the held PR merges, or the setting is disabled. A replacement on the branch does not
+  establish the recorded PR's state; the poller checks it by PR identity. Observed Dropped/Done blockers
+  are also terminal defensively; DropPlan is still Planning-only. Shifting blockers does not extend the hold.
+  When a blocker merges, the tracker lifts the active hold but retains its deadline until the poller
+  checks for another blocker. A confirmed clear head ends that hold episode; no merge ask opens while
+  that recheck is pending.
+  Timeout or an authorized operator/workstream-owner release bypasses a hold for that head only,
+  even if incomplete changed paths caused the hold. Failed target head validation still blocks readiness. Use
+  `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release`, not a run token or
+  browser board action. A new head or parking clears the hold and bypass. An ordinary lift does not reopen
+  an ask. The board API, CLI and UI show `waits on #A`; GitHub polling health counts active holds.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.

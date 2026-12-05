@@ -241,6 +241,9 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
+	WaitsOnPR     int                  `json:"waits_on_pr,omitempty"`
+	WaitsOnSlice  string               `json:"waits_on_slice,omitempty"`
+	SliceVersion  int                  `json:"slice_version,omitempty"`
 	ReviewHoldGen *int                 `json:"review_hold_gen,omitempty"`
 	BaseSHA       string               `json:"base_sha,omitempty"`
 	Attempt       int                  `json:"attempt,omitempty"`
@@ -540,6 +543,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
 	}))
+	mux.HandleFunc("POST /v1/slices/{id}/merge-hold/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.ReleaseMergeHold(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	}))
 	mux.HandleFunc("POST /v1/github/observe-prs", command(func(r *http.Request, c call, req PRObservationRequest) (flow.Result, error) {
 		return eng.ObservePRs(r.Context(), c.actor, c.requestID, req)
 	}))
@@ -577,7 +583,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 				SliceID: req.SliceID, AskIDs: req.AskIDs, TargetRepo: req.TargetRepo, TargetNumber: req.TargetNumber, TargetHead: req.TargetHead, Reason: req.Reason,
 			})
 		case "merge-ready":
+			if !req.Success && req.AfterAskID != "" {
+				return eng.WithdrawMergeAsk(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.AfterAskID, req.Reason)
+			}
 			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.URL, req.Success, req.Reason)
+		case "merge-hold":
+			return eng.SetMergeHold(ctx, c.actor, c.requestID, req.SliceID, flow.MergeHold{
+				Repo: req.Repo, PRNumber: req.Number, HeadSHA: req.HeadSHA, WaitsOnPR: req.WaitsOnPR, WaitsOnSlice: req.WaitsOnSlice, Reason: req.Reason,
+			})
+		case "merge-hold-lifted":
+			return eng.LiftMergeHold(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.SliceVersion, req.Reason)
 		case "branch-update":
 			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.BaseSHA, req.Attempt)
 		case "checks-rerun":

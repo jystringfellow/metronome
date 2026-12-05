@@ -166,6 +166,12 @@ func (s *State) SliceView(id string) Slice {
 		sl.CommandTracking = &tracking
 	}
 	sl.ItemDependencies = s.ItemDependencies(id)
+	if sl.MergeHold != nil {
+		hold := *sl.MergeHold
+		sl.MergeHold = &hold
+	}
+	sl.MergeHoldRecheck = sl.mergeHoldHandoff != nil
+	sl.mergeHoldHandoff = nil
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {

@@ -114,7 +114,7 @@ func TestLinkedPRsRejectIncompleteResponses(t *testing.T) {
 }
 
 func TestGHPRAndLabelledPRArguments(t *testing.T) {
-	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",baseRefOid,changedFiles,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
+	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",baseRefOid,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
 	list := []string{"pr", "list", "--repo", "acme/app", "--label", "adopt", "--state", "open", "--limit", "1000", "--json", "number,isCrossRepository,labels"}
 	gh, check := exchanges(t, []ghExchange{
 		{args: view, response: `{"number":12,"state":"OPEN","headRefOid":"abc","reviewDecision":"REVIEW_REQUIRED","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export"}`},

@@ -34,7 +34,8 @@ type LoopStatus struct {
 	StoppedAt     time.Time `json:"stopped_at,omitzero"`
 	NextRunAt     time.Time `json:"next_run_at,omitzero"`
 
-	SlackAsks *SlackAskStatus `json:"slack_asks,omitempty"`
+	SlackAsks  *SlackAskStatus `json:"slack_asks,omitempty"`
+	MergeHolds int             `json:"merge_holds"`
 }
 
 type SlackAskStatus struct {
@@ -233,6 +234,18 @@ func (r *Reporter) SlackAskCounts(status SlackAskStatus) {
 	r.update(func(loop *LoopStatus) { loop.SlackAsks = &status })
 }
 
+func (r *Reporter) MergeHoldCount(count int) bool {
+	if r == nil || r.health == nil {
+		return false
+	}
+	var hadHolds bool
+	r.update(func(loop *LoopStatus) {
+		hadHolds = loop.MergeHolds > 0
+		loop.MergeHolds = count
+	})
+	return hadHolds
+}
+
 func (r *Reporter) Succeeded(summary string) {
 	r.record(summary, nil, "healthy")
 }
@@ -323,6 +336,9 @@ func (r *Reporter) finish(now time.Time, delay time.Duration, err error) (stoppe
 			applyOutcome(s, now.UTC(), r.summary, "", "healthy")
 		case !r.failed || s.LastError != message:
 			applyOutcome(s, now.UTC(), "", message, "failing")
+			if s.Kind == "github_poll" && r.summary != "" {
+				s.Summary = r.summary
+			}
 		}
 	})
 	return stopped

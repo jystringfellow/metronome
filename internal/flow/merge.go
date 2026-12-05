@@ -103,9 +103,12 @@ func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validati
 	if p.HoldTimeout != nil {
 		duration, err := time.ParseDuration(*p.HoldTimeout)
 		if err != nil || duration <= 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
-			return settings, fail(CodeInvalid, "invalid hold_timeout: must be a whole-second duration from 1s to 168h")
+			if issues.Add(validation.Path(path, "hold_timeout"), fail(CodeInvalid, "invalid hold_timeout: must be a whole-second duration from 1s to 168h")) {
+				return settings
+			}
+		} else {
+			settings.HoldTimeout = duration.String()
 		}
-		settings.HoldTimeout = duration.String()
 	}
 	if settings.OnConflict != "rework" && settings.OnConflict != "ignore" {
 		if issues.Add(validation.Path(path, "on_conflict"), fail(CodeInvalid, "invalid on_conflict")) {
@@ -145,6 +148,9 @@ func (e *Engine) SetMergeSettings(ctx context.Context, actor, requestID, workstr
 		}
 		if own, changed := settingsUpdate(mergeFields, ws.OwnMerge, partial, before, settings); changed {
 			d.emit(EvWorkstreamMergeSet, mergeSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			if before.LandOlderFirst && !settings.LandOlderFirst {
+				d.liftWorkstreamMergeHolds(workstream)
+			}
 		}
 		return nil
 	})
@@ -287,12 +293,24 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 }
 
 func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason string) (Result, error) {
+	return e.mergeReadiness(ctx, actor, requestID, sliceID, repo, number, headSHA, link, ready, reason, "")
+}
+
+func (e *Engine) WithdrawMergeAsk(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, askID, reason string) (Result, error) {
+	return e.mergeReadiness(ctx, actor, requestID, sliceID, repo, number, headSHA, "", false, reason, askID)
+}
+
+func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason, askID string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)
 		}
 		it := d.s.Items[sl.ItemID]
+		open := d.s.lastAsk(sl.ID, AskMerge)
+		if askID != "" && (sl.PR == nil || sl.PR.HeadSHA != headSHA || open == nil || open.Closed || open.ID != askID) {
+			return nil
+		}
 		sub := Subject{Kind: SubjectSlice, ID: sl.ID}
 		if sl.Status == SliceMerged || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
 			switch {
@@ -309,7 +327,6 @@ func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		if sl.PR == nil || sl.PR.Repo != repo || sl.PR.Number != number {
 			return fail(CodeConflict, "PR %s#%d is not the recorded PR for slice %s", repo, number, sliceID)
 		}
-		open := d.s.lastAsk(sl.ID, AskMerge)
 		if ready {
 			reason = d.mergeReadinessBlocker(sl, it, headSHA)
 			if reason == "" {
@@ -350,6 +367,10 @@ func mergePRLink(link, base, repo string, number int) string {
 
 func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) string {
 	switch {
+	case sl.MergeHold != nil:
+		return sl.MergeHold.Status()
+	case sl.mergeHoldHandoff != nil:
+		return "merge hold awaiting blocker recheck"
 	case sl.Status != SliceApproved || headSHA == "" || sl.PR.HeadSHA != headSHA || sl.PR.ApprovedSHA != headSHA:
 		return "no longer ready: the current head is not approved"
 	case !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen:

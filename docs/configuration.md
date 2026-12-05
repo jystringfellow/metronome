@@ -299,7 +299,19 @@ for chart checks and image upgrades.
   `land_older_first` is a boolean (default `false`). When enabled, `conflicts_with_base` rework runs first
   within that workstream, oldest by first PR observation, then by PR number. `hold_timeout` is a Go duration
   string (default `4h0m0s`), from `1s` through `168h` in whole seconds, stored in canonical form.
-  Slice 1 accepts and stores `hold_timeout`; merge-hold enforcement arrives in Slice 2.
+  Within the same workstream and repo, newer PRs wait when their changed paths overlap an older GitHub
+  `DIRTY`/conflicting PR or one in tracker `conflicts_with_base` rework. The poller checks both heads
+  before and after reading their files, including both names of renames. Missing sources or incomplete
+  evidence do not permit a merge ask. The timeout starts with the first hold on a head and does not reset
+  when its blocker changes, including when the original blocker merges and another takes its place.
+  Timeout and `metronome merge-hold release SLICE_ID` bypass that head only,
+  including holds caused by incomplete paths; failed validation of the target head still blocks readiness.
+  A workstream owner or operator can also release through `POST /v1/slices/{id}/merge-hold/release`, never
+  with a run token. The poller lifts holds on a confirmed merge, closure, conflict resolution or path
+  disjointness, or when the setting turns off; observed Dropped or Done blockers are terminal defensively.
+  Holds close open merge asks. If a hold cannot be recorded, the poller sends a fallback withdrawal;
+  if neither write succeeds, tracker state remains unchanged. The board API, CLI and UI show the blocker
+  and polling health counts active holds.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.

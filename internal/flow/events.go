@@ -1146,6 +1146,33 @@ func (s *State) apply(e Event) error {
 			sl.Resume = ResumeAskTimedOut
 		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview, sl.Front, sl.StalledAt = SliceQueued, false, false, true, time.Time{}
+		sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead = nil, nil, ""
+		sl.Version++
+	case EvMergeHoldSet:
+		var fact mergeHoldSet
+		if err := json.Unmarshal(e.Data, &fact); err != nil {
+			return err
+		}
+		sl := s.Slices[fact.SliceID]
+		if sl == nil {
+			return errUnknown("slice", fact.SliceID)
+		}
+		sl.MergeHold, sl.mergeHoldHandoff = &fact.Hold, nil
+		sl.Version++
+	case EvMergeHoldLifted:
+		var fact mergeHoldLifted
+		if err := json.Unmarshal(e.Data, &fact); err != nil {
+			return err
+		}
+		sl := s.Slices[fact.SliceID]
+		if sl == nil {
+			return errUnknown("slice", fact.SliceID)
+		}
+		sl.mergeHoldHandoff = nil
+		if fact.KeepLifetime {
+			sl.mergeHoldHandoff = sl.MergeHold
+		}
+		sl.MergeHold, sl.MergeHoldBypassHead = nil, fact.BypassHead
 		sl.Version++
 	case EvPROpened:
 		var p prOpened
@@ -1159,6 +1186,7 @@ func (s *State) apply(e Event) error {
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
 			sl.clearKeptApproval()
+			sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead = nil, nil, ""
 		}
 		if sl.PR != nil && sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
 			first = sl.PR.FirstSeenAt

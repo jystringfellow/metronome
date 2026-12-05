@@ -95,6 +95,7 @@ Workstreams:
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
+  merge-hold release SLICE_ID  release the merge hold for the current PR head
   workstream list [--group NAME] [--json]  limits and usage per workstream
   workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
@@ -469,6 +470,11 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.migrateStore(ctx, args)
 	case "board":
 		return a.board(ctx, args)
+	case "merge-hold":
+		if len(args) != 2 || args[0] != "release" || args[1] == "" {
+			return usagef("usage: merge-hold release SLICE_ID")
+		}
+		return a.post(ctx, "/v1/slices/"+url.PathEscape(args[1])+"/merge-hold/release", nil)
 	case "assign", "unassign":
 		return a.assign(ctx, cmd, args)
 	case "handoff":
@@ -919,7 +925,7 @@ func reviewReadLine(id string, note api.BoardReviewRead) string {
 
 func sliceStatus(sl flow.Slice, incomplete bool) string {
 	const incompleteReview = "review data incomplete"
-	if sl.MergeAsk != nil {
+	if sl.MergeAsk != nil && sl.MergeHold == nil {
 		status := "ready to merge"
 		if incomplete {
 			status += "; " + incompleteReview
@@ -928,6 +934,9 @@ func sliceStatus(sl flow.Slice, incomplete bool) string {
 	}
 	waits := append([]string{}, sl.WaitsOn...)
 	var parts []string
+	if sl.MergeHold != nil {
+		parts = append(parts, sl.MergeHold.Status())
+	}
 	for _, ref := range sl.WaitsOnItems {
 		waits = append(waits, "item "+ref)
 	}
@@ -1701,7 +1710,7 @@ func withReviewBudget[T any](source T, budget int) T {
 func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
 	source := withReviewBudget(a.prs, budget)
 	return github.Poller{Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
-		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), Skipped: skipped}
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
@@ -1716,14 +1725,25 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
 		}
 		held := heldReviewSummary(res.Held)
+		hadHolds := reporter.MergeHoldCount(res.MergeHolds)
+		var mergeHolds string
+		if res.MergeOrdering || res.MergeHolds > 0 || hadHolds {
+			mergeHolds = fmt.Sprintf("; %d merge holds", res.MergeHolds)
+			if res.MergeHolds == 1 {
+				mergeHolds = "; 1 merge hold"
+			}
+		}
 		if err != nil {
-			return fmt.Errorf("%w%s%s; first: %s", err, held, notice, res.Errors[0])
+			if mergeHolds != "" {
+				reporter.Summarize(strings.TrimPrefix(mergeHolds, "; "))
+			}
+			return fmt.Errorf("%w%s%s%s; first: %s", err, mergeHolds, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
 		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary + held + notice)
+		reporter.Summarize(summary + mergeHolds + held + notice)
 	}
 	return err
 }
@@ -1803,6 +1823,14 @@ func reviewSource(source github.Source) github.ReviewSource {
 func mergeSource(source github.Source) github.MergeSource {
 	merges, _ := source.(github.MergeSource)
 	return merges
+}
+
+func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeChangedFilesSource {
+	if files, ok := source.(github.MergeChangedFilesSource); ok {
+		return files
+	}
+	files, _ := adopt.(github.MergeChangedFilesSource)
+	return files
 }
 
 func (a *app) workstream(ctx context.Context, args []string) error {

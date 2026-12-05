@@ -43,7 +43,7 @@ func newCommandPoll(t *testing.T, ready bool) *commandPoll {
 	t.Helper()
 	test := &commandPoll{t: t, clock: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	now := func() time.Time { return test.clock }
-	test.engine = discoveryEngineWithClock(t, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
+	test.engine = discoveryEngineWithConfig(t, operatedConfig(), now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
 	test.snap = &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksPending}
 	test.reviews = settledReviews(test.snap)
 	test.reviews.now = now
