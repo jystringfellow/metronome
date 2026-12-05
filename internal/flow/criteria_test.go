@@ -377,6 +377,87 @@ func TestCriteriaIntakeDivergence(t *testing.T) {
 	}
 }
 
+// Source refresh must preserve owner revisions across withdrawal and restoration.
+func TestCriteriaRevisionSendBackRefresh(t *testing.T) {
+	for _, state := range []string{"planning", "ready", "restored"} {
+		t.Run(state, func(t *testing.T) {
+			h := newHarness(t, nil)
+			items := sourceItems(1)
+			items[0].Criteria = []string{"source"}
+			h.intake(items...)
+			h.approvedItemAt("I1", 1, 1)
+			h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1", 0, "owner criterion")))
+			metadata := h.item("I1").CriteriaMetadata
+			tiers, approvers := []int{1}, []string{"team"}
+			h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &approvers}))
+			if state != "planning" {
+				h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Plan: intp(0)}))
+			}
+			h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "revise plan"))
+			check := func(stale bool) {
+				t.Helper()
+				it := h.item("I1")
+				if !reflect.DeepEqual(it.CriteriaMetadata, metadata) || !reflect.DeepEqual(it.Criteria, []string{"owner criterion"}) || !it.PlanSentBack || it.SendBackReason != "revise plan" || it.SendBackReasonStale != stale || it.PlanConfirmedTier {
+					t.Fatalf("refresh changed revision or send-back context: %+v", it)
+				}
+				h.eng.View(func(s *flow.State) {
+					if _, allowed := s.Workstreams["default"].MergeSettings().ApprovalKind(*s.Items["I1"], s.Workstreams["default"].ReviewSettings(), nil, "team[bot]", "Bot", false); allowed {
+						t.Fatal("refresh restored delegated approval authority")
+					}
+				})
+				before := h.item("I1")
+				h.eng = h.reload()
+				if !reflect.DeepEqual(before, h.item("I1")) {
+					t.Fatal("refresh replay differs")
+				}
+			}
+			if state == "restored" {
+				wantEventTypes(t, h.intake(), flow.EvItemShelved)
+				result := h.intake(items...)
+				wantEventTypes(t, result, flow.EvItemRestored)
+				wantNote(t, result, "diverge")
+				check(false)
+			}
+			result := h.intake(items...)
+			wantEventTypes(t, result)
+			wantNote(t, result, "diverge")
+			check(false)
+			items[0].Title, items[0].Details, items[0].Labels = "new title", "new details", []string{"example"}
+			wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+			if it := h.item("I1"); it.Title != items[0].Title || it.Details != items[0].Details || !reflect.DeepEqual(it.Labels, items[0].Labels) {
+				t.Fatal(it)
+			}
+			check(false)
+			items[0].Intent = "new intent"
+			wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+			check(true)
+			items[0].Intent = ""
+			wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+			check(true)
+			h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Plan: intp(2)}))
+			claim, ok := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(ctx(), "planner", "", "planner", "default", "I1")))
+			if !ok {
+				t.Fatal("missing planning claim")
+			}
+			brief := issuedDependencyBrief(h, claim.RunID)
+			if !reflect.DeepEqual(brief.Item.CriteriaMetadata, metadata) || !reflect.DeepEqual(brief.Item.Criteria, []string{"owner criterion"}) {
+				t.Fatal(brief)
+			}
+			h.eng.View(func(s *flow.State) {
+				history, ok := s.PlanHistoryOf(claim.RunID)
+				if !ok || !history.SendBackReasonStale || history.SendBackReason != "revise plan" {
+					t.Fatal(history)
+				}
+			})
+			h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", []flow.SliceSpec{{Title: "Replacement", Repo: "acme/app"}}))
+			h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "new reason"))
+			if it := h.item("I1"); it.SendBackReasonStale || it.SendBackReason != "new reason" || !reflect.DeepEqual(it.CriteriaMetadata, metadata) {
+				t.Fatal(it)
+			}
+		})
+	}
+}
+
 func TestCriteriaFirstPRObservationQueuesUnobservedRevisions(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)

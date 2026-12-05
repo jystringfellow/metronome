@@ -31,8 +31,8 @@ type env struct {
 
 func TestWorkstreamInheritCLI(t *testing.T) {
 	env := newEnv(t)
-	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                PLAN GATE\n" +
-		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s  always\n"
+	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                                                                PLAN GATE\n" +
+		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s,auto_tiers=[],approvers=,auto_merge_delay=10m0s  always\n"
 	if text := env.ok("operator", "workstream", "list"); text != wantText {
 		t.Fatalf("workstream list = %q", text)
 	}
@@ -516,6 +516,104 @@ func TestPlanGateFromTheCommandLine(t *testing.T) {
 	t.Cleanup(func() { _ = reopened.Close() })
 	if replayed := newEnvWithStore(t, reopened).board(); !reflect.DeepEqual(board, replayed) {
 		t.Fatalf("board after replay: %+v; want %+v", replayed, board)
+	}
+}
+
+func TestBoardRefreshedSinceSendBack(t *testing.T) {
+	e := newEnv(t)
+	client := api.Client{BaseURL: e.serverURL(), Actor: "pat", HTTP: e.http}
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	intake := func() {
+		t.Helper()
+		var result flow.Result
+		if err := client.Post(t.Context(), "/v1/backlog/intake", "", api.IntakeRequest{Workstream: "default", Items: &items}, &result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		if out := e.ok("pat", "board"); strings.Contains(out, "refreshed since send-back") != want {
+			t.Fatal(out)
+		}
+	}
+	intake()
+	slices := e.file("slices.json", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
+	e.ok("pat", "plan", "send-back", "I1", "--reason", "More detail")
+	check(false)
+	items[0].Intent = "Updated"
+	intake()
+	check(true)
+	e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1")
+	check(false)
+	e.ok("planner", "plan", "propose", "I1", "--run", "R1", "--slices", slices)
+	check(false)
+	e.ok("pat", "plan", "approve", "I1")
+	check(false)
+	e.ok("operator", "workstream", "set", "default", "--plan", "1")
+	items = append(items, flow.BacklogItem{Ref: "ACME-2", Title: "Import", Owner: "pat"})
+	intake()
+	e.ok("pat", "plan", "start", "I2")
+	e.ok("pat", "plan", "send-back", "I1", "--reason", "Try again")
+	check(false)
+	items[0].Criteria = []string{"New criterion"}
+	intake()
+	if item := e.board().Items[0]; item.Status != flow.ItemReady || !item.SendBackReasonStale {
+		t.Fatal(item)
+	}
+	check(true)
+}
+
+func TestIntakeAfterStallParkThroughCLI(t *testing.T) {
+	storage, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "metronome.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	clock := newRunClock()
+	e := newEnvWithClock(t, storage, clock)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Original", Criteria: []string{"Old criterion"}}}
+	intake := func() string {
+		t.Helper()
+		return e.ok("pat", "intake", "--workstream", "default", "--", "cat", e.file("source.json", api.BacklogRequest{Items: items}))
+	}
+	intake()
+	slices := e.file("slices.json", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("planner", "plan", "propose", "I1", "--slices", slices)
+	e.ok("pat", "plan", "approve", "I1")
+	before := e.board().Items[0]
+	items[0].Intent = "Updated while executing"
+	if out := intake(); strings.Contains(out, "item_updated") || !reflect.DeepEqual(before, e.board().Items[0]) {
+		t.Fatal(out, e.board().Items[0])
+	}
+	e.ok("pat", "plan", "send-back", "I1", "--reason", "Review the criterion")
+	clock.advance(flow.DefaultConfig().StallTimeout)
+	e.ok("pat", "tick")
+	if item := e.board().Items[0]; item.Status != flow.ItemReady || item.SendBackReasonStale || !item.PlanSentBack {
+		t.Fatal(item)
+	}
+	items[0].Intent = "Original"
+	items[0].Criteria = []string{"New criterion"}
+	if out := intake(); !strings.Contains(out, "item_updated") {
+		t.Fatal(out)
+	}
+	before = e.board().Items[0]
+	if !before.SendBackReasonStale || before.SendBackReason != "Review the criterion" || !before.PlanSentBack {
+		t.Fatal(before)
+	}
+	e = newEnvWithClock(t, storage, clock)
+	if !reflect.DeepEqual(before, e.board().Items[0]) {
+		t.Fatal("replay changed item", e.board().Items[0])
+	}
+	args := []string{"--request-id", "parked-brief", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1"}
+	brief := decodeBrief(t, e.ok("planner", append(args, "--json")...))
+	if !reflect.DeepEqual(brief["item"]["criteria"], []any{"New criterion"}) || brief["history"]["send_back_reason_stale"] != true || brief["history"]["send_back_reason"] != "Review the criterion" {
+		t.Fatal(brief)
+	}
+	if text := e.ok("planner", args...); !strings.Contains(text, "source changed since send-back") || !strings.Contains(text, "> Review the criterion") || !strings.Contains(text, "> New criterion") {
+		t.Fatal(text)
 	}
 }
 

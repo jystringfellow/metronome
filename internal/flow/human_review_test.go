@@ -93,6 +93,7 @@ func TestHumanReviewAskLifecycle(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h, req := reviewAskHarness(t)
+			h.eng.View(func(s *flow.State) { s.Slices[req.SliceID].Approvers = []string{"person"} })
 			h.raiseReview(req)
 			assertReviewAskInvariant(t, h.eng, req)
 			ask := h.inbox("pat")[0]

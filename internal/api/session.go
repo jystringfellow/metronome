@@ -206,6 +206,8 @@ func boardAction(r *http.Request) bool {
 		return false
 	}
 	switch group {
+	case "criteria":
+		return id == "revise" && action == "" && path == "revise"
 	case "items":
 		return action == "plan/approve" || action == "plan/send-back" || action == "assign" || action == "unassign"
 	case "flags":

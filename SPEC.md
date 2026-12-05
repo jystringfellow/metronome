@@ -36,7 +36,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /refine asks open questions and proposes a risk tier. /slice splits the item into one-session tasks. /spec writes acceptance criteria and a release hypothesis (what should change, measured how).
 - Context: intent.md, AGENTS.md and architecture notes, dependency map.
 - Exit gate: a human approves the plan and confirms the predicted tier, or the workstream's plan gate approves
-  a qualifying run-token proposal automatically. Slices are independent where possible.
+  a qualifying run-token proposal automatically. Both establish `Item.PlanConfirmedTier` for
+  `merge.auto_tiers`; automatic plan approval preserves confirmation while send-back clears it.
+  Adoption does not confirm a plan tier. For example, `plan_gate` with `human_from_tier: 2` composes
+  with `merge.auto_tiers: [0, 1]`. Execution and release gates still apply. Slices are independent where possible.
 - A proposal can carry up to 10 open decisions alongside its slices. Each has a question, an assumed answer,
   optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
   on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
@@ -205,7 +208,11 @@ pills and slices and asks as inset bordered list cards.
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
-  and tab). Ready intake mirrors details like intent; the briefs and board show them as source data.
+  and tab). Ready intake mirrors details like intent; idle Planning intake also refreshes title, intent,
+  details, criteria and labels when listed without a foreign claim, even while held or assigned.
+  An open planning run, proposal, approved plan or open item ask prevents Planning refresh.
+  Planning refresh preserves operational fields including rank, PRs, dependencies, started and takeover.
+  The briefs and board show the text as source data.
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
@@ -436,7 +443,8 @@ exists conflicts atomically. Exact request-ID retries use the original item, act
 Criteria revision (Decided). The current item owner can change acceptance criteria independently of the
 plan with `criteria revise ITEM|SLICE --revision N --reason TEXT`, `POST /v1/criteria/revise`, or confirmed
 person-only MCP `revise_criteria`. Operators acting under their own identity and run tokens cannot revise;
-existing verified act-as rules still apply. Item edits require Executing. Slice edits allow queued, running,
+existing verified act-as rules still apply. Owner board sessions may use the HTTP revision route with
+the configured Origin and board marker and a matching actor header when supplied. Item edits require Executing. Slice edits allow queued, running,
 flagged, stalled, submitted, pr_open, in_review and approved, on nonterminal items, without an amend hold.
 Merged slices and done/dropped items refuse. Notes, dependencies, approval and status do not change.
 
@@ -466,10 +474,12 @@ comment on retry. Newer revisions remain pending. Merge and item drop clear pend
 
 Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
 criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation
-becomes stale when criteria change; a fresh confirmation uses current criteria. CLI merge behavior is
-unchanged. Revised item criteria flow into release briefs and the verify ask; MCP sign-off displays and
-pins the current criteria and revision. Intake reports source divergence and preserves owner revisions,
-including after send-back into Ready.
+becomes stale when criteria change. Human-confirmed MCP `merge_pr` is the manual merge path; prepare
+again to review current criteria and obtain fresh confirmation. Revised item criteria flow into release
+briefs and the verify ask; MCP sign-off displays and pins the current criteria and revision. Intake
+reports source divergence and preserves owner revisions, including after send-back into Ready or idle
+Planning and after restoration. Permitted source updates
+continue to apply without changing revision attribution or history.
 
 An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
 queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
@@ -514,7 +524,10 @@ for replanning, not active answers on the board or in MCP; this history retires 
   Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
-  block send-back on started items. The next planner receives the reason, and later run proposals require
+  block send-back on started items. The next planner receives the reason, with `send_back_reason_stale`
+  when intake has changed intent or unprotected criteria on a Ready, restored or idle Planning item since send-back.
+  A source criteria difference rejected in favor of an owner revision does not mark the reason stale.
+  The marker persists until a new send-back; other text changes do not set it. Later run proposals require
   human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
   the next step for an open ask. If withdrawal is unavailable, an open automatic-approval notice in the
@@ -605,6 +618,7 @@ for replanning, not active answers on the board or in MCP; this history retires 
   conflict or behind rework do not wait for follow-up pages. Each activity read and each bounded snapshot
   review read allows 50 GraphQL calls by default,
   including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
+  Snapshot reads from `gh pr list` or `gh pr view` with at least 100 reviews are incomplete until verified.
   Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
   Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
   withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an
@@ -809,8 +823,8 @@ configured Origin and the board marker, never forwarded identity, and reject mix
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
 Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
-and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
-the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
+and to approve or send back plans, assign or unassign items, answer flags, and revise criteria as the item
+owner across workstreams under the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
 displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
@@ -866,9 +880,58 @@ Touchpoints by stage, with what the agent does while waiting and what happens wi
 
 ## 6. Risk tiers and approvals
 
-Scrutiny follows risk. Four tiers.
+Scrutiny follows risk. Four tiers. The tier defaults below describe the design. Current unset merge
+settings retain manual `AskMerge` behavior at every tier, including tier 0.
 
-- Tier 0 Routine: docs, copy, dependency patches, flagged-off code. Evidence: green tests, no findings. Automated approval, then a short hold (length Open), then auto-merge where the policy allows, once every PR of the item is approved. The human is notified. A veto before merge revokes the approval. A veto after merge opens a revert item in the expedite lane, because an approval cannot be revoked once the change has merged.
+Per-workstream merge policy (also accepted under `workstream_defaults.merge`):
+
+- `auto_tiers`: sorted unique integers in 0..3, default `[]`. Every tier, including tier 3, requires
+  explicit opt-in. Delegation applies only when `Item.PlanConfirmedTier` is true. Human plan approval
+  and `plan_gate` automatic approval both confirm the tier; send-back clears confirmation and adoption
+  leaves it false. `human_from_tier: 2` can therefore compose with `auto_tiers: [0, 1]`.
+- `approvers`: default `[]`, GitHub logins trimmed, lowercased, terminal `[bot]` removed, sorted and
+  deduplicated. Startup, config check, defaults canonicalization and runtime updates validate login
+  syntax locally: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and
+  single hyphens between alphanumeric groups. Leading, trailing and consecutive hyphens are refused.
+  There is no account-existence lookup. A valid misspelling never matches an approval.
+- `auto_merge_delay`: default `10m0s`, a positive whole-second Go duration from `1s` through `168h`,
+  stored canonically. This is separate from `merge.hold_timeout` (default `4h0m0s`), which bounds
+  land-older-first conflict holds.
+
+Each key inherits independently; an explicit empty list pins empty over inherited defaults. Workstream
+owners and instance operators can set these keys through `workstream set` or
+`POST /v1/workstreams/{name}/merge`; run tokens cannot. `--inherit merge.auto_tiers,merge.approvers`
+clears just those overrides.
+
+Approval evidence records `PR.ApprovedKind` and `ApprovedBy`. A `human` is a GitHub User passing
+`CanApprove`, with repository write, maintain or admin access verified by `GH.CanWrite`. A `delegate`
+is a configured `merge.approvers` identity on a plan-confirmed tier in `auto_tiers`; this exception
+can override `CanApprove` for approval eligibility, including identities also in `review.trusted_bots`
+or `review.required_ai_reviewers`. Their rework trust and required-review gates remain intact.
+Before recording a delegate approval or raising its merge ask, the poller requires complete current-head
+required AI reviews and no unresolved threads opened by those reviewers. Missing, stale or unread
+evidence cannot satisfy that gate. This additional delegate gate does not change legacy manual approvals.
+Both kinds must match the slice's named approvers when set. Non-delegate bots and Users without
+verified permission retain an empty, unverified kind for compatibility with the manual workflow.
+On non-auto or unconfirmed tiers a listed identity can approve only as a verified write-access User
+passing `CanApprove`. With both policy lists unset, polling makes no additional permission calls
+and preserves today's manual approval and merge asks. Old approval events replay as unverified.
+
+`merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
+skips the merge click once automated execution is available. All existing gates remain: green checks,
+complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
+One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
+that count in GitHub rules. Interim implementation: policy and eligibility are available, but veto hold
+lifecycle and automated merge execution arrive in later slices; a person still merges every PR.
+Runner credentials must not approve PRs; GitHub also blocks PR author self-approval.
+
+The human-confirmed MCP `merge_pr` uses complete live review evidence rather than recorded approval kind.
+It accepts a configured eligible delegate when GitHub requires zero human approvals, respecting the
+slice's named approvers. Unlisted bots cannot supply this approval. Required human counts come from
+live people counts and cannot be replaced by delegates. Effective delegates are pinned in confirmation;
+removing a delegate or its auto tier requires fresh consent and prevents the merge write.
+
+- Tier 0 Routine: docs, copy, dependency patches, flagged-off code. Evidence: green tests, no findings. Automated approval, then a short hold (Default 10m), then auto-merge where the policy allows, once every PR of the item is approved. The human is notified. A veto before merge revokes the approval. A veto after merge opens a revert item in the expedite lane, because an approval cannot be revoked once the change has merged.
 - Tier 1 Standard: a contained feature or fix behind a flag. Evidence: green tests, confidence report, no blocking findings. Automated approval in active mode. Auto-merge is off at this tier. The human skims ranked findings and merges.
 - Tier 2 Sensitive: shared services, schema changes, user-facing behavior. Evidence: full evidence plus UAT. The reviewer runs in shadow mode. One named approver reads the diff and approves.
 - Tier 3 Critical: auth, payments, data migrations, public API. Evidence: full evidence, UAT, and a rollback rehearsal. Always-human guards. Two approvers, one a domain owner, with a staged rollout.
@@ -1190,6 +1253,7 @@ Rules:
 
 Default (validate):
 
+- Tier 0 hold length before auto-merge: Default 10m (`merge.auto_merge_delay`).
 - WIP limits 10, 3, 5, 8, 2, per workstream, and 2 PRs in review per approver. Validate by watching idle time and queue age for a month.
 - Fixer pass cap of 3. Track how often a third pass succeeds.
 - Tier downgrade after 20 clean releases. Compare with rollback and escape rates.
@@ -1202,7 +1266,6 @@ Default (validate):
 
 Open (decide):
 
-- Tier 0 hold length before auto-merge.
 - Heartbeat and lease length, and the stall timeout.
 - Bundle size budget for layers other than review feedback.
 - Merge order across repos for items with several PRs.

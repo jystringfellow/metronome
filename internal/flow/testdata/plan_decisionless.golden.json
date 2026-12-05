@@ -148,6 +148,7 @@
   ],
   {
     "criteria_revision": 0,
+    "plan_confirmed_tier": false,
     "pr_check": 1,
     "workstream": "default",
     "id": "I1",
@@ -182,6 +183,7 @@
   },
   {
     "criteria_revision": 0,
+    "plan_confirmed_tier": false,
     "last_plan_run_id": "R1",
     "proposal_run": "R1",
     "proposal_runner": "laptop",
@@ -220,6 +222,7 @@
   },
   {
     "criteria_revision": 0,
+    "plan_confirmed_tier": true,
     "plan_approved_by": "pat",
     "last_plan_run_id": "R1",
     "proposal_run": "R1",

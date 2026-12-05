@@ -504,6 +504,25 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 		t.Fatal("changed retry did not conflict after replay", err)
 	}
 	must(eng.SendBackPlan(ctx, "pat", "", "I1", "replace baseline"))
+	source := []flow.BacklogItem{{Ref: "acme#1", Title: "Updated example", Owner: "pat", Criteria: []string{"source disagrees"}, PredictedTier: &tier}}
+	refresh := must(eng.IntakeBacklog(ctx, "pat", "", "default", source))
+	if len(refresh.Events) != 1 || len(refresh.Notes) == 0 {
+		t.Fatal("expected source refresh with divergence notice", refresh)
+	}
+	eng.View(func(s *flow.State) {
+		it := s.ItemView("I1")
+		if it.Status != flow.ItemPlanning || it.PlanConfirmedTier || it.SendBackReasonStale || it.CriteriaRevision != 1 || it.CriteriaRevisedBy != "pat" || it.CriteriaRevisedReason != "correct" || len(it.CriteriaHistory) != 1 || !reflect.DeepEqual(it.Criteria, []string{"release criterion"}) {
+			t.Fatal("source refresh lost owner revision or changed confirmation", it)
+		}
+	})
+	checkpoint()
+	source[0].Intent = "Updated intent"
+	must(eng.IntakeBacklog(ctx, "pat", "", "default", source))
+	eng.View(func(s *flow.State) {
+		if it := s.ItemView("I1"); !it.SendBackReasonStale || it.SendBackReason != "replace baseline" || it.PlanConfirmedTier {
+			t.Fatal(it)
+		}
+	})
 	checkpoint()
 	must(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs, []flow.PlanDecision{{Question: "Format?", Assumed: "text", Affects: []int{1}}}, ""))
 	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))

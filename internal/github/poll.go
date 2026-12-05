@@ -71,6 +71,7 @@ type PollResult struct {
 	Coverage                  []Coverage
 	missing                   map[string]bool
 	settings                  map[string]flow.ReviewSettings
+	items                     map[string]flow.Item
 	itemOwners                map[string]string
 	permissions               map[string]bool
 }
@@ -89,9 +90,11 @@ func (res *PollResult) reviewSettings(board api.Board) {
 }
 
 func (res *PollResult) readItemOwners(board api.Board) {
+	res.items = make(map[string]flow.Item, len(board.Items))
 	res.itemOwners = make(map[string]string, len(board.Items))
 	for _, item := range board.Items {
 		res.itemOwners[item.ID] = item.Owner
+		res.items[item.ID] = item
 	}
 }
 
@@ -397,7 +400,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		if p.Reviews != nil && inReview {
 			if read.captured {
-				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res))
+				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res), res.items[sl.ItemID])
 				p.reportHumanReview(sl, snap, &read, decision, res)
 				if decision.Verdict != nil {
 					p.recordActions(ctx, []Action{*decision.Verdict}, res)
@@ -410,7 +413,10 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			if recovering && p.Reviews != nil && sl.TracksReviewCommands(snap.Repo, snap.Number) && (read.Truncated || !read.captured) {
 				observed.ReviewsIncomplete = true
 			}
-			verdicts, verdictNotes := reconcileInPhase(sl, &observed, settings, review, false, phaseVerdicts)
+			verdicts, verdictNotes := reconcileInPhase(sl, &observed, settings, review, false, phaseVerdicts, approvalPolicy{
+				item: res.items[sl.ItemID], merge: settings, review: review, canWrite: p.canWrite(ctx, snap.Repo, res),
+				requiredReviewReady: HumanReviewReadiness(review, settings, &observed, &read).Readiness == ReadinessReady,
+			})
 			res.Notes = append(res.Notes, verdictNotes...)
 			p.recordActions(ctx, verdicts, res)
 		}
@@ -544,6 +550,9 @@ func CachedReviewPermission(ctx context.Context, source ReviewSource, repo strin
 		key := strings.ToLower(repo + "/" + login)
 		if value, ok := permissions[key]; ok {
 			return value, nil
+		}
+		if source == nil {
+			return false, fmt.Errorf("review permission source unavailable")
 		}
 		value, err := source.CanWrite(ctx, repo, login)
 		if err == nil {

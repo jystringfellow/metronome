@@ -121,7 +121,9 @@ and restores local Me wherever anonymous reads are allowed.
 Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events`, `/v1/workstreams` and individual proposals at
 `/v1/proposals/{id}` subject to proposal visibility. Only the addressee can confirm or decline a pending
 proposal using a board session. Sessions can also approve or
-send back plans, assign or unassign items, and answer flags, subject to existing command permissions.
+send back plans, assign or unassign items, answer flags, and revise criteria as the item owner, subject to
+existing command permissions. Criteria revisions use `POST /v1/criteria/revise` with the same Origin,
+board marker and actor matching rules.
 Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origin` equal to
 `auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an
 unmarked POST. Approval takes the `proposal_revision` shown in the board's `proposals` object. An old

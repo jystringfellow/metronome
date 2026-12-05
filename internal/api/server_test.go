@@ -188,6 +188,9 @@ func TestReleaseAPI(t *testing.T) {
 	if err := json.Unmarshal(claimResponse.Body.Bytes(), &executeClaim); err != nil || executeClaim.RunToken == "" {
 		t.Fatal(claimResponse.Body.String(), err)
 	}
+	for _, body := range []string{`{"auto_tiers":[1]}`, `{"approvers":["team"]}`, `{"auto_merge_delay":"1s"}`} {
+		request(http.MethodPost, "/v1/workstreams/default/merge", "", executeClaim.RunToken, body, http.StatusForbidden)
+	}
 	refused := request(http.MethodPost, "/v1/workstreams/default/release", "", executeClaim.RunToken, `{"claim_tiers":"none"}`, http.StatusForbidden)
 	var denial flow.Error
 	if err := json.Unmarshal(refused.Body.Bytes(), &denial); err != nil || denial.Code != flow.CodeForbidden {

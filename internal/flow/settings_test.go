@@ -258,7 +258,7 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 		if name == "example" {
 			wantLimits = limits
 		}
-		if !reflect.DeepEqual(view.Review, flow.DefaultReviewSettings()) || view.Merge != flow.DefaultMergeSettings() || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() || view.Limits != wantLimits {
+		if !reflect.DeepEqual(view.Review, flow.DefaultReviewSettings()) || !reflect.DeepEqual(view.Merge, flow.DefaultMergeSettings()) || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() || view.Limits != wantLimits {
 			t.Fatal(view)
 		}
 	}
@@ -363,6 +363,7 @@ func TestInheritedTrustedBotsAffectPRApproval(t *testing.T) {
 	h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "own", []flow.BacklogItem{{Ref: "EXAMPLE", Title: "example", Owner: "pat"}}))
 	for _, id := range []string{"I1", "I2"} {
 		h.approvedItem(id, 1)
+		h.eng.View(func(s *flow.State) { s.Slices[id+".1"].Approvers = nil })
 		h.toReview(h.claim("runner").SliceID)
 	}
 	approve := func(id string) (flow.Result, error) {
@@ -379,6 +380,7 @@ func TestInheritedTrustedBotsAffectPRApproval(t *testing.T) {
 	}
 	h.cfg.WorkstreamDefaults.Review.TrustedBots = nil
 	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) { s.Slices["I1.1"].Approvers = nil })
 	if got := h.ok(approve("I1.1")); len(got.Events) == 0 || got.Events[0].Type != flow.EvPRApproved {
 		t.Fatal(got)
 	}

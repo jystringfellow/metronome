@@ -139,6 +139,31 @@ func TestGHPRAndLabelledPRArguments(t *testing.T) {
 	check()
 }
 
+func TestPRReviewCoverage(t *testing.T) {
+	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",baseRefOid,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
+	for _, count := range []int{99, 100, 101} {
+		data := `{"number":12,"reviews":[` + strings.Repeat(`{},`, count-1) + `{}]}`
+		parsed, err := ParsePR("acme/app", []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gh, check := exchanges(t, []ghExchange{{args: view, response: data}})
+		fetched, err := gh.PR(t.Context(), "acme/app", 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pr := range []*PullRequest{parsed, fetched} {
+			if pr.ReviewsIncomplete != (count >= 100) || len(pr.Reviews) != count {
+				t.Fatalf("%d reviews: incomplete=%v, count=%d", count, pr.ReviewsIncomplete, len(pr.Reviews))
+			}
+			if count >= 100 && (pr.ReviewsGap.Part != "snapshot.reviews" || pr.ReviewsGap.Read != count || pr.ReviewsGap.Total != -1) {
+				t.Fatal(pr.ReviewsGap)
+			}
+		}
+		check()
+	}
+}
+
 func TestAdoptionForRefusals(t *testing.T) {
 	pr, err := ParsePR("acme/app", []byte(`{"number":12,"state":"OPEN","headRefOid":"abc","headRefName":"feature-x","headRepository":null,"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export"}`))
 	if err != nil || pr.HeadRepo != "" {

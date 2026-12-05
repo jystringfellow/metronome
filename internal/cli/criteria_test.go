@@ -150,6 +150,10 @@ func TestCriteriaCLIReportsAndMCP(t *testing.T) {
 
 func TestMCPCriteriaInvalidatesPreparedMerge(t *testing.T) {
 	scenario := writeFixture(t, "merge_pr")
+	tiers, approvers := []int{scenario.env.board().Items[0].ConfirmedTier}, []string{"team"}
+	if _, err := scenario.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &approvers}); err != nil {
+		t.Fatal(err)
+	}
 	deps := scenario.env.deps()
 	peer := startMCPWith(t, deps, mcpClientOptions{elicit: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 		scenario.env.ok("pat", "criteria", "revise", "I1.1", "--revision", "0", "--reason", "review correction", "--criterion", "updated")

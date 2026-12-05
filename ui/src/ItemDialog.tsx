@@ -101,6 +101,10 @@ function Details({ item, lookup, events, selection, actions }: {
       selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
     {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
     {item.details && <Section title="Details"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{item.details}</Typography></Section>}
+    {item.send_back_reason && (item.status === 'planning' || item.status === 'ready') && <Section title="Send-back">
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{item.send_back_reason}</Typography>
+      {item.send_back_reason_stale && <Typography>Refreshed since send-back</Typography>}
+    </Section>}
     {!!item.criteria?.length && <Section title="Acceptance criteria"><ul>{item.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></Section>}
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
