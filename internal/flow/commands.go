@@ -589,7 +589,7 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		}
 		approver := it.Owner
-		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
+		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false, VerifiedAuth(ctx) != nil); ok {
 			d.changeOwner(it, driver, false, true)
 			approver = driver
 		}
