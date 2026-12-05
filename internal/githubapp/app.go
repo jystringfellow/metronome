@@ -46,15 +46,20 @@ func ValidOwner(owner string) bool { return ownerPattern.MatchString(owner) }
 type Kind uint8
 
 const (
-	Full Kind = iota
+	_ Kind = iota
+	Full
 	ReadOnly
 )
 
 func (kind Kind) String() string {
-	if kind == ReadOnly {
+	switch kind {
+	case Full:
+		return "full"
+	case ReadOnly:
 		return "read-only"
+	default:
+		return "invalid"
 	}
-	return "full"
 }
 
 var readPermissions = []string{"actions", "checks", "contents", "issues", "metadata", "organization_projects", "pull_requests"}
@@ -590,10 +595,6 @@ func Environ(base []string, token string, enterprise bool) []string {
 		env = append(env, "GH_ENTERPRISE_TOKEN="+token)
 	}
 	return env
-}
-
-func (s *Source) Environ(ctx context.Context, target string, base []string) ([]string, error) {
-	return s.EnvironFor(ctx, target, Full, base)
 }
 
 func (s *Source) EnvironFor(ctx context.Context, target string, kind Kind, base []string) ([]string, error) {
