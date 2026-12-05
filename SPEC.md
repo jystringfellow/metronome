@@ -442,8 +442,8 @@ Merged slices and done/dropped items refuse. Notes, dependencies, approval and s
 
 Revision 0 is initial. Supply the exact current nonnegative revision and a nonblank reason. At most 50
 nonblank UTF-8 criteria are allowed, with newline/tab but no other controls or run credentials. Empty lists
-are allowed. The HTTP endpoint rejects malformed UTF-8 bytes before JSON decoding can replace them,
-without recording a revision. A stale revision conflicts even for identical text; identical current text writes no event.
+are allowed. The HTTP endpoint and CLI criteria files reject malformed UTF-8 bytes before JSON decoding
+can replace them, without recording a revision. A stale revision conflicts even for identical text; identical current text writes no event.
 A real edit writes one `criteria_revised` with target, old/new text, actor, reason and incremented revision.
 Event-backed request-ID retries must match the original actor and arguments. A no-op binds no durable key.
 Current attribution and ordered history are replayed and visible in briefs, board JSON, status and events.

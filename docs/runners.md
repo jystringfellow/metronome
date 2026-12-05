@@ -1798,8 +1798,8 @@ metronome criteria revise I1 --revision 0 --reason 'Clarify verification' --file
 
 `--revision` is mandatory, initially 0. Repeat `--criterion`, or use the mutually exclusive `--file`.
 Files accept a JSON string array when starting with `[`, otherwise nonempty lines with optional `- `
-bullet prefixes. Invalid JSON fails. Empty criteria lists are permitted. There are at most 50 nonblank
-criteria, with valid UTF-8, no controls except newline/tab, and no run credentials. Reasons are nonblank
+bullet prefixes. Invalid JSON or malformed UTF-8 in either file format fails before sending the edit.
+Empty criteria lists are permitted. There are at most 50 nonblank criteria, with valid UTF-8, no controls except newline/tab, and no run credentials. Reasons are nonblank
 and valid UTF-8. Malformed UTF-8 in the HTTP request is rejected with 400 before decoding; it never
 gets replaced with different text or recorded as a revision.
 Stale revisions return 409; non-owners return 403. Identical current criteria write nothing. Real edits

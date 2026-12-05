@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -67,6 +68,9 @@ func (a *app) criteria(ctx context.Context, args []string) error {
 }
 
 func parseCriteriaFile(data []byte) ([]string, error) {
+	if !utf8.Valid(data) {
+		return nil, usagef("criteria file must contain valid UTF-8")
+	}
 	text := strings.TrimSpace(string(data))
 	var criteria []string
 	if strings.HasPrefix(text, "[") {

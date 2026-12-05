@@ -434,27 +434,48 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 		}
 		return r
 	}
-	checkpoint := func() {
+	// Compare public projections as well as stored state, including derived ask drift.
+	snapshot := func() []byte {
 		t.Helper()
-		var before []byte
+		var out []byte
 		eng.View(func(s *flow.State) {
+			items := map[string]flow.Item{}
+			slices := map[string]flow.Slice{}
+			flags := map[string]flow.Flag{}
+			for id := range s.Items {
+				items[id] = s.ItemView(id)
+			}
+			for id := range s.Slices {
+				slices[id] = s.SliceView(id)
+			}
+			for id, flag := range s.Flags {
+				flags[id] = s.FlagView(flag)
+			}
 			var err error
-			before, err = json.Marshal(s)
+			out, err = json.Marshal(struct {
+				State  *flow.State
+				Items  map[string]flow.Item
+				Slices map[string]flow.Slice
+				Flags  map[string]flow.Flag
+			}{s, items, slices, flags})
 			if err != nil {
 				t.Fatal(err)
 			}
 		})
+		return out
+	}
+	checkpoint := func() {
+		t.Helper()
+		before := snapshot()
 		if reopen != nil {
 			storage = reopen()
 		}
 		eng = open()
-		eng.View(func(s *flow.State) {
-			after, err := json.Marshal(s)
-			if err != nil || string(before) != string(after) {
-				t.Fatalf("criteria replay differs: %v\nbefore %s\nafter %s", err, before, after)
-			}
-		})
+		if after := snapshot(); string(before) != string(after) {
+			t.Fatalf("criteria replay differs:\nbefore %s\nafter %s", before, after)
+		}
 	}
+
 	revise := func(id string, revision int64, text string) {
 		t.Helper()
 		kind := flow.SubjectSlice
@@ -470,8 +491,18 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 	must(eng.ProposePlan(ctx, "planner", "", "I1", specs, ""))
 	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
 	revise("I1.1", 0, "before withdrawal")
-	revise("I1", 0, "release criterion")
+	initialRevision := int64(0)
+	itemEdit := flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Revision: &initialRevision, Criteria: []string{"release criterion"}, Reason: "correct"}
+	itemResult := must(eng.ReviseCriteria(ctx, "pat", "criteria-item-edit", itemEdit))
 	checkpoint()
+	if retry := must(eng.ReviseCriteria(ctx, "pat", "criteria-item-edit", itemEdit)); !retry.Duplicate || !reflect.DeepEqual(retry.Events, itemResult.Events) {
+		t.Fatal("revision retry changed after replay", retry)
+	}
+	changedEdit := itemEdit
+	changedEdit.Reason = "different reason"
+	if _, err := eng.ReviseCriteria(ctx, "pat", "criteria-item-edit", changedEdit); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("changed retry did not conflict after replay", err)
+	}
 	must(eng.SendBackPlan(ctx, "pat", "", "I1", "replace baseline"))
 	checkpoint()
 	must(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs, []flow.PlanDecision{{Question: "Format?", Assumed: "text", Affects: []int{1}}}, ""))
@@ -493,6 +524,13 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 		t.Fatal(heartbeat)
 	}
 	checkpoint()
+	if drift := must(eng.Heartbeat(ctx, "runner", "", "R2", "after restart")); drift.CriteriaRevision == nil || *drift.CriteriaRevision != 4 || len(drift.Notes) != 1 {
+		t.Fatal("replay lost claim-time criteria drift", drift)
+	}
+	stale := int64(3)
+	if _, err := eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &stale, Criteria: []string{"stale"}, Reason: "correct"}); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("stale revision did not conflict after replay", err)
+	}
 	submit := must(eng.Submit(ctx, "runner", "", "R2", "example"))
 	if submit.CriteriaRevision == nil {
 		t.Fatal(submit)
@@ -513,8 +551,17 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 			t.Fatal(sl)
 		}
 	})
-	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 5, CommentID: "Q1"}))
+	ack := flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 5, CommentID: "Q1"}
+	ackResult := must(eng.CriteriaPRSynced(ctx, "github", "criteria-ack", ack))
 	checkpoint()
+	if retry := must(eng.CriteriaPRSynced(ctx, "github", "criteria-ack", ack)); !retry.Duplicate || !reflect.DeepEqual(retry.Events, ackResult.Events) {
+		t.Fatal("sync retry changed after replay", retry)
+	}
+	changedAck := ack
+	changedAck.BodySynced = true
+	if _, err := eng.CriteriaPRSynced(ctx, "github", "criteria-ack", changedAck); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("changed sync acknowledgement did not conflict after replay", err)
+	}
 	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 6, CommentID: "Q2", BodySynced: true}))
 	checkpoint()
 	must(eng.PRMerged(ctx, "github", "", "I1.1", "reviewer"))

@@ -65,6 +65,33 @@ func TestCriteriaCLI(t *testing.T) {
 	}
 }
 
+func TestCriteriaCLIRejectsInvalidFiles(t *testing.T) {
+	for _, contents := range []string{`["invalid ` + "\xff" + `"]`, "- invalid \xff\n"} {
+		t.Run(fmt.Sprintf("%q", contents), func(t *testing.T) {
+			e := newBriefEnv(t)
+			file := filepath.Join(t.TempDir(), "criteria.json")
+			if err := os.WriteFile(file, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"criteria", "revise", "I1.1", "--revision", "0", "--reason", "correction", "--file", file}
+			if text, code := e.run("pat", args...); code == 0 || !strings.Contains(text, "UTF-8") {
+				t.Fatal("invalid UTF-8 file was accepted", text, code)
+			}
+			if sl := e.board().Slices[0]; sl.CriteriaRevision != 0 || len(sl.CriteriaHistory) != 0 {
+				t.Fatal("invalid file changed criteria", sl)
+			}
+			// A replacement character supplied deliberately is valid Unicode.
+			if err := os.WriteFile(file, []byte(`["café �"]`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			e.ok("pat", args...)
+			if sl := e.board().Slices[0]; sl.CriteriaRevision != 1 || sl.Criteria[0] != "café �" {
+				t.Fatal(sl)
+			}
+		})
+	}
+}
+
 func TestMCPCriteriaRevision(t *testing.T) {
 	for _, test := range []itemWriteTest{
 		{tool: "revise_criteria", path: "/v1/criteria/revise", body: `{"target":{"kind":"slice","id":"I1.1"},"criteria":["new criterion"],"reason":"correction","revision":0}`, status: "criteria_revised", args: map[string]any{"target": "I1.1", "revision": 0, "criteria": []string{"new criterion"}, "reason": "correction"}, shown: []string{"new criterion", "correction", "revision 0"}},

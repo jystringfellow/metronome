@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -76,6 +77,41 @@ func TestCriteriaRevision(t *testing.T) {
 	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
 	_, err = h.eng.ReviseCriteria(ctx(), "pat", "edit", req)
 	wantCode(t, err, flow.CodeForbidden)
+}
+
+func TestCriteriaRevisionConcurrentEdits(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	before := h.eng.LastSeq()
+	start := make(chan struct{})
+	errors := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, text := range []string{"first", "second"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := h.eng.ReviseCriteria(ctx(), "pat", text, criteriaRequest("I1.1", 0, text))
+			errors <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errors)
+	accepted, conflicts := 0, 0
+	for err := range errors {
+		if err == nil {
+			accepted++
+		} else if flow.CodeOf(err) == flow.CodeConflict {
+			conflicts++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	if accepted != 1 || conflicts != 1 || h.eng.LastSeq() != before+1 || h.slice("I1.1").CriteriaRevision != 1 {
+		t.Fatal(accepted, conflicts, h.slice("I1.1"))
+	}
 }
 
 func TestCriteriaRevisionStatesAndValidation(t *testing.T) {
@@ -170,7 +206,7 @@ func TestCriteriaAmendAndReplan(t *testing.T) {
 	rev := h.item("I1").Amend.Revision
 	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &rev))
 	sl := h.slice("I1.1")
-	if sl.CriteriaRevision != 2 || sl.CriteriaRevisedBy != "" || sl.CriteriaRevisedReason != "" || len(sl.CriteriaHistory) != 2 || sl.CriteriaHistory[1].Origin != flow.EvAmendApproved {
+	if sl.CriteriaRevision != 2 || sl.CriteriaRevisedBy != "" || sl.CriteriaRevisedReason != "" || !sl.CriteriaRevisedAt.IsZero() || len(sl.CriteriaHistory) != 2 || sl.CriteriaHistory[1].Origin != flow.EvAmendApproved {
 		t.Fatal(sl)
 	}
 	_, err := h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.1", 1, "stale"))
@@ -195,6 +231,75 @@ func TestCriteriaAmendAndReplan(t *testing.T) {
 			wantCode(t, err, flow.CodeConflict)
 		})
 	}
+}
+
+func TestCriteriaNotesOnlyAmendPreservesAttribution(t *testing.T) {
+	h := amendHarness(t, false, false)
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.1", 0, "owner criterion")))
+	before := h.slice("I1.1").CriteriaMetadata.Clone()
+	decideAmend(h, "", 2, "JSON")
+	claim, _ := claimAmend(h, "planner", "", "I1")
+	patch := amendPatch()
+	patch[0].Criteria = []string{"owner criterion"}
+	patch[0].Notes = "updated implementation guidance"
+	h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", patch))
+	revision := h.item("I1").Amend.Revision
+	result := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision))
+	if sl := h.slice("I1.1"); !reflect.DeepEqual(sl.CriteriaMetadata, before) || sl.Notes != patch[0].Notes {
+		t.Fatal(sl)
+	}
+	for _, event := range result.Events {
+		if event.Type == flow.EvCriteriaRevised {
+			t.Fatal("amend emitted an owner revision", event)
+		}
+	}
+}
+
+func TestCriteriaRepeatedReplanGenerations(t *testing.T) {
+	h := amendHarness(t, false, false)
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.2", 0, "owner criterion")))
+	withdraw := func() {
+		t.Helper()
+		h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "replan"))
+	}
+	approve := func(specs []flow.SliceSpec) {
+		t.Helper()
+		h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", specs, ""))
+		h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+	}
+	withdraw()
+	retired := h.item("I1").RetiredCriteria["I1.2"]
+	// An intermediate plan omits I1.2; its retired history must survive that withdrawal.
+	approve(amendSpecs[:1])
+	withdraw()
+	if got := h.item("I1").RetiredCriteria["I1.2"]; !reflect.DeepEqual(got, retired) {
+		t.Fatal(got, retired)
+	}
+	specs := append([]flow.SliceSpec(nil), amendSpecs...)
+	specs[1].Criteria = []string{"owner criterion"}
+	approve(specs)
+	for want := int64(2); want <= 3; want++ {
+		sl := h.slice("I1.2")
+		if sl.CriteriaRevision != want || sl.CriteriaRevisedBy != "" || sl.CriteriaRevisedReason != "" || !sl.CriteriaRevisedAt.IsZero() || len(sl.CriteriaHistory) != int(want) {
+			t.Fatal(sl)
+		}
+		last := sl.CriteriaHistory[len(sl.CriteriaHistory)-1]
+		if last.PreviousRevision != want-1 || last.Revision != want || !reflect.DeepEqual(last.PreviousCriteria, last.Criteria) || last.EventID == "" || last.At.IsZero() {
+			t.Fatal(last)
+		}
+		_, err := h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.2", want-1, "stale"))
+		wantCode(t, err, flow.CodeConflict)
+		if want == 2 {
+			withdraw()
+			approve(specs)
+		}
+	}
+	replay := h.reload()
+	replay.View(func(s *flow.State) {
+		if !reflect.DeepEqual(s.SliceView("I1.2"), h.slice("I1.2")) {
+			t.Fatal("replanned criteria history differs after replay")
+		}
+	})
 }
 
 func TestCriteriaRevisionPreconditionsAndReleaseParents(t *testing.T) {
@@ -255,9 +360,11 @@ func TestCriteriaIntakeDivergence(t *testing.T) {
 	if len(result.Events) != 0 || h.eng.LastSeq() != seq || !strings.Contains(strings.Join(result.Notes, " "), "diverge") || h.item("I1").Criteria[0] != "owner criterion" {
 		t.Fatal(result, h.item("I1"))
 	}
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Plan: intp(0)}))
 	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "revise plan"))
-	// The Ready/restore projection must preserve owner criteria, too.
-	h.eng.View(func(s *flow.State) { s.Items["I1"].Status = flow.ItemReady; s.Items["I1"].HoldsPlan = false })
+	if it := h.item("I1"); it.Status != flow.ItemReady || it.HoldsPlan {
+		t.Fatal("send-back did not queue in Ready", it)
+	}
 	items[0].Title = "Updated source title"
 	result = h.ok(h.eng.IntakeSource(ctx(), "pat", "", "default", "", items))
 	if !strings.Contains(strings.Join(result.Notes, " "), "diverge") || h.item("I1").CriteriaRevision != 1 || h.item("I1").Criteria[0] != "owner criterion" || h.item("I1").Title != items[0].Title {

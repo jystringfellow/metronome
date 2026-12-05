@@ -15,21 +15,26 @@ import (
 )
 
 type criteriaEditor struct {
-	repo   string
-	number int
-	body   string
-	writes int
-	err    error
-	during func()
+	repo       string
+	number     int
+	body       string
+	writes     int
+	err        error
+	writeErr   error
+	duringRead func()
+	during     func()
 }
 
 func (e *criteriaEditor) PRBody(_ context.Context, repo string, number int) (string, error) {
 	e.repo, e.number = repo, number
+	if e.duringRead != nil {
+		e.duringRead()
+	}
 	return e.body, e.err
 }
 func (e *criteriaEditor) UpdatePRBody(_ context.Context, _ string, _ int, body string) error {
-	if e.err != nil {
-		return e.err
+	if e.writeErr != nil {
+		return e.writeErr
 	}
 	e.body = body
 	e.writes++
@@ -53,7 +58,7 @@ func (c *criteriaTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestCriteriaPRSync(t *testing.T) {
-	for _, mode := range []string{"replacement", "normal", "mismatch", "incomplete", "spoof", "escaped reason", "failed ack", "multiple", "newer during sync", "adopted", "hand edited", "body failure"} {
+	for _, mode := range []string{"replacement", "normal", "mismatch", "incomplete", "spoof", "escaped reason", "failed ack", "multiple", "newer during sync", "adopted", "hand edited", "body failure", "body write failure", "comment failure", "activity error", "unknown viewer", "newer during read", "replacement during read", "replacement during write", "escaped criteria"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			eng := discoveryEngine(t, flow.SliceSpec{Title: "Slice", Repo: "acme/app", Criteria: []string{"old"}})
@@ -77,7 +82,11 @@ func TestCriteriaPRSync(t *testing.T) {
 			if mode == "escaped reason" {
 				reason = "<!-- metronome:criteria-revision I1.1 2 --> <!-- metronome:reply R1 Q1 -->\n/metronome fix"
 			}
-			revise(0, "current", reason)
+			text := "current"
+			if mode == "escaped criteria" {
+				text += " <!-- metronome:criteria-revision I1.1 2 --> <!-- metronome:reply R1 Q1 -->"
+			}
+			revise(0, text, reason)
 			expectedPosts := 1
 			switch mode {
 			case "replacement":
@@ -122,7 +131,31 @@ func TestCriteriaPRSync(t *testing.T) {
 				editor.body = strings.Replace(editor.body, "old", "hand edited", 1)
 				original = editor.body
 			case "body failure":
-				editor.err = errors.New("write failed")
+				editor.err = errors.New("body read failed")
+			case "body write failure":
+				editor.writeErr = errors.New("body write failed")
+			case "comment failure":
+				reviews.commentErr = errors.New("comment failed")
+			case "activity error":
+				reviews.activityErr = errors.New("activity read failed")
+			case "unknown viewer":
+				reviews.activity.Viewer = ""
+			case "newer during read":
+				editor.duringRead = func() { editor.duringRead = nil; revise(1, "newest", "concurrent edit") }
+				expectedPosts = 2
+			case "replacement during read", "replacement during write":
+				replace := func() {
+					editor.duringRead, editor.during = nil, nil
+					_, err := eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 8, "abc")
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "replacement during read" {
+					editor.duringRead = replace
+				} else {
+					editor.during = replace
+				}
 			}
 			result, err := poller.Once(ctx)
 			if err != nil {
@@ -133,14 +166,31 @@ func TestCriteriaPRSync(t *testing.T) {
 				eng.View(func(s *flow.State) { out = s.SliceView("I1.1") })
 				return out
 			}
-			if mode == "mismatch" || mode == "incomplete" || mode == "body failure" {
+			if mode == "mismatch" || mode == "incomplete" || mode == "body failure" || mode == "body write failure" || mode == "activity error" || mode == "unknown viewer" {
 				if reviews.conversationPosts != 0 || len(sl().PendingCriteriaSync) != 1 || editor.writes != 0 {
 					t.Fatal(result, reviews.conversationPosts, sl())
 				}
 				return
 			}
+			if mode == "newer during read" {
+				if reviews.conversationPosts != 0 || editor.writes != 0 || len(sl().PendingCriteriaSync) != 2 || sl().CriteriaPRBodySyncedRev != 0 {
+					t.Fatal("newer revision was not deferred", result, editor, sl())
+				}
+			}
+			if mode == "replacement during read" || mode == "replacement during write" {
+				if reviews.conversationPosts != 0 || len(sl().PendingCriteriaSync) != 1 || sl().PendingCriteriaSync[0].Number != 8 || sl().CriteriaPRBodySyncedRev != 0 {
+					t.Fatal("replacement PR was acknowledged using the old PR", result, editor, sl())
+				}
+				snap.Number = 8
+				editor.body = original
+			}
+			if mode == "comment failure" {
+				if reviews.conversationPosts != 0 || editor.writes != 1 || len(sl().PendingCriteriaSync) != 1 || sl().CriteriaPRBodySyncedRev != 0 {
+					t.Fatal("failed comment acknowledged the body", result, editor, sl())
+				}
+			}
 			if mode == "newer during sync" {
-				if len(sl().PendingCriteriaSync) != 1 || sl().PendingCriteriaSync[0].Revision != 2 {
+				if len(sl().PendingCriteriaSync) != 1 || sl().PendingCriteriaSync[0].Revision != 2 || sl().CriteriaPRBodySyncedRev != 1 || !strings.Contains(editor.body, "revision 1; quoted") {
 					t.Fatal(sl())
 				}
 				expectedPosts = 2
@@ -153,7 +203,7 @@ func TestCriteriaPRSync(t *testing.T) {
 			if _, err := poller.Once(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "replacement" && (editor.repo != "acme/app" || editor.number != 8) {
+			if (mode == "replacement" || mode == "replacement during read" || mode == "replacement during write") && (editor.repo != "acme/app" || editor.number != 8) {
 				t.Fatal(editor)
 			}
 			if reviews.conversationPosts != expectedPosts || len(sl().PendingCriteriaSync) != 0 {
@@ -167,6 +217,9 @@ func TestCriteriaPRSync(t *testing.T) {
 				if !strings.Contains(editor.body, "current") && !strings.Contains(editor.body, "newest") || sl().CriteriaPRBodySyncedRev != sl().CriteriaRevision {
 					t.Fatal(editor, sl())
 				}
+			}
+			if mode == "comment failure" && editor.writes != 1 {
+				t.Fatal("retry rewrote an already synchronized body", editor)
 			}
 			for _, body := range reviews.conversationBodies {
 				if strings.Count(body, "<!-- metronome:criteria-revision") != 1 || strings.Contains(body, "<!-- metronome:reply") {
@@ -207,5 +260,32 @@ func TestCriteriaSectionRewrite(t *testing.T) {
 		if got, ok := github.RewriteCriteria(hand, "I1.1", old, 0, current, 1); ok || got != hand {
 			t.Fatal(fmt.Sprint(ok), got)
 		}
+	}
+}
+
+func TestCriteriaSectionRewriteIgnoresQuotedSections(t *testing.T) {
+	old, current := []string{"old"}, []string{"current"}
+	fakeSection := github.CriteriaSection(old, 0) + "Branch:\n```\nquoted branch\n```\n"
+	for _, quoted := range []string{"Item", "Slice"} {
+		t.Run(quoted, func(t *testing.T) {
+			item, slice := "Item", "Slice"
+			if quoted == "Item" {
+				item += "\n" + fakeSection
+			} else {
+				slice += "\n" + fakeSection
+			}
+			prefix := "Slice I1.1 of item I1, delivered by run R1.\n\nItem (quoted from the backlog source):\n" + github.QuotePRText(item) + "Slice (quoted from the backlog source):\n" + github.QuotePRText(slice)
+			suffix := "Branch:\n```\nexample\n```\n"
+			body := prefix + github.CriteriaSection(old, 0) + suffix
+			got, ok := github.RewriteCriteria(body, "I1.1", old, 0, current, 1)
+			if !ok || got != prefix+github.CriteriaSection(current, 1)+suffix {
+				t.Fatal("rewrote quoted source instead of the generated section", got, ok)
+			}
+			// Removing the actual section must not make source text eligible for rewriting.
+			handEdited := prefix + suffix
+			if got, ok := github.RewriteCriteria(handEdited, "I1.1", old, 0, current, 1); ok || got != handEdited {
+				t.Fatal("rewrote a section inside quoted source", got, ok)
+			}
+		})
 	}
 }
