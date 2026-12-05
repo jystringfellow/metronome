@@ -84,6 +84,35 @@ const prRecord = `{"seq":2,"item_id":"I1","slice_id":"I1.1","ref":"MET-18","tran
 const reviewRecord = `{"seq":3,"item_id":"I1","slice_id":"I1.1","ref":"acme/app#7","transition":"in_review"}` + "\n"
 const doneRecord = `{"seq":4,"item_id":"I1","ref":"acme/app#7","transition":"done"}` + "\n"
 
+func TestPublisherAdoptedRefUsesFreshStatusOnce(t *testing.T) {
+	options := publisherOptions(t)
+	if err := os.WriteFile(options.StateFile, []byte(`{"issues":{"acme/app#7":{"status":"In progress","adopted_seq":1},"acme/app#9":{"status":"Done"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, round := range []struct {
+		record  string
+		changes bool
+	}{
+		{strings.Replace(reviewRecord, `"seq":3`, `"seq":6,"adopted_seq":5`, 1), true},
+		{strings.Replace(reviewRecord, `"seq":3`, `"seq":7,"adopted_seq":5`, 1), false},
+	} {
+		calls := []ghExchange{projectCall(publishPage("Ready", "OPEN", "[]", "[]"))}
+		if round.changes {
+			calls = append(calls, statusCall("review"))
+		}
+		client, done := exchanges(t, calls)
+		var out, notes bytes.Buffer
+		if err := client.Publish(t.Context(), options, strings.NewReader(round.record), &out, &notes); err != nil {
+			t.Fatal(err)
+		}
+		done()
+		state, err := loadPublishState(options.StateFile)
+		if err != nil || state.Issues["acme/app#7"].AdoptedSeq != 5 || state.Issues["acme/app#9"].Status != "Done" {
+			t.Fatalf("wrong state: %+v, %v", state, err)
+		}
+	}
+}
+
 func TestPublisherScopesToSourceRepo(t *testing.T) {
 	const label = "metronome:claimed:laptop-a"
 	const labels = `[{"name":"` + label + `"}]`

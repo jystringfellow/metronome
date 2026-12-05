@@ -25,6 +25,8 @@ type Transition struct {
 	Branch       string         `json:"branch,omitempty"`
 	Ask          *TransitionAsk `json:"ask,omitempty"`
 	Takeover     *Takeover      `json:"takeover,omitempty"`
+	AdoptedSeq   int64          `json:"adopted_seq,omitempty"`
+	takeoverSeq  int64
 	releaseClaim bool
 }
 
@@ -96,6 +98,7 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 	if it.Takeover != nil {
 		takeover := *it.Takeover
 		base.Takeover = &takeover
+		base.takeoverSeq = it.takeoverSeq
 	}
 	if e.Type == EvPRAdopted {
 		sl := s.Slices[p.SliceID]
@@ -263,12 +266,13 @@ func (e *Engine) transitionsAfter(workstream string, after int64, limit int, fil
 }
 
 type PublishBatch struct {
-	Workstream  string          `json:"workstream"`
-	Publisher   string          `json:"publisher"`
-	Cursor      int64           `json:"cursor"`
-	State       json.RawMessage `json:"state,omitempty"`
-	Transitions []Transition    `json:"transitions"`
-	More        bool            `json:"more"`
+	Workstream  string           `json:"workstream"`
+	Publisher   string           `json:"publisher"`
+	Cursor      int64            `json:"cursor"`
+	State       json.RawMessage  `json:"state,omitempty"`
+	Transitions []Transition     `json:"transitions"`
+	More        bool             `json:"more"`
+	AdoptedAway map[string]int64 `json:"adopted_away,omitempty"`
 }
 
 func (e *Engine) PublisherBatch(workstream, name string, limit int) (PublishBatch, error) {
@@ -309,19 +313,33 @@ func (e *Engine) publisherBatch(workstream, name, target, publishTarget string, 
 	if target != "" {
 		filter = func(t Transition) bool {
 			it := e.state.Items[t.ItemID]
-			return it != nil && it.Source == name && it.SourceTarget == target
+			return it != nil && it.Source == name && it.SourceTarget == target && t.Seq > it.sourceAdoptedSeq
 		}
 	}
 	transitions, more := e.transitionsAfter(workstream, p.Seq, limit, filter)
+	batch := PublishBatch{Workstream: workstream, Publisher: name, Cursor: p.Seq, State: bytes.Clone(p.State), Transitions: transitions, More: more}
 	if target != "" {
-		for index := range transitions {
-			if transitions[index].releaseClaim {
-				transitions[index].Transition = TransitionClaimReleased
-				transitions[index].PR = nil
+		for index := range batch.Transitions {
+			transition := &batch.Transitions[index]
+			transition.AdoptedSeq = e.state.Items[transition.ItemID].sourceAdoptedSeq
+			if transition.AdoptedSeq > 0 && transition.takeoverSeq <= transition.AdoptedSeq {
+				transition.Takeover = nil
+			}
+			if transition.releaseClaim {
+				transition.Transition = TransitionClaimReleased
+				transition.PR = nil
+			}
+		}
+		for ref, seq := range e.state.adoptedFrom[sourceProvenance{workstream, name, target}] {
+			if seq > p.Seq {
+				if batch.AdoptedAway == nil {
+					batch.AdoptedAway = map[string]int64{}
+				}
+				batch.AdoptedAway[ref] = seq
 			}
 		}
 	}
-	return PublishBatch{Workstream: workstream, Publisher: name, Cursor: p.Seq, State: bytes.Clone(p.State), Transitions: transitions, More: more}
+	return batch
 }
 
 func (s *State) pairedSource(ctx context.Context, ws, name string) (*StoredSource, error) {

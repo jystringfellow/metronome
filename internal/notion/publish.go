@@ -18,6 +18,7 @@ type PublishOptions struct {
 	Database, Status, Links, StateFile string
 	Skip                               []string
 	Mapping                            map[string]string
+	AdoptedAway                        map[string]int64
 }
 
 func DefaultMapping() map[string]string {
@@ -73,6 +74,9 @@ func (c Client) Publish(ctx context.Context, settings PublishOptions, input io.R
 	if err != nil {
 		return err
 	}
+	if err := p.retireDepartedPending(); err != nil {
+		return err
+	}
 	matched := map[string]bool{}
 	decoder := json.NewDecoder(input)
 	var seq int64
@@ -118,6 +122,27 @@ func (c Client) Publish(ctx context.Context, settings PublishOptions, input io.R
 	for _, id := range settings.Skip {
 		if !matched[id] {
 			fmt.Fprintf(notes, "--skip-page notion:%s did not match any unprocessed transition\n", id)
+		}
+	}
+	return nil
+}
+
+func (p *publisher) retireDepartedPending() error {
+	for ref, departure := range p.settings.AdoptedAway {
+		if !strings.HasPrefix(strings.ToLower(ref), "notion:") {
+			continue
+		}
+		id, ok := RefID(ref)
+		if !ok {
+			continue
+		}
+		key := compactID(id)
+		if page := p.state.Pages[key]; page.Target != "" && departure > page.Seq {
+			delete(p.state.Pages, key)
+			if err := p.state.save(p.settings.StateFile); err != nil {
+				return err
+			}
+			fmt.Fprintf(p.notes, "notion:%s pending status write retired after source adoption\n", id)
 		}
 	}
 	return nil
@@ -178,7 +203,7 @@ func (p *publisher) update(ctx context.Context, source, id string, record flow.T
 		}
 		current = optionHash(live.ID)
 	}
-	if err := p.setStatus(ctx, id, record.Seq, current, target); err != nil {
+	if err := p.setStatus(ctx, id, record, current, target); err != nil {
 		return err
 	}
 	if link {
@@ -187,11 +212,17 @@ func (p *publisher) update(ctx context.Context, source, id string, record flow.T
 	return nil
 }
 
-func (p *publisher) setStatus(ctx context.Context, id string, seq int64, live string, target option) error {
+func (p *publisher) setStatus(ctx context.Context, id string, record flow.Transition, live string, target option) error {
 	key := compactID(id)
 	previous := p.state.Pages[key]
+	if record.AdoptedSeq > 0 && record.AdoptedSeq != previous.Adopted {
+		if previous.Target != "" {
+			return errors.New("unresolved pending Notion status write")
+		}
+		previous = entry{Adopted: record.AdoptedSeq}
+	}
 	remember := func(status string) error {
-		p.state.put(key, entry{Seq: seq, Status: status})
+		p.state.put(key, entry{Seq: record.Seq, Status: status, Adopted: previous.Adopted})
 		return p.state.save(p.settings.StateFile)
 	}
 	if previous.Target != "" {
@@ -226,7 +257,7 @@ func (p *publisher) setStatus(ctx context.Context, id string, seq int64, live st
 		}
 	}
 	hash := optionHash(target.ID)
-	p.state.put(key, entry{Seq: seq, Status: previous.Status, Base: live, Target: hash})
+	p.state.put(key, entry{Seq: record.Seq, Status: previous.Status, Base: live, Target: hash, Adopted: previous.Adopted})
 	if err := p.state.save(p.settings.StateFile); err != nil {
 		return err
 	}

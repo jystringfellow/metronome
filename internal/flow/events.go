@@ -44,6 +44,7 @@ const (
 	EvItemShelved             = "item_shelved"
 	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
+	EvItemSourceAdopted       = "item_source_adopted"
 	EvPlanStarted             = "plan_started"
 	EvPlanClaimed             = "plan_claimed"
 	EvWorkstreamReposSet      = "workstream_repos_set"
@@ -157,6 +158,16 @@ type itemOwnerChanged struct {
 	Source   bool     `json:"source,omitempty"`
 	Driver   bool     `json:"driver,omitempty"`
 	Approver bool     `json:"approver,omitempty"`
+}
+
+type itemSourceAdopted struct {
+	Workstream   string `json:"workstream"`
+	ItemID       string `json:"item_id"`
+	Ref          string `json:"ref"`
+	FromSource   string `json:"from_source"`
+	FromTarget   string `json:"from_target"`
+	Source       string `json:"source"`
+	SourceTarget string `json:"source_target"`
 }
 
 type itemUpdated struct {
@@ -542,7 +553,27 @@ func (s *State) apply(e Event) error {
 			OwnerFromSource: true,
 		}
 		s.Items[p.ItemID].resetPRCheck()
+		if p.Takeover != nil {
+			s.Items[p.ItemID].takeoverSeq = e.Seq
+		}
 		s.byRef[p.Ref] = p.ItemID
+	case EvItemSourceAdopted:
+		var p itemSourceAdopted
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if p.FromSource != "" {
+			key := sourceProvenance{p.Workstream, p.FromSource, intakeTargetFromLegacy(p.FromTarget)}
+			if s.adoptedFrom[key] == nil {
+				s.adoptedFrom[key] = map[string]int64{}
+			}
+			s.adoptedFrom[key][p.Ref] = e.Seq
+		}
+		it.Source, it.SourceTarget, it.sourceAdoptedSeq = p.Source, intakeTargetFromLegacy(p.SourceTarget), e.Seq
 	case EvItemOwnerChanged:
 		var p itemOwnerChanged
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -633,6 +664,10 @@ func (s *State) apply(e Event) error {
 		it.Started = p.Started
 		if e.Type == EvItemRestored || it.Takeover == nil {
 			it.Takeover = p.Takeover
+			it.takeoverSeq = 0
+			if p.Takeover != nil {
+				it.takeoverSeq = e.Seq
+			}
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
 	case EvItemPRsObserved:

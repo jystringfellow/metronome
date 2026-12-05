@@ -204,6 +204,17 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if err := os.WriteFile(file, initial, 0600); err != nil {
 		return nil, false, err
 	}
+	var departedPath string
+	if len(batch.AdoptedAway) > 0 {
+		departedPath = filepath.Join(dir, "adopted-away.json")
+		data, err := json.Marshal(batch.AdoptedAway)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := os.WriteFile(departedPath, data, 0600); err != nil {
+			return nil, false, err
+		}
+	}
 	var input bytes.Buffer
 	enc := json.NewEncoder(&input)
 	for _, transition := range batch.Transitions {
@@ -230,6 +241,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
 	cmd.Env = append(cmd.Env, options.env...)
+	cmd.Env = append(cmd.Env, "METRONOME_PUBLISHER_ADOPTED_AWAY="+departedPath)
 	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
 	flushOut, flushErr := stdout.flush(), stderr.flush()

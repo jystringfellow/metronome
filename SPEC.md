@@ -225,6 +225,21 @@ pills and slices and asks as inset bordered list cards.
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
+  over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
+  full query response, then rechecks the source revision and ref eligibility. The whole request fails if a
+  ref is absent from the query, the source definition changed, or a ref is no longer eligible. No run token
+  or request key is accepted. Preview, refusal and an already-owned repeat write no events or cursors.
+  Each changed ref records an `item_source_adopted` event with old and new source and target. Replay changes
+  only provenance and adoption metadata; no transition is emitted. The next sync follows ordinary rules,
+  including updating explicit owners on held items without discarding held work.
+- Paired publishers receive only transitions after the ref's latest adoption and only while the current
+  source and intake target match. A new `adopted_seq` starts a fresh live baseline for that ref. Past ADO
+  takeover snapshots do not transfer; fresh allow-listed snapshots keep takeover protections without
+  seeding the State baseline. The batch reports `adopted_away` departures after the pair cursor, even
+  across a return to the same source. Notion uses the page identity and departure sequence to retire an
+  older pending status write before other records run. Adoption does not cancel in-flight writes or
+  filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;

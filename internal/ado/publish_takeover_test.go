@@ -20,6 +20,35 @@ func takeoverPatch(ops ...string) string {
 	return `[{"op":"test","path":"/rev","value":3},` + strings.Join(ops, ",") + "]"
 }
 
+func TestAdoptedTakeoverUsesLiveStateButStillProtectsClaim(t *testing.T) {
+	options := publishOptions(t, `{"items":{"AB#12":{"state":"Closed","assigned":"old@example.com","adopted_seq":1},"AB#13":{"state":"Active"}}}`)
+	options.TakeAssigned = []string{"pat@example.com"}
+	item := func(state, tags string) string { return fixtureItem(3, "acme", state, "pat@example.com", tags, "") }
+	adopted := func(record, seq string) string {
+		return `{"seq":` + seq + `,"adopted_seq":5,` + strings.SplitN(takenRecord(record), ",", 2)[1]
+	}
+	az := fakePublishAZ(t, batch(item("New", "")), azExchange{body: takeoverPatch(takeTagOp), response: fixtureItem(4, "acme", "New", "pat@example.com", claimTag, "")})
+	if _, notes, err := publishRound(t, az, options, adopted(claimRecord, "6")); err != nil || notes != "" {
+		t.Fatal(notes, err)
+	}
+	state, err := loadPublishState(options.StateFile)
+	entry := state.Items["AB#12"]
+	if err != nil || !entry.Taken || entry.AdoptedSeq != 5 || entry.State != "" || entry.Assigned != "" || state.Items["AB#13"].State != "Active" {
+		t.Fatalf("wrong post-claim state: %+v %v", state, err)
+	}
+	options.Mapping["submitted"] = "Resolved"
+	const resolved = `{"op":"add","path":"/fields/System.State","value":"Resolved"}`
+	az = fakePublishAZ(t, batch(item("New", claimTag)), azExchange{body: takeoverPatch(resolved), response: fixtureItem(4, "acme", "Resolved", "pat@example.com", claimTag, "")})
+	submitted := strings.Replace(claimRecord, `"claimed"`, `"submitted"`, 1)
+	if _, notes, err := publishRound(t, az, options, adopted(submitted, "7")); err != nil || notes != "" {
+		t.Fatal(notes, err)
+	}
+	az = fakePublishAZ(t, batch(item("Active", claimTag)))
+	if _, notes, err := publishRound(t, az, options, adopted(submitted, "8")); err != nil || !strings.Contains(notes, "changed since Metronome set Resolved") {
+		t.Fatal(notes, err)
+	}
+}
+
 func TestPublishTakeoverAcrossRounds(t *testing.T) {
 	for _, test := range []struct {
 		name, live, assignee, initialTag string
