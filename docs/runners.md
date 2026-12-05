@@ -371,7 +371,8 @@ GitHub polling and adoption both check older recorded PRs for GitHub `DIRTY`/con
 `conflicts_with_base` rework. A newer PR waits if the exact changed paths overlap, counting both old and
 new names of renames. For each PR the poller checks identity, open state, head, changed-file count and base
 ref before and after reading the paginated files. Missing file sources, missing counts, truncated files,
-incomplete renames, stale heads and uncertain blocker observations cannot authorize a merge ask.
+incomplete renames, stale heads and uncertain blocker observations (including missing mergeability data)
+cannot authorize a merge ask.
 
 Recording a hold closes any open merge ask atomically. If the poller cannot safely record a hold or its
 write fails, it sends a separate merge-unready withdrawal for the open ask. If both writes fail or the

@@ -203,7 +203,7 @@ func TestPollMergeHoldOverlapAndDisjoint(t *testing.T) {
 }
 
 func TestPollMergeHoldWithdrawsOpenAsk(t *testing.T) {
-	for _, reason := range []string{"missing source", "missing count", "truncated", "old head changed", "new head changed", "unknown", "read failed", "wrong identity", "hold write failed", "both writes failed"} {
+	for _, reason := range []string{"missing source", "missing count", "truncated", "old head changed", "new head changed", "unknown", "missing merge state", "missing mergeability", "read failed", "wrong identity", "hold write failed", "both writes failed"} {
 		t.Run(reason, func(t *testing.T) {
 			fixture := newMergeHoldPoll(t)
 			ask := fixture.openAsk(t)
@@ -226,6 +226,10 @@ func TestPollMergeHoldWithdrawsOpenAsk(t *testing.T) {
 				})
 			case "unknown":
 				hold, fixture.snaps[1].MergeState = false, "UNKNOWN"
+			case "missing merge state":
+				hold, fixture.snaps[1].MergeState = false, ""
+			case "missing mergeability":
+				hold, fixture.snaps[1].MergeState, fixture.snaps[1].Mergeable = false, "CLEAN", ""
 			case "read failed":
 				hold, fixture.adopt.errs[1] = false, errors.New("PR observation failed")
 			case "wrong identity":
@@ -263,7 +267,7 @@ func TestPollMergeHoldWithdrawsOpenAsk(t *testing.T) {
 }
 
 func TestPollMergeHoldLiftAndBypass(t *testing.T) {
-	for _, transition := range []string{"merged", "merged and branch reused", "closed", "closed and branch reused", "closed and branch reused in Follow", "open and branch reused", "resolved", "disjoint", "disabled", "timeout", "released", "truncated paths timeout", "truncated paths released", "dropped fixture", "unknown", "failed paths"} {
+	for _, transition := range []string{"merged", "merged and branch reused", "closed", "closed and branch reused", "closed and branch reused in Follow", "open and branch reused", "resolved", "disjoint", "disabled", "timeout", "released", "truncated paths timeout", "truncated paths released", "dropped fixture", "unknown", "missing merge state", "read failed", "wrong identity", "failed paths"} {
 		t.Run(transition, func(t *testing.T) {
 			fixture := newMergeHoldPoll(t)
 			fixture.snaps[1].MergeState = "DIRTY"
@@ -327,6 +331,12 @@ func TestPollMergeHoldLiftAndBypass(t *testing.T) {
 				target = "I2.1"
 			case "unknown":
 				fixture.snaps[1].MergeState, staysHeld = "UNKNOWN", true
+			case "missing merge state":
+				fixture.snaps[1].MergeState, staysHeld = "", true
+			case "read failed":
+				fixture.adopt.errs[1], target, staysHeld = errors.New("PR observation failed"), "I2.1", true
+			case "wrong identity":
+				fixture.snaps[1].Number, target, staysHeld = 20, "I2.1", true
 			case "failed paths":
 				fixture.poller.MergeFiles = mergePathsFunc(func(string, int, string, int) ([]string, bool, error) {
 					return []string{"unverified.go"}, false, errors.New("head changed")
@@ -336,6 +346,11 @@ func TestPollMergeHoldLiftAndBypass(t *testing.T) {
 			res := fixture.run(t, target)
 			if sl := fixture.view("I2.1"); (sl.MergeHold != nil) != staysHeld || (sl.MergeAsk == nil) != staysHeld {
 				t.Fatalf("merge state after %s: hold=%+v ask=%+v errors=%v", transition, sl.MergeHold, sl.MergeAsk, res.Errors)
+			}
+			for _, write := range fixture.writes {
+				if staysHeld && write.Event == "merge-ready" && write.Request.SliceID == "I2.1" && write.Request.Success {
+					t.Fatalf("posted readiness for held slice: %+v", write)
+				}
 			}
 			if !staysHeld && (res.MergeHolds != 0 || len(res.Errors) != 0) {
 				t.Fatalf("hold did not lift after %s: %+v", transition, res)
@@ -375,19 +390,52 @@ func TestPollMergeHoldLiftAndBypass(t *testing.T) {
 	}
 }
 
-func TestPollMergeHoldDoesNotCacheUnusablePaths(t *testing.T) {
+func TestPollMergeHoldRechecksReadinessAfterSettingsChange(t *testing.T) {
 	fixture := newMergeHoldPoll(t)
+	ask := fixture.openAsk(t)
 	fixture.snaps[1].MergeState = "DIRTY"
-	fixture.poller.MergeFiles = mergePathsFunc(func(_ string, number int, _ string, _ int) ([]string, bool, error) {
-		fixture.reads[number]++
-		if number == 1 && fixture.reads[number] == 1 {
-			return []string{"elsewhere.go"}, true, nil
+	boardReads := 0
+	fixture.board = func(board *api.Board) {
+		boardReads++
+		if boardReads == 3 {
+			for index := range board.Workstreams {
+				board.Workstreams[index].Merge.LandOlderFirst = false
+			}
 		}
-		return fixture.paths[number], false, nil
-	})
-	res := fixture.run(t, "")
-	if res.MergeHolds != 1 || fixture.reads[1] != 2 || fixture.view("I2.1").MergeAsk != nil || fixture.view("I3.1").MergeAsk == nil {
-		t.Fatalf("partial evidence was reused: holds=%d, reads=%v, errors=%v", res.MergeHolds, fixture.reads, res.Errors)
+	}
+	res := fixture.run(t, "I2.1")
+	if len(res.Errors) != 0 || len(fixture.writes) != 1 || fixture.writes[0].Event != "merge-ready" ||
+		fixture.writes[0].Request.Success || fixture.writes[0].Request.AfterAskID != ask || fixture.view("I2.1").MergeAsk != nil {
+		t.Fatalf("expected withdrawal after older-first was re-enabled: writes=%+v errors=%v", fixture.writes, res.Errors)
+	}
+}
+
+func TestPollMergeHoldDoesNotCacheUnusablePaths(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		truncated bool
+		err       error
+	}{
+		{name: "truncated", truncated: true},
+		{name: "head changed", err: errors.New("head changed during pagination")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newMergeHoldPoll(t)
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.poller.MergeFiles = mergePathsFunc(func(_ string, number int, _ string, _ int) ([]string, bool, error) {
+				fixture.reads[number]++
+				if number == 1 && fixture.reads[number] == 1 {
+					return []string{"elsewhere.go"}, test.truncated, test.err
+				}
+				return fixture.paths[number], false, nil
+			})
+			res := fixture.run(t, "")
+			held, disjoint := fixture.view("I2.1"), fixture.view("I3.1")
+			if res.MergeHolds != 1 || fixture.reads[1] != 2 || held.MergeHold == nil || held.MergeAsk != nil || disjoint.MergeAsk == nil {
+				t.Fatalf("unusable evidence was accepted or reused: holds=%d, reads=%v, held=%+v, disjoint=%+v, errors=%v",
+					res.MergeHolds, fixture.reads, held, disjoint, res.Errors)
+			}
+		})
 	}
 }
 

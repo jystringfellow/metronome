@@ -35,6 +35,20 @@ func matchesMergeHead(sl flow.Slice, snap *Snapshot) bool {
 	return matchesMergePR(sl, snap) && snap.HeadSHA != "" && sl.PR.HeadSHA == snap.HeadSHA
 }
 
+func mergeBlockerKnown(snap *Snapshot) bool {
+	if snap == nil || snap.State != PROpen || snap.unknown() {
+		return false
+	}
+	if snap.conflicting() || snap.MergeState == "DIRTY" {
+		return true
+	}
+	switch snap.MergeState {
+	case "BEHIND", "BLOCKED", "CLEAN", "DRAFT", "HAS_HOOKS", "UNSTABLE":
+		return snap.Mergeable == "MERGEABLE"
+	}
+	return false
+}
+
 func (p Poller) mergeFilesSource() MergeChangedFilesSource {
 	if p.MergeFiles != nil {
 		return p.MergeFiles
@@ -176,7 +190,7 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 				if snap != nil && (snap.State == PRMerged || snap.State == PRClosed) {
 					continue
 				}
-				if snap == nil || snap.State != PROpen || snap.unknown() {
+				if !mergeBlockerKnown(snap) {
 					unsafe, reason = true, fmt.Sprintf("older PR #%d observation unavailable", older.PR.Number)
 					if rework || (sl.MergeHold != nil && sl.MergeHold.WaitsOnSlice == older.ID && sl.MergeHold.WaitsOnPR == older.PR.Number) {
 						blocker = &older

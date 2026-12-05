@@ -84,6 +84,42 @@ func TestMergeHoldClosesAskAndReplays(t *testing.T) {
 	wantCode(t, err, flow.CodeConflict)
 }
 
+func TestWithdrawMergeAskLeavesReplacementOpen(t *testing.T) {
+	h, hold := heldMergeFixture(t)
+	const sliceID = "I3.1"
+	h.ok(h.eng.MergeReadiness(ctx(), "github", "ready", sliceID, hold.Repo, hold.PRNumber, hold.HeadSHA, "", true, ""))
+	first := mergeHoldView(h).MergeAsk
+	if first == nil {
+		t.Fatal("merge ask was not opened")
+	}
+	h.ok(h.eng.WithdrawMergeAsk(ctx(), "github", "unready", sliceID, hold.Repo, hold.PRNumber, hold.HeadSHA, first.ID, "blocker observation unavailable"))
+	if sl := mergeHoldView(h); sl.MergeAsk != nil || sl.LastMergeAskID != first.ID {
+		t.Fatalf("matching withdrawal did not close the ask and retain its ID: %+v", sl)
+	}
+
+	const nextHead = "next-head"
+	h.ok(h.eng.PROpened(ctx(), "github", "next-head", sliceID, hold.Repo, hold.PRNumber, nextHead))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "next-checks", sliceID, nextHead, true))
+	h.ok(h.eng.ReadyForReview(ctx(), "github", "next-review", sliceID))
+	h.ok(h.eng.PRApproved(ctx(), "github", "next-approval", sliceID, nextHead, "rev"))
+	h.ok(h.eng.MergeReadiness(ctx(), "github", "next-ready", sliceID, hold.Repo, hold.PRNumber, nextHead, "", true, ""))
+	replacement := mergeHoldView(h).MergeAsk
+	if replacement == nil || replacement.ID == first.ID {
+		t.Fatalf("replacement merge ask was not opened: %+v", replacement)
+	}
+	for _, test := range []struct{ name, askID, head string }{
+		{name: "stale ask", askID: first.ID, head: nextHead},
+		{name: "stale head", askID: replacement.ID, head: hold.HeadSHA},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h.ok(h.eng.WithdrawMergeAsk(ctx(), "github", test.name, sliceID, hold.Repo, hold.PRNumber, test.head, test.askID, "blocker observation unavailable"))
+			if sl := mergeHoldView(h); sl.MergeAsk == nil || sl.MergeAsk.ID != replacement.ID || sl.LastMergeAskID != replacement.ID {
+				t.Fatalf("stale withdrawal changed the replacement ask: %+v", sl)
+			}
+		})
+	}
+}
+
 func TestMergeHoldLifetimeTransitions(t *testing.T) {
 	for _, transition := range []string{"tick", "implicit tick", "release", "blocker merges", "held merges", "setting off", "inherit off", "new head"} {
 		t.Run(transition, func(t *testing.T) {

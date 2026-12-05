@@ -353,7 +353,8 @@ pills and slices and asks as inset bordered list cards.
   both names of a rename) is a conservative proxy for conflicts. The poller brackets paginated path
   reads with live PR identity, open state, head, changed-file count and base-ref checks. Missing file
   sources or counts, incomplete files or rename data, stale heads and uncertain blocker observations
-  cannot prove safety. Disjoint PRs can proceed through the ordinary readiness checks.
+  (including missing mergeability data) cannot prove safety. Disjoint PRs can proceed through the ordinary
+  readiness checks.
   A hold is recorded against the newer head and closes its merge ask atomically. If safety is uncertain
   and a hold cannot be recorded, the poller retries withdrawal via a merge-unready fact, never ready.
   If neither write succeeds, tracker state is unchanged until a later write succeeds. MCP refuses held

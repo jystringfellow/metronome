@@ -619,10 +619,10 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		return
 	}
 	_, gated := res.mergeObservations[sliceID]
-	if gated && (sl.MergeHold != nil || !matchesMergeHead(sl, snap)) {
+	if gated && (sl.MergeHold != nil || sl.MergeHoldRecheck || !matchesMergeHead(sl, snap)) {
 		return
 	}
-	if !gated {
+	if !gated || !res.mergeSettings[sl.Workstream].LandOlderFirst {
 		for _, ws := range board.Workstreams {
 			if ws.Name == sl.Workstream && ws.Merge.LandOlderFirst {
 				p.withdrawMergeAsk(ctx, sl, "merge hold evaluation deferred after settings change", res)
