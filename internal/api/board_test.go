@@ -268,6 +268,41 @@ func boardThemeDefaults(t *testing.T, file string) (light, dark map[string]strin
 	return light, dark
 }
 
+func TestBoardSendBackStalenessJSON(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "sam", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "pat"))
+	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "More detail"))
+	check := func(stale bool) {
+		t.Helper()
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/board", nil)
+		request.Header.Set(api.HeaderActor, "pat")
+		response := httptest.NewRecorder()
+		api.Handler(eng).ServeHTTP(response, request)
+		var board struct{ Items []map[string]any }
+		if err := json.Unmarshal(response.Body.Bytes(), &board); response.Code != http.StatusOK || err != nil || len(board.Items) != 1 {
+			t.Fatal(response.Code, response.Body.String(), err)
+		}
+		item := board.Items[0]
+		value, present := item["send_back_reason_stale"]
+		if item["send_back_reason"] != "More detail" || present != stale || (stale && value != true) {
+			t.Fatal(item)
+		}
+	}
+	check(false)
+	items[0].Intent = "Updated"
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	check(true)
+}
+
 func TestBoardDependencies(t *testing.T) {
 	var manifest struct {
 		Dependencies, DevDependencies, Engines map[string]string

@@ -202,7 +202,11 @@ pills and slices and asks as inset bordered list cards.
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
-  and tab). Ready intake mirrors details like intent; the briefs and board show them as source data.
+  and tab). Ready intake mirrors details like intent; idle Planning intake also refreshes title, intent,
+  details, criteria and labels when listed without a foreign claim, even while held or assigned.
+  An open planning run, proposal, approved plan or open item ask prevents Planning refresh.
+  Planning refresh preserves operational fields including rank, PRs, dependencies, started and takeover.
+  The briefs and board show the text as source data.
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
@@ -473,7 +477,9 @@ for replanning, not active answers on the board or in MCP; this history retires 
   Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
-  block send-back on started items. The next planner receives the reason, and later run proposals require
+  block send-back on started items. The next planner receives the reason, with `send_back_reason_stale`
+  when intake has changed intent or criteria on a Ready, restored or idle Planning item since send-back.
+  The marker persists until a new send-back; other text changes do not set it. Later run proposals require
   human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
   the next step for an open ask. If withdrawal is unavailable, an open automatic-approval notice in the

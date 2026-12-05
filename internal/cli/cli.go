@@ -972,6 +972,9 @@ func sliceStatus(sl flow.Slice, incomplete bool) string {
 
 func itemStatus(it flow.Item, releaseRun flow.Run) string {
 	var parts, waits []string
+	if it.SendBackReasonStale && (it.Status == flow.ItemReady || it.Status == flow.ItemPlanning && it.PlanRunID == "" && len(it.Proposal) == 0) {
+		parts = append(parts, "refreshed since send-back")
+	}
 	if it.Status == flow.ItemExecuting && it.AutoApproval != nil {
 		parts = append(parts, "approved automatically")
 	}
