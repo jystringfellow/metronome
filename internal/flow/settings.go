@@ -340,6 +340,9 @@ func (e *Engine) InheritWorkstreamSettings(ctx context.Context, actor, requestID
 			return err
 		}
 		d.emit(EvWorkstreamSettingsInherited, settingsInherited{Workstream: workstream, Fields: cleared})
+		if ws.MergeSettings().LandOlderFirst && !after.MergeSettings().LandOlderFirst {
+			d.liftWorkstreamMergeHolds(workstream)
+		}
 		if after.ReviewSettings().HoldAskAfterSeconds == 0 {
 			d.closeWorkstreamReplyAsks(workstream)
 		}

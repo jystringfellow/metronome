@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -788,6 +789,127 @@ func TestTeamNotifyPathsSameRevisionMergeWithNoStageOwed(t *testing.T) {
 	fixture.round(fixture.loop(), nil)
 	if len(fixture.source.reads) != reads || len(fixture.markers()) != 1 {
 		t.Fatal("settled merge returned to the scan after restart or recorded another marker")
+	}
+}
+
+const teamEndTestRoute = "routed"
+
+func (fixture *pathFixture) requireEndTestMarker(pr *github.PullRequest, count int) {
+	fixture.t.Helper()
+	markers := fixture.markers()
+	if len(markers) != count {
+		fixture.t.Fatalf("route markers = %+v, want %d", markers, count)
+	}
+	marker := markers[count-1]
+	if marker.PR != teamEndTestPR || !marker.Matches(pr.HeadSHA, pr.BaseSHA) || !slices.Equal(marker.Teams, []string{teamEndTestRoute}) {
+		fixture.t.Fatalf("route marker = %+v, want %s at %s/%s routed to %s", marker, teamEndTestPR, pr.HeadSHA, pr.BaseSHA, teamEndTestRoute)
+	}
+}
+
+func (fixture *pathFixture) requireNoRouteAttempt(files int) {
+	fixture.t.Helper()
+	if _, err := os.Stat(filepath.Join(fixture.dir, "route-attempt")); !os.IsNotExist(err) {
+		fixture.t.Fatalf("expected no routing command attempt, stat error = %v", err)
+	}
+	if got := countTeamEndTestPR(fixture.files[files:]); got != 0 {
+		fixture.t.Fatalf("candidate changed-files reads = %d, want 0", got)
+	}
+}
+
+func TestTeamNotifyPathsFirstAndReconfiguredRoundsEnded(t *testing.T) {
+	for _, test := range []struct {
+		name, stage            string
+		restart, matchingRoute bool
+	}{
+		{name: "first round", stage: "checks_green"},
+		{name: "reconfigured fresh route", stage: "checks_green", restart: true},
+		{name: "reconfigured matching route", stage: "review_ready", restart: true, matchingRoute: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, state := range []github.PRState{github.PROpen, github.PRMerged, github.PRClosed} {
+				t.Run(string(state), func(t *testing.T) {
+					fixture := newPathFixture(t, 5)
+					var pr *github.PullRequest
+					var reviews *teamReviewSource
+					if test.stage == "review_ready" {
+						pr, reviews, _ = fixture.reviewReady()
+						pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
+					} else {
+						pr = fixture.add("acme/app", 1, github.ChecksSuccess)
+					}
+					fixture.report("", pathEntry(teamEndTestPR, pathTeam(teamEndTestRoute)))
+					markerCount := 0
+					if test.restart {
+						fixture.round(fixture.loop(), nil, teamEndTestPR+"|"+teamEndTestRoute+"|ready")
+						fixture.requireEndTestMarker(pr, 1)
+						markerCount = 1
+					}
+					fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: teamEndTestRoute, Stages: []string{test.stage}})
+					if test.restart {
+						fixture.restart()
+						if reviews != nil {
+							fixture.app.reviews = reviews
+						}
+						if !test.matchingRoute {
+							pr.BaseSHA = strings.Repeat("c", 40)
+						}
+					}
+					if prior := fixture.registered(teamEndTestPR); prior.EndState != "" || !prior.EndedAt.IsZero() {
+						t.Fatalf("candidate already ended before the measured round: %+v", prior)
+					}
+					if state == github.PROpen {
+						lookup := fixture.round(fixture.loop(), nil, teamEndTestPR+"|"+teamEndTestRoute+"|"+test.stage)
+						if len(lookup.PRs) != 1 || lookup.PRs[0].PR != teamEndTestPR {
+							t.Fatalf("open control did not route the candidate: %+v", lookup.PRs)
+						}
+						return
+					}
+					reach := fixture.setLiveEnd(pr, state)
+					reads, files, records := len(fixture.source.reads), len(fixture.files), fixture.recordCalls
+					lookup := fixture.round(fixture.loop(), nil)
+					fixture.requireNoDelivery(records)
+					if test.matchingRoute {
+						fixture.requireEndTestReads(reads, 1)
+						fixture.requireNoRouteAttempt(files)
+					} else {
+						fixture.requireEndTestReads(reads, 2)
+						if countTeamEndTestPR(fixture.files[files:]) != 1 || len(lookup.PRs) != 1 || lookup.PRs[0].PR != teamEndTestPR ||
+							lookup.PRs[0].Head != pr.HeadSHA || lookup.PRs[0].Base != pr.BaseSHA || !slices.Equal(lookup.PRs[0].Paths, []string{testRoutePath}) {
+							t.Fatalf("missing candidate routing lookup: files=%v, PRs=%+v", fixture.files[files:], lookup.PRs)
+						}
+						markerCount++
+					}
+					fixture.requireEndTestMarker(pr, markerCount)
+					fixture.requireEnd(state, fixture.now, reach, false)
+					fixture.restart()
+					fixture.requireEnd(state, fixture.now, reach, false)
+				})
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPathsReconfiguredReplaySkipsMergedCandidate(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	pr := fixture.add("acme/app", 1, github.ChecksSuccess)
+	fixture.report("", pathEntry(teamEndTestPR, pathTeam(teamEndTestRoute)))
+	loop := fixture.loop()
+	fixture.round(loop, nil, teamEndTestPR+"|"+teamEndTestRoute+"|ready")
+	reach := fixture.setLiveEnd(pr, github.PRMerged)
+	fixture.round(loop, nil)
+	fixture.requireEnd(github.PRMerged, fixture.now, reach, false)
+	fixture.requireEndTestMarker(pr, 1)
+	fixture.cfg.TeamNotify.Stages = []string{"checks_green"}
+	fixture.restart()
+	before := fixture.registered(teamEndTestPR)
+	reads, files, records := len(fixture.source.reads), len(fixture.files), fixture.recordCalls
+	fixture.round(fixture.loop(), nil)
+	fixture.requireEndTestReads(reads, 0)
+	fixture.requireNoDelivery(records)
+	fixture.requireNoRouteAttempt(files)
+	fixture.requireEndTestMarker(pr, 1)
+	if after := fixture.registered(teamEndTestPR); !reflect.DeepEqual(before, after) {
+		t.Fatalf("replay changed the registered PR: before %+v, after %+v", before, after)
 	}
 }
 

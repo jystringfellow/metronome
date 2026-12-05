@@ -341,6 +341,7 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 		name, reason, action string
 		configure            func(*commandPoll, *reviewHoldLookup)
 		lookups, errors      int
+		landOlderFirst       bool
 	}{
 		{name: "draft", reason: "PR is a draft", configure: func(test *commandPoll, _ *reviewHoldLookup) {
 			test.snap.Draft, test.snap.HeadChecks = true, github.ChecksPending
@@ -368,10 +369,20 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 		{name: "open replacement", action: "pr-opened", configure: func(test *commandPoll, _ *reviewHoldLookup) {
 			test.snap.Number, test.snap.HeadChecks = 8, github.ChecksPending
 		}},
+		{name: "open replacement with older-first enabled", action: "pr-opened", lookups: 1, landOlderFirst: true, configure: func(test *commandPoll, lookup *reviewHoldLookup) {
+			lookup.pr = &github.PullRequest{Snapshot: *test.snap}
+			lookup.pr.State = github.PRClosed
+			test.snap.Number, test.snap.HeadChecks = 8, github.ChecksPending
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			test := newCommandPoll(t, false)
 			original := test.startReviewHold()
+			if tt.landOlderFirst {
+				on := true
+				result, err := test.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{LandOlderFirst: &on})
+				must(t, result, err)
+			}
 			var replyAskID string
 			if tt.errors > 0 {
 				test.clock = test.clock.Add(30 * time.Minute)

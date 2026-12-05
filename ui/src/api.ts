@@ -8,7 +8,10 @@ export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
 export type Workstream = { name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
-  running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string };
+  running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string; merge_holds?: number };
+
+export type MergeHold = { repo: string; pr_number: number; head_sha: string; waits_on_pr: number;
+  waits_on_slice: string; reason: string; held_at: string; expires_at: string };
 export type ItemDependency = { ref: string; status: string; waiting: boolean; reason?: string };
 export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag_id?: string; owner?: string; text: string };
 type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[]; replaces?: number };
@@ -39,7 +42,7 @@ export type ReviewHold = {
 };
 export type Slice = {
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
-  rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask;
+  rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask; merge_hold?: MergeHold;
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
   last_reply_ask_id?: string; reply_asks?: Ask[];
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;

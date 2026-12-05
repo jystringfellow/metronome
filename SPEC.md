@@ -229,6 +229,21 @@ pills and slices and asks as inset bordered list cards.
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
+  over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
+  full query response, then rechecks the source revision and ref eligibility. The whole request fails if a
+  ref is absent from the query, the source definition changed, or a ref is no longer eligible. No run token
+  or request key is accepted. Preview, refusal and an already-owned repeat write no events or cursors.
+  Each changed ref records an `item_source_adopted` event with old and new source and target. Replay changes
+  only provenance and adoption metadata; no transition is emitted. The next sync follows ordinary rules,
+  including updating explicit owners on held items without discarding held work.
+- Paired publishers receive only transitions after the ref's latest adoption and only while the current
+  source and intake target match. A new `adopted_seq` starts a fresh live baseline for that ref. Past ADO
+  takeover snapshots do not transfer; fresh allow-listed snapshots keep takeover protections without
+  seeding the State baseline. The batch reports `adopted_away` departures after the pair cursor, even
+  across a return to the same source. Notion uses the page identity and departure sequence to retire an
+  older pending status write before other records run. Adoption does not cancel in-flight writes or
+  filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -352,7 +367,31 @@ pills and slices and asks as inset bordered list cards.
   `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
   seven days, stored in canonical form. Both fields independently resolve from workstream override to
   `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
-  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
+  In the same workstream and repo, a newer PR waits on the oldest applicable open PR that is GitHub
+  `DIRTY`/conflicting or in tracker `conflicts_with_base` rework. Exact changed-path overlap (including
+  both names of a rename) is a conservative proxy for conflicts. The poller brackets paginated path
+  reads with live PR identity, open state, head, changed-file count and base-ref checks. Missing file
+  sources or counts, incomplete files or rename data, stale heads and uncertain blocker observations
+  (including missing mergeability data) cannot prove safety. Disjoint PRs can proceed through the ordinary
+  readiness checks.
+  A hold is recorded against the newer head and closes its merge ask atomically. If safety is uncertain
+  and a hold cannot be recorded, the poller retries withdrawal via a merge-unready fact, never ready.
+  If neither write succeeds, tracker state is unchanged until a later write succeeds. MCP refuses held
+  or withdrawn asks before GitHub access and without writing to the tracker.
+  A hold lifts when the blocker merges, its recorded PR is confirmed closed, it resolves or becomes
+  disjoint, the held PR merges, or the setting is disabled. A replacement on the branch does not
+  establish the recorded PR's state; the poller checks it by PR identity. Observed Dropped/Done blockers
+  are also terminal defensively; DropPlan is still Planning-only. Shifting blockers does not extend the hold.
+  When a blocker merges, the tracker lifts the active hold but retains its deadline until the poller
+  checks for another blocker. A confirmed clear head ends that hold episode; no merge ask opens while
+  that recheck is pending. Uncertain older PR observations also create visible, timed holds. Age is
+  Metronome's first observation (adoption for an adopted PR); replacement PR identities restart age.
+  The original hold deadline survives same-PR head updates. Expiry re-grants a head-pinned bypass
+  on subsequent heads; operator release bypasses only the current head until expiry. Path-only failures
+  after verified metadata do not defeat a bypass; failed target head validation still blocks readiness. Use
+  `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release`, not a run token or
+  browser board action. Parking or replacement PR identity clears the clock and bypass. An ordinary lift does not reopen
+  an ask. The board API, CLI and UI show `waits on #A`; GitHub polling health counts active holds.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
@@ -1152,7 +1191,9 @@ The fresh check catches ungated changes committed before it; arbitrary concurren
 the protocol after validation is outside this guarantee.
 
 Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
-ready after startup, and 503 draining or fenced. External requests wait through standby and takeover
+ready after startup, and 503 draining or fenced. Startup registers the stored source reader before
+publishing the complete handler in one Ready transition, then starts loops. Bootstrap keeps that
+reader unavailable to local management calls. External requests wait through standby and takeover
 for up to `--standby-hold` (25s), before authentication; timeout or failed startup returns 503 with
 `Retry-After: 1`. The rollout client latency budget is 27s. With readiness measurement interval M,
 routing propagation P and overlap S, the supported routing condition is `P <= M + S` and `S < drain`.

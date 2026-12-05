@@ -98,12 +98,14 @@ Workstreams:
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
+  merge-hold release SLICE_ID  release the merge hold for the current PR head
   workstream list [--group NAME] [--json]  limits and usage per workstream
   workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
   workstream members list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
+  source adopt WORKSTREAM NAME [--dry-run] [--json] REF...
   dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--param KEY=VALUE ... | --no-params]
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
@@ -351,6 +353,14 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		global.Usage()
 		return 2
 	}
+	if len(rest) >= 2 && rest[0] == "source" && rest[1] == "adopt" {
+		var keyed bool
+		global.Visit(func(option *flag.Flag) { keyed = keyed || option.Name == "request-id" })
+		if keyed {
+			fmt.Fprintln(errOut, "source adoption does not accept --request-id")
+			return 2
+		}
+	}
 	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
@@ -473,6 +483,11 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.migrateStore(ctx, args)
 	case "board":
 		return a.board(ctx, args)
+	case "merge-hold":
+		if len(args) != 2 || args[0] != "release" || args[1] == "" {
+			return usagef("usage: merge-hold release SLICE_ID")
+		}
+		return a.post(ctx, "/v1/slices/"+url.PathEscape(args[1])+"/merge-hold/release", nil)
 	case "assign", "unassign":
 		return a.assign(ctx, cmd, args)
 	case "handoff":
@@ -802,10 +817,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	if sigCtx.Err() != nil {
 		return nil
 	}
-	svc.Ready(eng, st)
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	loopCtx := withServiceLifetime(ctx)
 	stored := &storedLoops{app: a, registry: registry, super: serveSuperviseNew(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
+	svc.Sources(stored.readSource)
+	svc.Ready(eng, st)
 	changed := stored.reconcile(eng)
 	loopsDone := make(chan struct{})
 	go func() {
@@ -1118,7 +1134,7 @@ func reviewReadLine(id string, note api.BoardReviewRead) string {
 
 func sliceStatus(sl flow.Slice, incomplete bool) string {
 	const incompleteReview = "review data incomplete"
-	if sl.MergeAsk != nil {
+	if sl.MergeAsk != nil && sl.MergeHold == nil {
 		status := "ready to merge"
 		if incomplete {
 			status += "; " + incompleteReview
@@ -1127,6 +1143,9 @@ func sliceStatus(sl flow.Slice, incomplete bool) string {
 	}
 	waits := append([]string{}, sl.WaitsOn...)
 	var parts []string
+	if sl.MergeHold != nil {
+		parts = append(parts, sl.MergeHold.Status())
+	}
 	for _, ref := range sl.WaitsOnItems {
 		waits = append(waits, "item "+ref)
 	}
@@ -1900,7 +1919,7 @@ func withReviewBudget[T any](source T, budget int) T {
 func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
 	source := withReviewBudget(a.prs, budget)
 	return github.Poller{Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
-		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), Skipped: skipped}
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
@@ -1915,14 +1934,25 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
 		}
 		held := heldReviewSummary(res.Held)
+		hadHolds := reporter.MergeHoldCount(res.MergeHolds)
+		var mergeHolds string
+		if res.MergeOrdering || res.MergeHolds > 0 || hadHolds {
+			mergeHolds = fmt.Sprintf("; %d merge holds", res.MergeHolds)
+			if res.MergeHolds == 1 {
+				mergeHolds = "; 1 merge hold"
+			}
+		}
 		if err != nil {
-			return fmt.Errorf("%w%s%s; first: %s", err, held, notice, res.Errors[0])
+			if mergeHolds != "" {
+				reporter.Summarize(strings.TrimPrefix(mergeHolds, "; "))
+			}
+			return fmt.Errorf("%w%s%s%s; first: %s", err, mergeHolds, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
 		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
-		reporter.Summarize(summary + held + notice)
+		reporter.Summarize(summary + mergeHolds + held + notice)
 	}
 	return err
 }
@@ -2005,6 +2035,14 @@ func reviewSource(source github.Source) github.ReviewSource {
 func mergeSource(source github.Source) github.MergeSource {
 	merges, _ := source.(github.MergeSource)
 	return merges
+}
+
+func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeChangedFilesSource {
+	if files, ok := source.(github.MergeChangedFilesSource); ok {
+		return files
+	}
+	files, _ := adopt.(github.MergeChangedFilesSource)
+	return files
 }
 
 func (a *app) workstream(ctx context.Context, args []string) error {
@@ -2327,17 +2365,25 @@ func newFlags(name string) *flag.FlagSet {
 	return fs
 }
 
-func parse(fs *flag.FlagSet, args []string, positional int) error {
+func positionalArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for len(args) > 0 {
 		if err := fs.Parse(args); err != nil {
-			return usagef("%v", err)
+			return nil, usagef("%v", err)
 		}
 		args = fs.Args()
 		if len(args) > 0 {
 			pos = append(pos, args[0])
 			args = args[1:]
 		}
+	}
+	return pos, nil
+}
+
+func parse(fs *flag.FlagSet, args []string, positional int) error {
+	pos, err := positionalArgs(fs, args)
+	if err != nil {
+		return err
 	}
 	if positional == -1 && len(pos) > 1 {
 		return usagef("want at most one argument")

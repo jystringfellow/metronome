@@ -10,7 +10,9 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
 candidate replays the log and applies the instance file and owner seeds locally while external
-requests wait. The loops only start after successful startup; a failed startup wakes held requests
+requests wait. The stored source reader is registered before the single Ready transition, so held
+source-adoption requests use the complete handler when they wake. Bootstrap exposes only local
+management calls and no source reader. The loops only start after successful startup; a failed startup wakes held requests
 with 503 (`Retry-After: 1`) and releases the writer lock. `/readyz` intentionally reports 200
 `standby` after compatibility/holder checks and 200 `taking_over` through config application and
 owner seeding. A request's hold is measured once from arrival across both states, before sign-in
@@ -322,7 +324,21 @@ for chart checks and image upgrades.
   `land_older_first` is a boolean (default `false`). When enabled, `conflicts_with_base` rework runs first
   within that workstream, oldest by first PR observation, then by PR number. `hold_timeout` is a Go duration
   string (default `4h0m0s`), from `1s` through `168h` in whole seconds, stored in canonical form.
-  Slice 1 accepts and stores `hold_timeout`; merge-hold enforcement arrives in Slice 2.
+  Within the same workstream and repo, newer PRs wait when their changed paths overlap an older GitHub
+  `DIRTY`/conflicting PR or one in tracker `conflicts_with_base` rework. The poller checks both heads
+  before and after reading their files, including both names of renames. Missing sources or incomplete
+  evidence create visible timed holds, including uncertain older PR observations. The timeout starts with
+  the first hold and survives same-PR head updates and blocker changes. Age is Metronome's first sighting
+  (including adoption); replacement PR identities restart age and the clock.
+  Timeout re-grants a head-pinned bypass after updates; `metronome merge-hold release SLICE_ID` bypasses
+  the current head, preserving the deadline for later heads. Path-only failures do not defeat a bypass;
+  failed validation of the target head still blocks readiness.
+  A workstream owner or operator can also release through `POST /v1/slices/{id}/merge-hold/release`, never
+  with a run token. The poller lifts holds on a confirmed merge, closure, conflict resolution or path
+  disjointness, or when the setting turns off; observed Dropped or Done blockers are terminal defensively.
+  Holds close open merge asks. If a hold cannot be recorded, the poller sends a fallback withdrawal;
+  if neither write succeeds, tracker state remains unchanged. The board API, CLI and UI show the blocker
+  and polling health counts active holds.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.

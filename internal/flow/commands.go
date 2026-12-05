@@ -239,6 +239,17 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	return items, nil
 }
 
+func backlogPositions(items []BacklogItem) (map[string]int, error) {
+	positions := make(map[string]int, len(items))
+	for index, item := range items {
+		if positions[item.Ref] != 0 {
+			return nil, fail(CodeInvalid, "repeated backlog ref %q", item.Ref)
+		}
+		positions[item.Ref] = index + 1
+	}
+	return positions, nil
+}
+
 func checkSourceField(ref, name, value string) error {
 	if utf8.RuneCountInString(value) > 200 || strings.ContainsFunc(value, unicode.IsControl) {
 		return fail(CodeInvalid, "backlog item %q %s must be at most 200 characters without control characters", ref, name)
@@ -302,12 +313,9 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		if err != nil {
 			return err
 		}
-		positions := map[string]int{}
-		for i, bi := range items {
-			if positions[bi.Ref] != 0 {
-				return fail(CodeInvalid, "repeated backlog ref %q", bi.Ref)
-			}
-			positions[bi.Ref] = i + 1
+		positions, err := backlogPositions(items)
+		if err != nil {
+			return err
 		}
 		items, err = d.prepareDependencies(workstream, source, items, true)
 		if err != nil {
@@ -1667,6 +1675,15 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		it := d.s.Items[sl.ItemID]
 		finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
 		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
+		for _, waiting := range sortedSlices(d.s) {
+			if waiting.ID == sl.ID {
+				if waiting.MergeHold != nil || waiting.mergeHoldHandoff != nil {
+					d.liftMergeHold(waiting, false, "PR merged")
+				}
+			} else if hold := waiting.MergeHold; hold != nil && hold.WaitsOnSlice == sl.ID && hold.Repo == sl.PR.Repo && hold.WaitsOnPR == sl.PR.Number {
+				d.emit(EvMergeHoldLifted, mergeHoldLifted{SliceID: waiting.ID, KeepLifetime: true, Reason: "blocker PR merged"})
+			}
+		}
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {
 				if sib.ID != sl.ID && sib.Status != SliceMerged {
@@ -1806,6 +1823,24 @@ func (d *decider) approve(sl *Slice, headSHA, by string) bool {
 }
 
 func (d *decider) tick() {
+	for _, sl := range sortedSlices(d.s) {
+		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
+			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || item.Status == ItemDone || item.Status == ItemDropped {
+				d.liftMergeHold(sl, false, "held PR is terminal")
+				continue
+			}
+		}
+		hold := sl.MergeHold
+		if hold == nil && sl.mergeHoldPending() {
+			hold = sl.mergeHoldHandoff
+		}
+		if hold != nil {
+			cap := hold.HeldAt.Add(d.s.Workstreams[sl.Workstream].MergeSettings().HoldTimeoutDuration())
+			if !d.now.Before(hold.ExpiresAt) || !d.now.Before(cap) {
+				d.liftMergeHold(sl, true, "merge hold timed out")
+			}
+		}
+	}
 	parked := map[string]bool{}
 	parkItem := func(it *Item) {
 		if !parked[it.ID] {

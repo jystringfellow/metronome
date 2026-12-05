@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -99,7 +100,9 @@ func TestServePostgresStandbyConfigStartup(t *testing.T) {
 			defer incumbent.Close()
 			cleanStartupEnv(t)
 			t.Setenv("METRONOME_TEST_DB", dsn)
-			config := startupConfig(t, `{"version":1,"actor":"owner","workstreams":[{"name":"team","owners":["owner"]}]}`)
+			config := startupConfig(t, `{"version":1,"actor":"owner","operators":["owner"],
+                "commands":[{"name":"feed","kind":"intake","command":["printf","{\"items\":[{\"ref\":\"example-1\",\"title\":\"Example\",\"owner\":\"owner\"}]}"]}],
+                "workstreams":[{"name":"team","owners":["owner"]}]}`)
 			address := cliPostgresListener(t)
 			entered, resume := make(chan struct{}), make(chan struct{})
 			var resumeOnce sync.Once
@@ -107,6 +110,12 @@ func TestServePostgresStandbyConfigStartup(t *testing.T) {
 			old := serveSeedOwners
 			serveSeedOwners = func(eng *flow.Engine, ctx context.Context, actor string, seeds map[string][]string) (flow.Result, error) {
 				result, err := old(eng, ctx, actor, seeds)
+				if err == nil {
+					_, err = eng.IntakeBacklog(ctx, actor, "", "team", []flow.BacklogItem{{Ref: "example-1", Title: "Example", Owner: "owner"}})
+				}
+				if err == nil {
+					_, err = eng.AddSource(ctx, actor, "", "team", flow.SourceSpec{Name: "incoming", Command: "feed", Every: "1h"})
+				}
 				close(entered)
 				<-resume
 				if fail {
@@ -137,7 +146,13 @@ func TestServePostgresStandbyConfigStartup(t *testing.T) {
 			request := make(chan int, 1)
 			go func() {
 				client := http.Client{Timeout: 5 * time.Second}
-				resp, err := client.Get(base + "/v1/workstreams")
+				req, err := http.NewRequest(http.MethodPost, base+"/v1/workstreams/team/sources/incoming/adopt", strings.NewReader(`{"refs":["example-1"],"dry_run":true}`))
+				if err != nil {
+					request <- 0
+					return
+				}
+				req.Header.Set(api.HeaderActor, "owner")
+				resp, err := client.Do(req)
 				if err != nil {
 					request <- 0
 					return

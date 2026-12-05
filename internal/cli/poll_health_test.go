@@ -25,6 +25,48 @@ type holdHealthSource struct {
 	err error
 }
 
+func TestPollHealthReportsMergeHoldCountAndClearsIt(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		board := api.Board{
+			Workstreams: []flow.WorkstreamView{{Name: "default", Merge: flow.MergeSettings{LandOlderFirst: true}}},
+			Slices:      []flow.Slice{{ID: "I2.1", Workstream: "default", MergeHold: &flow.MergeHold{WaitsOnPR: 1}}},
+		}
+		if failed {
+			board.Slices = append(board.Slices, flow.Slice{ID: "I3.1", Workstream: "default", Repo: "acme/app", Branch: "feature", Status: flow.SliceApproved})
+		}
+		client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/board" {
+				t.Errorf("unexpected request: %s", r.URL.Path)
+			}
+			_ = json.NewEncoder(w).Encode(board)
+		}))}
+		app := &app{out: io.Discard, errOut: io.Discard}
+		health := supervise.NewHealth(time.Now, nil)
+		poller := github.Poller{Client: client, Source: github.GH{Run: func(context.Context, ...string) ([]byte, error) {
+			return nil, errors.New("PR observation failed")
+		}}}
+		round := 0
+		supervise.Run(t.Context(), []supervise.Loop{{Name: "poll", Kind: "github_poll", Every: time.Hour, Round: func(ctx context.Context) error {
+			return app.pollOnce(ctx, poller)
+		}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+			status := health.Snapshot().Loops[0]
+			if round == 0 {
+				if status.MergeHolds != 1 || !strings.Contains(status.Summary, "1 merge hold") || (status.State == "failing") != failed {
+					t.Errorf("round with hold: %+v", status)
+				}
+				board.Slices = nil
+				board.Workstreams[0].Merge.LandOlderFirst = false
+				round++
+				return nil
+			}
+			if status.MergeHolds != 0 || !strings.Contains(status.Summary, "0 merge holds") || status.State != "healthy" {
+				t.Errorf("round without hold: %+v", status)
+			}
+			return context.Canceled
+		}})
+	}
+}
+
 func (*holdHealthSource) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
 	return &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksSuccess}, nil
 }
