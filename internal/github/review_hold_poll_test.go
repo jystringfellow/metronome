@@ -143,6 +143,51 @@ func TestPollReplyAskGraceAndAutomaticClose(t *testing.T) {
 	}
 }
 
+func TestPollReplyAskClosesWhenSameHeadChecksBecomePending(t *testing.T) {
+	test := newCommandPoll(t, false)
+	ctx := t.Context()
+	board := func() api.Board {
+		t.Helper()
+		var current api.Board
+		if err := test.poller.Client.Get(ctx, "/v1/board", &current); err != nil {
+			t.Fatal(err)
+		}
+		return current
+	}
+	test.startReviewHold()
+	test.clock = test.clock.Add(30 * time.Minute)
+	test.poll()
+	before := board()
+	if len(before.Flags) != 1 || before.Flags[0].Ask != flow.AskReply || !before.Slices[0].PR.ChecksGreen {
+		t.Fatal(before.Flags, before.Slices[0].PR)
+	}
+	oldSlice := before.Slices[0]
+
+	test.snap.HeadChecks = github.ChecksPending
+	reset := test.poll("pr-opened").Recorded[0]
+	var result flow.Result
+	if err := test.poller.Client.Post(ctx, "/v1/github/pr-opened", reset.RequestID, reset.Request, &result); err != nil || !result.Duplicate || len(result.Events) != 2 ||
+		result.Events[0].Type != flow.EvFlagResolved || !strings.Contains(string(result.Events[0].Data), `"answer":"PR checks reset"`) || result.Events[1].Type != flow.EvPROpened {
+		t.Fatal(result, err)
+	}
+	after := board()
+	current := after.Slices[0]
+	if len(after.Flags) != 0 || current.Status != flow.SlicePROpen || current.PR.ChecksRecorded || current.PR.ChecksGreen ||
+		current.PR.Repo != oldSlice.PR.Repo || current.PR.Number != oldSlice.PR.Number || current.PR.HeadSHA != oldSlice.PR.HeadSHA ||
+		current.ReviewHold == nil || current.ReviewHoldGen != oldSlice.ReviewHoldGen || !current.ReviewHold.ThreadsSince.Equal(oldSlice.ReviewHold.ThreadsSince) {
+		t.Fatal(after.Flags, current)
+	}
+	test.poll()
+	test.snap.HeadChecks = github.ChecksNone
+	if out := test.poll(); len(out.Holds) != 0 || len(board().Flags) != 0 {
+		t.Fatal(out)
+	}
+	test.snap.HeadChecks = github.ChecksSuccess
+	if out := test.poll("checks"); len(out.Holds) != 1 || out.Holds[0].Type != flow.EvFlagRaised {
+		t.Fatal(out)
+	}
+}
+
 func TestPollReviewHoldChecksNone(t *testing.T) {
 	test := newCommandPoll(t, false)
 	test.poll("pr-opened")
@@ -297,7 +342,9 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 		configure            func(*commandPoll, *reviewHoldLookup)
 		lookups, errors      int
 	}{
-		{name: "draft", reason: "PR is a draft", configure: func(test *commandPoll, _ *reviewHoldLookup) { test.snap.Draft = true }},
+		{name: "draft", reason: "PR is a draft", configure: func(test *commandPoll, _ *reviewHoldLookup) {
+			test.snap.Draft, test.snap.HeadChecks = true, github.ChecksPending
+		}},
 		{name: "closed", reason: "PR closed", configure: func(test *commandPoll, _ *reviewHoldLookup) { test.snap.State = github.PRClosed }},
 		{name: "merged", action: "merged", configure: func(test *commandPoll, _ *reviewHoldLookup) {
 			test.snap.State, test.snap.MergedBy = github.PRMerged, "merger"

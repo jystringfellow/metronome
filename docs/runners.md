@@ -27,7 +27,8 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
-- `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`
+- `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
+  `merge.land_older_first`, `merge.hold_timeout`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -56,9 +57,14 @@ does not time out. An explicit `--slice` claim conflicts and names each hold and
 lists held slices as `I1.2 held: F4 waiting on pat`.
 If a previously missing prerequisite returns after a successful claim, an active slice does not become
 queued again; dependency gating applies to subsequent claims of queued or stalled slices.
-The tracker claims rework first, then slices already holding slots, then parked slices returned to the front,
-then new slices by backlog rank. A claim needs an Execute slot and a Review reservation. It reuses any slots
-the slice already holds. If nothing fits, the command fails with a no-work or capacity error. Do not start
+By default the tracker claims rework first, then slices already holding slots, then parked slices returned to
+the front, then new slices by backlog rank. With `merge.land_older_first` enabled, `conflicts_with_base` rework goes
+first within that workstream, oldest by first PR observation (known before unknown), then by lower positive
+PR number, then ordinary local priority. Other rework reasons keep their ordinary priority. Workstreams
+compete only via their current queue heads using the ordinary cross-workstream comparison; enabling the setting
+can change which head wins, not the order of another workstream's queue. A claim needs an Execute slot and a
+Review reservation. It reuses any slots the slice already holds. If nothing fits, the command fails with a
+no-work or capacity error. Do not start
 work without a successful claim.
 
 The text output looks like this (the lease time is local):
@@ -353,6 +359,13 @@ The poller continues checking approved PRs. Workstreams choose these policies wi
 - `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base.
 - `--update-behind approved|always` (default `approved`): with `--on-behind update`, wait until the slice is approved. `always` also updates open PRs before approval. With the defaults, an otherwise reviewable BEHIND PR can raise or keep a human-review ask, but cannot raise a merge ask.
 - `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed jobs once in the Actions runs with failing required checks; if they fail again or cannot be rerun, withdraw approval and queue rework. A known scope never widens to other runs.
+- `--land-older-first on|off` (default `off`): prioritize `conflicts_with_base` rework within the workstream.
+- `--hold-timeout DURATION` (default `4h0m0s`): a positive whole-second Go duration up to seven days.
+  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
+
+For example, `metronome workstream set NAME --land-older-first on --hold-timeout 90m` uses the same settings as
+`POST /v1/workstreams/{name}/merge` with `{"land_older_first":true,"hold_timeout":"90m"}`. Both settings
+can be inherited independently from `workstream_defaults.merge` or the built-ins.
 
 Metronome reads GitHub's required-check flags for each open PR head. If any checks are required, only those
 checks set the head's check state. Failing optional checks are named in a poll note but do not block review or
@@ -528,6 +541,8 @@ An incomplete read or a pending-replies round with threads neither opens nor clo
 the current thread list even when an open ask still has its original URLs. A complete empty scan closes it
 even if pending replies still hold admission, and new threads on the same head start a new grace period.
 Otherwise the ask closes when the slice enters review, the hold ends, or hold asks are turned off. It has no timeout.
+If checks on the same non-draft PR head go from green to pending during the hold, the poller
+resets the recorded checks and closes the ask with `PR checks reset`, but keeps the thread hold.
 
 Leaving `pr_open` or changing the recorded PR or head removes the hold, including on manual review entry.
 The poller also clears it when the held PR becomes a draft, closes, merges, or is confirmed missing by PR

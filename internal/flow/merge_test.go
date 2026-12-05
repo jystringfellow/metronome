@@ -602,6 +602,23 @@ func TestChecksRerunRequiresApprovedFailure(t *testing.T) {
 	}
 }
 
+func TestMergeHoldTimeoutValidation(t *testing.T) {
+	defaults := flow.DefaultMergeSettings()
+	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || (flow.MergeSettings{}).Normalized() != defaults {
+		t.Fatal(defaults)
+	}
+	for input, want := range map[string]string{"1s": "1s", "240m": "4h0m0s", "168h": "168h0m0s", "1.5m": "1m30s"} {
+		got, err := (flow.PartialMergeSettings{HoldTimeout: &input}).Merge(defaults)
+		if err != nil || got.HoldTimeout != want || got.HoldTimeoutDuration().String() != want {
+			t.Fatal(input, got, err)
+		}
+	}
+	for _, input := range []string{"", "soon", "0s", "-1s", "1500ms", "168h1s", "999999999999999h"} {
+		_, err := (flow.PartialMergeSettings{LandOlderFirst: new(true), HoldTimeout: &input}).Merge(defaults)
+		wantCode(t, err, flow.CodeInvalid)
+	}
+}
+
 func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	h := newHarness(t, nil)
 	bad := "unexpected"

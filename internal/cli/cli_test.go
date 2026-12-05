@@ -31,8 +31,8 @@ type env struct {
 
 func TestWorkstreamInheritCLI(t *testing.T) {
 	env := newEnv(t)
-	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                     PLAN GATE\n" +
-		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved  always\n"
+	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                PLAN GATE\n" +
+		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s  always\n"
 	if text := env.ok("operator", "workstream", "list"); text != wantText {
 		t.Fatalf("workstream list = %q", text)
 	}
@@ -1228,14 +1228,28 @@ func TestWorkstreamPRFooterFlag(t *testing.T) {
 
 func TestWorkstreamMergeFlags(t *testing.T) {
 	e := newEnv(t)
-	e.ok("operator", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework")
+	check := func(older bool, timeout, olderSource, timeoutSource string) {
+		t.Helper()
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(e.ok("pat", "workstream", "list", "--json")), &views); err != nil || len(views) != 1 {
+			t.Fatal(views, err)
+		}
+		view := views[0]
+		if view.Merge.LandOlderFirst != older || view.Merge.HoldTimeout != timeout ||
+			view.Sources["merge.land_older_first"] != olderSource || view.Sources["merge.hold_timeout"] != timeoutSource {
+			t.Fatal(view)
+		}
+	}
+	check(false, "4h0m0s", "built_in", "built_in")
+	e.ok("operator", "workstream", "set", "default", "--on-behind", "ignore", "--on-conflict", "ignore", "--on-red-after-approval", "rework", "--land-older-first", "on", "--hold-timeout", "90m")
+	check(true, "1h30m0s", "workstream", "workstream")
 	out := e.ok("pat", "workstream", "list", "--json")
 	for _, want := range []string{`"on_conflict": "ignore"`, `"on_behind": "ignore"`, `"on_red_after_approval": "rework"`, `"update_behind": "approved"`} {
 		if !strings.Contains(out, want) {
 			t.Fatal(out)
 		}
 	}
-	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework,approved") {
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework,approved,land_older_first=true,hold_timeout=1h30m0s") {
 		t.Fatal(out)
 	}
 	e.ok("operator", "workstream", "set", "default", "--update-behind", "always")
@@ -1246,7 +1260,14 @@ func TestWorkstreamMergeFlags(t *testing.T) {
 	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "ignore,ignore,rework,approved") {
 		t.Fatal(out)
 	}
-	for _, args := range [][]string{{"--on-behind", "always"}, {"--update-behind", "bogus"}, {"--on-conflict", "ignore", "--changes-requested", "on"}, {"--on-behind", "ignore", "--execute", "1"}} {
+	e.ok("operator", "workstream", "set", "default", "--land-older-first", "off")
+	check(false, "1h30m0s", "workstream", "workstream")
+	e.ok("operator", "workstream", "set", "default", "--inherit", "merge.hold_timeout")
+	check(false, "4h0m0s", "workstream", "built_in")
+	e.ok("operator", "workstream", "set", "default", "--inherit", "merge.land_older_first")
+	check(false, "4h0m0s", "built_in", "built_in")
+	for _, args := range [][]string{{"--on-behind", "always"}, {"--update-behind", "bogus"}, {"--on-conflict", "ignore", "--changes-requested", "on"}, {"--on-behind", "ignore", "--execute", "1"},
+		{"--land-older-first", "true"}, {"--hold-timeout", "0s"}, {"--hold-timeout", ""}, {"--land-older-first", "on", "--execute", "1"}, {"--inherit", "merge.hold_timeout", "--hold-timeout", "1s"}} {
 		if output, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
 			t.Fatal(output)
 		}

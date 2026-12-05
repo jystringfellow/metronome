@@ -325,6 +325,10 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		if !success && (status == flow.SlicePROpen || status == flow.SliceInReview) {
 			return actions, notes
 		}
+	case ChecksPending:
+		if status == flow.SlicePROpen && sl.ReviewHold != nil && !snap.Draft && recorded.ChecksRecorded && recorded.ChecksGreen {
+			add("pr-opened", fmt.Sprintf("opened:%s:v%d", snap.HeadSHA, sl.Version), base)
+		}
 	case ChecksNone:
 		if status != flow.SliceApproved {
 			note("no checks reported on %s; a slice moves into review only on green checks", short(snap.HeadSHA))

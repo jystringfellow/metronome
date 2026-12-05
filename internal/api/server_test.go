@@ -667,6 +667,58 @@ func TestWorkstreamAIReviewSettings(t *testing.T) {
 	}
 }
 
+func TestWorkstreamOlderMergeSettingsAPI(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.WorkstreamDefaults.Merge = flow.PartialMergeSettings{LandOlderFirst: new(true), HoldTimeout: new("4h0m0s")}
+	engine, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(api.Handler(engine))
+	t.Cleanup(server.Close)
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "operator"}
+	const mergePath = "/v1/workstreams/default/merge"
+	post := func(path, body string, code flow.ErrorCode) {
+		t.Helper()
+		err := client.Post(t.Context(), path, "", json.RawMessage(body), nil)
+		if (code == "" && err != nil) || (code != "" && flow.CodeOf(err) != code) {
+			t.Fatal(body, err)
+		}
+	}
+	check := func(older bool, timeout, olderSource, timeoutSource string) {
+		t.Helper()
+		var board api.Board
+		var views []flow.WorkstreamView
+		if err := client.Get(t.Context(), "/v1/workstreams", &views); err != nil || len(views) != 1 {
+			t.Fatal(views, err)
+		}
+		if err := client.Get(t.Context(), "/v1/board", &board); err != nil || !reflect.DeepEqual(views, board.Workstreams) {
+			t.Fatal(board.Workstreams, err)
+		}
+		view := views[0]
+		if view.Merge.LandOlderFirst != older || view.Merge.HoldTimeout != timeout || view.Merge.OnConflict != "rework" ||
+			view.Sources["merge.land_older_first"] != olderSource || view.Sources["merge.hold_timeout"] != timeoutSource {
+			t.Fatal(view)
+		}
+	}
+	check(true, "4h0m0s", "defaults", "defaults")
+	post(mergePath, `{"land_older_first":true,"hold_timeout":"90m"}`, "")
+	post(mergePath, `{"land_older_first":false}`, "")
+	before := engine.LastSeq()
+	post(mergePath, `{"land_older_first":true,"hold_timeout":"0s"}`, flow.CodeInvalid)
+	post(mergePath, `{"land_older_first":"on","hold_timeout":"1s"}`, flow.CodeInvalid)
+	post(mergePath, `{"hold_timeout":1}`, flow.CodeInvalid)
+	client.Actor = "pat"
+	post(mergePath, `{"land_older_first":true}`, flow.CodeForbidden)
+	client.Actor = "operator"
+	if engine.LastSeq() != before {
+		t.Fatal("invalid or unauthorized patch changed settings")
+	}
+	check(false, "1h30m0s", "workstream", "workstream")
+	post("/v1/workstreams/default/inherit", `{"fields":["merge.land_older_first","merge.hold_timeout"]}`, "")
+	check(true, "4h0m0s", "defaults", "defaults")
+}
+
 func TestWorkstreamInheritAPI(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "operator"}

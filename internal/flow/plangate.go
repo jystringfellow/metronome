@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -29,19 +31,24 @@ func (ws Workstream) PlanGateSetting() PlanGate {
 }
 
 func (g PlanGate) Validate() error {
+	issues := &validation.Issues{}
+	g.Check(issues)
+	return issues.First()
+}
+
+func (g PlanGate) Check(issues *validation.Issues) {
 	switch g.Approval {
 	case "always", "never":
 		if g.HumanFromTier != 0 {
-			return fail(CodeInvalid, "human_from_tier is only valid with human_from_tier approval")
+			issues.Add("human_from_tier", fail(CodeInvalid, "human_from_tier is only valid with human_from_tier approval"))
 		}
 	case "human_from_tier":
 		if g.HumanFromTier < 1 || g.HumanFromTier > 3 {
-			return fail(CodeInvalid, "human_from_tier must be between 1 and 3")
+			issues.Add("human_from_tier", fail(CodeInvalid, "human_from_tier must be between 1 and 3"))
 		}
 	default:
-		return fail(CodeInvalid, "invalid plan approval %q; use always, never, or human-from-tier:N", g.Approval)
+		issues.Add("approval", fail(CodeInvalid, "invalid plan approval %q; use always, never, or human-from-tier:N", g.Approval), "use always, never, or human_from_tier")
 	}
-	return nil
 }
 
 func (g PlanGate) String() string {

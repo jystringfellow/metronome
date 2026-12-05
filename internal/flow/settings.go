@@ -2,8 +2,11 @@ package flow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type WorkstreamDefaults struct {
@@ -15,33 +18,51 @@ type WorkstreamDefaults struct {
 }
 
 func (d WorkstreamDefaults) Canonical() (WorkstreamDefaults, error) {
-	review, err := d.Review.Merge(DefaultReviewSettings())
-	if err != nil {
-		return WorkstreamDefaults{}, err
+	issues := &validation.Issues{}
+	result := d.CanonicalWith(issues)
+	return result, issues.First()
+}
+
+func (d WorkstreamDefaults) CanonicalWith(issues *validation.Issues) WorkstreamDefaults {
+	before := issues.Count()
+	review := d.Review.MergeWith(DefaultReviewSettings(), issues, "review")
+	if issues.Stopped() {
+		return WorkstreamDefaults{}
 	}
-	merge, err := d.Merge.Merge(DefaultMergeSettings())
-	if err != nil {
-		return WorkstreamDefaults{}, err
+	merge := d.Merge.MergeWith(DefaultMergeSettings(), issues, "merge")
+	if issues.Stopped() {
+		return WorkstreamDefaults{}
 	}
-	limits, err := d.Limits.merge(StageLimits{})
-	if err != nil {
-		return WorkstreamDefaults{}, err
+	var limits StageLimits
+	if issues.All {
+		d.Limits.Check(issues)
+		limits = resolveSettings(limitFields, limits, d.Limits)
+	} else {
+		var err error
+		limits, err = d.Limits.merge(limits)
+		if issues.Add("limits", err) {
+			return WorkstreamDefaults{}
+		}
 	}
 	var release *ReleaseSettings
 	if d.Release != nil {
-		if err := d.Release.Validate(); err != nil {
-			return WorkstreamDefaults{}, err
+		if issues.Add("release.claim_tiers", d.Release.Validate()) {
+			return WorkstreamDefaults{}
 		}
 		copy := *d.Release
 		release = &copy
 	}
 	var gate *PlanGate
 	if d.PlanGate != nil {
-		if err := d.PlanGate.Validate(); err != nil {
-			return WorkstreamDefaults{}, err
+		d.PlanGate.Check(issues.Scope("plan_gate", ""))
+		if issues.Stopped() {
+			return WorkstreamDefaults{}
 		}
 		copy := *d.PlanGate
 		gate = &copy
+	}
+	if issues.Count() != before {
+		return WorkstreamDefaults{}
 	}
 	return WorkstreamDefaults{
 		Review:   selectSettings(reviewFields, d.Review, review),
@@ -49,7 +70,20 @@ func (d WorkstreamDefaults) Canonical() (WorkstreamDefaults, error) {
 		Release:  release,
 		PlanGate: gate,
 		Limits:   selectSettings(limitFields, d.Limits, limits),
-	}, nil
+	}
+}
+
+func (limits PartialLimits) Check(issues *validation.Issues) {
+	for _, field := range []struct {
+		name  string
+		value *int
+	}{
+		{"ready", limits.Ready}, {"plan", limits.Plan}, {"execute", limits.Execute}, {"review", limits.Review}, {"release", limits.Release},
+	} {
+		if field.value != nil && *field.value < 0 && issues.Add("limits."+field.name, fmt.Errorf("limits.%s must be nonnegative", field.name)) {
+			return
+		}
+	}
 }
 
 type settingDefaults struct {
@@ -152,6 +186,8 @@ var mergeFields = []settingField[PartialMergeSettings, MergeSettings]{
 	scalarSetting("merge.on_behind", func(p *PartialMergeSettings) **string { return &p.OnBehind }, func(s *MergeSettings) *string { return &s.OnBehind }),
 	scalarSetting("merge.on_red_after_approval", func(p *PartialMergeSettings) **string { return &p.OnRedAfterApproval }, func(s *MergeSettings) *string { return &s.OnRedAfterApproval }),
 	scalarSetting("merge.update_behind", func(p *PartialMergeSettings) **string { return &p.UpdateBehind }, func(s *MergeSettings) *string { return &s.UpdateBehind }),
+	scalarSetting("merge.land_older_first", func(p *PartialMergeSettings) **bool { return &p.LandOlderFirst }, func(s *MergeSettings) *bool { return &s.LandOlderFirst }),
+	scalarSetting("merge.hold_timeout", func(p *PartialMergeSettings) **string { return &p.HoldTimeout }, func(s *MergeSettings) *string { return &s.HoldTimeout }),
 }
 
 var releaseFields = []settingField[*ReleaseSettings, ReleaseSettings]{

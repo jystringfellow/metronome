@@ -104,7 +104,8 @@ and takes the first untrusted IP. An invalid hop encountered during that walk, a
 all-trusted chain falls back to the direct peer. `Forwarded` is ignored. If an untrusted caller can affect
 the selected hop, one client can spread across buckets; if requests key on a shared proxy, all clients
 can share a single bucket of 4. Forwarded IPs affect only rate-limit keying, never identity, authorization
-or origin checks.
+or origin checks. For app-facing peer configuration and staging verification in a mesh, see
+[Service mesh ingress and sidecar](kubernetes.md#service-mesh-ingress-and-sidecar).
 
 The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
 it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's

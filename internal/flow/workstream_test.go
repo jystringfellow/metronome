@@ -126,6 +126,30 @@ func TestWorkstreamZeroCapacity(t *testing.T) {
 	}
 }
 
+func TestConflictReworkClaimUsesFirstPRObservation(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.Limits.Execute, cfg.Limits.Review = 4, 4
+		cfg.WorkstreamDefaults.Merge.LandOlderFirst = new(true)
+	})
+	h.backlog(3)
+	for _, id := range []string{"I1", "I2", "I3"} {
+		h.approvedItem(id, 1)
+	}
+	for index, id := range []string{"I2.1", "I1.1"} {
+		claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", id)))
+		h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/"+id))
+		h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 40-index, "sha-"+id))
+		h.clock.advance(time.Minute)
+	}
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I2.1", "acme/app", 40, "newer-head"))
+	h.ok(h.eng.PRRework(ctx(), "github", "", "I1.1", "sha-I1.1", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+	h.clock.advance(time.Minute)
+	h.ok(h.eng.PRRework(ctx(), "github", "", "I2.1", "newer-head", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+	if claim := h.claim("runner"); claim.SliceID != "I2.1" {
+		t.Fatal(claim)
+	}
+}
+
 func TestWorkstreamClaimOrder(t *testing.T) {
 	for _, addedLater := range []bool{false, true} {
 		h := newHarness(t, nil)

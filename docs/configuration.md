@@ -19,7 +19,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
-      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved"},
+      "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
+        "land_older_first": false, "hold_timeout": "4h"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -50,6 +51,49 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
   }
 }
 ```
+
+## Check an instance before startup
+
+Run `metronome config check FILE` to run the pre-database checks without opening a store, starting
+loops, running commands, contacting providers, or changing the environment. It accepts `--db PATH`,
+`--db-env NAME`, repeatable `--secret-file NAME`, `--secret-files-only` and the same `--auth-*`
+overrides listed for `serve` in `metronome help`. Use the global `--as WHO` before `config check`.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Valid; prints `configuration ok`. |
+| `1` | Could not open or read the target `FILE` itself. |
+| `2` | Invalid command or flag syntax, including the wrong number of arguments. |
+| `3` | A validation refusal, including unreadable referenced branding, WIQL, App key or secret files. Conflicting `--db` and `--db-env` exit `3` here, `2` in `serve`. |
+
+Failures go to stderr. Decoding stops at the first issue; after a successful decode the command
+reports independent errors together, with dotted field paths and zero-based list indices. The
+check requires nonblank values for every referenced connector `token_envs` or `token_env` (stricter
+than `serve`), the Slack bot token when Slack is configured, declared secret mounts and explicit
+`--db-env`. The Slack app token is optional. When any of the four `METRONOME_GITHUB_APP_*` trigger
+settings activates the App, the check requires an App ID and exactly one valid local key source;
+the installation ID is optional. The API URL is checked locally only when the App is activated.
+
+Results reflect this invocation's environment and flags, not a target pod's. In particular, omitting
+`actor` falls back to `--as`, then `METRONOME_ACTOR`, then `$USER`: a file can pass on CI with `$USER`
+set and fail in a container without it. Use the pod's flags, environment (including App, Slack and
+connector credentials), file mounts and `--secret-files-only` setting for a faithful pre-check:
+
+```sh
+metronome config check --db-env METRONOME_DB --secret-file METRONOME_DB --secret-files-only instance.json
+```
+
+That example assumes `METRONOME_DB_FILE` points to the mounted URL and `METRONOME_DB` is unset.
+For an offline fixture, use `--as example` and dummy nonblank values for presence-only checks, for
+example `EXAMPLE_BEARER=placeholder metronome --as example config check instance.json`. An activated
+GitHub App still needs a valid local key and files-only mode still requires allowed delivery.
+
+A pass says nothing about DB connection, replay or locks. It checks file member identities for
+invalid, repeated or credential-bearing values, but not clashes with stored or runtime identities.
+It cannot check `applyInstance` against stored state (limits, release settings, `adopt_label`
+collisions), owner seeding, stored-loop clashes or target drift, Notion's under-eight-byte runtime
+disable, or live provider checks such as
+`metronome slack check`. See [Operations](operations.md#pre-checking-a-deployment).
 
 ## Serve credentials
 
@@ -258,6 +302,13 @@ for chart checks and image upgrades.
   (can update before approval). With `on_behind: update` and `update_behind: approved`, a mergeable BEHIND PR
   can be ready for human review but not for merge. Omitted fields leave existing settings unmanaged. A permission
   403 queues rework at most once per observed base head, and a timeout respects that cap.
+  `land_older_first` is a boolean (default `false`). When enabled, `conflicts_with_base` rework runs first
+  within that workstream, oldest by first PR observation, then by PR number. `hold_timeout` is a Go duration
+  string (default `4h0m0s`), from `1s` through `168h` in whole seconds, stored in canonical form.
+  Slice 1 accepts and stores `hold_timeout`; merge-hold enforcement arrives in Slice 2.
+  Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
+  it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
+  to clear both pins.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
@@ -439,8 +490,9 @@ connector actor counts as a configured intake actor for applying source owner ch
   IDs are normalized. The token name cannot be a reserved process environment variable, an HTTP
   profile's token name, or the name passed to `serve --db-env`. On startup, `serve` captures the variable,
   removes it from its startup environment, passes it only to the stored Notion children for that token, and redacts
-  its value from runtime diagnostics. A token that is unset, blank, or shorter than eight bytes
-  disables the loop before any child starts or any Notion request is made.
+  its value from runtime diagnostics. Both `serve` and `config check` reject loop policy values containing a
+  configured nonblank Notion bearer, even if it is shorter than eight bytes. A token that is unset, blank, or
+  shorter than eight bytes still disables the loop at runtime before any child starts or any Notion request is made.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions

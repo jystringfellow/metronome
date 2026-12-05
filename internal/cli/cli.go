@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -26,10 +25,8 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/api"
-	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
-	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
@@ -51,6 +48,19 @@ Service:
         [--auth-actor-domain DOMAIN --auth-client-id ID --auth-cli-token access_token|id_token]
         [--auth-scopes S,... --auth-anonymous-reads]
         The instance configuration's branding block customizes the board (docs/theming.md).
+  config check [--db PATH | --db-env NAME] [--secret-file NAME ...] [--secret-files-only] [--auth-*] FILE
+        Check FILE without opening a database, starting loops or contacting providers.
+        Exit 0: valid. 1: cannot read FILE itself. 2: command/flag syntax. 3: validation,
+        including referenced branding, WIQL, key and secret files. --db/--db-env conflict: 3 here, 2 in serve.
+        Reports one decode error or all post-decode errors, by path. Missing/blank connector tokens
+        (stricter than serve), the Slack bot token when configured, declared mounts and --db-env fail.
+        Checks file members, not clashes involving stored members or runtime state.
+        Uses this machine's flags/env, not the pod's: --as, METRONOME_ACTOR, then $USER when actor is omitted;
+        also METRONOME_GITHUB_APP_* (when activated), Slack and connector envs, and --secret-files-only.
+        CI may have $USER where a container does not. Use pod flags/env/mounts, or --as and nonblank
+        presence-only placeholders. No DB/replay/lock, applyInstance limits, release/adopt_label or owner
+        seeding checks against stored state, stored-loop clashes/drift, Notion short-token runtime disable,
+        or live provider checks (see metronome slack check and docs/configuration.md).
   slack check --config FILE --email ADDR  check Socket Mode and send and edit a test DM if eligible
 
 Sign-in:
@@ -85,6 +95,7 @@ Workstreams:
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
+  workstream set NAME --land-older-first on|off --hold-timeout DURATION
   workstream list [--group NAME] [--json]  limits and usage per workstream
   workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
@@ -451,6 +462,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.version(ctx, args)
 	case "serve":
 		return a.serve(ctx)
+	case "config":
+		return a.configCheck(args)
 	case "backup":
 		return a.backup(ctx, args)
 	case "migrate-store":
@@ -530,109 +543,31 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 
 var instanceApplied = func(engineStart, applied int64) {}
 
+var (
+	serveOpenStore     = openEventStore
+	serveInstanceLoops = (*app).instanceLoops
+	serveSuperviseNew  = supervise.New
+	serveSuperviseRun  = supervise.Run
+)
+
 func (a *app) serve(ctx context.Context) error {
 	startup := a.startup
-	fs, addr, dbPath, dbEnv, tick, configPath, mergeAuth := startup.fs, startup.addr, startup.dbPath,
-		startup.dbEnv, startup.tick, startup.configPath, startup.mergeAuth
-	filesOnly := *startup.filesOnly
-	var slackToken, slackAppToken string
-	if !filesOnly {
-		slackToken, slackAppToken = a.serveSlackTokens()
-	}
-	var cfg instance.Config
-	var branding *brand.Assets
-	var configErr error
-	if *configPath != "" {
-		err := startup.readErr
-		if err == nil {
-			cfg, err = instance.ParseWith(startup.snapshot.Config, mergeAuth)
-		}
-		if err == nil {
-			err = cfg.ResolveActors(a.client.Actor)
-		}
-		if err == nil {
-			branding, err = brand.Load(cfg.Branding, filepath.Dir(*configPath))
-		}
-		if err != nil {
-			configErr = usagef("config %s: %v", *configPath, err)
-		}
-	} else {
-		cfg.Actor = a.client.Actor
-		mergeAuth(&cfg)
-		if cfg.Auth != nil {
-			if err := cfg.Auth.Validate(); err != nil {
-				configErr = usagef("%v", err)
-			}
-		}
-	}
-	if filesOnly && configErr != nil {
-		return configErr
-	}
-	if err := a.configureSecretFiles(*dbEnv, cfg.Connectors, filesOnly); err != nil {
+	addr, tick, configPath := startup.addr, startup.tick, startup.configPath
+	prepared, err := a.validateBeforeDB(startup, nil)
+	if err != nil {
 		return err
 	}
-	if err := a.loadGitHubApp(); err != nil {
-		return err
-	}
-	if a.auth != nil && a.auth.source != nil {
-		fmt.Fprintf(a.errOut, "github app: %s\n", a.auth.source)
-	}
-	if configErr != nil {
-		return configErr
-	}
-	if startup.screenErr != nil {
-		return startup.screenErr
-	}
-	if filesOnly {
-		slackToken, slackAppToken = a.serveSlackTokens()
-	}
-	if cfg.Slack != nil && slackToken == "" {
-		return usagef("slack requires METRONOME_SLACK_BOT_TOKEN")
-	}
+	cfg, branding, registry, defaults, db := prepared.cfg, prepared.branding, prepared.registry, prepared.defaults, prepared.db
+	slackToken, slackAppToken, connectorSecrets := prepared.slackToken, prepared.slackAppToken, prepared.connectorSecrets
 	health := supervise.NewHealth(a.now, a.redact)
-	var connectorSecrets []string
-	for _, profile := range cfg.Connectors {
-		for _, name := range profile.TokenEnvs {
-			if value := a.serveGetenv(name); value != "" {
-				connectorSecrets = append(connectorSecrets, value)
-			}
-		}
-	}
-	notionTokens := a.captureNotionTokens(cfg.Connectors, &connectorSecrets)
-	registry, err := cfg.LoopPolicy(func(value string) string {
-		if slices.ContainsFunc(connectorSecrets, func(secret string) bool { return strings.Contains(value, secret) }) {
-			return ""
-		}
-		return a.redact(value)
-	}, a.auth != nil && a.auth.source != nil)
-	if err != nil {
-		return usagef("config %s: %v", *configPath, err)
-	}
-	for index, ws := range cfg.Workstreams {
-		for _, member := range ws.Members {
-			if !registry.SafeIdentity(member) {
-				return usagef("workstream %d members: invalid member identity", index+1)
-			}
-		}
-	}
-	defaults, err := cfg.WorkstreamDefaults.Flow()
-	if err != nil {
-		return usagef("config %s: workstream_defaults: %v", *configPath, err)
-	}
-	if startup.dbErr != nil {
-		return startup.dbErr
-	}
-	db, err := resolveDB(fs, "db", *dbPath, "db-env", *dbEnv, a.serveGetenv)
-	if err != nil {
-		return err
-	}
+	notionTokens := prepared.notionTokens
 	if len(connectorSecrets) != 0 {
 		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
 		sortSecrets(a.intakeStderrSecrets)
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	st, description, err := openEventStore(ctx, db)
+	st, description, err := serveOpenStore(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -668,7 +603,7 @@ func (a *app) serve(ctx context.Context) error {
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
-	engineConfig.SafeIdentity = registry.SafeIdentity
+	engineConfig.SafeIdentity = prepared.safeIdentity
 	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
 	engineConfig.ServiceActors = map[string]bool{}
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
@@ -718,7 +653,7 @@ func (a *app) serve(ctx context.Context) error {
 		return err
 	}
 	if *configPath != "" {
-		loops = a.instanceLoops(cfg)
+		loops = serveInstanceLoops(a, cfg)
 		if cfg.Slack != nil && cfg.Auth != nil {
 			loops = append(loops, a.slackLoops(cfg, eng, slackToken, slackAppToken)...)
 		}
@@ -750,13 +685,13 @@ func (a *app) serve(ctx context.Context) error {
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	loopCtx := withServiceLifetime(ctx)
-	stored := &storedLoops{app: a, registry: registry, super: supervise.New(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
+	stored := &storedLoops{app: a, registry: registry, super: serveSuperviseNew(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
 	go func() {
 		defer close(loopsDone)
-		supervise.Run(loopCtx, loops, options)
+		serveSuperviseRun(loopCtx, loops, options)
 	}()
 	storedDone := make(chan struct{})
 	go func() {
@@ -1912,7 +1847,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), strings.Join([]string{ws.Merge.OnConflict, ws.Merge.OnBehind, ws.Merge.OnRedAfterApproval, ws.Merge.UpdateBehind}, ","), ws.PlanGate)
+			merge := ws.Merge
+			mergeText := strings.Join([]string{merge.OnConflict, merge.OnBehind, merge.OnRedAfterApproval, merge.UpdateBehind, fmt.Sprintf("land_older_first=%t", merge.LandOlderFirst), "hold_timeout=" + merge.HoldTimeout}, ",")
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), mergeText, ws.PlanGate)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -1949,12 +1886,14 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	mergeFlags := map[string]*string{}
-	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind}
+	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout}
+	var landOlderFirst *string
 	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
 	if sub == "set" {
+		landOlderFirst = fs.String("land-older-first", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
@@ -2056,10 +1995,16 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		}
 	}
 	labelSet, identitySet := false, false
-	var reviewErr error
+	var settingErr error
 	fs.Visit(func(f *flag.Flag) {
 		if dest, ok := mergeValues[f.Name]; ok {
 			*dest = mergeFlags[f.Name]
+		} else if f.Name == "land-older-first" {
+			value := *landOlderFirst == "on"
+			if *landOlderFirst != "on" && *landOlderFirst != "off" {
+				settingErr = usagef("land-older-first must be on or off")
+			}
+			merge.LandOlderFirst = &value
 		} else if f.Name == "adopt-label" {
 			labelSet = true
 		} else if f.Name == "run-as" {
@@ -2067,7 +2012,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		} else if f.Name == "changes-requested" {
 			value := *changes == "on"
 			if *changes != "on" && *changes != "off" {
-				reviewErr = usagef("changes-requested must be on or off")
+				settingErr = usagef("changes-requested must be on or off")
 			}
 			settings.ChangesRequested = &value
 		} else if f.Name == "fix-command" {
@@ -2075,14 +2020,14 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		} else if f.Name == "quiet-period" {
 			duration, err := time.ParseDuration(*quiet)
 			if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
-				reviewErr = usagef("invalid quiet period")
+				settingErr = usagef("invalid quiet period")
 			}
 			seconds := int(duration / time.Second)
 			settings.QuietSeconds = &seconds
 		} else if f.Name == "hold-ask-after" {
 			duration, err := time.ParseDuration(*holdAskAfter)
 			if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
-				reviewErr = usagef("invalid hold-ask-after")
+				settingErr = usagef("invalid hold-ask-after")
 			}
 			seconds := int(duration / time.Second)
 			settings.HoldAskAfterSeconds = &seconds
@@ -2098,20 +2043,20 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			*target = &values
 		} else if f.Name == "reply-footer" {
 			if !utf8.ValidString(*footer) {
-				reviewErr = usagef("invalid reply footer")
+				settingErr = usagef("invalid reply footer")
 			}
 			settings.ReplyFooter = (*flow.ReplyFooter)(footer)
 		} else if f.Name == "pr-footer" {
 			if !utf8.ValidString(*prFooter) {
-				reviewErr = usagef("invalid PR footer")
+				settingErr = usagef("invalid PR footer")
 			}
 			settings.PRFooter = (*flow.ReplyFooter)(prFooter)
 		} else {
 			*values[f.Name] = flags[f.Name]
 		}
 	})
-	if reviewErr != nil {
-		return reviewErr
+	if settingErr != nil {
+		return settingErr
 	}
 	if merge != (flow.PartialMergeSettings{}) {
 		if labelSet || identitySet || p != (flow.PartialLimits{}) || settings != (flow.PartialReviewSettings{}) {

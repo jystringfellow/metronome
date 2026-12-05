@@ -12,6 +12,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Team struct {
@@ -358,65 +359,103 @@ func validTeamDestination(value string) bool {
 }
 
 func (cfg Config) validateTeams() error {
-	if cfg.TeamNotify == nil {
-		if len(cfg.Teams) > 0 {
-			return fmt.Errorf("teams requires team_notify")
-		}
-		return nil
-	}
+	issues := &validation.Issues{}
+	cfg.checkTeams(issues)
+	return issues.First()
+}
+
+func (cfg Config) checkTeams(issues *validation.Issues) {
 	notify := cfg.TeamNotify
-	hasRoute := len(notify.RouteCommand) > 0
-	if notify.RoutePaths && !hasRoute {
-		return fmt.Errorf("team_notify: route_paths requires route_command")
-	}
-	if hasRoute == notify.RouteSince.IsZero() {
-		return fmt.Errorf("team_notify: route_command and route_since must be configured together")
-	}
-	if !hasRoute && len(cfg.Teams) == 0 {
-		return fmt.Errorf("team_notify requires teams or route_command")
-	}
-	if notify.BatchSize() < 1 || notify.BatchSize() > 100 {
-		return fmt.Errorf("team_notify: batch must be 1 to 100")
-	}
-	if notify.Actor != "" && !flow.ValidActor(notify.Actor) {
-		return fmt.Errorf("team_notify: invalid actor")
-	}
-	if err := (Command{Schedule: notify.Schedule, Command: notify.Command}).validate(); err != nil {
-		return fmt.Errorf("team_notify: %w", err)
+	hasRoute := notify != nil && len(notify.RouteCommand) > 0
+	if notify == nil {
+		if len(cfg.Teams) > 0 && issues.Add("teams", fmt.Errorf("teams requires team_notify")) {
+			return
+		}
+	} else {
+		if notify.RoutePaths && !hasRoute {
+			if issues.Add("team_notify.route_paths", fmt.Errorf("team_notify: route_paths requires route_command")) {
+				return
+			}
+		}
+		if hasRoute == notify.RouteSince.IsZero() {
+			field := "team_notify.route_since"
+			if !hasRoute {
+				field = "team_notify.route_command"
+			}
+			if issues.Add(field, fmt.Errorf("team_notify: route_command and route_since must be configured together")) {
+				return
+			}
+		}
+		if !hasRoute && len(cfg.Teams) == 0 {
+			if issues.Add("team_notify.route_command", fmt.Errorf("team_notify requires teams or route_command")) {
+				return
+			}
+		}
+		if notify.BatchSize() < 1 || notify.BatchSize() > 100 {
+			if issues.Add("team_notify.batch", fmt.Errorf("team_notify: batch must be 1 to 100")) {
+				return
+			}
+		}
+		if notify.Actor != "" && !flow.ValidActor(notify.Actor) {
+			if issues.Add("team_notify.actor", fmt.Errorf("team_notify: invalid actor")) {
+				return
+			}
+		}
+		(Command{Schedule: notify.Schedule, Command: notify.Command}).check(issues.Scope("team_notify", "team_notify"))
+		if issues.Stopped() {
+			return
+		}
+		if notify.Stages != nil && !flow.ValidTeamStages(notify.Stages) {
+			if issues.Add("team_notify.stages", fmt.Errorf("team_notify: invalid stages")) {
+				return
+			}
+		}
 	}
 	names, repos := map[string]bool{}, map[string]bool{}
-	if notify.Stages != nil && !flow.ValidTeamStages(notify.Stages) {
-		return fmt.Errorf("team_notify: invalid stages")
-	}
-	for _, team := range cfg.Teams {
+	for index, team := range cfg.Teams {
+		path := validation.Path("teams", index)
 		if !flow.ValidWorkstreamName(team.Name) || names[team.Name] {
-			return fmt.Errorf("teams: invalid or duplicate team name")
+			if issues.Add(path+".name", fmt.Errorf("teams: invalid or duplicate team name")) {
+				return
+			}
 		}
 		names[team.Name] = true
 		if team.Stages != nil && !flow.ValidTeamStages(team.Stages) {
-			return fmt.Errorf("teams: invalid stages")
+			if issues.Add(path+".stages", fmt.Errorf("teams: invalid stages")) {
+				return
+			}
 		}
 		if !team.repoFields && team.Repos == nil && team.Channel == "" && team.Mention == "" && team.Since.IsZero() && len(team.Stages) > 0 {
-			if !hasRoute {
-				return fmt.Errorf("teams: a stage-only team requires team_notify.route_command")
+			if notify != nil && !hasRoute {
+				if issues.Add(path+".stages", fmt.Errorf("teams: a stage-only team requires team_notify.route_command")) {
+					return
+				}
 			}
 			continue
 		}
-		if !validTeamDestination(team.Channel) || !validTeamDestination(team.Mention) {
-			return fmt.Errorf("teams: invalid channel or mention")
+		for _, field := range []struct{ name, value string }{{"channel", team.Channel}, {"mention", team.Mention}} {
+			if !validTeamDestination(field.value) && issues.Add(validation.Path(path, field.name), fmt.Errorf("teams: invalid channel or mention")) {
+				return
+			}
 		}
-		if len(team.Repos) == 0 || team.Since.IsZero() {
-			return fmt.Errorf("teams: each team requires repos and since")
+		if len(team.Repos) == 0 && issues.Add(path+".repos", fmt.Errorf("teams: each team requires repos and since")) {
+			return
 		}
-		for _, repo := range team.Repos {
+		if team.Since.IsZero() && issues.Add(path+".since", fmt.Errorf("teams: each team requires repos and since")) {
+			return
+		}
+		for index, repo := range team.Repos {
 			if !github.ValidRepo(repo) || strings.ToLower(repo) != repo || repos[repo] {
-				return fmt.Errorf("teams: invalid or duplicate repo")
+				if issues.Add(validation.Path(path, "repos", index), fmt.Errorf("teams: invalid or duplicate repo")) {
+					return
+				}
 			}
 			repos[repo] = true
 			if len(repos) > 1000 {
-				return fmt.Errorf("teams: at most 1000 repos are allowed")
+				if issues.Add(path+".repos", fmt.Errorf("teams: at most 1000 repos are allowed")) {
+					return
+				}
 			}
 		}
 	}
-	return nil
 }

@@ -279,7 +279,9 @@ pills and slices and asks as inset bordered list cards.
   reduce the payload or use supported file-backed credentials without direct captured values.
   Children no longer incidentally receive the DB URL or HTTP tokens. Each stored HTTP or Notion child receives
   just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
-  from unrelated intake commands hosted by `serve`. Notion requires a nonblank value of at least eight bytes.
+  from unrelated intake commands hosted by `serve`. In both `serve` and `config check`, loop policy refuses
+  values containing a configured nonblank Notion bearer of any length. At runtime, Notion loops require a
+  nonblank bearer of at least eight bytes.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
   restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
@@ -336,6 +338,18 @@ pills and slices and asks as inset bordered list cards.
   latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
   Moving into review and recording approval both require green checks on the current snapshot head, even
   when that head was previously recorded green.
+- `merge.land_older_first` defaults to `false`. When enabled, eligible `conflicts_with_base` rework
+  leads its workstream's execute queue, ahead of other rework and new work even when they hold slots
+  or were returned to the front. Order these reworks by first PR observation (known before unknown),
+  then by lower positive PR number (known before unknown), then by the ordinary local order: rework,
+  held slots, front, item rank, item ID and slice sequence. Across workstreams, compare only exposed
+  queue heads by rework, held slots, front, local position, item addition time, workstream and slice ID.
+  Changing a head can change which workstream wins, but never reverses a local queue. With the setting
+  off everywhere, the claim order is unchanged. Eligibility and slot capacity still govern claims.
+  `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
+  seven days, stored in canonical form. Both fields independently resolve from workstream override to
+  `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
+  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
@@ -456,6 +470,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
   or a pending round with threads neither raises nor closes the ask; a complete empty set ends the episode
   and closes the ask even if pending replies still block admission. A subsequent episode earns a new grace
   period. Admission, other hold endings and disabling hold asks close the ask in the corresponding command.
+  While the hold is active on a non-draft PR, a same-head change from green to pending checks resets the
+  recorded checks and closes the ask with `PR checks reset` in the same command, without discarding the hold.
 - The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
   closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
   branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
@@ -870,6 +886,24 @@ invoked as Metronome's own binary, or through a paired-source GitHub connector, 
 registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
 mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
+
+**Offline instance pre-check.** `metronome config check FILE` shares `serve`'s local pre-database
+validation and accepts `--db`, `--db-env`, repeatable `--secret-file`, `--secret-files-only` and
+`--auth-*` overrides. It reports one path-bearing decode error, then no further errors, or collects
+independent post-decode errors. Exit `0` means valid; `1` means unreadable target `FILE`; `2` means
+invocation syntax; `3` means validation failed, including unreadable referenced branding, WIQL,
+key or secret files. `serve` retains fail-fast startup and exits `2` on validation refusals.
+The check also requires nonblank referenced connector credentials (stricter than `serve`), the
+Slack bot token when configured, declared mounts and explicit `--db-env`, and validates an activated
+`METRONOME_GITHUB_APP_*` configuration. It uses the invoking flags and environment, including files-only
+policy and actor fallback (`--as`, `METRONOME_ACTOR`, `$USER` when `actor` is omitted); a CI runner's
+`$USER` can mask a container's missing actor. Use pod flags/env/mounts for parity or `--as` and dummy
+nonblank placeholders for presence-only checks. It changes no environment, opens no DB, starts no
+loops and makes no network calls. It validates file members without checking stored or runtime
+member clashes. It cannot check replay or locks, post-replay `applyInstance` limits,
+release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, the
+Notion under-eight-byte token runtime disable or live-provider checks such as `metronome slack check`.
+See [checking an instance](docs/configuration.md#check-an-instance-before-startup).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
 without changing the process environment or trimming the bytes. The base must be an uppercase identifier

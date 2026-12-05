@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Image struct {
@@ -27,9 +29,15 @@ type Assets struct {
 }
 
 func Load(cfg *Config, dir string) (*Assets, error) {
+	issues := &validation.Issues{}
+	return LoadWith(cfg, dir, issues), issues.First()
+}
+
+func LoadWith(cfg *Config, dir string, issues *validation.Issues) *Assets {
 	if cfg == nil {
-		return nil, nil
+		return nil
 	}
+	before := issues.Count()
 	assets := &Assets{Name: "Metronome", ShowMark: cfg.ShowMark()}
 	if cfg.Name != nil {
 		assets.Name = *cfg.Name
@@ -43,7 +51,7 @@ func Load(cfg *Config, dir string) (*Assets, error) {
 		{"favicon", cfg.Favicon, &assets.Favicon},
 		{"theme", cfg.Theme, nil},
 	} {
-		if file.path == "" {
+		if file.path == "" || (issues.All && strings.ContainsFunc(file.path, unicode.IsControl)) {
 			continue
 		}
 		path := file.path
@@ -57,10 +65,15 @@ func Load(cfg *Config, dir string) (*Assets, error) {
 			*file.image, err = loadImage(path)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("branding %s %q: %w", file.field, file.path, err)
+			if issues.Add("branding."+file.field, fmt.Errorf("branding %s %q: %w", file.field, file.path, err), "cannot load branding asset") {
+				return nil
+			}
 		}
 	}
-	return assets, nil
+	if issues.Count() != before {
+		return nil
+	}
+	return assets
 }
 
 func readFile(path string, limit int64) ([]byte, error) {

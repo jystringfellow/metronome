@@ -6,9 +6,28 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestCheckBrandAssetsIndependently(t *testing.T) {
+	config := &Config{Logo: "invalid\npath", LogoDark: "missing.svg", Favicon: "missing.png", Theme: "missing.css"}
+	issues := &validation.Issues{All: true}
+	config.Check(issues)
+	if assets := LoadWith(config, t.TempDir(), issues.Scope("instance", "")); assets != nil {
+		t.Fatal("invalid assets were loaded")
+	}
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"branding.logo", "instance.branding.logo_dark", "instance.branding.favicon", "instance.branding.theme"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+}
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h8v8z"/></svg>`
 

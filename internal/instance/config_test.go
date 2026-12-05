@@ -15,7 +15,56 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/notion"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestReviewSemanticChecksFollowDecode(t *testing.T) {
+	body := []byte(`{"version":1,"workstreams":[{"name":"example","review":{"quiet_period":"bad","trust":[],"fix_command":"bad"}}]}`)
+	cfg, err := Decode(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := &validation.Issues{All: true}
+	cfg.Check(body, issues)
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"workstreams.0.review.quiet_period", "workstreams.0.review.trust", "workstreams.0.review.fix_command"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if _, err := ParseWith(body); err == nil || !strings.Contains(err.Error(), "invalid review quiet_period") {
+		t.Fatalf("fail-fast parse: %v", err)
+	}
+}
+
+func TestFoldedReviewFields(t *testing.T) {
+	for _, test := range []struct{ fields, want string }{
+		{`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`, "invalid review quiet_period"},
+		{`"workſtream_defaults":{"review":{"trust":[]}}`, "empty review trust list"},
+		{`"worKstream_defaults":{"review":{"trust":[]}}`, "empty review trust list"},
+		{`"workſtream_defaults":{"review":{"trust":[]}},"workstream_defaults":{"review":null}`, "empty review trust list"},
+		{`"workſtreams":[{"name":"example","Review":{"quiet_period":"1s"}}],"workſtream_defaults":{"review":{"quiet_period":"2s"}}`, ""},
+	} {
+		cfg, err := ParseWith([]byte(`{"version":1,"actor":"example",` + test.fields + `}`))
+		if test.want != "" {
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("%s: got %v, want %q", test.fields, err, test.want)
+			}
+		} else if err != nil || len(cfg.Workstreams) != 1 || cfg.Workstreams[0].Review == nil || cfg.WorkstreamDefaults.Review == nil {
+			t.Fatalf("valid folded fields did not decode: %v", err)
+		}
+	}
+}
+
+func TestScopedLoopPolicyRefusesInvalidRegistry(t *testing.T) {
+	issues := &validation.Issues{All: true}
+	cfg := Config{Connectors: []Connector{{Name: "example", Kind: "invalid"}}}
+	registry := cfg.CheckLoopPolicy(nil, AppInactive, issues.Scope("instance", ""))
+	if registry != nil || issues.Count() != 1 || issues.List[0].Path != "instance.connectors.0.kind" {
+		t.Fatalf("expected scoped connector issue and no registry, got %+v", issues.List)
+	}
+}
 
 func TestWorkstreamMemberConfig(t *testing.T) {
 	for _, test := range []struct {
@@ -36,7 +85,9 @@ func TestWorkstreamMemberConfig(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := Config{Version: 1, Actor: "metronome", Workstreams: []Workstream{{Name: "default", Members: test.members}}}
-			err := cfg.validate()
+			issues := &validation.Issues{}
+			cfg.Check(nil, issues)
+			err := issues.First()
 			if test.valid {
 				if err != nil {
 					t.Fatal(err)
@@ -517,7 +568,7 @@ func TestParseWorkstreamDefaults(t *testing.T) {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{
 			"review":{"trusted_bots":[" Team-Bot[bot] ","acme-bot","team-bot"],"trust":` + trust + `,
 				"quiet_period":"2m","reply_footer":"Example reply.","pr_footer":"Example PR."},
-			"merge":{"on_conflict":"ignore"},"release":{"claim_tiers":"none"},
+			"merge":{"on_conflict":"ignore","land_older_first":true,"hold_timeout":"240m"},"release":{"claim_tiers":"none"},
 			"plan_gate":{"approval":"human_from_tier","human_from_tier":2},"limits":{"review":0}}}`))
 		if err != nil {
 			t.Fatal(err)
@@ -532,7 +583,7 @@ func TestParseWorkstreamDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *settings.Merge.OnConflict != "ignore" || settings.Release.ClaimTiers != "none" ||
+		if *settings.Merge.OnConflict != "ignore" || !*settings.Merge.LandOlderFirst || *settings.Merge.HoldTimeout != "4h0m0s" || settings.Merge.OnBehind != nil || settings.Release.ClaimTiers != "none" ||
 			*settings.PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) || *settings.Limits.Review != 0 {
 			t.Fatalf("unexpected defaults: %+v", settings)
 		}
@@ -1449,17 +1500,26 @@ func TestPRFooterConfig(t *testing.T) {
 }
 
 func TestMergeConfig(t *testing.T) {
-	cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":{"on_behind":"ignore"}}]}`))
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":{"on_behind":"ignore","land_older_first":false,"hold_timeout":"90m"}},{"name":"team","merge":{}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	merge := cfg.Workstreams[0].Merge
-	if merge == nil || merge.OnBehind == nil || *merge.OnBehind != "ignore" || merge.OnConflict != nil {
+	if merge == nil || merge.OnBehind == nil || *merge.OnBehind != "ignore" || merge.OnConflict != nil || merge.LandOlderFirst == nil || *merge.LandOlderFirst || merge.HoldTimeout == nil || *merge.HoldTimeout != "90m" {
 		t.Fatal(merge)
 	}
-	for _, invalid := range []string{`{"unknown":true}`, `{"on_conflict":"update"}`, `{"on_red_after_approval":"ignore"}`, `{"on_behind":"always"}`} {
-		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","merge":` + invalid + `}]}`)); err == nil {
-			t.Fatal(invalid)
+	if omitted := cfg.Workstreams[1].Merge; *omitted != (flow.PartialMergeSettings{}) {
+		t.Fatal(omitted)
+	}
+	for _, invalid := range []string{`{"unknown":true}`, `{"on_conflict":"update"}`, `{"on_red_after_approval":"ignore"}`, `{"on_behind":"always"}`,
+		`{"land_older_first":"false"}`, `{"hold_timeout":3600}`, `{"hold_timeout":""}`, `{"hold_timeout":"1.5s"}`, `{"hold_timeout":"169h"}`} {
+		for _, config := range []string{
+			`{"version":1,"workstreams":[{"name":"example","merge":` + invalid + `}]}`,
+			`{"version":1,"workstream_defaults":{"merge":` + invalid + `}}`,
+		} {
+			if _, err := Parse(strings.NewReader(config)); err == nil {
+				t.Fatal(config)
+			}
 		}
 	}
 }

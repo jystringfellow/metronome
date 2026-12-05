@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -40,25 +41,52 @@ func resolveSecretFilesFromEnv(names []string, lookup func(string) (string, bool
 }
 
 func resolveSecretFilesWith(names []string, lookup func(string) (string, bool), load func(string) (string, error)) (map[string]string, error) {
+	issues := &validation.Issues{}
+	values := collectSecretFiles(names, lookup, load, issues)
+	if err := issues.First(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func collectSecretFiles(names []string, lookup func(string) (string, bool), load func(string) (string, error), issues *validation.Issues) map[string]string {
 	values := make(map[string]string, len(names))
-	for _, name := range names {
+	seen := make(map[string]bool, len(names))
+	for index, name := range names {
+		field := validation.Path("--secret-file", index)
 		if !secretFileName.MatchString(name) || strings.HasSuffix(name, "_FILE") ||
 			(instance.ReservedProcessEnv(name) && !knownServeCredential(name)) {
-			return nil, usagef("invalid --secret-file name %q", name)
+			if issues.Add(field, usagef("invalid --secret-file name %q", name), "invalid environment variable name") {
+				return nil
+			}
+			continue
 		}
-		if _, exists := values[name]; exists {
-			return nil, usagef("--secret-file %s declared twice", name)
+		if seen[name] {
+			if issues.Add(field, usagef("--secret-file %s declared twice", name), "duplicate mount declaration") {
+				return nil
+			}
+			continue
 		}
+		seen[name] = true
 		if _, exists := lookup(name); exists {
-			return nil, usagef("%s is also set directly", name)
+			if issues.Add(field, usagef("%s is also set directly", name), "credential is also set directly") {
+				return nil
+			}
+			continue
 		}
 		value, err := load(name)
 		if err != nil {
-			return nil, err
+			if issues.Add(field, err) {
+				return nil
+			}
+			continue
+		}
+		if issues.All && strings.TrimSpace(value) == "" {
+			issues.Add(field, usagef("%s_FILE is blank", name))
 		}
 		values[name] = value
 	}
-	return values, nil
+	return values
 }
 
 func readSecretFile(name, path string) (string, error) {
@@ -84,6 +112,12 @@ func readSecretFile(name, path string) (string, error) {
 }
 
 func (a *app) configureSecretFiles(dbEnv string, profiles []instance.Connector, guard bool) error {
+	issues := &validation.Issues{}
+	a.configureSecretFilesWith(dbEnv, profiles, guard, issues)
+	return issues.First()
+}
+
+func (a *app) configureSecretFilesWith(dbEnv string, profiles []instance.Connector, guard bool, issues *validation.Issues) {
 	connectorNames := map[string]bool{}
 	for _, profile := range profiles {
 		for _, name := range profile.TokenEnvs {
@@ -94,25 +128,40 @@ func (a *app) configureSecretFiles(dbEnv string, profiles []instance.Connector, 
 		}
 	}
 	a.fileSecretPrivate = connectorNames
-	return a.checkSecretFilePolicy(dbEnv, connectorNames, guard)
+	a.checkSecretFilePolicyWith(dbEnv, connectorNames, guard, issues)
 }
 
 func (a *app) checkSecretFilePolicy(dbEnv string, connectorNames map[string]bool, guard bool) error {
+	issues := &validation.Issues{}
+	a.checkSecretFilePolicyWith(dbEnv, connectorNames, guard, issues)
+	return issues.First()
+}
+
+func (a *app) checkSecretFilePolicyWith(dbEnv string, connectorNames map[string]bool, guard bool, issues *validation.Issues) {
 	for _, name := range slices.Sorted(maps.Keys(a.fileSecrets)) {
 		if connectorNames[name+"_FILE"] {
-			return usagef("%s_FILE cannot also be a connector credential", name)
+			if issues.Add("--secret-file."+name, usagef("%s_FILE cannot also be a connector credential", name)) {
+				return
+			}
 		}
 		if (name == dbEnv || name == serveDBEnv) && connectorNames[name] {
-			return usagef("%s cannot be both a file-delivered database and connector credential", name)
+			if issues.Add("--secret-file."+name, usagef("%s cannot be both a file-delivered database and connector credential", name)) {
+				return
+			}
 		}
 	}
 	if dbEnv != "" {
 		connectorNames[dbEnv] = true
 	}
 	if !guard {
-		return nil
+		return
 	}
-	for _, entry := range a.originalEnviron() {
+	entries := a.originalEnviron()
+	if issues.All {
+		entries = slices.Clone(entries)
+		slices.Sort(entries)
+	}
+	for _, entry := range entries {
 		name, value, _ := strings.Cut(entry, "=")
 		if value == "" {
 			continue
@@ -122,10 +171,11 @@ func (a *app) checkSecretFilePolicy(dbEnv string, connectorNames map[string]bool
 			continue
 		}
 		if knownServeCredential(name) || connectorNames[name] || secretEnvName.MatchString(name) {
-			return usagef("--secret-files-only refuses environment variable %s", name)
+			if issues.Add("--secret-files-only."+name, usagef("--secret-files-only refuses environment variable %s", name)) {
+				return
+			}
 		}
 	}
-	return nil
 }
 
 func (a *app) secretFileEnv(base []string) []string {
