@@ -301,3 +301,20 @@ func TestGitHubPollAdoptsLabelAndSource(t *testing.T) {
 		t.Fatal(board.Items)
 	}
 }
+
+func TestGitHubAdoptRefusesInvalidHeadMetadata(t *testing.T) {
+	for _, head := range []string{"", "example/", "/app", "example/..", "example/app/extra"} {
+		t.Run(head, func(t *testing.T) {
+			cfg := operatedConfig()
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			pr := adoptablePR()
+			pr.HeadRepo, pr.CrossRepository = head, true
+			before := e.board()
+			out, code := e.adoptionCommand(adoptionPRs{12: pr}, "adopt", "acme/app#12")
+			if code != 1 || !strings.Contains(out, "missing or invalid head repository") || !reflect.DeepEqual(e.board(), before) {
+				t.Fatal(code, out, e.board())
+			}
+		})
+	}
+}

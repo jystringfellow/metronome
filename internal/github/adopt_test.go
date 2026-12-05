@@ -183,3 +183,24 @@ func TestGHLinkedPRsPages(t *testing.T) {
 		t.Fatal("accepted missing second page")
 	}
 }
+
+func TestAdoptionForMissingAndInvalidHeadMetadata(t *testing.T) {
+	for _, metadata := range []string{
+		`"headRepository":null,"headRepositoryOwner":{"login":"example"}`,
+		`"headRepository":{"name":"app"},"headRepositoryOwner":null`,
+		`"headRepository":{},"headRepositoryOwner":{"login":"example"}`,
+		`"headRepository":{"name":"app"},"headRepositoryOwner":{}`,
+		`"headRepository":{"name":".."},"headRepositoryOwner":{"login":"example"}`,
+		`"headRepository":{"name":"app/extra"},"headRepositoryOwner":{"login":"example"}`,
+	} {
+		t.Run(metadata, func(t *testing.T) {
+			pr, err := ParsePR("acme/app", []byte(`{"number":12,"state":"OPEN","headRefOid":"abc","headRefName":"topic","author":{"login":"pat"},"title":"Example","isCrossRepository":true,`+metadata+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := AdoptionFor(pr); err == nil || !strings.Contains(err.Error(), "missing or invalid head repository") {
+				t.Fatal(pr, err)
+			}
+		})
+	}
+}

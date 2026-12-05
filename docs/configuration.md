@@ -124,8 +124,12 @@ for chart checks and image upgrades.
 
 - `forks`: optional map from upstream `OWNER/NAME` to a distinct fork `OWNER/NAME`, for example
   `{"acme/app":"example/app"}`. At most 50 mappings are allowed; names are validated and lowercased,
-  and duplicate upstream names ignoring case are refused. The first execute claim or PR adoption pins
-  the push repository for that slice. Changing the map does not redirect existing claims or rework.
+  identity mappings and duplicate upstream names ignoring case are refused. Both repositories must be
+  complete `OWNER/NAME` names. The first execute claim or PR adoption pins the push repository for that slice,
+  including upstream when no fork is configured. Changing or removing the map does not redirect existing
+  claims or rework. Historical claim and adoption events without a push target mean upstream on replay.
+  Scheduled and standalone GitHub pollers read the map from `/v1/board`; its optional `forks` key is omitted
+  when there are no mappings.
   Fork contributors without upstream write access should configure workstream `review.trust` with an array
   of explicit trusted reviewer logins, for example `"review":{"trust":["pat","sam"]}` (the `logins` trust mode),
   instead of requiring collaborator permission reads. The fork map grants no GitHub permissions and does not

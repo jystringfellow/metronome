@@ -763,10 +763,13 @@ The poller also adopts PRs named by Ready source items without this flag.
 
 Without `--every`, the poller runs once. It follows the PR on the submitted branch and records the PR opening,
 checks on its head, review and merge. If the run recorded no PR, for example because it submitted without
-`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in the slice's repository.
+`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in `slice.push_repo`
+(`slice.repo` for older briefs), with the PR targeting upstream. Configured forks are matched by full repository
+name, so another fork's PR on the same branch is ignored.
 It links an open PR or, if there is none, records the most recently merged one when it merged after the slice
-was submitted and GitHub names who merged it. The poller reports earlier merges and any PRs it finds on the
-branch only under a different repository name, such as after a rename or transfer, for a person to look at.
+was submitted and GitHub names who merged it. The poller reports earlier merges for a person to look at.
+For same-repository slices, it also reports PRs found on that branch only under a different repository name,
+such as after a rename or transfer.
 Otherwise, the slice stays in Review and the poller keeps looking. A change request that sends the slice back
 to Execute makes it available for another claim as rework. The new brief identifies who requested changes in
 `history.changes_requested_by`.
@@ -791,6 +794,8 @@ An active run closes as superseded; its later heartbeat or submit is refused.
 
 The instance can adopt open PRs from upstream or its explicitly configured fork. The fork setting is not
 proof of push permission: runners must actually have permission to push to the recorded head repository.
+Adoption refuses missing or invalid head repository metadata. The adopted head is pinned in `slice.push_repo`
+and survives configuration changes; the slice stays bound to that PR and branch.
 An adopted slice follows a PR someone else opened, and others may keep pushing to its branch. On a rework
 claim, read `slice.adopted` and fetch the latest commits on its recorded branch before changing code.
 Bring your checkout up to date with those commits without losing anyone's work or force-pushing. If you
@@ -917,6 +922,8 @@ For a fork slice, push to `slice.push_repo`; the host opens the PR against `slic
 head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
 The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
 For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
+Later polls follow the replacement number. An older merge found during discovery is not the slice's merge;
+a merge of its recorded PR remains authoritative, including during queued, stalled or running rework.
 A rework submission on a different branch discovers the PR on that new branch in the pinned fork.
 Without upstream write access, automatic branch updates or check
 reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not

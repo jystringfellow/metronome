@@ -44,13 +44,21 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 
 ### 2.3 Execute
 
-- An instance may configure upstream-to-fork mappings in `forks`. The first execute claim or adoption
-  records the branch push repository in its event; historical events without this field mean upstream.
+- An instance may configure up to 50 upstream-to-fork mappings in `forks`. Names are complete `OWNER/NAME`
+  pairs, normalized to lowercase; malformed, identical and duplicate upstream mappings are refused.
+  The optional map is exposed on `/v1/board` for both scheduled and standalone pollers and omitted when empty.
+  The first execute claim or adoption records the branch push repository in its event, including upstream
+  when no fork is configured; historical events without this field mean upstream.
   Replay and rework preserve that identity independently of later configuration. Briefs expose it as
   `slice.push_repo`. PR creation, follow, checks and review remain against upstream; fork PR lookup matches
   the complete head repository and branch, and adoption accepts only upstream or the configured fork.
+  Creation includes both the owner-qualified head and full head repository, including for same-owner forks.
+  New adoptions with missing or invalid head metadata are refused; this does not change historical replay.
   Recorded fork PRs are followed by number and verified against the pinned head. A missing or closed
-  non-adopted PR may be replaced by an open PR on that same head repository and branch.
+  non-adopted PR may be replaced by an open PR on that same head repository and branch; subsequent polls
+  follow the replacement number. Discovery reconciles a merge only when it follows submission and names
+  the merger; an older merge on a reused branch is not the slice's merge. A merge of the recorded PR remains
+  authoritative during rework. Adopted slices remain bound to their recorded PR and branch.
   Non-adopted rework submitted on a new branch discovers its PR in the pinned fork.
   The fork setting grants no permission and does not change review trust or approval rules.
 - Purpose: runners, local or cloud, deliver each slice in isolation.

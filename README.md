@@ -121,14 +121,15 @@ recommended default for hosted instances. Choose a file path or PostgreSQL URL w
 value from an environment variable with `--db-env NAME`. Run one writer per instance; PostgreSQL enforces
 this with an advisory lock. See [operations](docs/operations.md) for migration, backups and restore.
 
-Adopt an existing same-repository PR with `metronome github adopt acme/app#12 --workstream default`, or
+Adopt an existing PR from upstream or your [configured fork](docs/configuration.md#file-contract) with
+`metronome github adopt acme/app#12 --workstream default`, or
 configure `metronome workstream set default --adopt-label metronome:adopt` and run
 `metronome github poll --adopt-repo acme/app`. A Ready source item naming a PR via a `PR:` line or linked
 GitHub PR normally goes to adoption. A taken Azure Boards item with a complete PR list is offered for
 planning instead once all those PRs are merged or closed; the brief lists them as `earlier_prs`.
 Reopening a PR blocks the offer once observed while Ready, not after planning starts. Adoption reserves
-Review capacity, follows the PR's own branch, and is idempotent. Forks are refused. Rework runners update
-the shared branch first; see [adopted PRs](docs/runners.md#adopted-prs).
+Review capacity, follows the PR's own branch, and is idempotent. Other forks are refused. Rework runners
+update the shared branch in the pinned push repository first; see [adopted PRs](docs/runners.md#adopted-prs).
 
 Each item belongs to one workstream, with independent Ready, Plan, Execute, Review and Release limits.
 The approver cap remains global per person. Existing logs and backlog syncs without a workstream use

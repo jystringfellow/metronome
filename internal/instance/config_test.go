@@ -24,6 +24,7 @@ func TestForksConfig(t *testing.T) {
 		valid bool
 	}{
 		{`{}`, true},
+		{`null`, true},
 		{`{"Acme/App":"Example/APP"}`, true},
 		{`{"acme/app":"acme/APP"}`, false},
 		{`{"acme/app":"example/app","Acme/App":"example/other"}`, false},
@@ -52,6 +53,23 @@ func TestForksConfig(t *testing.T) {
 		if (err == nil) != (count == 50) {
 			t.Fatalf("%d entries: %v", count, err)
 		}
+	}
+}
+
+func TestDecodeForksRejectsDuplicateKeys(t *testing.T) {
+	for _, forks := range []string{
+		`{"acme/app":"example/app","acme/app":"other/app"}`,
+		`{"acme/app":"example/app","acme/app":"example/app"}`,
+		`{"acme/app":"invalid","acme/app":"example/app"}`,
+		`{"acme/app":"acme/app","acme/app":"example/app"}`,
+		`{"acme/app":"example/app","Acme/App":"other/app"}`,
+	} {
+		t.Run(forks, func(t *testing.T) {
+			_, err := Decode([]byte(`{"version":1,"actor":"example","forks":` + forks + `}`))
+			if err == nil || !strings.Contains(err.Error(), "duplicate configuration field") {
+				t.Fatalf("accepted duplicate fork mappings: %s: %v", forks, err)
+			}
+		})
 	}
 }
 

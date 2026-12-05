@@ -44,48 +44,61 @@ func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 
 func TestClaimPinsPushRepository(t *testing.T) {
 	for _, fork := range []string{"", "example/app"} {
-		h := newHarness(t, nil)
-		h.backlog(1)
-		h.approvedItem("I1", 1)
-		if h.slice("I1.1").PushRepo != "" {
-			t.Fatal("slice pinned before claim")
-		}
-		if fork != "" {
-			h.cfg.Forks = map[string]string{"acme/app": fork}
-		}
-		h.eng = h.reload()
-		claim := h.claim("runner")
-		want := fork
-		if want == "" {
-			want = "acme/app"
-		}
-		if got := h.slice(claim.SliceID).PushRepo; got != want {
-			t.Fatalf("push repo = %q; want %q", got, want)
-		}
-		for _, event := range h.eng.EventsAfter(0, 100) {
-			if event.Type == flow.EvSliceClaimed {
-				var payload map[string]any
-				if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
-					t.Fatal(payload, err)
+		for _, reworkFork := range []string{"", "team/app"} {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			if h.slice("I1.1").PushRepo != "" {
+				t.Fatal("slice pinned before claim")
+			}
+			if fork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": fork}
+			}
+			h.eng = h.reload()
+			claim := h.claim("runner")
+			want := fork
+			if want == "" {
+				want = "acme/app"
+			}
+			if got := h.slice(claim.SliceID).PushRepo; got != want {
+				t.Fatalf("push repo = %q; want %q", got, want)
+			}
+			for _, event := range h.eng.EventsAfter(0, 100) {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+						t.Fatal(payload, err)
+					}
 				}
 			}
-		}
-		h.cfg.Forks = nil
-		h.eng = h.reload()
-		if h.slice(claim.SliceID).PushRepo != want {
-			t.Fatal("pin lost without config")
-		}
-		h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
-		h.ok(h.eng.PROpened(ctx(), "github", "", claim.SliceID, "acme/app", 7, "abc"))
-		h.ok(h.eng.ChecksCompleted(ctx(), "github", "", claim.SliceID, "abc", false))
-		h.cfg.Forks = map[string]string{"acme/app": "team/app"}
-		h.eng = h.reload()
-		if got := h.slice(claim.SliceID).PushRepo; got != want {
-			t.Fatalf("replayed push repo = %q; want %q", got, want)
-		}
-		next := h.claim("runner")
-		if got := h.slice(next.SliceID).PushRepo; got != want {
-			t.Fatalf("rework push repo = %q; want %q", got, want)
+			h.cfg.Forks = nil
+			h.eng = h.reload()
+			if h.slice(claim.SliceID).PushRepo != want {
+				t.Fatal("pin lost without config")
+			}
+			h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
+			h.ok(h.eng.PROpened(ctx(), "github", "", claim.SliceID, "acme/app", 7, "abc"))
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", claim.SliceID, "abc", false))
+			h.cfg.Forks = nil
+			if reworkFork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": reworkFork}
+			}
+			h.eng = h.reload()
+			if got := h.slice(claim.SliceID).PushRepo; got != want {
+				t.Fatalf("replayed push repo = %q; want %q", got, want)
+			}
+			next := h.claim("runner")
+			if got := h.slice(next.SliceID).PushRepo; got != want {
+				t.Fatalf("rework push repo = %q; want %q", got, want)
+			}
+			for _, event := range h.eng.EventsAfter(0, 100) {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+						t.Fatal(payload, err)
+					}
+				}
+			}
 		}
 	}
 }

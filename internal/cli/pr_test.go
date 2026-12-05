@@ -27,76 +27,75 @@ type recordingPR struct {
 }
 
 func TestRunForkPR(t *testing.T) {
-	for _, mode := range []string{"create", "open", "closed", "merged", "race", "failure", "lookup failure", "cross owner"} {
-		t.Run(mode, func(t *testing.T) {
-			cfg := operatedConfig()
-			fork := "acme/app-fork"
-			if mode == "cross owner" {
-				fork = "example/app"
-			}
-			owner, _, _ := strings.Cut(fork, "/")
-			cfg.Forks = map[string]string{"acme/app": fork}
-			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
-			e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
-			creates, reads := 0, 0
-			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
-				switch {
-				case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/pulls?head=" + owner + "%3Atopic&per_page=100&state=all"}):
-					reads++
-					if mode == "lookup failure" {
-						return nil, errors.New("lookup unavailable")
+	for _, fork := range []string{"acme/app-fork", "example/app"} {
+		for _, mode := range []string{"create", "open", "closed", "merged", "race", "failure", "lookup failure"} {
+			t.Run(fork+"/"+mode, func(t *testing.T) {
+				cfg := operatedConfig()
+				owner, name, _ := strings.Cut(fork, "/")
+				cfg.Forks = map[string]string{"acme/app": fork}
+				e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+				e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+				creates, reads := 0, 0
+				gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+					switch {
+					case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/pulls?head=" + owner + "%3Atopic&per_page=100&state=all"}):
+						reads++
+						if mode == "lookup failure" {
+							return nil, errors.New("lookup unavailable")
+						}
+						other := `{"number":3,"state":"open","head":{"ref":"topic","repo":{"full_name":"acme/other"}}}`
+						if mode == "create" || mode == "failure" || (mode == "race" && reads == 1) {
+							return []byte("[" + other + "]"), nil
+						}
+						state := "open"
+						if mode == "closed" || mode == "merged" {
+							state = "closed"
+						}
+						return []byte(fmt.Sprintf(`[%s,{"number":4,"state":%q,"head":{"ref":"topic","repo":{"full_name":%q}}}]`, other, state, fork)), nil
+					case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "4", "--repo", "acme/app", "--json"}):
+						state := "OPEN"
+						if mode == "closed" || mode == "merged" {
+							state = strings.ToUpper(mode)
+						}
+						return []byte(fmt.Sprintf(`{"number":4,"state":%q,"headRefName":"topic","headRepository":{"name":%q},"headRepositoryOwner":{"login":%q},"isCrossRepository":true}`, state, name, owner)), nil
+					case len(args) > 3 && slices.Equal(args[:4], []string{"api", "-X", "POST", "repos/acme/app/pulls"}):
+						creates++
+						if !slices.Contains(args, "head="+owner+":topic") || !slices.Contains(args, "head_repo="+fork) {
+							t.Fatal(args)
+						}
+						if mode == "race" {
+							return nil, errors.New("HTTP 422")
+						}
+						if mode == "failure" {
+							return nil, errors.New("unavailable")
+						}
+						return []byte(`{"number":4,"html_url":"https://example.com/4"}`), nil
+					default:
+						t.Fatalf("unexpected GitHub call: %v", args)
+						return nil, nil
 					}
-					other := `{"number":3,"state":"open","head":{"ref":"topic","repo":{"full_name":"acme/other"}}}`
-					if mode == "create" || mode == "cross owner" || mode == "failure" || (mode == "race" && reads == 1) {
-						return []byte("[" + other + "]"), nil
-					}
-					state := "open"
-					if mode == "closed" || mode == "merged" {
-						state = "closed"
-					}
-					return []byte(fmt.Sprintf(`[%s,{"number":4,"state":%q,"head":{"ref":"topic","repo":{"full_name":"acme/app-fork"}}}]`, other, state)), nil
-				case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "4", "--repo", "acme/app", "--json"}):
-					state := "OPEN"
-					if mode == "closed" || mode == "merged" {
-						state = strings.ToUpper(mode)
-					}
-					return []byte(fmt.Sprintf(`{"number":4,"state":%q,"headRefName":"topic","headRepository":{"name":"app-fork"},"headRepositoryOwner":{"login":"acme"},"isCrossRepository":true}`, state)), nil
-				case len(args) > 3 && slices.Equal(args[:4], []string{"api", "-X", "POST", "repos/acme/app/pulls"}):
-					creates++
-					if !slices.Contains(args, "head="+owner+":topic") || !slices.Contains(args, "head_repo="+fork) {
-						t.Fatal(args)
-					}
-					if mode == "race" {
-						return nil, errors.New("HTTP 422")
-					}
-					if mode == "failure" {
-						return nil, errors.New("unavailable")
-					}
-					return []byte(`{"number":4,"html_url":"https://example.com/4"}`), nil
-				default:
-					t.Fatalf("unexpected GitHub call: %v", args)
-					return nil, nil
+				}}
+				deps := e.deps()
+				deps.GitHub, deps.PROpener = gh, gh
+				var output bytes.Buffer
+				code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--pr-base", "trunk", "--", "sh", "-ec", `echo topic > "$METRONOME_BRANCH_FILE"`), &output, &output, deps)
+				wantCode, wantCreates, wantReads := 0, 1, 1
+				if mode == "closed" || mode == "merged" || mode == "failure" || mode == "lookup failure" {
+					wantCode = 1
 				}
-			}}
-			deps := e.deps()
-			deps.GitHub, deps.PROpener = gh, gh
-			var output bytes.Buffer
-			code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--pr-base", "trunk", "--", "sh", "-ec", `echo topic > "$METRONOME_BRANCH_FILE"`), &output, &output, deps)
-			wantCode, wantCreates, wantReads := 0, 1, 1
-			if mode == "closed" || mode == "merged" || mode == "failure" || mode == "lookup failure" {
-				wantCode = 1
-			}
-			if mode == "open" || mode == "closed" || mode == "merged" || mode == "lookup failure" {
-				wantCreates = 0
-			}
-			if mode == "race" {
-				wantReads = 2
-			}
-			if code != wantCode || creates != wantCreates || reads != wantReads || (code != 0 && !strings.Contains(output.String(), owner+":topic")) {
-				t.Fatal(code, creates, reads, output.String())
-			}
-		})
+				if mode == "open" || mode == "closed" || mode == "merged" || mode == "lookup failure" {
+					wantCreates = 0
+				}
+				if mode == "race" {
+					wantReads = 2
+				}
+				if code != wantCode || creates != wantCreates || reads != wantReads || (code != 0 && !strings.Contains(output.String(), owner+":topic")) {
+					t.Fatal(code, creates, reads, output.String())
+				}
+			})
+		}
 	}
+
 }
 
 func (source *recordingPR) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {

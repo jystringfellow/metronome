@@ -13,11 +13,15 @@ import (
 func TestConfiguredForkAdoption(t *testing.T) {
 	h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
 	req := adoption()
-	for _, head := range []string{"", "other/app"} {
+	for _, head := range []string{"", "example/", "/app", "example/..", "example/app/extra", "other/app"} {
 		req.HeadRepo = head
+		before := h.eng.LastSeq()
 		_, err := h.eng.AdoptPR(ctx(), "github", "", req)
 		wantCode(t, err, flow.CodeInvalid)
-		if head != "" && (!strings.Contains(err.Error(), head) || !strings.Contains(err.Error(), "example/app")) {
+		if h.eng.LastSeq() != before {
+			t.Fatal("refused adoption changed state")
+		}
+		if head == "other/app" && (!strings.Contains(err.Error(), head) || !strings.Contains(err.Error(), "example/app")) {
 			t.Fatal(err)
 		}
 	}
@@ -31,6 +35,39 @@ func TestConfiguredForkAdoption(t *testing.T) {
 	h.eng = h.reload()
 	if h.slice("I1.1").PushRepo != req.HeadRepo {
 		t.Fatal(h.slice("I1.1"))
+	}
+}
+
+func TestAdoptedForkReworkKeepsPushRepository(t *testing.T) {
+	for _, fork := range []string{"", "team/app"} {
+		t.Run("replacement="+fork, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+			req := adoption()
+			req.HeadRepo = "example/app"
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", "I1.1", req.HeadSHA, false))
+			h.cfg.Forks = nil
+			if fork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": fork}
+			}
+			h.eng = h.reload()
+			result := h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", "I1.1"))
+			if h.slice("I1.1").PushRepo != req.HeadRepo {
+				t.Fatal(h.slice("I1.1"))
+			}
+			for _, event := range result.Events {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != req.HeadRepo {
+						t.Fatal(payload, err)
+					}
+				}
+			}
+			h.eng = h.reload()
+			if h.slice("I1.1").PushRepo != req.HeadRepo {
+				t.Fatal("rework claim lost its pin on replay")
+			}
+		})
 	}
 }
 

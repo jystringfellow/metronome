@@ -409,6 +409,7 @@ func Decode(data []byte, override ...func(*Config)) (Config, error) {
 	wire := struct {
 		*Config
 		Operators json.RawMessage `json:"operators"`
+		Forks     json.RawMessage `json:"forks"`
 	}{Config: &cfg}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -430,6 +431,16 @@ func Decode(data []byte, override ...func(*Config)) (Config, error) {
 		}
 		if err := json.Unmarshal(wire.Operators, &cfg.Operators); err != nil {
 			return Config{}, fmt.Errorf("operators: %w", err)
+		}
+	}
+	if wire.Forks != nil {
+		if err := json.Unmarshal(wire.Forks, &cfg.Forks); err != nil {
+			return Config{}, fmt.Errorf("forks: %w", err)
+		}
+		if !bytes.Equal(bytes.TrimSpace(wire.Forks), []byte("null")) {
+			if err := rejectDuplicateKeys(wire.Forks); err != nil {
+				return Config{}, fmt.Errorf("forks: %w", err)
+			}
 		}
 	}
 	for _, apply := range override {

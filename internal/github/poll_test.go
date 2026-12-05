@@ -408,6 +408,44 @@ func TestPollForkDiscoveryAndRecordedMerge(t *testing.T) {
 	}
 }
 
+func TestPollRecordedForkHeadRefusals(t *testing.T) {
+	for _, field := range []string{"missing repo", "missing branch", "wrong repo", "wrong upstream", "wrong branch", "wrong number"} {
+		t.Run(field, func(t *testing.T) {
+			cfg := flow.DefaultConfig()
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			result, err := eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc")
+			must(t, result, err)
+			result, err = eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true)
+			must(t, result, err)
+			result, err = eng.ReadyForReview(t.Context(), "github", "", "I1.1")
+			must(t, result, err)
+			before, seq := slice(t, eng), eng.LastSeq()
+			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "def", State: github.PRMerged, MergedBy: "pat"}, HeadRepo: "example/app", HeadRef: before.Branch}
+			switch field {
+			case "missing repo":
+				pr.HeadRepo = ""
+			case "missing branch":
+				pr.HeadRef = ""
+			case "wrong repo":
+				pr.HeadRepo = "other/app"
+			case "wrong upstream":
+				pr.Repo = "other/app"
+			case "wrong branch":
+				pr.HeadRef = "Topic"
+			case "wrong number":
+				pr.Number = 8
+			}
+			source := &forkDiscoverySource{adoptionSource: adoptionSource{prs: map[int]*github.PullRequest{7: pr}, reads: map[int]int{}}}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Adopt: source}
+			res, err := poller.Once(t.Context())
+			if err != nil || len(res.Errors) != 1 || len(res.Recorded) != 0 || eng.LastSeq() != seq || !reflect.DeepEqual(slice(t, eng), before) || source.reads[7] != 1 || len(source.forkReads) != 0 || len(source.legacy) != 0 || len(source.discovered) != 0 {
+				t.Fatal(res, err, slice(t, eng), source)
+			}
+		})
+	}
+}
+
 func TestPollForkReplacement(t *testing.T) {
 	for _, mode := range []string{"closed", "missing", "new branch", "wrong head", "lookup error", "recorded error", "adopted closed", "adopted missing"} {
 		t.Run(mode, func(t *testing.T) {
@@ -439,7 +477,7 @@ func TestPollForkReplacement(t *testing.T) {
 				must(t, result, err)
 			}
 			candidate := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 8, HeadSHA: "def", State: github.PROpen}, HeadRepo: "example/app", HeadRef: slice(t, eng).Branch}
-			source := &forkDiscoverySource{pr: candidate, adoptionSource: adoptionSource{prs: map[int]*github.PullRequest{7: old}, reads: map[int]int{}, errs: map[int]error{}}}
+			source := &forkDiscoverySource{pr: candidate, adoptionSource: adoptionSource{prs: map[int]*github.PullRequest{7: old, 8: candidate}, reads: map[int]int{}, errs: map[int]error{}}}
 			if strings.HasSuffix(mode, "missing") {
 				delete(source.prs, 7)
 			}
@@ -471,6 +509,19 @@ func TestPollForkReplacement(t *testing.T) {
 			}
 			if len(source.forkReads) != wantReads || source.reads[7] != 1 || len(source.legacy) != 0 {
 				t.Fatal(source)
+			}
+			if mode == "closed" || mode == "missing" || mode == "new branch" {
+				candidate.HeadChecks = github.ChecksSuccess
+				res, err = poller.Once(t.Context())
+				if err != nil || len(res.Errors) != 0 || slice(t, eng).PR.Number != 8 || slice(t, eng).Status != flow.SliceInReview {
+					t.Fatal(res, err, slice(t, eng))
+				}
+				candidate.State, candidate.MergedBy = github.PRMerged, "pat"
+				candidate.MergedAt = slice(t, eng).SubmittedAt.Add(time.Hour)
+				res, err = poller.Once(t.Context())
+				if err != nil || len(res.Errors) != 0 || slice(t, eng).Status != flow.SliceMerged || slice(t, eng).PR.Number != 8 || source.reads[8] != 2 || source.reads[7] != 1 || len(source.forkReads) != 1 || len(source.legacy) != 0 || len(source.discovered) != 0 {
+					t.Fatal(res, err, slice(t, eng), source)
+				}
 			}
 		})
 	}
@@ -565,7 +616,7 @@ type fakeReviews struct {
 	now                                         func() time.Time
 	head                                        func() string
 	activityErr, permissionErr                  error
-	commentErr                                  error
+	commentErr, resolutionErr                   error
 	threadBodies, conversationBodies            []string
 }
 
@@ -612,6 +663,9 @@ func (source *fakeReviews) ReplyToThread(_ context.Context, _ string, _ int, id,
 	return "", fmt.Errorf("unknown thread")
 }
 func (source *fakeReviews) ResolveThread(_ context.Context, _ string, id string) error {
+	if source.resolutionErr != nil {
+		return source.resolutionErr
+	}
 	for index := range source.activity.Threads {
 		thread := &source.activity.Threads[index]
 		if thread.ID == id {
@@ -2460,6 +2514,50 @@ func TestReworkFixedOutsideARun(t *testing.T) {
 			wantRecorded(t, poll(), "merged")
 			if sl := slice(t, eng); sl.Status != flow.SliceMerged || sl.PR.ApprovedSHA != "ccc" {
 				t.Fatal(sl)
+			}
+		})
+	}
+}
+
+func TestPollAdoptedForkReworkMerge(t *testing.T) {
+	for _, state := range []string{"queued", "stalled", "running"} {
+		t.Run(state, func(t *testing.T) {
+			cfg := flow.DefaultConfig()
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+			eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := eng.AdoptPR(t.Context(), "github", "", flow.Adoption{Repo: "acme/app", Number: 7, HeadRepo: "example/app", Branch: "topic", HeadSHA: "abc", Author: "pat", Title: "Example"})
+			must(t, result, err)
+			result, err = eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", false)
+			must(t, result, err)
+			var run flow.Claim
+			if state != "queued" {
+				result, err = eng.Claim(t.Context(), "runner", "", "runner", "", "I1.1")
+				must(t, result, err)
+				var ok bool
+				run, ok = flow.ClaimFrom(result)
+				if !ok {
+					t.Fatal(result)
+				}
+				if state == "stalled" {
+					result, err = eng.ReleaseRun(t.Context(), "runner", "", run.RunID)
+					must(t, result, err)
+				}
+			}
+			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "def", State: github.PRMerged, MergedBy: "pat", MergeCommit: strings.Repeat("a", 40), MergedAt: time.Now()}, HeadRepo: "example/app", HeadRef: "topic"}
+			source := &forkDiscoverySource{adoptionSource: adoptionSource{prs: map[int]*github.PullRequest{7: pr}, reads: map[int]int{}}}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Adopt: source}
+			res, err := poller.Once(t.Context())
+			if err != nil || len(res.Errors) != 0 || slice(t, eng).Status != flow.SliceMerged || slice(t, eng).PR.Number != 7 || source.reads[7] != 1 || len(source.forkReads) != 0 || len(source.legacy) != 0 {
+				t.Fatal(res, err, slice(t, eng), source)
+			}
+			if state == "running" {
+				result, err = eng.Submit(t.Context(), "runner", "", run.RunID, "topic")
+				if err == nil || len(result.Events) != 0 {
+					t.Fatal("superseded runner could submit", result, err)
+				}
 			}
 		})
 	}

@@ -34,9 +34,13 @@ func TestForkPRExactHeadAcrossPages(t *testing.T) {
 }
 
 func TestForkPROpenerCandidatesAndDetail(t *testing.T) {
-	for _, mode := range []string{"open", "closed", "merged", "missing repo", "wrong branch"} {
+	for _, mode := range []string{"open", "closed", "merged", "missing repo", "wrong branch", "wrong number"} {
 		t.Run(mode, func(t *testing.T) {
 			state, detailState, ref, owner := "closed", "CLOSED", "topic", "example"
+			number := 8
+			if mode == "wrong number" {
+				number = 9
+			}
 			if mode == "open" || mode == "missing repo" || mode == "wrong branch" {
 				state, detailState = "open", "OPEN"
 			}
@@ -56,10 +60,10 @@ func TestForkPROpenerCandidatesAndDetail(t *testing.T) {
 				if args[2] != "8" {
 					t.Fatal(args)
 				}
-				return []byte(fmt.Sprintf(`{"number":8,"state":%q,"headRefName":%q,"headRepository":{"name":"app"},"headRepositoryOwner":{"login":%q}}`, detailState, ref, owner)), nil
+				return []byte(fmt.Sprintf(`{"number":%d,"state":%q,"headRefName":%q,"headRepository":{"name":"app"},"headRepositoryOwner":{"login":%q}}`, number, detailState, ref, owner)), nil
 			}}
 			pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic", true)
-			if mode == "missing repo" || mode == "wrong branch" {
+			if mode == "missing repo" || mode == "wrong branch" || mode == "wrong number" {
 				if err == nil || pr != nil {
 					t.Fatal(pr, err)
 				}
