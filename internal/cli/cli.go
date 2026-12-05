@@ -616,6 +616,7 @@ func (a *app) serve(ctx context.Context) error {
 		<-shutdownDone
 	}()
 	engineConfig := flow.DefaultConfig()
+	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
@@ -1359,6 +1360,9 @@ func (b brief) writeText(w io.Writer) error {
 	}
 	writeHandoffHistory(&text, b.History.Handoff)
 	fmt.Fprintf(&text, "slice:     %s %s\nrepo:      %s\n", b.Slice.ID, b.Slice.Title, b.Slice.Repo)
+	if b.Slice.PushRepo != "" && !strings.EqualFold(b.Slice.PushRepo, b.Slice.Repo) {
+		fmt.Fprintf(&text, "push to:   %s\n", b.Slice.PushRepo)
+	}
 	if len(b.Slice.ItemDependencies) > 0 {
 		var names []string
 		for _, dep := range b.Slice.ItemDependencies {

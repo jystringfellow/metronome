@@ -27,6 +27,7 @@ const (
 )
 
 type Board struct {
+	Forks        map[string]string          `json:"forks,omitempty"`
 	ReleaseRuns  []flow.Run                 `json:"release_runs,omitempty"`
 	PlanRuns     []flow.Run                 `json:"plan_runs,omitempty"`
 	LeaseSeconds int64                      `json:"lease_seconds"`
@@ -810,6 +811,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	found := false
 	keptWorkstreams := map[string]bool{}
 	b := Board{LeaseSeconds: int64(s.eng.Config().Lease / time.Second), Limits: s.eng.Config().Limits, Workstreams: []flow.WorkstreamView{}, Items: []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}}
+	b.Forks = s.eng.Config().Forks
 	b.ReviewReads = make(map[string]BoardReviewRead)
 	s.eng.View(func(st *flow.State) {
 		if ws != "" && st.Workstreams[ws] == nil {

@@ -248,6 +248,7 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
+	PushRepo     string         `json:"push_repo,omitempty"`
 	Dispatcher   *DispatcherRef `json:"dispatcher,omitempty"`
 	TokenHash    string         `json:"token_hash,omitempty"`
 	RunAs        string         `json:"run_as,omitempty"`
@@ -423,6 +424,10 @@ func (s *State) apply(e Event) error {
 		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
+		s.Slices[p.SliceID].PushRepo = p.HeadRepo
+		if p.HeadRepo == "" {
+			s.Slices[p.SliceID].PushRepo = p.Repo
+		}
 		s.registerPR(s.Slices[p.SliceID], e.At)
 	case EvPublisherAdvanced:
 		var p publisherAdvanced
@@ -1041,6 +1046,11 @@ func (s *State) apply(e Event) error {
 		sl := s.Slices[p.SliceID]
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
+		}
+		if p.PushRepo != "" {
+			sl.PushRepo = p.PushRepo
+		} else if sl.PushRepo == "" {
+			sl.PushRepo = sl.Repo
 		}
 		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		carried := map[string]bool{}

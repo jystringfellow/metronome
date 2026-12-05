@@ -282,7 +282,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {
 	if files.summary != nil && options.openPR && result.branch != "" {
 		if err := a.openSubmittedPR(ctx, b, result.branch, files.summary, options); err != nil {
-			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), result.branch, b.Slice.Repo)
+			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), prHead(b, result.branch), b.Slice.Repo)
 			*runErr = exitStatus(1)
 		}
 	}
@@ -638,10 +638,6 @@ func planApprovedAutomatically(result flow.Result) bool {
 }
 
 func (a *app) reportCloseError(close runClose, err error) error {
-	if flow.CodeOf(err) == flow.CodeConflict {
-		fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", close.runID, close.wanted, err)
-		return nil
-	}
 	if err != nil {
 		fmt.Fprintf(a.errOut, "metronome run: could not %s run %s: %v\n", close.action, close.target, err)
 	}
@@ -822,6 +818,15 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 						return nil
 					}
 					return err
+				}
+				if readErr == nil && run.Closed {
+					fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", operation.runID, operation.wanted, err)
+					return nil
+				}
+				if readErr == nil {
+					fmt.Fprintf(a.errOut, "metronome run: run %s remains open until %s; renewal has stopped; retry the corrected request or run metronome drop %s\n", run.ID, run.LeaseUntil.UTC().Format(time.RFC3339), run.ID)
+				} else {
+					fmt.Fprintf(a.errOut, "metronome run: could not confirm whether run %s is closed: %v\n", operation.runID, readErr)
 				}
 			}
 			return a.reportCloseError(operation, err)

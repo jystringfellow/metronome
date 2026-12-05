@@ -37,3 +37,18 @@ func TestStartedBriefFields(t *testing.T) {
 		check(planning, started != "")
 	}
 }
+
+func TestExecutionBriefPushRepo(t *testing.T) {
+	for _, pushRepo := range []string{"", "example/app"} {
+		for _, rework := range []bool{false, true} {
+			brief := ExecutionBrief(flow.Claim{}, flow.Slice{Repo: "acme/app", PushRepo: pushRepo}, nil, flow.Item{}, flow.SliceHistory{Rework: rework})
+			want := pushRepo
+			if want == "" {
+				want = "acme/app"
+			}
+			if brief.Slice.PushRepo != want {
+				t.Fatal(brief)
+			}
+		}
+	}
+}

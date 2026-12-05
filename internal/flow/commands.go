@@ -1174,7 +1174,15 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
 		d.closePlanGateNotice(d.s.Items[chosen.ItemID], "a slice was claimed; the plan can no longer be sent back")
+		pushRepo := chosen.PushRepo
+		if pushRepo == "" {
+			pushRepo = d.cfg.Forks[strings.ToLower(chosen.Repo)]
+		}
+		if pushRepo == "" {
+			pushRepo = chosen.Repo
+		}
 		d.emit(EvSliceClaimed, sliceClaimed{
+			PushRepo:   pushRepo,
 			Dispatcher: DispatcherFrom(ctx),
 			TokenHash:  d.issueRunToken(runID),
 			RunAs:      runAs,
