@@ -280,7 +280,12 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 			report.Reason = ""
 			if it.needsRelease() {
 				flag.Ask = AskVerify
+				flag.CriteriaRevision = it.CriteriaRevision
 				flag.Question = fmt.Sprintf("Release of %s reported: %s (%s). Answer %q to finish; other answers are refused.", it.ID, report.Summary, report.Evidence, SignoffAnswer)
+				flag.Question += fmt.Sprintf(" Criteria revision %d: %q", it.CriteriaRevision, it.Criteria)
+				if it.CriteriaRevisedBy != "" {
+					flag.Question += fmt.Sprintf(" Revised by %s: %s", it.CriteriaRevisedBy, it.CriteriaRevisedReason)
+				}
 			}
 		}
 		if flag.Ask != "" {

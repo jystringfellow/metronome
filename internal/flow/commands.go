@@ -337,6 +337,10 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 			var bi BacklogItem
 			if rank != 0 {
 				bi = items[rank-1]
+				if it.CriteriaRevision > 0 && !slices.Equal(it.Criteria, bi.Criteria) {
+					d.note("%s (%s): source criteria diverge from owner revision %d; kept revised criteria", it.Ref, it.ID, it.CriteriaRevision)
+					bi.Criteria = slices.Clone(it.Criteria)
+				}
 				d.notePRDifferences(it, bi)
 				if it.Status != ItemDone && it.Status != ItemDropped && !bi.OwnerDefaulted && bi.Owner != it.SourceOwner {
 					switch {
@@ -1189,22 +1193,25 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 }
 
 func (e *Engine) Heartbeat(ctx context.Context, actor, requestID, runID, note string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
+		d.noteCriteriaDrift(r)
 		d.emit(EvHeartbeat, heartbeat{RunID: r.ID, LeaseUntil: d.now.Add(d.cfg.Lease), Note: note})
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, ask AskType, question, owner string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
+		d.noteCriteriaDrift(r)
 		if !ask.Valid() {
 			return fail(CodeInvalid, "unknown ask type %q", ask)
 		}
@@ -1229,6 +1236,7 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, ask, owner, question)
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (s *State) runAskOwner(run *Run, itemID, owner string) string {
@@ -1250,7 +1258,7 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 }
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
@@ -1261,6 +1269,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		if r.Stage == "release" {
 			return fail(CodeConflict, "release runs report with release report")
 		}
+		d.noteCriteriaDrift(r)
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
 		}
@@ -1332,6 +1341,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		}
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string) (Result, error) {
@@ -1969,7 +1979,14 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 	if ask != AskReview && ask != AskReply {
 		timeout = d.now.Add(d.cfg.AskTimeout)
 	}
-	d.emit(EvFlagRaised, flagRaised{
+	var revision int64
+	if ask == AskMerge || ask == AskVerify {
+		_, _, meta, err := d.s.criteriaTarget(subject)
+		if err == nil {
+			revision = meta.CriteriaRevision
+		}
+	}
+	d.emit(EvFlagRaised, flagRaised{CriteriaRevision: revision,
 		FlagID: d.nextFlagID(), Subject: subject, Ask: ask, Question: question,
 		Owner: owner, TimeoutAt: timeout,
 	})

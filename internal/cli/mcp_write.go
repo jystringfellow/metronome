@@ -416,12 +416,19 @@ func prepareSignoff(ctx context.Context, client api.Client, actor string, input 
 		return confirmation[askPin]{}, err
 	}
 	item := boardItem(board, flag.Subject.ID)
-	if flag.Subject.Kind != flow.SubjectItem || item == nil || item.ReleaseSignoff != flag.ID || item.LastRelease == nil {
+	if flag.Subject.Kind != flow.SubjectItem || item == nil || item.ReleaseSignoff != flag.ID || item.LastRelease == nil || flag.Ask != flow.AskVerify {
 		return confirmation[askPin]{}, fmt.Errorf("ask %s is not the current release sign-off", flag.ID)
+	}
+	if flag.CriteriaOutOfDate || flag.CriteriaRevision != item.CriteriaRevision {
+		return confirmation[askPin]{}, &flow.Error{Code: flow.CodeConflict, Message: "release sign-off criteria are out of date"}
 	}
 	message := fmt.Sprintf("Sign off release for %q (%s), ask %s?\nOutcome: %q\nSummary: %q\nEvidence: %q",
 		item.Title, item.ID, flag.ID, item.LastRelease.Outcome, item.LastRelease.Summary, item.LastRelease.Evidence)
-	return confirmation[askPin]{pin: askPin{Flag: flag}, message: message}, nil
+	message += fmt.Sprintf("\nCriteria revision %d: %q", item.CriteriaRevision, item.Criteria)
+	if item.CriteriaRevisedBy != "" {
+		message += fmt.Sprintf("\nRevised by %s: %s", item.CriteriaRevisedBy, item.CriteriaRevisedReason)
+	}
+	return confirmation[askPin]{pin: askPin{Flag: flag, Revision: item.CriteriaRevision}, message: message}, nil
 }
 
 func postInboxAction(ctx context.Context, client api.Client, path, nonce string, payload any, status string) (any, error) {
@@ -454,7 +461,8 @@ func postMCPRecord(ctx context.Context, client api.Client, path, nonce string, p
 
 func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
-		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back", flow.EvAmendDeclined: "amend_declined",
+		flow.EvCriteriaRevised: "criteria_revised",
+		flow.EvPlanDeclined:    "plan_declined", flow.EvPlanSentBack: "sent_back", flow.EvAmendDeclined: "amend_declined",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
 		flow.EvItemHandedOff: "handed_off", flow.EvItemHandoffTakenBack: "taken_back",
 		flow.EvItemOwnerChanged: "owner_changed", flow.EvReleaseDone: "released",
@@ -516,6 +524,13 @@ func commitAnswer(ctx context.Context, client api.Client, actor string, pin askP
 }
 
 func commitSignoff(ctx context.Context, client api.Client, actor string, pin askPin, _, nonce string) (any, error) {
+	fresh, err := prepareSignoff(ctx, client, actor, inboxAskInput{AskID: pin.Flag.ID})
+	if err != nil {
+		return nil, err
+	}
+	if fresh.pin != pin {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: "confirmed release sign-off changed"}
+	}
 	return postInboxAction(ctx, client, "/v1/flags/"+url.PathEscape(pin.Flag.ID)+"/resolve", nonce, api.AnswerRequest{Answer: flow.SignoffAnswer, Owner: actor}, "signed_off")
 }
 

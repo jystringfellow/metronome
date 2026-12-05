@@ -1532,3 +1532,27 @@ func checkLegacyEventReplay(t *testing.T, original *flow.Engine, cfg flow.Config
 	})
 	return restarted
 }
+
+func TestBoardSessionCriteriaRevisionRefused(t *testing.T) {
+	for _, front := range []string{"direct", "hosted"} {
+		t.Run(front, func(t *testing.T) {
+			f := newBoardFixture(t, front == "hosted")
+			ok := boardRequireResult(t)
+			ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
+			ok(f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Export", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Slice", Repo: "acme/app"}}}}))
+			ok(f.eng.StartPlan(t.Context(), "pat", "", "", "I1"))
+			ok(f.eng.ApprovePlan(t.Context(), "pat", "", "I1", nil))
+			signed := f.signIn("pat", "pat-sub", time.Minute)
+			seq := f.eng.LastSeq()
+			for _, actor := range []string{"", "pat", "other"} {
+				call := f.marked("/v1/criteria/revise", signed)
+				call.actor = actor
+				call.body = `{"target":{"kind":"slice","id":"I1.1"},"revision":0,"criteria":["new"],"reason":"correction"}`
+				f.request(call).check(t, 403)
+			}
+			if f.eng.LastSeq() != seq {
+				t.Fatal("refused session appended events")
+			}
+		})
+	}
+}

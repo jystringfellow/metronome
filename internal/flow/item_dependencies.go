@@ -133,6 +133,9 @@ func SourceTargetID(target string) string {
 
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.Criteria = slices.Clone(it.Criteria)
+	it.CriteriaMetadata = it.CriteriaMetadata.Clone()
+	it.RetiredCriteria = cloneRetiredCriteria(it.RetiredCriteria)
 	if it.Amend != nil {
 		amend := *it.Amend
 		it.Amend = &amend
@@ -149,6 +152,10 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	sl.Criteria = slices.Clone(sl.Criteria)
+	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
+	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)
+	sl.CriteriaSyncComments = slices.Clone(sl.CriteriaSyncComments)
 	if sl.ReviewHold != nil {
 		hold := *sl.ReviewHold
 		hold.Threads = slices.Clone(hold.Threads)
@@ -175,7 +182,7 @@ func (s *State) SliceView(id string) Slice {
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {
-			copy := *f
+			copy := s.FlagView(f)
 			sl.MergeAsk = &copy
 		}
 	}

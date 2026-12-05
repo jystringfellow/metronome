@@ -74,6 +74,7 @@ func TestContract(t *testing.T) {
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
+			t.Run("criteria-replay", func(t *testing.T) { contractCriteriaReplay(t, factory) })
 			t.Run("rule-replay", func(t *testing.T) { contractRuleReplay(t, factory) })
 		})
 	}
@@ -412,4 +413,119 @@ func contractReplay(t *testing.T, factory storeFactory) {
 	if !duplicate.Duplicate || !reflect.DeepEqual(first.Events, duplicate.Events) || eng.LastSeq() != replayed.LastSeq() {
 		t.Fatalf("idempotency after replay: %+v", duplicate)
 	}
+}
+
+func contractCriteriaReplay(t *testing.T, factory storeFactory) {
+	ctx := t.Context()
+	storage, reopen := factory(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	open := func() *flow.Engine {
+		e, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	eng := open()
+	must := func(r flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	checkpoint := func() {
+		t.Helper()
+		var before []byte
+		eng.View(func(s *flow.State) {
+			var err error
+			before, err = json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		if reopen != nil {
+			storage = reopen()
+		}
+		eng = open()
+		eng.View(func(s *flow.State) {
+			after, err := json.Marshal(s)
+			if err != nil || string(before) != string(after) {
+				t.Fatalf("criteria replay differs: %v\nbefore %s\nafter %s", err, before, after)
+			}
+		})
+	}
+	revise := func(id string, revision int64, text string) {
+		t.Helper()
+		kind := flow.SubjectSlice
+		if id == "I1" {
+			kind = flow.SubjectItem
+		}
+		must(eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: kind, ID: id}, Revision: &revision, Criteria: []string{text}, Reason: "correct"}))
+	}
+	tier := 2
+	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "acme#1", Title: "Example", Owner: "pat", PredictedTier: &tier}}))
+	must(eng.StartPlan(ctx, "planner", "", "", "I1"))
+	specs := []flow.SliceSpec{{Title: "Slice", Repo: "acme/app", Criteria: []string{"initial"}}}
+	must(eng.ProposePlan(ctx, "planner", "", "I1", specs, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	revise("I1.1", 0, "before withdrawal")
+	revise("I1", 0, "release criterion")
+	checkpoint()
+	must(eng.SendBackPlan(ctx, "pat", "", "I1", "replace baseline"))
+	checkpoint()
+	must(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs, []flow.PlanDecision{{Question: "Format?", Assumed: "text", Affects: []int{1}}}, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	var revision int64
+	eng.View(func(s *flow.State) { revision = s.Items["I1"].DecisionRevision })
+	must(eng.DecidePlan(ctx, "pat", "", "I1", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+	claim := must(eng.ClaimPlan(ctx, "planner", "", "planner", "", "I1"))
+	c, _ := flow.PlanClaimFrom(claim)
+	patch := []flow.SliceSpec{{Replaces: 1, Title: "JSON", Repo: "acme/app", Criteria: []string{"amended"}}}
+	must(eng.ProposePlanForRun(ctx, "planner", "", c.RunID, "I1", patch))
+	eng.View(func(s *flow.State) { revision = s.Items["I1"].Amend.Revision })
+	must(eng.ApprovePlanAtRevision(ctx, "pat", "", "I1", nil, &revision))
+	checkpoint()
+	must(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+	revise("I1.1", 3, "in flight")
+	heartbeat := must(eng.Heartbeat(ctx, "runner", "", "R2", "progress"))
+	if heartbeat.CriteriaRevision == nil || *heartbeat.CriteriaRevision != 4 {
+		t.Fatal(heartbeat)
+	}
+	checkpoint()
+	submit := must(eng.Submit(ctx, "runner", "", "R2", "example"))
+	if submit.CriteriaRevision == nil {
+		t.Fatal(submit)
+	}
+	must(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 7, "abc"))
+	checkpoint()
+	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 4, CommentID: "Q0", BodySynced: true}))
+	must(eng.ChecksCompleted(ctx, "github", "", "I1.1", "abc", true))
+	must(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+	must(eng.PRApproved(ctx, "github", "", "I1.1", "abc", "reviewer"))
+	must(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "abc", "", true, ""))
+	revise("I1.1", 4, "review revision")
+	revise("I1.1", 5, "newest revision")
+	checkpoint()
+	eng.View(func(s *flow.State) {
+		sl := s.SliceView("I1.1")
+		if sl.MergeAsk == nil || !sl.MergeAsk.CriteriaOutOfDate || len(sl.PendingCriteriaSync) != 2 {
+			t.Fatal(sl)
+		}
+	})
+	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 5, CommentID: "Q1"}))
+	checkpoint()
+	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 6, CommentID: "Q2", BodySynced: true}))
+	checkpoint()
+	must(eng.PRMerged(ctx, "github", "", "I1.1", "reviewer"))
+	must(eng.ClaimRelease(ctx, "release", "", flow.ReleaseClaimRequest{Runner: "release", Item: "I1"}))
+	must(eng.ReportRelease(ctx, "release", "", "R3", flow.ReleaseReport{Outcome: "released", Summary: "checked", Evidence: "https://example.com/release"}))
+	checkpoint()
+	eng.View(func(s *flow.State) {
+		it := s.ItemView("I1")
+		flag := s.FlagView(s.Flags[it.ReleaseSignoff])
+		if it.CriteriaRevision != 1 || flag.CriteriaRevision != 1 {
+			t.Fatal(it, flag)
+		}
+	})
 }

@@ -66,60 +66,62 @@ type Assignment struct {
 }
 
 type Item struct {
-	AutoApproval    *AutoApproval    `json:"auto_approval,omitempty"`
-	PlanApprovedBy  string           `json:"plan_approved_by,omitempty"`
-	PlanSentBack    bool             `json:"plan_sent_back,omitempty"`
-	SendBackReason  string           `json:"send_back_reason,omitempty"`
-	ReleaseRunID    string           `json:"release_run,omitempty"`
-	ReleaseAttempts int              `json:"release_attempts,omitempty"`
-	ReleaseStalls   int              `json:"release_stalls,omitempty"`
-	LastRelease     *ReleaseOutcome  `json:"last_release,omitempty"`
-	ReleaseSignoff  string           `json:"release_signoff,omitempty"`
-	ReleaseWait     *ReleaseWait     `json:"release_wait,omitempty"`
-	ReleaseFailure  string           `json:"release_failure,omitempty"`
-	LastReleaseRun  string           `json:"-"`
-	ReleaseReporter string           `json:"-"`
-	ReleaseVerified bool             `json:"-"`
-	Source          string           `json:"source,omitempty"`
-	SourceTarget    string           `json:"-"`
-	SourceTargetID  string           `json:"source_target_id,omitempty"`
-	Assignment      *Assignment      `json:"assignment,omitempty"`
-	HandoffID       string           `json:"handoff_id,omitempty"`
-	Criteria        []string         `json:"criteria,omitempty"`
-	PlanRunID       string           `json:"plan_run_id,omitempty"`
-	LastPlanRunID   string           `json:"last_plan_run_id,omitempty"`
-	PlanResume      string           `json:"plan_resume,omitempty"`
-	PlanStalledAt   time.Time        `json:"plan_stalled_at,omitzero"`
-	ProposalRun     string           `json:"proposal_run,omitempty"`
-	ProposalRunner  string           `json:"proposal_runner,omitempty"`
-	ProposedBy      string           `json:"proposed_by,omitempty"`
-	After           []string         `json:"after,omitempty"`
-	Dependencies    []ItemDependency `json:"dependencies,omitempty"`
-	PRs             []string         `json:"prs,omitempty"`
-	PRsComplete     bool             `json:"prs_complete,omitempty"`
-	PRCheck         int64            `json:"pr_check,omitempty"`
-	PRObserved      []PRObservation  `json:"pr_observed,omitempty"`
-	PRUnknown       bool             `json:"pr_unknown,omitempty"`
-	EarlierWork     bool             `json:"earlier_work,omitempty"`
-	Started         string           `json:"started,omitempty"`
-	Takeover        *Takeover        `json:"takeover,omitempty"`
-	Workstream      string           `json:"workstream"`
-	ID              string           `json:"id"`
-	Ref             string           `json:"ref"`
-	Title           string           `json:"title"`
-	Intent          string           `json:"intent"`
-	Details         string           `json:"details,omitempty"`
-	Labels          []string         `json:"labels"`
-	Owner           string           `json:"owner"`
-	SourceOwner     string           `json:"source_owner,omitempty"`
-	OwnerFromSource bool             `json:"-"`
-	OwnerDriven     bool             `json:"-"`
-	PreviousOwner   string           `json:"previous_owner,omitempty"`
-	Value           float64          `json:"value"`
-	PredictedTier   int              `json:"predicted_tier"`
-	TierDefaulted   bool             `json:"tier_defaulted,omitempty"`
-	PlannedSlices   []SliceSpec      `json:"planned_slices,omitempty"`
-	ConfirmedTier   int              `json:"confirmed_tier"`
+	CriteriaMetadata
+	RetiredCriteria map[string]RetiredCriteria `json:"retired_criteria,omitempty"`
+	AutoApproval    *AutoApproval              `json:"auto_approval,omitempty"`
+	PlanApprovedBy  string                     `json:"plan_approved_by,omitempty"`
+	PlanSentBack    bool                       `json:"plan_sent_back,omitempty"`
+	SendBackReason  string                     `json:"send_back_reason,omitempty"`
+	ReleaseRunID    string                     `json:"release_run,omitempty"`
+	ReleaseAttempts int                        `json:"release_attempts,omitempty"`
+	ReleaseStalls   int                        `json:"release_stalls,omitempty"`
+	LastRelease     *ReleaseOutcome            `json:"last_release,omitempty"`
+	ReleaseSignoff  string                     `json:"release_signoff,omitempty"`
+	ReleaseWait     *ReleaseWait               `json:"release_wait,omitempty"`
+	ReleaseFailure  string                     `json:"release_failure,omitempty"`
+	LastReleaseRun  string                     `json:"-"`
+	ReleaseReporter string                     `json:"-"`
+	ReleaseVerified bool                       `json:"-"`
+	Source          string                     `json:"source,omitempty"`
+	SourceTarget    string                     `json:"-"`
+	SourceTargetID  string                     `json:"source_target_id,omitempty"`
+	Assignment      *Assignment                `json:"assignment,omitempty"`
+	HandoffID       string                     `json:"handoff_id,omitempty"`
+	Criteria        []string                   `json:"criteria,omitempty"`
+	PlanRunID       string                     `json:"plan_run_id,omitempty"`
+	LastPlanRunID   string                     `json:"last_plan_run_id,omitempty"`
+	PlanResume      string                     `json:"plan_resume,omitempty"`
+	PlanStalledAt   time.Time                  `json:"plan_stalled_at,omitzero"`
+	ProposalRun     string                     `json:"proposal_run,omitempty"`
+	ProposalRunner  string                     `json:"proposal_runner,omitempty"`
+	ProposedBy      string                     `json:"proposed_by,omitempty"`
+	After           []string                   `json:"after,omitempty"`
+	Dependencies    []ItemDependency           `json:"dependencies,omitempty"`
+	PRs             []string                   `json:"prs,omitempty"`
+	PRsComplete     bool                       `json:"prs_complete,omitempty"`
+	PRCheck         int64                      `json:"pr_check,omitempty"`
+	PRObserved      []PRObservation            `json:"pr_observed,omitempty"`
+	PRUnknown       bool                       `json:"pr_unknown,omitempty"`
+	EarlierWork     bool                       `json:"earlier_work,omitempty"`
+	Started         string                     `json:"started,omitempty"`
+	Takeover        *Takeover                  `json:"takeover,omitempty"`
+	Workstream      string                     `json:"workstream"`
+	ID              string                     `json:"id"`
+	Ref             string                     `json:"ref"`
+	Title           string                     `json:"title"`
+	Intent          string                     `json:"intent"`
+	Details         string                     `json:"details,omitempty"`
+	Labels          []string                   `json:"labels"`
+	Owner           string                     `json:"owner"`
+	SourceOwner     string                     `json:"source_owner,omitempty"`
+	OwnerFromSource bool                       `json:"-"`
+	OwnerDriven     bool                       `json:"-"`
+	PreviousOwner   string                     `json:"previous_owner,omitempty"`
+	Value           float64                    `json:"value"`
+	PredictedTier   int                        `json:"predicted_tier"`
+	TierDefaulted   bool                       `json:"tier_defaulted,omitempty"`
+	PlannedSlices   []SliceSpec                `json:"planned_slices,omitempty"`
+	ConfirmedTier   int                        `json:"confirmed_tier"`
 	tierConfirmed   bool
 	Rank            int         `json:"rank"`
 	Status          ItemStatus  `json:"status"`
@@ -191,15 +193,19 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	ReviewHold       *ReviewHold      `json:"review_hold,omitempty"`
-	ReviewHoldGen    int              `json:"review_hold_gen,omitempty"`
-	AmendHold        bool             `json:"amend_hold,omitempty"`
-	Notes            string           `json:"notes,omitempty"`
-	AfterItems       []string         `json:"after_items,omitempty"`
-	WaitsOnItems     []string         `json:"waits_on_items,omitempty"`
-	ItemDependencies []ItemDependency `json:"item_dependencies,omitempty"`
-	BranchUpdate     *HeadAttempt     `json:"branch_update,omitempty"`
-	ChecksRerun      *HeadAttempt     `json:"checks_rerun,omitempty"`
+	CriteriaMetadata
+	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
+	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`
+	CriteriaSyncComments    []string              `json:"criteria_sync_comments,omitempty"`
+	ReviewHold              *ReviewHold           `json:"review_hold,omitempty"`
+	ReviewHoldGen           int                   `json:"review_hold_gen,omitempty"`
+	AmendHold               bool                  `json:"amend_hold,omitempty"`
+	Notes                   string                `json:"notes,omitempty"`
+	AfterItems              []string              `json:"after_items,omitempty"`
+	WaitsOnItems            []string              `json:"waits_on_items,omitempty"`
+	ItemDependencies        []ItemDependency      `json:"item_dependencies,omitempty"`
+	BranchUpdate            *HeadAttempt          `json:"branch_update,omitempty"`
+	ChecksRerun             *HeadAttempt          `json:"checks_rerun,omitempty"`
 
 	BranchUpdates         int      `json:"branch_updates,omitempty"`
 	PermissionReworkBases []string `json:"permission_rework_bases,omitempty"`
@@ -301,12 +307,13 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
-	Dispatcher     *DispatcherRef  `json:"-"`
-	RemoteTask     string          `json:"-"`
-	RemoteStatus   []string        `json:"-"`
-	ReleaseOutcome *ReleaseOutcome `json:"-"`
-	ReleaseFailure string          `json:"-"`
-	ClosedAt       time.Time       `json:"-"`
+	CriteriaRevision int64           `json:"criteria_revision"`
+	Dispatcher       *DispatcherRef  `json:"-"`
+	RemoteTask       string          `json:"-"`
+	RemoteStatus     []string        `json:"-"`
+	ReleaseOutcome   *ReleaseOutcome `json:"-"`
+	ReleaseFailure   string          `json:"-"`
+	ClosedAt         time.Time       `json:"-"`
 
 	TokenHash    string       `json:"-"`
 	Claimant     string       `json:"-"`
@@ -390,21 +397,24 @@ const (
 )
 
 type Flag struct {
-	closedRevision int64
-	resolution     flagResolution
-	withdrawn      bool
-	ID             string    `json:"id"`
-	Subject        Subject   `json:"subject"`
-	Ask            AskType   `json:"ask"`
-	Question       string    `json:"question"`
-	Owner          string    `json:"owner"`
-	RaisedAt       time.Time `json:"raised_at"`
-	TimeoutAt      time.Time `json:"timeout_at"`
-	Closed         bool      `json:"closed"`
-	Outcome        string    `json:"outcome,omitempty"`
-	Answer         string    `json:"answer,omitempty"`
-	AnsweredBy     string    `json:"answered_by,omitempty"`
-	AnsweredAt     time.Time `json:"answered_at,omitzero"`
+	CriteriaRevision        int64 `json:"criteria_revision"`
+	CurrentCriteriaRevision int64 `json:"current_criteria_revision"`
+	CriteriaOutOfDate       bool  `json:"criteria_out_of_date,omitempty"`
+	closedRevision          int64
+	resolution              flagResolution
+	withdrawn               bool
+	ID                      string    `json:"id"`
+	Subject                 Subject   `json:"subject"`
+	Ask                     AskType   `json:"ask"`
+	Question                string    `json:"question"`
+	Owner                   string    `json:"owner"`
+	RaisedAt                time.Time `json:"raised_at"`
+	TimeoutAt               time.Time `json:"timeout_at"`
+	Closed                  bool      `json:"closed"`
+	Outcome                 string    `json:"outcome,omitempty"`
+	Answer                  string    `json:"answer,omitempty"`
+	AnsweredBy              string    `json:"answered_by,omitempty"`
+	AnsweredAt              time.Time `json:"answered_at,omitzero"`
 }
 
 func (f *Flag) answerTimedOut(now time.Time) bool {

@@ -84,6 +84,17 @@ func (s *mcpSession) prepareMerge(ctx context.Context, client api.Client, actor 
 	}
 	message := fmt.Sprintf("Merge %s#%d (ask %s)?\nTitle: %q\nBase: %q\nHead: %s\nMethod: %s",
 		preview.Repo, preview.Number, flag.ID, preview.Title, preview.Base, preview.Head, preview.Method)
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil {
+		return confirmation[mergePin]{}, err
+	}
+	if sl := inboxSlice(board, flag.Subject.ID); sl != nil {
+		if sl.CriteriaRevision != flag.CurrentCriteriaRevision {
+			return confirmation[mergePin]{}, &flow.Error{Code: flow.CodeConflict, Message: "criteria changed during merge preparation"}
+		}
+		message += fmt.Sprintf("\nCurrent criteria: %q", sl.Criteria)
+	}
+	message += fmt.Sprintf("\nCriteria revision: raised %d, current %d; out of date: %t", flag.CriteriaRevision, flag.CurrentCriteriaRevision, flag.CriteriaOutOfDate)
 	return confirmation[mergePin]{pin: mergePin{Flag: flag, Target: target, Preview: preview}, message: message}, nil
 }
 

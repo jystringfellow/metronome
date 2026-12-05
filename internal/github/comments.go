@@ -326,7 +326,7 @@ func signedReply(body, footer, marker string) string {
 	if footer != "" {
 		body += "\n\n" + footer
 	}
-	return strings.ReplaceAll(body, replyMarker, "&lt;!-- metronome:reply") + "\n\n" + marker
+	return escapeMarkers(body) + "\n\n" + marker
 }
 
 func isViewer(author Author, viewer string) bool {
@@ -344,7 +344,7 @@ func isViewer(author Author, viewer string) bool {
 func Counted(comment Comment, settings flow.ReviewSettings, sl flow.Slice, activity *Activity, canWrite func(string) (bool, error)) (bool, error) {
 	author := comment.Author
 	login := strings.ToLower(author.Login)
-	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
+	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, criteriaMarker)) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
 		return false, nil
 	}
 	if author.Bot || strings.HasSuffix(login, "[bot]") {

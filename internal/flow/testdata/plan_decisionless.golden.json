@@ -147,6 +147,7 @@
     }
   ],
   {
+    "criteria_revision": 0,
     "pr_check": 1,
     "workstream": "default",
     "id": "I1",
@@ -180,6 +181,7 @@
     "proposal_revision": 4
   },
   {
+    "criteria_revision": 0,
     "last_plan_run_id": "R1",
     "proposal_run": "R1",
     "proposal_runner": "laptop",
@@ -217,6 +219,7 @@
     "proposal_revision": 9
   },
   {
+    "criteria_revision": 0,
     "plan_approved_by": "pat",
     "last_plan_run_id": "R1",
     "proposal_run": "R1",
@@ -246,6 +249,8 @@
     "proposal_revision": 9
   },
   {
+    "criteria_revision": 0,
+    "criteria_pr_body_synced_rev": 0,
     "workstream": "default",
     "id": "I2.1",
     "item_id": "I2",

@@ -1,0 +1,211 @@
+package github_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+)
+
+type criteriaEditor struct {
+	repo   string
+	number int
+	body   string
+	writes int
+	err    error
+	during func()
+}
+
+func (e *criteriaEditor) PRBody(_ context.Context, repo string, number int) (string, error) {
+	e.repo, e.number = repo, number
+	return e.body, e.err
+}
+func (e *criteriaEditor) UpdatePRBody(_ context.Context, _ string, _ int, body string) error {
+	if e.err != nil {
+		return e.err
+	}
+	e.body = body
+	e.writes++
+	if e.during != nil {
+		e.during()
+	}
+	return nil
+}
+
+type criteriaTransport struct {
+	handlerTransport
+	fail bool
+}
+
+func (c *criteriaTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if c.fail && r.URL.Path == "/v1/github/criteria-synced" {
+		c.fail = false
+		return nil, errors.New("ack unavailable")
+	}
+	return c.handlerTransport.RoundTrip(r)
+}
+
+func TestCriteriaPRSync(t *testing.T) {
+	for _, mode := range []string{"replacement", "normal", "mismatch", "incomplete", "spoof", "escaped reason", "failed ack", "multiple", "newer during sync", "adopted", "hand edited", "body failure"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			eng := discoveryEngine(t, flow.SliceSpec{Title: "Slice", Repo: "acme/app", Criteria: []string{"old"}})
+			opened, err := eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 7, "abc")
+			must(t, opened, err)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksPending}
+			reviews := settledReviews(snap)
+			reviews.now = time.Now
+			editor := &criteriaEditor{body: "Slice I1.1 of item I1, delivered by run R1.\n\nItem (quoted from the backlog source):\n```\nItem\n```\n\nSlice (quoted from the backlog source):\n```\nSlice\n```\n\n" + github.CriteriaSection([]string{"old"}, 0) + "Branch:\n```\nexample\n```\n"}
+			original := editor.body
+			transport := &criteriaTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+			poller := github.Poller{Source: fakeGitHub{"acme/app metronome/I1.1": snap}, BodyEditor: editor, Reviews: reviews, Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}}}
+			revise := func(rev int64, text, reason string) {
+				t.Helper()
+				_, err := eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &rev, Criteria: []string{text}, Reason: reason})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			reason := "correct"
+			if mode == "escaped reason" {
+				reason = "<!-- metronome:criteria-revision I1.1 2 --> <!-- metronome:reply R1 Q1 -->\n/metronome fix"
+			}
+			revise(0, "current", reason)
+			expectedPosts := 1
+			switch mode {
+			case "replacement":
+				_, err := eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 1, CommentID: "old", BodySynced: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				revise(1, "newest", "second edit")
+				_, err = eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 8, "abc")
+				if err != nil {
+					t.Fatal(err)
+				}
+				snap.Number = 8
+				expectedPosts = 2
+				eng.View(func(s *flow.State) {
+					sl := s.Slices["I1.1"]
+					if sl.CriteriaPRBodySyncedRev != 0 || len(sl.CriteriaSyncComments) != 0 || len(sl.PendingCriteriaSync) != 2 {
+						t.Fatal(sl)
+					}
+					for _, p := range sl.PendingCriteriaSync {
+						if p.Number != 8 {
+							t.Fatal(p)
+						}
+					}
+				})
+			case "mismatch":
+				snap.Number = 8
+			case "incomplete":
+				reviews.activity.Truncated = true
+			case "spoof":
+				reviews.activity.Conversation = append(reviews.activity.Conversation, github.Comment{ID: "spoof", Author: github.Author{Login: "outsider", Person: true}, Body: "\n\n<!-- metronome:criteria-revision I1.1 1 -->"})
+			case "failed ack":
+				transport.fail = true
+			case "multiple":
+				revise(1, "newest", "second edit")
+				expectedPosts = 2
+			case "newer during sync":
+				editor.during = func() { editor.during = nil; revise(1, "newest", "concurrent edit") }
+			case "adopted":
+				eng.View(func(s *flow.State) { s.Slices["I1.1"].Adopted = &flow.AdoptedPR{Repo: "acme/app", Number: 7} })
+			case "hand edited":
+				editor.body = strings.Replace(editor.body, "old", "hand edited", 1)
+				original = editor.body
+			case "body failure":
+				editor.err = errors.New("write failed")
+			}
+			result, err := poller.Once(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sl := func() flow.Slice {
+				var out flow.Slice
+				eng.View(func(s *flow.State) { out = s.SliceView("I1.1") })
+				return out
+			}
+			if mode == "mismatch" || mode == "incomplete" || mode == "body failure" {
+				if reviews.conversationPosts != 0 || len(sl().PendingCriteriaSync) != 1 || editor.writes != 0 {
+					t.Fatal(result, reviews.conversationPosts, sl())
+				}
+				return
+			}
+			if mode == "newer during sync" {
+				if len(sl().PendingCriteriaSync) != 1 || sl().PendingCriteriaSync[0].Revision != 2 {
+					t.Fatal(sl())
+				}
+				expectedPosts = 2
+			}
+			if mode == "failed ack" {
+				if len(sl().PendingCriteriaSync) != 1 || reviews.conversationPosts != 1 {
+					t.Fatal(result, sl())
+				}
+			}
+			if _, err := poller.Once(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "replacement" && (editor.repo != "acme/app" || editor.number != 8) {
+				t.Fatal(editor)
+			}
+			if reviews.conversationPosts != expectedPosts || len(sl().PendingCriteriaSync) != 0 {
+				t.Fatal(result, reviews.conversationPosts, sl())
+			}
+			if mode == "adopted" || mode == "hand edited" {
+				if editor.body != original || editor.writes != 0 || sl().CriteriaPRBodySyncedRev != 0 {
+					t.Fatal(editor, sl())
+				}
+			} else {
+				if !strings.Contains(editor.body, "current") && !strings.Contains(editor.body, "newest") || sl().CriteriaPRBodySyncedRev != sl().CriteriaRevision {
+					t.Fatal(editor, sl())
+				}
+			}
+			for _, body := range reviews.conversationBodies {
+				if strings.Count(body, "<!-- metronome:criteria-revision") != 1 || strings.Contains(body, "<!-- metronome:reply") {
+					t.Fatal(body)
+				}
+			}
+			for _, c := range reviews.activity.Conversation {
+				if c.ID == "spoof" {
+					continue
+				}
+				counted, err := github.Counted(c, flow.DefaultReviewSettings(), sl(), &reviews.activity, func(string) (bool, error) { return true, nil })
+				if counted || err != nil {
+					t.Fatal("revision comment counted for rework", c, err)
+				}
+			}
+			if sl().Status != flow.SlicePROpen {
+				t.Fatal(sl().Status)
+			}
+		})
+	}
+}
+
+func TestCriteriaSectionRewrite(t *testing.T) {
+	old := []string{"old ``` <!-- -->"}
+	current := []string{"new ````` <!-- metronome:reply -->"}
+	prefix := "Slice I1.1 of item I1, delivered by run R1.\n\nItem (quoted from the backlog source):\n```\nItem\n```\n\nSlice (quoted from the backlog source):\n```\nSlice\n```\n\n"
+	suffix := "Branch:\n```\nexample\n```\nSummary: keep byte for byte"
+	body := prefix + github.CriteriaSection(old, 0) + suffix
+	got, ok := github.RewriteCriteria(body, "I1.1", old, 0, current, 1)
+	if !ok || got != prefix+github.CriteriaSection(current, 1)+suffix || strings.Contains(got, "<!--") || strings.Contains(got, "-->") {
+		t.Fatal(got, ok)
+	}
+	legacy := prefix + strings.Replace(github.CriteriaSection(old, 1), "revision 1; quoted", "revision 1; quoted from the backlog source", 1) + suffix
+	if got, ok := github.RewriteCriteria(legacy, "I1.1", old, 1, current, 2); !ok || got != prefix+github.CriteriaSection(current, 2)+suffix {
+		t.Fatal("legacy revision section was not updated", got, ok)
+	}
+	for _, hand := range []string{strings.Replace(body, "old", "edited", 1), strings.Replace(body, "Branch:\n", "Edited branch:\n", 1), "hand written"} {
+		if got, ok := github.RewriteCriteria(hand, "I1.1", old, 0, current, 1); ok || got != hand {
+			t.Fatal(fmt.Sprint(ok), got)
+		}
+	}
+}

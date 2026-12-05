@@ -109,6 +109,18 @@ func (req *releaseReportRequest) UnmarshalJSON(data []byte) error {
 	return dec.Decode((*flow.ReleaseReport)(req))
 }
 
+// Check the original JSON bytes before encoding/json can replace malformed UTF-8.
+type reviseCriteriaRequest flow.ReviseCriteriaRequest
+
+func (req *reviseCriteriaRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("criteria revision must be valid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*flow.ReviseCriteriaRequest)(req))
+}
+
 type RunProposeRequest struct {
 	ItemID    string              `json:"item_id"`
 	Slices    []flow.SliceSpec    `json:"slices"`
@@ -560,6 +572,12 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/github/observe-prs", command(func(r *http.Request, c call, req PRObservationRequest) (flow.Result, error) {
 		return eng.ObservePRs(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/criteria/revise", command(func(r *http.Request, c call, req reviseCriteriaRequest) (flow.Result, error) {
+		return eng.ReviseCriteria(r.Context(), c.actor, c.requestID, flow.ReviseCriteriaRequest(req))
+	}))
+	mux.HandleFunc("POST /v1/github/criteria-synced", command(func(r *http.Request, c call, req flow.CriteriaPRSyncedRequest) (flow.Result, error) {
+		return eng.CriteriaPRSynced(r.Context(), c.actor, c.requestID, req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)

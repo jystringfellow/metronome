@@ -155,3 +155,19 @@ secretFiles:
 
 Metronome refreshes installation tokens for the loops. Give an App publisher `--assignee pat`.
 Optionally add `METRONOME_GITHUB_APP_INSTALLATION_ID` to `extraEnv` to limit the instance to one installation.
+
+## Criteria revision synchronization
+
+Owner-only `criteria revise` records criteria and pending PR work in Metronome; the API never calls GitHub.
+`metronome github poll` syncs pending revisions asynchronously against the recorded repository and PR number.
+It waits for complete activity and a known viewer before modifying anything. An intact Metronome-generated
+criteria block is rewritten; adopted PRs and hand-edited bodies remain untouched. Each revision receives
+one viewer-marker-idempotent comment with its criteria, actor and reason. Source marker text is escaped,
+and these comments are excluded from rework. Failed tracker acknowledgements reuse existing comments;
+newer revisions arriving during synchronization remain pending. Merge/drop clear pending work.
+
+PR body updates require Pull requests: write; revision comments use the same documented permissions as
+review conversation replies. Live installation permission behavior remains **Unverified**. Missing reads,
+capabilities or failed writes leave work pending and appear in poll diagnostics. A revision changes only
+criteria, unlike a plan amend; it preserves slice status and approval. Merge asks show when their raised
+revision is out of date, and prepared MCP merge confirmations must be renewed after an edit.

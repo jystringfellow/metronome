@@ -30,7 +30,7 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	}
 	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
 		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "hand_off", "merge_pr",
-		"propose_action", "remove_rule", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
+		"propose_action", "remove_rule", "revise_criteria", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
 		"take_back_handoff", "unassign_runner", "unshare_rule", "withdraw_proposal"}
 	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}
 	var got []string
@@ -435,7 +435,7 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		scenario.fake = setupFakeMergeGH(t)
 		flag := seedMergeAsk(t, e)
 		scenario.target, scenario.args = flag.ID, map[string]any{"ask_id": flag.ID}
-		scenario.msg = fmt.Sprintf("Merge acme/app#7 (ask %s)?\nTitle: \"Export records\"\nBase: \"trunk\"\nHead: %s\nMethod: merge", flag.ID, mcpMergeHead)
+		scenario.msg = fmt.Sprintf("Merge acme/app#7 (ask %s)?\nTitle: \"Export records\"\nBase: \"trunk\"\nHead: %s\nMethod: merge\nCurrent criteria: []\nCriteria revision: raised 0, current 0; out of date: false", flag.ID, mcpMergeHead)
 		return scenario
 	}
 	if tool == "sign_off_release" {
@@ -444,7 +444,7 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		e.ok("releaser", "release", "report", "--run", "R2", "--outcome", "released", "--summary", "Verified", "--evidence", "https://example.com/releases/42")
 		item := e.board().Items[0]
 		scenario.target, scenario.args, scenario.event = item.ReleaseSignoff, map[string]any{"ask_id": item.ReleaseSignoff}, flow.EvFlagResolved
-		scenario.msg = fmt.Sprintf("Sign off release for \"Export\" (I1), ask %s?\nOutcome: \"released\"\nSummary: \"Verified\"\nEvidence: \"https://example.com/releases/42\"", item.ReleaseSignoff)
+		scenario.msg = fmt.Sprintf("Sign off release for \"Export\" (I1), ask %s?\nOutcome: \"released\"\nSummary: \"Verified\"\nEvidence: \"https://example.com/releases/42\"\nCriteria revision 0: [\"Records exported\"]", item.ReleaseSignoff)
 		return scenario
 	}
 	check(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{

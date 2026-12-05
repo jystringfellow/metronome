@@ -70,6 +70,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: UAT and go-to-market.
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
+  Owner revisions made while Executing carry into the release brief and verify ask with their revision,
+  actor and reason. MCP sign-off displays and pins this criteria context; source intake cannot overwrite it.
+  Items already awaiting release or releasing cannot receive an item criteria revision.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
 - Current implementation: final PR approval decides the release path. The default `2_and_3` policy
   reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
@@ -429,6 +432,44 @@ the answer without amending those slices. Replacement requires a queued slice th
 (even by a dropped run) and has no PR or adopted work. Only future
 execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
 exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
+
+Criteria revision (Decided). The current item owner can change acceptance criteria independently of the
+plan with `criteria revise ITEM|SLICE --revision N --reason TEXT`, `POST /v1/criteria/revise`, or confirmed
+person-only MCP `revise_criteria`. Operators acting under their own identity and run tokens cannot revise;
+existing verified act-as rules still apply. Item edits require Executing. Slice edits allow queued, running,
+flagged, stalled, submitted, pr_open, in_review and approved, on nonterminal items, without an amend hold.
+Merged slices and done/dropped items refuse. Notes, dependencies, approval and status do not change.
+
+Revision 0 is initial. Supply the exact current nonnegative revision and a nonblank reason. At most 50
+nonblank UTF-8 criteria are allowed, with newline/tab but no other controls or run credentials. Empty lists
+are allowed. The HTTP endpoint rejects malformed UTF-8 bytes before JSON decoding can replace them,
+without recording a revision. A stale revision conflicts even for identical text; identical current text writes no event.
+A real edit writes one `criteria_revised` with target, old/new text, actor, reason and incremented revision.
+Event-backed request-ID retries must match the original actor and arguments. A no-op binds no durable key.
+Current attribution and ordered history are replayed and visible in briefs, board JSON, status and events.
+A criteria-changing approved amend advances the same revision and records amend history, clearing current
+owner-edit attribution without a `criteria_revised` event. Baseline withdrawal retains retired slice history;
+a replacement plan reusing a slice ID starts above its retired revision, even with identical text. Item
+revision history survives send-back, replanning and source refresh.
+
+Issued brief files remain immutable. Claims snapshot their criteria revision; renewal, progress, submit and
+run asks report drift with the current revision. Live briefs and subsequent claims use current criteria.
+New PR creation reads the live brief with the parent CLI credentials after submission. Existing PR sync is
+eventual: owner revisions queue immutable per-revision work pinned to the recorded repository/PR number.
+First PR observation, or replacement with a different PR identity, queues owner edits in the active plan generation.
+Replacement clears pending acknowledgements, synced-body revision and comment IDs from the previous PR.
+Observing a PR does not prove which criteria revision its creator used. `github poll` requires complete
+activity reads and a known viewer. It updates only an intact generated criteria block, preserving adopted and hand-edited bodies, and posts one viewer-marker-idempotent revision
+comment per revision. Notices escape user markers and never count as rework activity. The poller acknowledges
+only completed revisions with `POST /v1/github/criteria-synced`; a failed acknowledgement reuses the posted
+comment on retry. Newer revisions remain pending. Merge and item drop clear pending work.
+
+Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
+criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation
+becomes stale when criteria change; a fresh confirmation uses current criteria. CLI merge behavior is
+unchanged. Revised item criteria flow into release briefs and the verify ask; MCP sign-off displays and
+pins the current criteria and revision. Intake reports source divergence and preserves owner revisions,
+including after send-back into Ready.
 
 An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
 queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly

@@ -92,7 +92,7 @@ func short(sha string) string {
 }
 
 func Tracked(sl flow.Slice) bool {
-	if sl.PR != nil && len(sl.PendingReplies) > 0 {
+	if sl.PR != nil && (len(sl.PendingReplies) > 0 || len(sl.PendingCriteriaSync) > 0) {
 		return true
 	}
 	if sl.Branch == "" || sl.Repo == "" {

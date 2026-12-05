@@ -40,6 +40,14 @@ func (a *app) reuseBranchPR(ctx context.Context, repo, branch string) (bool, err
 }
 
 func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summary io.Reader, options runOptions) error {
+	var live brief
+	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID+"/brief", &live); err != nil {
+		return fmt.Errorf("read current criteria before opening PR: %w", err)
+	}
+	if live.Claim.RunID != b.Claim.RunID || live.Slice.ID != b.Slice.ID || live.Slice.Repo != b.Slice.Repo {
+		return fmt.Errorf("live brief identity changed")
+	}
+	b = live
 	repo := b.Slice.Repo
 	if !github.ValidRepo(repo) {
 		return fmt.Errorf("invalid repository %q", repo)
@@ -74,4 +82,9 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 	}
 	fmt.Fprintf(a.errOut, "metronome run: opened PR %s#%d for run %s on branch %s: %s\n", repo, number, b.Claim.RunID, branch, url)
 	return nil
+}
+
+func criteriaBodyEditor(source any) github.PRBodyEditor {
+	editor, _ := source.(github.PRBodyEditor)
+	return editor
 }

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 )
 
 type recordingPR struct {
+	beforeCreate             func()
 	pr                       github.NewPR
 	repo                     string
 	state                    github.PRState
@@ -35,6 +38,9 @@ func (source *recordingPR) DefaultBranch(context.Context, string) (string, error
 	return "trunk", nil
 }
 func (source *recordingPR) CreatePR(_ context.Context, repo string, pr github.NewPR) (int, string, error) {
+	if source.beforeCreate != nil {
+		source.beforeCreate()
+	}
 	source.repo, source.pr = repo, pr
 	source.creates++
 	source.state = github.PROpen
@@ -183,5 +189,74 @@ func TestRemotePRUsesStatusSummary(t *testing.T) {
 	code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--remote", "--poll", "1ms", "--", "cat", task), &output, &output, deps)
 	if code != 0 || source.creates != 1 || !strings.Contains(source.pr.Body, "remote-summary") {
 		t.Fatal(code, source.pr, output.String())
+	}
+}
+
+func TestRunPRUsesFreshCriteriaWithoutChangingIssuedBrief(t *testing.T) {
+	for _, failBrief := range []bool{false, true} {
+		t.Run(fmt.Sprint(failBrief), func(t *testing.T) {
+			e := newBriefEnv(t)
+			source := new(recordingPR)
+			deps := e.deps()
+			deps.PROpener, deps.GitHub = source, source
+			briefLocation := filepath.Join(t.TempDir(), "brief-location")
+			var issuedPath string
+			var issuedBytes []byte
+			checkIssued := func() {
+				data, err := os.ReadFile(issuedPath)
+				if err != nil || string(data) != string(issuedBytes) {
+					t.Errorf("issued brief changed before PR creation: %v", err)
+				}
+			}
+			source.beforeCreate = checkIssued
+			transport := e.http.Transport
+			freshReads := 0
+			deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/submit") {
+					location, err := os.ReadFile(briefLocation)
+					if err != nil {
+						return nil, err
+					}
+					issuedPath = string(location)
+					issuedBytes, err = os.ReadFile(issuedPath)
+					if err != nil {
+						return nil, err
+					}
+					e.ok("pat", "criteria", "revise", "I1.1", "--revision", "0", "--reason", "learned during execution", "--criterion", "current requirement")
+				}
+				if req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R1/brief" {
+					freshReads++
+					checkIssued()
+					if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer mrt_") {
+						t.Error("fresh PR brief used closed run credential")
+					}
+					if failBrief {
+						return nil, errors.New("brief unavailable")
+					}
+				}
+				return transport.RoundTrip(req)
+			})}
+			snapshot := filepath.Join(t.TempDir(), "issued.json")
+			script := `printf %s "$METRONOME_BRIEF" > "` + briefLocation + `"; cp "$METRONOME_BRIEF" '` + snapshot + `'; printf example > "$METRONOME_BRANCH_FILE"`
+			var output bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--", "sh", "-ec", script), &output, &output, deps)
+			if freshReads != 1 {
+				t.Fatal(freshReads, output.String())
+			}
+			if failBrief {
+				if code == 0 || source.creates != 0 {
+					t.Fatal(code, source, output.String())
+				}
+			} else if code != 0 || source.creates != 1 || !strings.Contains(source.pr.Body, "current requirement") || !strings.Contains(source.pr.Body, "revision 1") {
+				t.Fatal(code, source, output.String())
+			}
+			data, err := os.ReadFile(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "current requirement") || !strings.Contains(string(data), "GET /export returns CSV") || !strings.Contains(output.String(), "criteria changed since claim") {
+				t.Fatal(string(data), output.String())
+			}
+		})
 	}
 }

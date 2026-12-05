@@ -204,6 +204,12 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
 
+An owner revision takes precedence over source criteria. `metronome criteria revise ITEM --revision N
+--reason TEXT --criterion TEXT` revises an Executing item's criteria. Later intake reports a criteria
+divergence and keeps that revision, including after send-back into Ready, planning and restore. Other
+permitted source updates still apply. A slice revision changes only its criteria; an amend changes the
+slice plan, including notes and dependencies. See [criteria revisions](runners.md#criteria-revisions).
+
 Intake captures `takeover` on add or on the first Ready update that supplies it. Once captured, the assignee
 and state stay frozen until a restore, which replaces the snapshot or clears it if the source omits it.
 

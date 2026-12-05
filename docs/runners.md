@@ -1782,6 +1782,62 @@ unknown version (including a status-only body), empty commit, dirty or unknown m
   tracker decides. Rules decide approvals. Authored instructions take precedence over generated material.
   Incomplete work is never clean.
 
+## Criteria revisions
+
+Only the current item owner may revise criteria. Operators under their own identity and run tokens are
+refused; verified sign-in and board-session act-as rules still apply. Item edits require `executing`.
+Slices may be `queued`, `running`, `flagged`, `stalled`, `submitted`, `pr_open`, `in_review` or `approved`,
+with a nonterminal parent and no `amend_hold`. An amend changes the plan; a criteria revision changes
+only acceptance criteria, preserving notes, dependencies, status and approval.
+
+```sh
+metronome status I1.1 --json
+metronome criteria revise I1.1 --revision 0 --reason 'Correct the requirement' --criterion 'Returns CSV'
+metronome criteria revise I1 --revision 0 --reason 'Clarify verification' --file criteria.json
+```
+
+`--revision` is mandatory, initially 0. Repeat `--criterion`, or use the mutually exclusive `--file`.
+Files accept a JSON string array when starting with `[`, otherwise nonempty lines with optional `- `
+bullet prefixes. Invalid JSON fails. Empty criteria lists are permitted. There are at most 50 nonblank
+criteria, with valid UTF-8, no controls except newline/tab, and no run credentials. Reasons are nonblank
+and valid UTF-8. Malformed UTF-8 in the HTTP request is rejected with 400 before decoding; it never
+gets replaced with different text or recorded as a revision.
+Stale revisions return 409; non-owners return 403. Identical current criteria write nothing. Real edits
+write `criteria_revised`, increment the revision and retain prior criteria, actor, time and reason.
+Event-backed retries with the same request ID must match; a no-op consumes no durable key.
+
+The matching API is `POST /v1/criteria/revise`:
+
+```json
+{"target":{"kind":"slice","id":"I1.1"},"revision":0,"criteria":["Returns CSV"],"reason":"Correct the requirement"}
+```
+
+Person-only `metronome mcp --write` exposes confirmed `revise_criteria` with `target` as the item/slice ID,
+`revision`, `criteria` and `reason`. It displays the old and proposed criteria and rechecks owner, status,
+hold and revision before writing. Changed details require a new confirmation. Runner sessions cannot use it.
+
+Issued `$METRONOME_BRIEF` files are never rewritten. Renewal/progress (`report`, runner renewal, MCP
+`renew`/`report`) and immediate submit or run ask return a drift notice and `criteria_revision` when newer
+criteria exist, even without an intervening heartbeat. Runner renewal prints each observed revision once.
+Read MCP `get_brief` or `GET /v1/runs/{id}/brief` for current criteria and attribution. New rework claims
+use that context. `run --open-pr` fetches the live brief through its parent credentials before creating
+the PR, so post-claim revisions appear in its body.
+
+For existing PRs, `github poll` asynchronously syncs each pending revision against the exact recorded PR.
+Replacing the recorded PR resets sync state and queues the active generation's owner edits for the new PR.
+Only intact generated criteria sections are rewritten. Adopted or hand-edited bodies stay untouched;
+revision comments include criteria, actor and reason. Complete activity reads and viewer-authored markers
+make retries idempotent, including after a failed tracker acknowledgement. These notices never start
+rework. `status`, board JSON, events, MCP `get_item` and `get_brief` show revision/history and pending sync.
+Merge asks show raised/current revisions and whether they are out of date. A criteria edit invalidates a
+prepared MCP `merge_pr` confirmation; prepare again to review current criteria. CLI `metronome merge`
+continues using its existing gates. Owners request rework through the normal review flow when needed.
+
+Revised item criteria carry into release briefs, verify asks and confirmed MCP `sign_off_release`.
+Source intake reports disagreement without overwriting owner revisions. Approved criteria-changing
+amends advance revisions and record amend history, clearing current owner-edit attribution. Send-back
+retains item and withdrawn slice history; reused slice IDs receive newer revisions on replacement approval.
+
 ## See also
 
 - `metronome help` for commands and flags.
