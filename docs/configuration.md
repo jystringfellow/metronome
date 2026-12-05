@@ -127,7 +127,9 @@ for chart checks and image upgrades.
   and duplicate upstream names ignoring case are refused. The first execute claim or PR adoption pins
   the push repository for that slice. Changing the map does not redirect existing claims or rework.
   Fork contributors without upstream write access should configure workstream `review.trust` with an array
-  of explicit trusted reviewer logins (the `logins` trust mode), instead of requiring collaborator permission reads.
+  of explicit trusted reviewer logins, for example `"review":{"trust":["pat","sam"]}` (the `logins` trust mode),
+  instead of requiring collaborator permission reads. The fork map grants no GitHub permissions and does not
+  enable issue comment claims.
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `teams`: requires `team_notify`; optional when `team_notify.route_command` is set. Team names are unique and use

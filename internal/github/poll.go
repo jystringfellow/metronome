@@ -204,7 +204,13 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				}
 				pr, err = p.Adopt.PR(ctx, repo, number)
 				if err == nil && pr != nil {
-					err = CheckForkHead(pr, sl.Repo, sl.PushRepo, sl.Branch)
+					if pr.Number != number {
+						err = fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
+					} else if sl.Adopted == nil && sl.Status == flow.SliceSubmitted && pr.HeadRef != "" && pr.HeadRef != sl.Branch && strings.EqualFold(pr.Repo, sl.Repo) && strings.EqualFold(pr.HeadRepo, sl.PushRepo) {
+						pr = nil
+					} else {
+						err = CheckForkHead(pr, sl.Repo, sl.PushRepo, sl.Branch)
+					}
 				}
 			}
 		}
@@ -215,6 +221,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			} else {
 				var replacement *PullRequest
 				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false)
+				if err == nil && replacement != nil {
+					err = CheckForkHead(replacement, sl.Repo, sl.PushRepo, sl.Branch)
+				}
 				if pr == nil || (replacement != nil && replacement.State == PROpen) {
 					pr, discovered = replacement, true
 				}

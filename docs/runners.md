@@ -915,7 +915,10 @@ expired lease, or planning run. A remote status command can write the same branc
 An open PR for the branch is reused without edits, including if another opener wins the creation race.
 For a fork slice, push to `slice.push_repo`; the host opens the PR against `slice.repo` with an owner-qualified
 head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
-The poller follows that PR in upstream. Without upstream write access, automatic branch updates or check
+The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
+For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
+A rework submission on a different branch discovers the PR on that new branch in the pinned fork.
+Without upstream write access, automatic branch updates or check
 reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
 resolve the thread: the poller reports the error, leaves the posted reply and keeps acknowledgement pending.
 Retries reuse the reply marker without duplicates; an authorised person can resolve the thread upstream.

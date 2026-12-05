@@ -34,6 +34,18 @@ func TestConfiguredForkAdoption(t *testing.T) {
 	}
 }
 
+func TestAdoptionConflictsByPushRepo(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+	req := adoption()
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+	req.Number++
+	req.HeadRepo = "example/app"
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+	req.Number++
+	_, err := h.eng.AdoptPR(ctx(), "github", "", req)
+	wantCode(t, err, flow.CodeConflict)
+}
+
 func adoption() flow.Adoption {
 	return flow.Adoption{Repo: "acme/app", Number: 12, HeadRepo: "acme/app", Branch: "feature-x", HeadSHA: "abc", Author: "pat", Title: "Export"}
 }
@@ -82,7 +94,7 @@ func TestAdoptRefusesForkAndFullReview(t *testing.T) {
 	req.HeadRepo = "other/app"
 	_, err := h.eng.AdoptPR(ctx(), "github", "", req)
 	wantCode(t, err, flow.CodeInvalid)
-	if !strings.Contains(err.Error(), "fork") || h.usage().Review != 0 {
+	if err.Error() != "invalid: acme/app#12 comes from a fork (other/app); runners cannot push to it, so Metronome does not adopt it" || h.usage().Review != 0 {
 		t.Fatal(err)
 	}
 	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Review: intp(1)}))

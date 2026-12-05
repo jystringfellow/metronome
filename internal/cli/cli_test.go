@@ -1455,6 +1455,60 @@ func (e *env) submittedBrief() map[string]any {
 	return want
 }
 
+func TestForkPlanRequiresSeparateApprover(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.Forks = map[string]string{"acme/app": "example/app"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "acme/app#1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}}})
+	specs := e.file("slices.json", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+	e.ok("pat", "backlog", "sync", backlog)
+	e.ok("pat", "plan", "start")
+	e.ok("pat", "plan", "propose", "I1", "--slices", specs)
+	if out, code := e.run("pat", "plan", "approve", "I1"); code != 1 || !strings.Contains(out, "a plan proposed by hand needs a different actor to approve it") {
+		t.Fatal(code, out)
+	}
+	if len(e.board().Slices) != 0 {
+		t.Fatal("self-approval created an executable slice")
+	}
+	e.ok("planner", "plan", "propose", "I1", "--slices", specs)
+	e.ok("pat", "plan", "approve", "I1")
+	out := e.ok("tester", "next", "--runner", "tester", "--json")
+	if got := decodeBrief(t, out)["slice"]["push_repo"]; got != "example/app" {
+		t.Fatal(out)
+	}
+}
+
+func TestForkExecutionAndReworkBriefs(t *testing.T) {
+	for _, pushRepo := range []string{"acme/app", "example/app"} {
+		t.Run(pushRepo, func(t *testing.T) {
+			cfg := operatedConfig()
+			if pushRepo != "acme/app" {
+				cfg.Forks = map[string]string{"acme/app": pushRepo}
+			}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
+			check := func(requestID string) {
+				t.Helper()
+				args := []string{"--request-id", requestID, "next", "--runner", "laptop"}
+				text := e.ok("laptop", args...)
+				if strings.Contains(text, "push to:") != (pushRepo != "acme/app") || (pushRepo != "acme/app" && !strings.Contains(text, "push to:   "+pushRepo)) {
+					t.Fatal(text)
+				}
+				out := e.ok("laptop", append(args, "--json")...)
+				if decodeBrief(t, out)["slice"]["push_repo"] != pushRepo {
+					t.Fatal(out)
+				}
+				e.requireServedBrief(out, e.claimToken("laptop", "/v1/claims", requestID, api.ClaimRequest{RunnerID: "laptop"}))
+			}
+			check("first")
+			e.ok("laptop", "submit", "R1", "--branch", "topic")
+			e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "abc")
+			e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc", "--failure")
+			check("rework")
+		})
+	}
+}
+
 func TestNextReworkAfterFailedChecks(t *testing.T) {
 	e := newBriefEnv(t)
 	want := e.submittedBrief()

@@ -49,6 +49,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   Replay and rework preserve that identity independently of later configuration. Briefs expose it as
   `slice.push_repo`. PR creation, follow, checks and review remain against upstream; fork PR lookup matches
   the complete head repository and branch, and adoption accepts only upstream or the configured fork.
+  Recorded fork PRs are followed by number and verified against the pinned head. A missing or closed
+  non-adopted PR may be replaced by an open PR on that same head repository and branch.
+  Non-adopted rework submitted on a new branch discovers its PR in the pinned fork.
   The fork setting grants no permission and does not change review trust or approval rules.
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.

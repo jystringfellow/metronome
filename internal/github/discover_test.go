@@ -14,7 +14,7 @@ import (
 func TestForkPRExactHeadAcrossPages(t *testing.T) {
 	var entries []string
 	for number := 1; number <= 100; number++ {
-		entries = append(entries, fmt.Sprintf(`{"number":%d,"state":"open","head":{"ref":"topic/x","repo":{"full_name":"other/app"}}}`, number))
+		entries = append(entries, fmt.Sprintf(`{"number":%d,"state":"open","head":{"ref":"topic/x","repo":{"full_name":"example/other"}}}`, number))
 	}
 	pages := "[" + strings.Join(entries, ",") + "]\n" + `[{"number":101,"state":"open","head":{"ref":"topic/x","repo":{"full_name":"example/app"}}}]`
 	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
@@ -30,6 +30,43 @@ func TestForkPRExactHeadAcrossPages(t *testing.T) {
 	pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic/x", false)
 	if err != nil || pr == nil || pr.Number != 101 {
 		t.Fatal(pr, err)
+	}
+}
+
+func TestForkPROpenerCandidatesAndDetail(t *testing.T) {
+	for _, mode := range []string{"open", "closed", "merged", "missing repo", "wrong branch"} {
+		t.Run(mode, func(t *testing.T) {
+			state, detailState, ref, owner := "closed", "CLOSED", "topic", "example"
+			if mode == "open" || mode == "missing repo" || mode == "wrong branch" {
+				state, detailState = "open", "OPEN"
+			}
+			if mode == "merged" {
+				detailState = "MERGED"
+			}
+			if mode == "missing repo" {
+				owner = ""
+			}
+			if mode == "wrong branch" {
+				ref = "Topic"
+			}
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				if args[0] == "api" {
+					return []byte(fmt.Sprintf(`[{"number":9,"state":"closed","head":{"ref":"topic","repo":{"full_name":"example/app"}}},{"number":8,"state":%q,"updated_at":"2026-12-05T00:00:00Z","head":{"ref":"topic","repo":{"full_name":"example/app"}}}]`, state)), nil
+				}
+				if args[2] != "8" {
+					t.Fatal(args)
+				}
+				return []byte(fmt.Sprintf(`{"number":8,"state":%q,"headRefName":%q,"headRepository":{"name":"app"},"headRepositoryOwner":{"login":%q}}`, detailState, ref, owner)), nil
+			}}
+			pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic", true)
+			if mode == "missing repo" || mode == "wrong branch" {
+				if err == nil || pr != nil {
+					t.Fatal(pr, err)
+				}
+			} else if err != nil || pr == nil || string(pr.State) != detailState {
+				t.Fatal(pr, err)
+			}
+		})
 	}
 }
 

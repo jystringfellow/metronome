@@ -42,6 +42,54 @@ func TestConfiguredForkAdoptionBrief(t *testing.T) {
 	}
 }
 
+func TestGitHubAdoptRefusesOtherFork(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		cfg := operatedConfig()
+		if configured {
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+		}
+		e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+		pr := adoptablePR()
+		pr.HeadRepo, pr.CrossRepository = "other/app", true
+		out, code := e.adoptionCommand(adoptionPRs{12: pr}, "adopt", "acme/app#12")
+		want := "acme/app#12 comes from a fork (other/app); runners cannot push to it, so Metronome does not adopt it"
+		if configured {
+			want = "acme/app#12 comes from other/app, not the configured fork example/app"
+		}
+		if code != 1 || !strings.Contains(out, want) || len(e.board().Slices) != 0 {
+			t.Fatal(code, out)
+		}
+	}
+}
+
+func TestGitHubPollAdoptsConfiguredForks(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.Forks = map[string]string{"acme/app": "example/app"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	e.ok("operator", "workstream", "set", "default", "--adopt-label", "metronome:adopt")
+	labelled, linked, wrong := adoptablePR(), adoptablePR(), adoptablePR()
+	for _, pr := range []*github.PullRequest{labelled, linked, wrong} {
+		pr.CrossRepository = true
+		pr.HeadRepo = "example/app"
+	}
+	linked.Number, linked.HeadRef, linked.Labels = 13, "linked", nil
+	wrong.Number, wrong.HeadRef, wrong.HeadRepo = 14, "wrong", "other/app"
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "sam", PRs: []string{"acme/app#13"}}}})
+	e.ok("sam", "backlog", "sync", backlog)
+	if out, code := e.adoptionCommand(adoptionPRs{12: labelled, 13: linked, 14: wrong}, "poll", "--adopt-repo", "acme/app"); code != 0 {
+		t.Fatal(code, out)
+	}
+	board := e.board()
+	if len(board.Slices) != 2 || board.Slices[0].PR.Number != 13 || board.Slices[1].PR.Number != 12 {
+		t.Fatal(board.Slices)
+	}
+	for _, sl := range board.Slices {
+		if sl.PushRepo != "example/app" || sl.Status != flow.SliceInReview {
+			t.Fatal(sl)
+		}
+	}
+}
+
 type adoptionPRs map[int]*github.PullRequest
 
 func (prs adoptionPRs) Activity(_ context.Context, _ string, number int) (*github.Activity, error) {

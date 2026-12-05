@@ -42,6 +42,9 @@ func (g GH) DefaultBranch(ctx context.Context, repo string) (string, error) {
 func (g GH) CreatePR(ctx context.Context, repo string, pr NewPR) (int, string, error) {
 	args := []string{"api", "-X", "POST", "repos/" + repo + "/pulls", "-f", "title=" + pr.Title, "-f", "head=" + pr.Head, "-f", "base=" + pr.Base, "-f", "body=" + pr.Body, "-F", "draft=" + strconv.FormatBool(pr.Draft)}
 	if pr.HeadRepo != "" {
+		if !ValidRepo(pr.HeadRepo) {
+			return 0, "", fmt.Errorf("invalid head repository %q", pr.HeadRepo)
+		}
 		args = append(args, "-f", "head_repo="+pr.HeadRepo)
 	}
 	data, err := g.call(ctx, repo, args...)
