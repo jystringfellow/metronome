@@ -102,7 +102,16 @@ The board shows one note per slice with incomplete review data; it raises no ask
 until the next poll reports it again.
 Separately, a recorded review-entry hold survives restart and shows why a slice remains in `pr_open`.
 It keeps the Execute slot and does not raise an ask.
-It also returns a slice waiting for rework to review
+
+For `conflicts_with_base` rework waiting in `queued` or `stalled`, a new mergeable head on the
+recorded open, non-draft PR clears the rework into `pr_open`, regardless of checks. The head must differ
+from the conflict-causing head. GitHub must report `MERGEABLE`, with neither mergeability field `UNKNOWN`
+and merge state other than `DIRTY`; `BLOCKED` is allowed. Unknown or conflicting observations leave the
+slice waiting at its recorded head and retry on later polls, even when checks are green. Normal checks,
+review-entry holds and behind-base policy then apply. Any held Execute slot stays held until review entry;
+Review capacity is kept or restored. Running and flagged rework do not clear this way.
+
+It also returns a slice waiting for other rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
 On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,

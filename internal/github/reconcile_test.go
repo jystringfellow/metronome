@@ -522,3 +522,111 @@ func TestOnlyWaitingSlicesAndReworkedSlicesWithAPRAreTracked(t *testing.T) {
 		t.Error("a merged slice with a PR is tracked")
 	}
 }
+
+func TestWaitingConflictReworkReconcile(t *testing.T) {
+	for _, status := range []flow.SliceStatus{flow.SliceQueued, flow.SliceStalled} {
+		for _, checks := range []Checks{ChecksNone, ChecksPending, ChecksFailure, ChecksSuccess} {
+			for _, merge := range []struct {
+				mergeable, state string
+				clear, unknown   bool
+			}{
+				{"MERGEABLE", "CLEAN", true, false},
+				{"MERGEABLE", "BLOCKED", true, false},
+				{"MERGEABLE", "BEHIND", true, false},
+				{"UNKNOWN", "CLEAN", false, true},
+				{"MERGEABLE", "UNKNOWN", false, true},
+				{"CONFLICTING", "DIRTY", false, false},
+				{"CONFLICTING", "CLEAN", false, false},
+				{"MERGEABLE", "DIRTY", false, false},
+				{"", "CLEAN", false, false},
+			} {
+				t.Run(string(status)+"/"+string(checks)+"/"+merge.mergeable+"/"+merge.state, func(t *testing.T) {
+					sl := inReview("A")
+					sl.Status, sl.Rework, sl.ReworkReason, sl.FailedHead = status, true, flow.ResumeConflictsWithBase, "A"
+					snap := open("B", checks)
+					snap.Mergeable, snap.MergeState, snap.HeadAuthor = merge.mergeable, merge.state, "pat"
+					actions, notes := Reconcile(sl, snap)
+					if !merge.clear {
+						if len(actions) != 0 || (merge.unknown && !strings.Contains(strings.Join(notes, "\n"), "still computing mergeability")) {
+							t.Fatal(actions, notes)
+						}
+						return
+					}
+					want := []string{"rework-cleared"}
+					if checks == ChecksFailure || checks == ChecksSuccess {
+						want = append(want, "checks")
+					}
+					if checks == ChecksSuccess {
+						want = append(want, "ready-for-review")
+					}
+					var events []string
+					for _, a := range actions {
+						events = append(events, a.Event)
+					}
+					if !slices.Equal(events, want) {
+						t.Fatal(events, want)
+					}
+					clear := actions[0]
+					if clear.Request.ExpectedHeadSHA != "A" || clear.Request.HeadSHA != "B" || clear.Request.By != "pat" ||
+						!strings.Contains(clear.RequestID, "conflict-cleared:B:v") || !strings.Contains(clear.String(), "awaiting checks and review by pat") {
+						t.Fatal(clear)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestConflictReworkEligibility(t *testing.T) {
+	for _, mode := range []string{"same failed head", "fallback same head", "recorded C observed C", "recorded C observed A", "draft", "wrong PR", "running", "flagged", "not rework", "empty head", "named merge", "missing pusher"} {
+		t.Run(mode, func(t *testing.T) {
+			sl := inReview("A")
+			sl.Status, sl.Rework, sl.ReworkReason, sl.FailedHead = flow.SliceQueued, true, flow.ResumeConflictsWithBase, "A"
+			snap := open("B", ChecksSuccess)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "BLOCKED"
+			want := []string(nil)
+			switch mode {
+			case "same failed head":
+				snap.HeadSHA = "A"
+			case "fallback same head":
+				sl.FailedHead, snap.HeadSHA = "", "A"
+			case "recorded C observed C":
+				sl.PR.HeadSHA, snap.HeadSHA = "C", "C"
+				want = []string{"rework-cleared", "ready-for-review"}
+			case "recorded C observed A":
+				sl.PR.HeadSHA, snap.HeadSHA = "C", "A"
+			case "draft":
+				snap.Draft = true
+			case "wrong PR":
+				snap.Number++
+			case "running":
+				sl.Status = flow.SliceRunning
+			case "flagged":
+				sl.Status = flow.SliceFlagged
+			case "not rework":
+				sl.Rework = false
+			case "empty head":
+				snap.HeadSHA = ""
+			case "named merge":
+				snap.State, snap.MergedBy, snap.Mergeable, snap.MergeState = PRMerged, "rev", "CONFLICTING", "DIRTY"
+				want = []string{"merged"}
+			case "missing pusher":
+				want = []string{"rework-cleared", "checks", "ready-for-review"}
+			}
+			actions, notes := Reconcile(sl, snap)
+			var events []string
+			for _, a := range actions {
+				events = append(events, a.Event)
+			}
+			if !slices.Equal(events, want) {
+				t.Fatal(events, want, notes)
+			}
+			if mode == "missing pusher" && !strings.Contains(strings.Join(notes, "\n"), "without a pusher") {
+				t.Fatal(notes)
+			}
+			if mode == "recorded C observed C" && actions[0].Request.ExpectedHeadSHA != "C" {
+				t.Fatal(actions)
+			}
+		})
+	}
+}

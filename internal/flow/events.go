@@ -77,6 +77,7 @@ const (
 	EvApprovalWithdrawn       = "approval_withdrawn"
 	EvPRChangesRequested      = "pr_changes_requested"
 	EvReworkFixed             = "rework_fixed"
+	EvReworkCleared           = "rework_cleared"
 	EvReworkMerged            = "rework_merged"
 	EvWaitsNotified           = "waits_notified"
 	EvRuleAdded               = "rule_added"
@@ -1290,6 +1291,22 @@ func (s *State) apply(e Event) error {
 			sl.Resume, sl.ReworkReason = ResumeChecksFailed, ResumeChecksFailed
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
 		}
+	case EvReworkCleared:
+		var p reworkFixed
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil || sl.PR == nil {
+			return errUnknown("slice PR", p.SliceID)
+		}
+		sl.clearKeptApproval()
+		sl.Status, sl.HoldsReview = SlicePROpen, true
+		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
+		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+		sl.clearReviewOverflow()
+		sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
+		sl.Version++
 	case EvReworkFixed, EvReworkMerged:
 		var p reworkFixed
 		if err := json.Unmarshal(e.Data, &p); err != nil {
