@@ -337,6 +337,10 @@ pills and slices and asks as inset bordered list cards.
   read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
   guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
   matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  Before recording an update or rerun intent, a failed board read prevents the action. After the intent
+  is acknowledged, a failed board read is reported but the GitHub action proceeds; a successful read
+  proving changed state still prevents it. Fail-safe merge-ask withdrawals need no further board read:
+  the tracker conditions them on the recorded PR head and ask ID.
   A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
   15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
   rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
@@ -575,8 +579,10 @@ for replanning, not active answers on the board or in MCP; this history retires 
   incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
   current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
   own observation time: a complete read clears that part, and a part not attempted leaves its previous
-  observation alone. The poller re-posts an attempted part only when its incomplete counts or reason
-  change, or when a visible incomplete part clears; observation timestamps alone do not cause a post.
+  observation alone. The poller sends a review-read request only when any attempted part has new or
+  changed incomplete counts (read, total or threads) or reason, or when a visible incomplete part clears.
+  That request includes all attempted parts, including unchanged and complete parts; observation
+  timestamps alone do not cause a post.
   With concurrent pollers, an older delayed incomplete observation can become visible after another
   poller observed completion while no note was present. It remains until the first later eligible round
   that both observes that part complete and sees the note; unattempted parts are left alone.

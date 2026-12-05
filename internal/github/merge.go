@@ -399,16 +399,32 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 		return
 	}
 	res.Recorded = append(res.Recorded, action)
-	current, ok = p.preflight(ctx, sl, res)
-	if !ok {
-		return
-	}
-	if kind == "update" {
-		if current.BranchUpdate == nil || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base) || current.BranchUpdate.Seq != step.Attempt || current.BranchUpdate.Resolved || current.BranchUpdate.Refused {
+	// The intent is recorded now, so a failed read must not strand an action
+	// that later rounds will wait on instead of retrying. Only a successful
+	// read proving a change suppresses the effect; retain read errors and keep
+	// the cache stale. This preserves the existing read-to-action window.
+	var board api.Board
+	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		res.round.stale = true
+	} else {
+		res.round = roundBoard{board: board}
+		current, _, err := boardSlice(board, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
 			return
 		}
-	} else if current.ChecksRerun == nil || current.ChecksRerun.HeadSHA != snap.HeadSHA || !current.ChecksRerun.FailedAt.Equal(base.FailedAt) {
-		return
+		if !sameRecordedPR(sl, current) || sl.Status != current.Status {
+			res.Notes = append(res.Notes, sl.ID+": slice changed before action; deferred")
+			return
+		}
+		if kind == "update" {
+			if current.BranchUpdate == nil || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base) || current.BranchUpdate.Seq != step.Attempt || current.BranchUpdate.Resolved || current.BranchUpdate.Refused {
+				return
+			}
+		} else if current.ChecksRerun == nil || current.ChecksRerun.HeadSHA != snap.HeadSHA || !current.ChecksRerun.FailedAt.Equal(base.FailedAt) {
+			return
+		}
 	}
 	var err error
 	switch {
