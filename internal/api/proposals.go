@@ -129,7 +129,7 @@ func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) erro
 	var err error
 	s.eng.View(func(st *flow.State) {
 		for index, ev := range events {
-			if ev.Type == flow.EvSlackDelivery || ev.Type == flow.EvSlackAskMessage {
+			if ev.Type == flow.EvSlackDelivery || ev.Type == flow.EvSlackAskMessage || ev.Type == flow.EvSlackDigestSent {
 				events[index].ID = fmt.Sprintf("redacted-slack-%d", ev.Seq)
 				events[index].Data = json.RawMessage(`{"redacted":true}`)
 				continue

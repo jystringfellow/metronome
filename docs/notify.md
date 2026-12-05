@@ -74,11 +74,17 @@ See [startup secret handling](operations.md#startup-secret-handling) for same-UI
 [Slack notices](slack.md) are separate from notification commands. The authenticated board is always
 available for proposal decisions; with Socket Mode enabled, eligible new proposal DMs also allow the
 named recipient to confirm or decline. The native sender sends a buttonless DM with a question preview
-to the verified owner of an open ask flag. It edits sent DMs on moves and closes, without answer text,
-reports skips in health, and sends no reminders.
-The verified person's `settings slack off|each` preference is an exception to F129(7) for native Slack
-asks only; it changes neither proposal notices nor this command's protocol. Operators still configure
-the instance and control the notify command.
+to the verified owner of an open ask flag by default. Verified people can use `settings slack off`,
+`settings slack each`, or `settings slack digest --every 1h|4h|24h`. Digest mode replaces individual
+posts with an oldest-first summary of open, unexpired asks across workstreams: up to 20 ask lines and
+3,500 escaped UTF-8 bytes, including any overflow count and a board link. Entering or re-entering digest
+mode or changing the interval starts a full wait; empty inboxes send nothing. See [Slack receipt
+handling](slack.md#ask-dms) for retries and why a late receipt does not reset a newer schedule.
+The sender still edits previously sent individual DMs on moves and closes, without answer text, but does
+not edit digests or send separate reminders. Digest asks do not count as skips. These personal settings
+are an exception to F129(7) for native Slack asks only.
+They change neither proposal notices nor this command's protocol, schedules, or receipts. Operators still
+configure the instance and control the notify command.
 
 ## Personal rules
 

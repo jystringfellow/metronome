@@ -352,6 +352,9 @@ func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn f
 func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name string, check func() error, fn func(*decider, *Workstream) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot manage workstream loops")
 	}
@@ -378,6 +381,9 @@ func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name strin
 func (e *Engine) SeedOwners(ctx context.Context, actor string, seeds map[string][]string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot seed workstream owners")
 	}

@@ -658,20 +658,42 @@ Socket Mode acknowledges the envelope before a bounded worker tries to commit. A
 a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
 automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
 decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
-starting with `slack:` or `slack-ask:` are reserved at the HTTP and MCP boundaries.
+starting with `slack:`, `slack-ask:`, or `slack-digest:` are reserved at the HTTP and MCP boundaries.
 
-The same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+By default the same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
 generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
 and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
 resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
 former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
-open asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
-their own native Slack ask preference to `off` or `each` (default).
+open asks by reason, excluding digest-mode owners and spans with posted messages or pending post receipts.
+Verified people can set their own native Slack ask preference to `off`, `each` (default), or `digest`
+via `metronome settings slack digest --every 1h|4h|24h` or `POST /v1/me/settings/notify-slack` with
+`{"mode":"digest","every":"4h"}` (also `1h` or `24h`). `every` is required only for digest and refused
+otherwise. `GET /v1/me/settings` returns the active preference, including the interval for digest.
 The ask work budget limits when a write can start, not how long an already-started write can wait for
 Slack's acknowledgement within the normal request timeout.
 Identity rejections take precedence over `off`; unchecked mappings and Slack transport failures are
-not identity skips. Opting out does not prevent edits of already sent DMs.
-There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+not identity skips. Changing mode does not prevent edits of already sent individual DMs; switching to `each`
+sends only open spans without an individual receipt.
+
+Digest mode sends at most one inbox DM per person per interval. Entering or re-entering digest mode or
+changing the interval sets a new basis; saving the same interval does not. A durable receipt advances the basis
+only if its `basis_seq` still matches the current schedule. Wait a full interval from the basis event. Empty
+inboxes do not send or advance the basis. A digest covers open, unexpired asks from all workstreams, oldest
+first, with no more than 20 ask lines and 3,500 escaped UTF-8 bytes including an overflow count and
+`board_url` link. Recheck the rendered inbox and basis before posting; if either changed, defer to a later
+poll. There are no digest edits, separate reminders or catch-up bursts. Receipts store only
+person, basis sequence, channel, timestamp, and listed and overflow counts. No individual ask or
+notify-command receipt is written. After a Slack acknowledgement, retry recording the exact receipt under
+`slack-digest:<person>:<basis_seq>`. While it is pending, do not post another digest for that person, even
+if a newer schedule is due.
+A lost Slack response or crash before a durable receipt can repeat a digest. Reconcile ambiguous receipt
+appends against the stored log before validating a new write or ticking.
+Until the receipt is proven present or absent, suppress sends and writes, including proposal posts and
+updates that were already selected. A fenced PostgreSQL writer must reopen and replay before sending or
+writing again.
+
+This is the F129(7) exception for the personal native Slack ask preference
 only: operators still configure the instance and control the notify command, and the setting affects
 neither proposal DMs nor the notify-command protocol.
 

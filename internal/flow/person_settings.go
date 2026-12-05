@@ -6,7 +6,8 @@ import (
 )
 
 type SlackPreference struct {
-	Mode string `json:"mode"`
+	Mode  string `json:"mode"`
+	Every string `json:"every,omitempty"`
 }
 
 type PersonSettings struct {
@@ -18,7 +19,15 @@ type personSettingSet struct {
 	PersonSettings
 }
 
-func validSlackMode(mode string) bool { return mode == "each" || mode == "off" }
+func (pref SlackPreference) Valid() bool {
+	switch pref.Mode {
+	case "each", "off":
+		return pref.Every == ""
+	case "digest":
+		return pref.Every == "1h" || pref.Every == "4h" || pref.Every == "24h"
+	}
+	return false
+}
 
 func (s *State) PersonSettings(person string) PersonSettings {
 	if settings, ok := s.personSettings[person]; ok {
@@ -31,11 +40,14 @@ func (e *Engine) SetSlackPreference(ctx context.Context, actor, requestID string
 	if actor == "" || VerifiedAuth(ctx) == nil {
 		return Result{}, fail(CodeForbidden, "personal settings need a verified sign-in")
 	}
-	if !validSlackMode(pref.Mode) {
-		return Result{}, fail(CodeInvalid, "Slack notification mode must be each or off")
+	if !pref.Valid() {
+		return Result{}, fail(CodeInvalid, "choose Slack mode each, off, or digest with every set to 1h, 4h, or 24h")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	payload := personSettingSet{Person: actor, PersonSettings: PersonSettings{NotifySlack: pref}}
 	if index, ok := e.requestStart(requestID); ok {
 		event := e.events[index]
@@ -57,9 +69,10 @@ func (s *State) applyPersonSetting(event Event) error {
 	if err := json.Unmarshal(event.Data, &payload); err != nil {
 		return err
 	}
-	if payload.Person == "" || event.Actor != payload.Person || !validSlackMode(payload.NotifySlack.Mode) {
+	if payload.Person == "" || event.Actor != payload.Person || !payload.NotifySlack.Valid() {
 		return fail(CodeInvalid, "invalid personal Slack setting")
 	}
+	s.applySlackDigestPreference(event, payload.Person, payload.NotifySlack)
 	s.personSettings[payload.Person] = payload.PersonSettings
 	return nil
 }

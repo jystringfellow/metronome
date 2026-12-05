@@ -25,16 +25,22 @@ const (
 type AskSender struct {
 	client                 *Client
 	capacity               int
-	pending                map[string]flow.SlackAskMessage
+	pending                map[string]askReceipt
 	mapping                map[string]askMapping
 	team                   string
 	scanAt, postAt, editAt flow.SlackAskSpan
+	digestAt               string
 }
 
 type askMapping struct{ recipient, reason string }
 
+type askReceipt struct {
+	ask    flow.SlackAskMessage
+	digest flow.SlackDigestSent
+}
+
 func NewAskSender(client *Client) *AskSender {
-	return &AskSender{client: client, capacity: askPendingSize, pending: make(map[string]flow.SlackAskMessage), mapping: make(map[string]askMapping)}
+	return &AskSender{client: client, capacity: askPendingSize, pending: make(map[string]askReceipt), mapping: make(map[string]askMapping)}
 }
 
 type AskCounts struct {
@@ -127,7 +133,14 @@ func visitAsks(ctx context.Context, asks []flow.SlackAsk, cursor *flow.SlackAskS
 }
 
 func (sender *AskSender) record(ctx context.Context, eng *flow.Engine, key string, counts *AskCounts) {
-	if _, err := eng.RecordSlackAskMessage(ctx, sender.pending[key]); err != nil {
+	receipt := sender.pending[key]
+	var err error
+	if receipt.digest.Person != "" {
+		_, err = eng.RecordSlackDigestSent(ctx, receipt.digest)
+	} else {
+		_, err = eng.RecordSlackAskMessage(ctx, receipt.ask)
+	}
+	if err != nil {
 		counts.Failed++
 		return
 	}
@@ -161,7 +174,7 @@ func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, 
 		return
 	}
 	coords.TS = ts
-	sender.pending[key] = flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}
+	sender.pending[key] = askReceipt{ask: flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}}
 	if ask.Op == flow.SlackAskPost {
 		counts.Posted++
 	} else {
@@ -189,7 +202,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		counts.Failed++
 		return counts
 	}
-	roundCtx, cancel := context.WithTimeout(ctx, 4*askPhaseTime)
+	roundCtx, cancel := context.WithTimeout(ctx, 5*askPhaseTime)
 	defer cancel()
 	recordCtx, endRecord := context.WithTimeout(roundCtx, askPhaseTime)
 	for _, key := range slices.Sorted(maps.Keys(sender.pending)) {
@@ -242,27 +255,30 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		latest, ok := eng.SlackAsk(ask.SlackAskSpan)
 		return ok && latest == ask && ctx.Err() == nil
 	}
-	lookup := func(ctx context.Context, ask flow.SlackAsk) askMapping {
-		email, reason := askActor(ask, cfg)
-		if reason != "" || !current(ctx, ask) || workspace(ctx) == "" || !current(ctx, ask) {
-			return askMapping{}
-		}
+	lookupPerson := func(ctx context.Context, person, email string) askMapping {
 		mapping, ok := checked[email]
 		if !ok {
 			member, err := sender.client.lookup(ctx, email)
 			if err != nil {
-				delete(sender.mapping, ask.Person)
+				delete(sender.mapping, person)
 				counts.Failed++
 			} else {
 				mapping.reason = checkUser(func(string) {}, member, email, team)
 				if mapping.reason == "" {
 					mapping.recipient = member.ID
 				}
-				sender.mapping[ask.Person] = mapping
+				sender.mapping[person] = mapping
 			}
 			checked[email] = mapping
 		}
 		return mapping
+	}
+	lookup := func(ctx context.Context, ask flow.SlackAsk) askMapping {
+		email, reason := askActor(ask, cfg)
+		if reason != "" || !current(ctx, ask) || workspace(ctx) == "" || !current(ctx, ask) {
+			return askMapping{}
+		}
+		return lookupPerson(ctx, ask.Person, email)
 	}
 	scanCtx, endScan := context.WithTimeout(roundCtx, askPhaseTime)
 	visitAsks(scanCtx, open, &sender.scanAt, func(ask flow.SlackAsk) { lookup(scanCtx, ask) })
@@ -279,7 +295,6 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		}
 	}
 	postCtx, endPost := context.WithTimeout(roundCtx, askPhaseTime)
-	defer endPost()
 	visitAsks(postCtx, posts, &sender.postAt, func(ask flow.SlackAsk) {
 		if !sender.canWrite(askKey(ask)) {
 			return
@@ -295,6 +310,13 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 		}
 		sender.write(ctx, postCtx, eng, board, ask, flow.SlackAskCoordinates{Team: team, Channel: channel}, &counts)
 	})
+	endPost()
+	if team == "" {
+		attempted = false
+	}
+	digestCtx, endDigest := context.WithTimeout(roundCtx, askPhaseTime)
+	sender.deliverDigests(ctx, digestCtx, eng, cfg, board, workspace, lookupPerson, &counts)
+	endDigest()
 	active := make(map[string]bool)
 	for _, ask := range eng.SlackAsks() {
 		if !sender.awaitingPost(ask) {

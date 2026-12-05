@@ -158,6 +158,8 @@ metronome next --runner laptop --json
   `criteria` holds item acceptance criteria, `owner` names the owner, and `notice` identifies untrusted source text.
   `started`, when set, holds the source state of work already in progress.
 - `slice.after`: slice prerequisites (`slice_id`, `title`, `status`); `slice.notes` holds planner notes as data.
+  Prerequisites mentioned only in notes do not gate claims. Set `after_items` on the slice in the approved
+  plan to require an item to be done, and check that it appears in the issued brief's `item_dependencies`.
 - `decisions`: the approved question, answer, assumed answer, `answered_by` and `answered_at` for each decision.
   This list is fixed at slice claim; follow the answers like answered asks. Text briefs omit an empty list.
 - `history`: a snapshot of why the slice is claimable, its rework status, previous run and recorded branch

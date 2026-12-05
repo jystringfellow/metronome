@@ -166,7 +166,8 @@ People:
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
   proposal decline ID [--reason TEXT] | withdraw ID [--reason TEXT]
-  settings show | slack off|each  manage your Slack ask notifications
+  settings show | slack off|each | slack digest --every 1h|4h|24h
+                                manage your Slack ask notifications
   rule add --workstream W --trigger T [--approver-only]
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W

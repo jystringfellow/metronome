@@ -22,13 +22,13 @@ func testPostgres(t *testing.T, url string) *Postgres {
 	return s
 }
 
-type loseSlackAskCommitAck struct {
+type loseSlackReceiptCommitAck struct {
 	*Postgres
 	admin *pgx.Conn
 }
 
-func (st loseSlackAskCommitAck) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
-	if len(events) != 1 || events[0].Type != flow.EvSlackAskMessage {
+func (st loseSlackReceiptCommitAck) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
+	if len(events) != 1 || (events[0].Type != flow.EvSlackAskMessage && events[0].Type != flow.EvSlackDigestSent) {
 		return st.Postgres.Append(ctx, events)
 	}
 	event := events[0]
@@ -46,7 +46,7 @@ func TestPostgresFencedSlackAskReceiptRequiresReopen(t *testing.T) {
 	ctx := t.Context()
 	st := testPostgres(t, url)
 	cfg := flow.DefaultConfig()
-	eng, err := flow.NewEngine(ctx, cfg, loseSlackAskCommitAck{st, adminConnection(t, url)}, nil)
+	eng, err := flow.NewEngine(ctx, cfg, loseSlackReceiptCommitAck{st, adminConnection(t, url)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +77,51 @@ func TestPostgresFencedSlackAskReceiptRequiresReopen(t *testing.T) {
 	}
 	if result, err := eng.RecordSlackAskMessage(ctx, message); err != nil || !result.Duplicate {
 		t.Fatalf("controlled reopen did not find committed receipt: %+v, %v", result, err)
+	}
+}
+
+func TestPostgresFencedSlackDigestReceiptRequiresReopen(t *testing.T) {
+	url := pgtest.URL(t)
+	ctx := flow.WithAuth(t.Context(), "https://example.com", "pat")
+	st := testPostgres(t, url)
+	cfg := flow.DefaultConfig()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	eng, err := flow.NewEngine(ctx, cfg, loseSlackReceiptCommitAck{st, adminConnection(t, url)}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pref := flow.SlackPreference{Mode: "digest", Every: "1h"}
+	if _, err := eng.SetSlackPreference(ctx, "pat", "settings", pref); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	key := eng.DueSlackDigests()[0]
+	receipt := flow.SlackDigestSent{SlackDigestKey: key, Channel: "D123", TS: "123.456", Listed: 1}
+	if result, err := eng.RecordSlackDigestSent(ctx, receipt); !errors.Is(err, ErrFenced) || result.Duplicate || eng.Seen(key.RequestID()) {
+		t.Fatalf("treated fenced digest append as confirmed: %+v, %v", result, err)
+	}
+	if len(eng.DueSlackDigests()) != 0 {
+		t.Fatal("fenced engine offered an unconfirmed digest for delivery")
+	}
+	if _, err := eng.SetSlackPreference(ctx, "pat", "change-settings", flow.SlackPreference{Mode: "off"}); !errors.Is(err, ErrFenced) {
+		t.Fatalf("settings bypassed the fence: %v", err)
+	}
+	if _, err := eng.TickRequest(ctx, "tick"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("tick bypassed the fence: %v", err)
+	}
+	if _, err := eng.RecordSlackDigestSent(ctx, receipt); !errors.Is(err, ErrFenced) {
+		t.Fatalf("receipt retry bypassed the fence: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eng, err = flow.NewEngine(ctx, cfg, testPostgres(t, url), clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := eng.RecordSlackDigestSent(ctx, receipt); err != nil || !result.Duplicate || len(eng.DueSlackDigests()) != 0 {
+		t.Fatalf("controlled reopen did not recover the digest schedule: %+v, %v", result, err)
 	}
 }
 
