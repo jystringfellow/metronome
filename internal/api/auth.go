@@ -20,6 +20,10 @@ type AuthConfig struct {
 	Scopes          []string `json:"scopes"`
 	CLIToken        string   `json:"cli_token"`
 	BrowserSessions bool     `json:"browser_sessions"`
+	// BoardSignIn is "device" or "redirect" when browser sessions are on, and omitted otherwise.
+	BoardSignIn string `json:"board_sign_in,omitempty"`
+	// BoardAutoSignIn is set only in redirect mode with auth.board_auto_sign_in on.
+	BoardAutoSignIn bool `json:"board_auto_sign_in,omitempty"`
 }
 
 type AuthOptions struct {
@@ -27,6 +31,9 @@ type AuthOptions struct {
 	Config             AuthConfig
 	AnonymousReads     bool
 	BoardOrigin        string
+	BoardClientID      string
+	BoardAutoSignIn    bool
+	BoardIDVerifier    *oidc.IDTokenVerifier
 	BoardSignInTimeout time.Duration
 	TrustedProxies     []netip.Prefix
 	Context            context.Context
@@ -47,6 +54,10 @@ func invalidRunToken(w http.ResponseWriter, err error) {
 func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow.Engine) *http.Request {
 	if r.Context().Value(localRequest{}) != true && remoteTaskRoute(r) {
 		writeError(w, remoteTaskForbidden())
+		return nil
+	}
+	if r.Context().Value(localRequest{}) != true && s.redirectMode() && isCallback(r) {
+		s.callback(w, r, eng)
 		return nil
 	}
 	auth := r.Header.Values("Authorization")

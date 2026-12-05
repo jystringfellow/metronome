@@ -38,6 +38,17 @@ func NewService(options ...AuthOptions) *Service {
 	if len(options) != 0 {
 		s.auth = options[0]
 		s.auth.Config.BrowserSessions = s.auth.Authenticator != nil && s.auth.BoardOrigin != ""
+		s.auth.Config.BoardSignIn, s.auth.Config.BoardAutoSignIn = "", false
+		if !s.auth.Config.BrowserSessions || s.auth.BoardClientID == "" {
+			s.auth.BoardAutoSignIn = false
+		}
+		if s.auth.Config.BrowserSessions {
+			s.auth.Config.BoardSignIn = "device"
+			if s.auth.BoardClientID != "" {
+				s.auth.Config.BoardSignIn = "redirect"
+				s.auth.Config.BoardAutoSignIn = s.auth.BoardAutoSignIn
+			}
+		}
 		if s.auth.BoardSignInTimeout <= 0 {
 			s.auth.BoardSignInTimeout = 15 * time.Minute
 		}
@@ -86,6 +97,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			eng = ready.eng
 		}
+	}
+	if bootstrapping && s.redirectMode() && isCallback(r) {
+		w.Header().Set("Retry-After", "1")
+		writeCallbackPage(w, http.StatusServiceUnavailable, callbackStarting, "/")
+		return
 	}
 	if !bootstrapping {
 		r = s.authenticate(w, r, eng)

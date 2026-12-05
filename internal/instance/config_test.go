@@ -1594,3 +1594,36 @@ func TestGitHubPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestBoardClientIDConfig(t *testing.T) {
+	for _, test := range []struct {
+		name, fields, invalid string
+	}{
+		{name: "redirect with client_id", fields: `"client_id":"cli","board_client_id":"board-web","board_origin":"https://board.example.com"`},
+		{name: "redirect without client_id", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com"`},
+		{name: "auto sign-in", fields: `"board_client_id":"board-web","board_auto_sign_in":true,"board_origin":"https://board.example.com"`},
+		{name: "default scopes include openid", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com","scopes":null`},
+		{name: "explicit openid", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com","scopes":["email","openid"]`},
+		{name: "device mode without client_id", fields: `"board_origin":"https://board.example.com"`, invalid: "auth board_origin requires client_id"},
+		{name: "no board_origin", fields: `"client_id":"cli","board_client_id":"board-web"`, invalid: "auth board_client_id requires board_origin"},
+		{name: "no openid", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com","scopes":["email"]`, invalid: "auth board_client_id requires the openid scope"},
+		{name: "equal to audience", fields: `"board_client_id":"metronome","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must differ from audience"},
+		{name: "equal to client_id", fields: `"client_id":"board-web","board_client_id":"board-web","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must differ from client_id"},
+		{name: "blank", fields: `"client_id":"cli","board_client_id":" ","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must not contain spaces"},
+		{name: "control", fields: `"client_id":"cli","board_client_id":"board\u0007","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must not contain spaces"},
+		{name: "auto without board_client_id", fields: `"client_id":"cli","board_auto_sign_in":true,"board_origin":"https://board.example.com"`, invalid: "auth board_auto_sign_in requires board_client_id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := Parse(strings.NewReader(`{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email",` + test.fields + `}}`))
+			if test.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), test.invalid) {
+					t.Fatalf("got %v, want %q", err, test.invalid)
+				}
+				return
+			}
+			if err != nil || cfg.Auth.BoardClientID != "board-web" || !slices.Contains(cfg.Auth.Scopes, "openid") {
+				t.Fatalf("unexpected auth config: %+v, %v", cfg.Auth, err)
+			}
+		})
+	}
+}
