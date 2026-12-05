@@ -810,6 +810,46 @@ func TestBoardPageHumanReviewAsk(t *testing.T) {
 	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('I1.1 review ask closed: PR head changed')`)
 }
 
+func TestBoardPageReplyAsk(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, true)
+	eng, page, ctx := fixture.eng, fixture.page, t.Context()
+	ok := boardRequireResult(t)
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+	ok(eng.Submit(ctx, "runner", "", "R1", "example"))
+	ok(eng.PROpened(ctx, "github", "", "I1.1", "example/app", 7, "head-a"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "head-a", true))
+	target := flow.ReviewHoldTarget{SliceID: "I1.1", Repo: "example/app", Number: 7, Head: "head-a"}
+	ok(eng.RecordReviewHold(ctx, "github", "", flow.RecordReviewHoldRequest{ReviewHoldTarget: target,
+		ActivityHead: target.Head, Kind: flow.ReviewHoldThreads, Reason: flow.ReviewThreadsReason,
+		Threads: []flow.HeldThread{{ID: "T1", URL: "https://example.com/example/app/pull/7#comment-1"}}}))
+	fixture.offset.Add(int64(30 * time.Minute))
+	target.Gen++
+	ask := flow.HoldAskRequest{ReviewHoldTarget: target}
+	ok(eng.HoldAskNeeded(ctx, "github", ask.RequestID(), ask))
+	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
+	var reply, answer string
+	eng.View(func(state *flow.State) {
+		for _, flag := range state.Inbox("pat") {
+			switch flag.Ask {
+			case flow.AskReply:
+				reply = flag.ID
+			case flow.AskAnswer:
+				answer = flag.ID
+			}
+		}
+	})
+	if reply == "" || answer == "" {
+		t.Fatal(reply, answer)
+	}
+	page.navigate("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(`document.querySelector('#attention')?.innerText.includes('pat · I1.1 has unanswered review threads on example/app#7')`)
+	fixture.item("I1", "answer:"+answer)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('https://example.com/example/app/pull/7#comment-1') && !` + actionButton("answer:"+reply) + ` && !` + actionButton("propose:"+reply))
+}
+
 func TestBoardPageThemed(t *testing.T) {
 	boardBrowserPath(t)
 	assets := themedBoardFixture(t)

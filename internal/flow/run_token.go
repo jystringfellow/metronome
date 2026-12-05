@@ -158,6 +158,9 @@ func (e *Engine) dispatcherClaimFence(ctx context.Context, ref *DispatcherRef, a
 func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream, eventType string, fn func(*decider) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if err := e.checkDispatcherRevision(ctx, workstream); err != nil {
 		return Result{}, err
 	}

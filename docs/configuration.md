@@ -18,7 +18,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
-      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
         "land_older_first": false, "hold_timeout": "4h"},
       "intake": {
@@ -238,7 +238,9 @@ for chart checks and image upgrades.
   `run_as`, blocks runtime adds. Existing entries with those collisions stay listed as inactive
   until the collision clears; they do not prevent startup. `metronome workstream show NAME [--json]`
   and the board show the union and mark inactive entries. With `anonymous_reads`, this list is
-  visible on the board and workstream reads. Membership alone grants no access or approvals.
+  visible on the board and workstream reads. Active members qualify for `owner_on_claim: driver` when
+  verified and signed in as described below. Membership grants no other permissions, including board
+  sessions, management, approvals or assignment.
 - `limits`: optional nonnegative integers, including zero. The built-in defaults are Ready 10, Plan 3,
   Execute 5, Review 8 and Release 2. Omitted limits leave existing overrides alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
@@ -250,7 +252,10 @@ for chart checks and image upgrades.
   off a stored `driver`. Set it at runtime with `metronome workstream set NAME --owner-on-claim driver|keep`
   or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,
   so `--inherit` does not apply. `workstream list --json`, `/v1/workstreams` and `/v1/board` show the effective
-  value. Only a workstream owner or an operator can set it at runtime, never a run token. See
+  value. Only a workstream owner or an operator can set it at runtime, never a run token. In addition
+  to eligible owners and operators, active members of the item's workstream can become the driver on
+  `plan start` or an unassigned planning claim with their own verified sign-in. Header-only callers
+  with auth off, run tokens and recorded assignments do not qualify through membership. See
   [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.
@@ -278,6 +283,12 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
+  `hold_ask_after` is a string duration (`"30m"` by default; whole seconds up to seven days) before a
+  complete unanswered-thread hold may open a `reply` ask to the item owner. A per-workstream `"0"`
+  explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
+  --hold-ask-after 0` to disable it or `workstream set NAME --inherit review.hold_ask_after` to restore
+  inheritance. Disabling closes any open reply asks; it does not change review admission or open asks
+  for fallback approvers. See [review comments](runners.md#review-comments).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
   exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.

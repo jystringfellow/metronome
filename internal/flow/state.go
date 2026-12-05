@@ -46,6 +46,7 @@ const (
 	AskVerify  AskType = "verify"
 	AskMerge   AskType = "merge"
 	AskReview  AskType = "review"
+	AskReply   AskType = "reply"
 )
 
 func (a AskType) Valid() bool {
@@ -145,6 +146,9 @@ type Item struct {
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`
 	HandProposer   string `json:"-"`
+
+	sourceAdoptedSeq int64
+	takeoverSeq      int64
 }
 
 func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
@@ -244,6 +248,8 @@ type Slice struct {
 	LastMergeAskID      string `json:"last_merge_ask_id,omitempty"`
 	LastReviewAskID     string `json:"last_review_ask_id,omitempty"`
 	ReviewAsks          []Flag `json:"review_asks,omitempty"`
+	ReplyAsks           []Flag `json:"reply_asks,omitempty"`
+	LastReplyAskID      string `json:"last_reply_ask_id,omitempty"`
 	HoldAsks            []Flag `json:"hold_asks,omitempty"`
 	ReviewAskHead       string `json:"review_ask_head,omitempty"`
 
@@ -408,6 +414,7 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 type State struct {
 	defaults    *settingDefaults
 	byRef       map[string]string
+	adoptedFrom map[sourceProvenance]map[string]int64
 	Publishers  map[string]PublisherCursor `json:"-"`
 	Workstreams map[string]*Workstream     `json:"workstreams"`
 	Items       map[string]*Item           `json:"items"`
@@ -418,6 +425,7 @@ type State struct {
 	Proposals   map[string]*Proposal       `json:"-"`
 
 	personSettings map[string]PersonSettings
+	slackDigests   map[string]slackDigestBasis
 	slackAskOwners map[string][]slackAskOwner
 	proposalEvents map[string]string
 	inReviewSeq    map[string]int64
@@ -441,6 +449,7 @@ func NewState() *State {
 	return &State{
 		defaults:       defaults,
 		byRef:          map[string]string{},
+		adoptedFrom:    map[sourceProvenance]map[string]int64{},
 		Publishers:     map[string]PublisherCursor{},
 		Workstreams:    map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, defaults: defaults}},
 		Items:          map[string]*Item{},
@@ -448,6 +457,7 @@ func NewState() *State {
 		Runs:           map[string]*Run{},
 		Flags:          map[string]*Flag{},
 		personSettings: map[string]PersonSettings{},
+		slackDigests:   map[string]slackDigestBasis{},
 		slackAskOwners: map[string][]slackAskOwner{},
 		Handoffs:       map[string]*Handoff{},
 		Proposals:      map[string]*Proposal{},
@@ -517,7 +527,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview {
+		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
 			flags = append(flags, flag)
 		}
 	}

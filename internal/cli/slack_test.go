@@ -9,7 +9,9 @@ import (
 )
 
 func TestSlackCommandDisabledWithoutEffectiveAuth(t *testing.T) {
-	const config = `{"version":1,"board_url":"https://board.example.com/board","auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","require_email_verified":true},"slack":{"email_domains":["example.com"]}}`
+	t.Setenv("USER", "")
+	t.Setenv("METRONOME_ACTOR", "")
+	const config = `{"version":1,"actor":"pat","board_url":"https://board.example.com/board","auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","require_email_verified":true},"slack":{"email_domains":["example.com"]}}`
 	path := filepath.Join(t.TempDir(), "instance.json")
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)

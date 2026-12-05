@@ -145,7 +145,8 @@ Run tokens cannot manage them, even for an owning claimant. OIDC attributes writ
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.
 
-Membership alone grants no board session, approvals, assignment or ownership-on-claim eligibility.
+Active membership qualifies verified signed-in callers for the opt-in [driver rule](#ownership-on-claim)
+and grants nothing else: no board session, management, approval or assignment rights.
 With `anonymous_reads`, `/v1/board` and `/v1/workstreams` show the union of file and runtime members,
 including inactive entries. The separate member management routes (`GET /members`, `POST /members/add`
 and `POST /members/remove` under the workstream path) require OIDC sign-in in sign-in mode, not a board
@@ -159,19 +160,22 @@ auth-off listener directly to an untrusted network.
 
 ## Ownership on claim
 
-With `owner_on_claim: driver`, the gate is the item's workstream owners and the instance operators. Only
+With `owner_on_claim: driver`, eligible drivers include the item's workstream owners and the instance
+operators. An active member of the item's workstream also qualifies on `plan start` or an unassigned
+planning claim, but only with sign-in on and a verified identity on their own request. Neither the
+assigned runner's sign-in nor recorded assignment evidence qualifies a member under this rule. Only
 owners and operators can grant ownership of an existing workstream at runtime. Instance configuration
 controls the operator list and can seed owners, and creating a workstream makes its creator an owner of
 that new workstream. An operator can already make themselves the item owner with `metronome owner`.
-The setting deliberately gives a workstream owner item-owner powers on the items they drive, including
-plan approval and release sign-off under the existing rules. The default `keep` does not transfer ownership.
+An actual transfer gives the driver item-owner powers, including plan approval and release sign-off
+under the existing rules. The default `keep` does not transfer ownership.
 
 With sign-in on, `plan start` and an unassigned planning claim require the caller's signed-in issuer and
-subject to transfer ownership. An assigned planning claim uses the assignment's recorded issuer and subject
-instead (board sessions count). Handoff records its actor's evidence; take-back restores the previous
-assignment, including any evidence it had. Historical assignments without this evidence do not transfer in
-sign-in mode. With sign-in off, the allowlist still applies to assigners and `plan start` callers, but
-identities are asserted by trusted clients, and unassigned claims never transfer ownership.
+subject to transfer ownership. For owners and operators, an assigned planning claim uses the assignment's
+recorded issuer and subject instead (board sessions count). Handoff records its actor's evidence; take-back
+restores the previous assignment, including any evidence it had. Historical assignments without this evidence
+do not transfer in sign-in mode. With sign-in off, only owners and operators qualify for the transfer as
+assigners or `plan start` callers. Trusted clients assert identities, and unassigned claims never transfer ownership.
 
 Intake identities (including the instance actor), every workstream's `run_as` identity, `[bot]` actors, the
 effective `review.trusted_bots` and `review.required_ai_reviewers`, and run tokens do not qualify. These are

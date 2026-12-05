@@ -93,8 +93,18 @@ func (fake *askSlack) client() *Client {
 }
 
 type askTestStore struct {
-	*store.Memory
-	fail bool
+	flow.Store
+	fail           bool
+	digestFault    string
+	digestReadLost bool
+	digestAttempts []flow.Event
+}
+
+func (st *askTestStore) Load(ctx context.Context) ([]flow.Event, error) {
+	if st.digestReadLost {
+		return nil, errors.New("digest receipt read failed")
+	}
+	return st.Store.Load(ctx)
 }
 
 func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
@@ -104,7 +114,20 @@ func (st *askTestStore) Append(ctx context.Context, events []flow.Event) ([]flow
 	if st.fail && len(events) == 1 && events[0].Type == flow.EvSlackAskMessage {
 		return nil, errors.New("receipt append failed")
 	}
-	return st.Memory.Append(ctx, events)
+	if len(events) == 1 && events[0].Type == flow.EvSlackDigestSent {
+		st.digestAttempts = append(st.digestAttempts, events[0])
+		switch st.digestFault {
+		case "reject":
+			return nil, errors.New("digest append rejected before commit")
+		case "lost ack", "lost ack and read":
+			if _, err := st.Store.Append(ctx, events); err != nil {
+				return nil, err
+			}
+			st.digestReadLost = st.digestFault == "lost ack and read"
+			return nil, errors.New("digest append committed without acknowledgement")
+		}
+	}
+	return st.Store.Append(ctx, events)
 }
 
 type askFixture struct {
@@ -119,8 +142,13 @@ type askFixture struct {
 
 func newAskFixture(t *testing.T) *askFixture {
 	t.Helper()
+	return newAskFixtureWithStore(t, store.NewMemory())
+}
+
+func newAskFixtureWithStore(t *testing.T, storage flow.Store) *askFixture {
+	t.Helper()
 	fake := &askSlack{}
-	fixture := &askFixture{test: t, st: &askTestStore{Memory: store.NewMemory()}, fake: fake, sender: NewAskSender(fake.client()), now: time.Now(),
+	fixture := &askFixture{test: t, st: &askTestStore{Store: storage}, fake: fake, sender: NewAskSender(fake.client()), now: time.Now(),
 		cfg: instance.Config{BoardURL: "https://board.example.com/nested%20path/", Slack: &instance.Slack{EmailDomains: []string{"example.com"}},
 			Auth: &instance.Auth{ActorClaim: "email", RequireEmailVerified: true}}}
 	fixture.restart()

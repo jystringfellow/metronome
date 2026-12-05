@@ -146,6 +146,9 @@ func (e *Engine) DecidePlan(ctx context.Context, actor, requestID, itemID string
 	overrides = sortDecisionOverrides(overrides)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	it := e.state.Items[itemID]
 	if it == nil {
 		return Result{}, errUnknown("item", itemID)

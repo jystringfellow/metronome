@@ -70,6 +70,7 @@ type PollResult struct {
 	Coverage                  []Coverage
 	missing                   map[string]bool
 	settings                  map[string]flow.ReviewSettings
+	itemOwners                map[string]string
 	permissions               map[string]bool
 }
 
@@ -78,10 +79,18 @@ func (res *PollResult) reviewSettings(board api.Board) {
 	res.mergeSettings = map[string]flow.MergeSettings{}
 	res.baseHeads = map[string]string{}
 	res.permissions = map[string]bool{}
+	res.readItemOwners(board)
 	for _, ws := range board.Workstreams {
 		res.settings[ws.Name] = ws.Review
 		res.mergeSettings[ws.Name] = ws.Merge
 		res.MergeOrdering = res.MergeOrdering || ws.Merge.LandOlderFirst
+	}
+}
+
+func (res *PollResult) readItemOwners(board api.Board) {
+	res.itemOwners = make(map[string]string, len(board.Items))
+	for _, item := range board.Items {
+		res.itemOwners[item.ID] = item.Owner
 	}
 }
 
@@ -114,6 +123,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 			if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 				return res, err
 			}
+			res.readItemOwners(b)
 		}
 	}
 	waiters := map[string][]dependencyWaiter{}
@@ -182,6 +192,14 @@ func discovers(sl flow.Slice) bool {
 
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
 	res.reviewHeld(sl)
+	defer func() {
+		hold, held := res.Held[sl.ID]
+		if owner, known := res.itemOwners[sl.ItemID]; held && known && owner == "" {
+			hold.Ownerless = true
+			res.Held[sl.ID] = hold
+			res.Notes = append(res.Notes, sl.ID+": no item owner can receive a reply ask")
+		}
+	}()
 	var coverage reviewCoverage
 	read := ActivityRead{coverage: &coverage}
 	target := api.GitHubRequest{SliceID: sl.ID, TargetHead: sl.ReviewAskHead, PollID: res.pollID}
@@ -422,14 +440,16 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 	note := func(reason string) {
 		res.Notes = append(res.Notes, sl.ID+": ready for review held: "+reason)
 	}
+	var owner string
 	refresh := func() bool {
-		current, err := p.currentSlice(ctx, sl.ID)
+		current, board, err := p.currentSliceBoard(ctx, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			note("slice unavailable")
 			return false
 		}
 		sl = current
+		owner = board.ItemOwner(sl.ItemID)
 		res.reviewHeld(sl)
 		return true
 	}
@@ -495,11 +515,11 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		note("slice PR or state changed")
 		return sl, false
 	}
-	settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+	settled, err := ReviewSettled(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(sl, snap, read, err, res)
 	if settled.Readiness != ReadinessReady {
 		note(settled.Reason)
-		p.recordReviewBlocker(ctx, sl, snap, settings, read, settled, res)
+		p.recordReviewBlocker(ctx, sl, owner, snap, settings, read, settled, res)
 		return sl, false
 	}
 	held.Request.ReviewHoldGen = &read.holdGen
@@ -644,7 +664,7 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				return
 			}
 			p.readActivity(ctx, snap, read, readFull)
-			settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+			settled, err := ReviewSettled(settings, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
 			if err != nil {
 				if read.Err == nil && !read.reported {
 					res.repoError(snap.Repo, sl.ID, err)

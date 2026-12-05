@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -95,12 +96,25 @@ type intakeOptions struct {
 	bearer   string
 	provider string
 	env      []string
+	redact   func(string) string
 }
 
 func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, args []string, options intakeOptions) error {
+	req, err := a.readIntake(ctx, ws, owner, permissions, args, options)
+	if err != nil {
+		return err
+	}
+	res, err := a.postResult(ctx, "/v1/backlog/intake", req)
+	if reporter := supervise.ReporterFrom(ctx); err == nil && reporter != nil {
+		reporter.Summarize(intakeSummary(res))
+	}
+	return err
+}
+
+func (a *app) readIntake(ctx context.Context, ws, owner, permissions string, args []string, options intakeOptions) (api.IntakeRequest, error) {
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board?workstream="+url.QueryEscape(ws), &board); err != nil {
-		return err
+		return api.IntakeRequest{}, err
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
 	targetID := flow.SourceTargetID(options.target)
@@ -112,27 +126,30 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, arg
 	}
 	file, err := os.CreateTemp("", "metronome-items-*.json")
 	if err != nil {
-		return err
+		return api.IntakeRequest{}, err
 	}
 	defer os.Remove(file.Name())
 	err = json.NewEncoder(file).Encode(snapshot)
 	closeErr := file.Close()
 	if err != nil {
-		return err
+		return api.IntakeRequest{}, err
 	}
 	if closeErr != nil {
-		return closeErr
+		return api.IntakeRequest{}, closeErr
 	}
 	var stdout bytes.Buffer
 	cmd := loopCommand(ctx, args, options.provider)
 	cmd.Env, err = a.providerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
 	if err != nil {
-		return err
+		return api.IntakeRequest{}, err
 	}
 	cmd.Env = withLoopEnv(cmd.Env, options.env)
 	redact := a.redact
 	if a.intakeStderrSecrets != nil {
 		redact = func(value string) string { return a.redactWithSecrets(value, a.intakeStderrSecrets) }
+	}
+	if options.redact != nil {
+		redact = func(value string) string { return options.redact(redactSecrets(value, a.intakeStderrSecrets)) }
 	}
 	stderr := &redactingOutput{writer: a.errOut, redact: redact}
 	cmd.Stdout, cmd.Stderr = &stdout, stderr
@@ -140,47 +157,48 @@ func (a *app) intakeOnce(ctx context.Context, ws, owner, permissions string, arg
 	runErr := cmd.Run()
 	flushErr := stderr.flush()
 	if a.holds(stdout.Bytes()) {
-		return fmt.Errorf("command output contains the GitHub App token")
+		return api.IntakeRequest{}, fmt.Errorf("command output contains the GitHub App token")
 	}
 	if options.bearer != "" && bytes.Contains(stdout.Bytes(), []byte(options.bearer)) {
-		return fmt.Errorf("source output contains the configured bearer token")
+		return api.IntakeRequest{}, fmt.Errorf("source output contains the configured bearer token")
 	}
 	if flushErr != nil {
-		return flushErr
+		return api.IntakeRequest{}, flushErr
 	}
 	if err := runErr; err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return fmt.Errorf("command exited %d", exit.ExitCode())
+			return api.IntakeRequest{}, fmt.Errorf("command exited %d", exit.ExitCode())
 		}
-		return fmt.Errorf("command failed: %w", err)
+		return api.IntakeRequest{}, fmt.Errorf("command failed: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return api.IntakeRequest{}, err
+	}
+	if options.redact != nil && !utf8.Valid(stdout.Bytes()) {
+		return api.IntakeRequest{}, fmt.Errorf("source output is not UTF-8")
 	}
 	req, err := decodeIntake(&stdout, ws)
 	if err != nil {
-		if options.bearer != "" {
-			return fmt.Errorf("source output is not a valid backlog")
+		if options.bearer != "" || options.redact != nil {
+			return api.IntakeRequest{}, fmt.Errorf("source output is not a valid backlog")
 		}
-		return fmt.Errorf("command output is not a backlog: %w", err)
+		return api.IntakeRequest{}, fmt.Errorf("command output is not a backlog: %w", err)
 	}
-	if options.bearer != "" {
+	if options.bearer != "" || options.redact != nil {
 		encoded, err := json.Marshal(req)
 		if err != nil {
-			return fmt.Errorf("source output is not a valid backlog")
+			return api.IntakeRequest{}, fmt.Errorf("source output is not a valid backlog")
 		}
-		token, _ := json.Marshal(options.bearer)
-		if bytes.Contains(encoded, token[1:len(token)-1]) {
-			return fmt.Errorf("source output contains the configured bearer token")
+		if a.holds(encoded) {
+			return api.IntakeRequest{}, fmt.Errorf("command output contains the GitHub App token")
+		}
+		if stateContainsBearer(encoded, options.bearer) {
+			return api.IntakeRequest{}, fmt.Errorf("source output contains the configured bearer token")
 		}
 	}
 	req.Source = options.source
-	res, err := a.postResult(ctx, "/v1/backlog/intake", req)
-	if reporter := supervise.ReporterFrom(ctx); err == nil && reporter != nil {
-		reporter.Summarize(intakeSummary(res))
-	}
-	return err
+	return req, nil
 }
 
 func intakeSummary(res flow.Result) string {

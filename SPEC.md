@@ -161,7 +161,8 @@ no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
-Execute slot and raises no ask. This is not the Held lane or the `hold_asks` field.
+Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
+can raise a separate reply ask for the item owner.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -210,21 +211,39 @@ pills and slices and asks as inset bordered list cards.
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
   defaulted owner). A manual change, even back to the source value, does not restore eligibility. Adoption,
   shelving and claims of already-Planning items do not transfer ownership.
-  The gate is membership in the item's workstream owners or the instance operators. Only owners and
+  The gate admits the item's workstream owners and the instance operators. It also admits active members
+  of the item's workstream on `plan start` or an unassigned planning claim, only with sign-in on and
+  verified identity from the caller's own request, never a run token. The assigned runner's request and
+  recorded assignment evidence cannot qualify a member through this rule. Only owners and
   operators can grant ownership of an existing workstream at runtime; operator membership comes from
   instance configuration, which can also seed workstream owners. Operators can already make themselves item
-  owner. `driver` deliberately gives workstream owners item-owner powers on work they drive, including plan
-  approval and release sign-off, subject to the usual rules. Refusing intake actors (including the instance
+  owner. An actual `driver` transfer gives the driver item-owner powers, including plan approval and
+  release sign-off, subject to the usual rules. Refusing intake actors (including the instance
   actor), any workstream's `run_as`, `[bot]` identities, effective `review.trusted_bots` and
   `review.required_ai_reviewers`, and run tokens keeps known machines from collecting approval asks; these
   filters are not the authorization gate.
-  With sign-in on, the driver needs issuer and subject from the request or the recorded assignment, not the
-  assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the original
-  assignment. Legacy assignments without that evidence do not transfer. With sign-in off, an eligible
-  assigner or `plan start` caller can transfer without sign-in evidence, but an unassigned claimant cannot.
+  With sign-in on, owners and operators need issuer and subject from the request or the recorded assignment,
+  not the assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the
+  original assignment. Legacy assignments without that evidence do not transfer. With sign-in off, an eligible
+  owner or operator can transfer as assigner or `plan start` caller, but not as an unassigned claimant.
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
+  over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
+  full query response, then rechecks the source revision and ref eligibility. The whole request fails if a
+  ref is absent from the query, the source definition changed, or a ref is no longer eligible. No run token
+  or request key is accepted. Preview, refusal and an already-owned repeat write no events or cursors.
+  Each changed ref records an `item_source_adopted` event with old and new source and target. Replay changes
+  only provenance and adoption metadata; no transition is emitted. The next sync follows ordinary rules,
+  including updating explicit owners on held items without discarding held work.
+- Paired publishers receive only transitions after the ref's latest adoption and only while the current
+  source and intake target match. A new `adopted_seq` starts a fresh live baseline for that ref. Past ADO
+  takeover snapshots do not transfer; fresh allow-listed snapshots keep takeover protections without
+  seeding the State baseline. The batch reports `adopted_away` departures after the pair cursor, even
+  across a return to the same source. Notion uses the page identity and departure sequence to retire an
+  older pending status write before other records run. Adoption does not cancel in-flight writes or
+  filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -473,8 +492,11 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
   a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
   counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
-  the PR author or viewer comments in that thread strictly later. An unanswered thread with a live trusted fix
-  command or an uncarried recorded fix command does not hold review entry: command rework can answer it.
+  the PR author or poller viewer comments in that thread strictly later. A strictly later reply by a human
+  GitHub account also counts if the login matches the current item owner (ignoring case) and the comment
+  counts under `review.trust`. Metronome matches by name, not through a verified GitHub identity link.
+  An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not hold
+  review entry: command rework can answer it.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
@@ -483,6 +505,15 @@ for replanning, not active answers on the board or in MCP; this history retires 
   scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
+- A complete current-head `threads` round may raise one `reply` ask to the item owner after
+  `review.hold_ask_after` (default 30 minutes, zero disables) on the engine clock since `threads_since`.
+  The ask names the PR and every unanswered thread URL. Ownerless holds are reported in loop health, not sent
+  to fallback approvers. A changed nonempty set updates board evidence, not the open ask. Unknown evidence
+  or a pending round with threads neither raises nor closes the ask; a complete empty set ends the episode
+  and closes the ask even if pending replies still block admission. A subsequent episode earns a new grace
+  period. Admission, other hold endings and disabling hold asks close the ask in the corresponding command.
+  While the hold is active on a non-draft PR, a same-head change from green to pending checks resets the
+  recorded checks and closes the ask with `PR checks reset` in the same command, without discarding the hold.
 - The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
   closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
   branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
@@ -542,14 +573,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
 
 Humans are a flag and an inbox, not a stage.
 
-- Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
+- Every work item can carry a needs-human flag with an ask type, a question or notice, an owner, and time waiting.
 - A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - A driver transfer uses the normal owner-change routing: open asks and plan approvals addressed to the old
   owner move, and pending action proposals on moved asks become stale. If `plan start` transfers ownership
   while proposing an authored plan, the new owner is its approver and receives the approval ask.
   A later source owner change moves that routing but does not make direct approval of a backlog-authored
   plan owner-only. The current-owner guard still applies to approvals of plans proposed with a run token.
-- Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
+- Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge), and automatic Reply (reply to or resolve held review threads on GitHub). Reply asks close automatically, have no timeout and cannot be answered in Metronome.
 - The inbox is a query per person, oldest first, not a column.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
@@ -646,7 +677,7 @@ specific plan revision. Proposing does not answer or approve anything. Only the 
 using their own verified bearer; the tracker then runs the normal command as that actor and records both
 identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, respect
 the same actor rules as direct plan approval, and record the pinned revision when confirmed. Answer proposals
-cannot target item or slice approval, merge, GitHub human review, or release sign-off asks. Closing or
+cannot target item or slice approval, merge, GitHub human review, reply, or release sign-off asks. Closing or
 superseding the pinned ask makes confirmation stale, including when the plan is declined. A timed-out
 pinned answer ask makes a pending proposal stale with reason `timed_out` even before housekeeping closes it.
 Moving the ask to a new owner permanently closes its pending proposals. The CLI previews the pinned target
@@ -679,20 +710,42 @@ Socket Mode acknowledges the envelope before a bounded worker tries to commit. A
 a crash or busy reply the person clicks again if the action is still pending, or uses the board. There is no
 automatic decision retry. The durable action-and-verb key makes redelivery safe; only the same verified Slack
 decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
-starting with `slack:` or `slack-ask:` are reserved at the HTTP and MCP boundaries.
+starting with `slack:`, `slack-ask:`, or `slack-digest:` are reserved at the HTTP and MCP boundaries.
 
-The same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+By default the same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
 generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
 and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
 resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
 former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
-open asks by reason, excluding spans with posted messages or pending post receipts. Verified people can set
-their own native Slack ask preference to `off` or `each` (default).
+open asks by reason, excluding digest-mode owners and spans with posted messages or pending post receipts.
+Verified people can set their own native Slack ask preference to `off`, `each` (default), or `digest`
+via `metronome settings slack digest --every 1h|4h|24h` or `POST /v1/me/settings/notify-slack` with
+`{"mode":"digest","every":"4h"}` (also `1h` or `24h`). `every` is required only for digest and refused
+otherwise. `GET /v1/me/settings` returns the active preference, including the interval for digest.
 The ask work budget limits when a write can start, not how long an already-started write can wait for
 Slack's acknowledgement within the normal request timeout.
 Identity rejections take precedence over `off`; unchecked mappings and Slack transport failures are
-not identity skips. Opting out does not prevent edits of already sent DMs.
-There are no digests or reminders. This is the F129(7) exception for the personal native Slack ask preference
+not identity skips. Changing mode does not prevent edits of already sent individual DMs; switching to `each`
+sends only open spans without an individual receipt.
+
+Digest mode sends at most one inbox DM per person per interval. Entering or re-entering digest mode or
+changing the interval sets a new basis; saving the same interval does not. A durable receipt advances the basis
+only if its `basis_seq` still matches the current schedule. Wait a full interval from the basis event. Empty
+inboxes do not send or advance the basis. A digest covers open, unexpired asks from all workstreams, oldest
+first, with no more than 20 ask lines and 3,500 escaped UTF-8 bytes including an overflow count and
+`board_url` link. Recheck the rendered inbox and basis before posting; if either changed, defer to a later
+poll. There are no digest edits, separate reminders or catch-up bursts. Receipts store only
+person, basis sequence, channel, timestamp, and listed and overflow counts. No individual ask or
+notify-command receipt is written. After a Slack acknowledgement, retry recording the exact receipt under
+`slack-digest:<person>:<basis_seq>`. While it is pending, do not post another digest for that person, even
+if a newer schedule is due.
+A lost Slack response or crash before a durable receipt can repeat a digest. Reconcile ambiguous receipt
+appends against the stored log before validating a new write or ticking.
+Until the receipt is proven present or absent, suppress sends and writes, including proposal posts and
+updates that were already selected. A fenced PostgreSQL writer must reopen and replay before sending or
+writing again.
+
+This is the F129(7) exception for the personal native Slack ask preference
 only: operators still configure the instance and control the notify command, and the setting affects
 neither proposal DMs nor the notify-command protocol.
 
@@ -722,7 +775,8 @@ when the file still keeps it, and file-only removal conflicts without writing. S
 current `run_as` values anywhere in the instance block runtime adds and mark existing entries inactive,
 without blocking startup. Invalid identities and credentials are rejected. Startup checks file members
 against captured connector credentials before opening the store; runtime adds and removes use the
-same check. Membership itself grants neither a board session nor approvals, driver or assignment rights.
+same check. Active membership qualifies a verified signed-in caller for the opt-in `owner_on_claim: driver`
+rule as described above and grants nothing else: no board session, management, approval or assignment rights.
 The union is visible on the board and regular workstream reads under `anonymous_reads`; the member
 management routes still require OIDC in sign-in mode and never accept run tokens.
 
@@ -949,7 +1003,7 @@ Behavior:
   inbox actions, not grant them new privileges.
 
 `get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
-It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
+It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review and reply asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,

@@ -335,6 +335,9 @@ func (e *Engine) ruleCommand(ctx context.Context, actor, requestID, ws, kind, ta
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if start, ok := e.requestStart(requestID); ok {
 		first := e.events[start]
 		if first.Type != kind || first.Actor != actor || !sameClaimIdentity(first.Auth, AuthFrom(ctx)) {
@@ -548,6 +551,9 @@ func validRuleMatch(match string) bool {
 func (e *Engine) RecordRuleMatchesNotified(ctx context.Context, actor, ws string, pairs []RuleMatchRecord) (RuleRecordResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return RuleRecordResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return RuleRecordResult{}, err
 	}

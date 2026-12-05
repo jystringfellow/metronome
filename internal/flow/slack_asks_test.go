@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -18,15 +19,17 @@ type askReceiptStore struct {
 	receiptAppends int
 }
 
+var errSlackReceiptRead = errors.New("receipt store is temporarily unreadable")
+
 func (st *askReceiptStore) Load(ctx context.Context) ([]flow.Event, error) {
 	if st.blockLoad {
-		return nil, errors.New("receipt store is temporarily unreadable")
+		return nil, errSlackReceiptRead
 	}
 	return st.Store.Load(ctx)
 }
 
 func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
-	if len(events) != 1 || events[0].Type != flow.EvSlackAskMessage {
+	if len(events) != 1 || (events[0].Type != flow.EvSlackAskMessage && events[0].Type != flow.EvSlackDigestSent) {
 		return st.Store.Append(ctx, events)
 	}
 	st.receiptAppends++
@@ -35,7 +38,7 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 		return nil, store.ErrDuplicateID
 	case "empty":
 		return nil, nil
-	case "wrong sequence", "wrong actor", "wrong type", "wrong ID", "wrong payload", "unexpected auth":
+	case "wrong sequence", "wrong time", "wrong actor", "wrong type", "wrong ID", "wrong payload", "unexpected auth":
 		stored, err := st.Store.Load(ctx)
 		if err != nil {
 			return nil, err
@@ -45,6 +48,8 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 		switch st.mode {
 		case "wrong sequence":
 			wrong.Seq++
+		case "wrong time":
+			wrong.At = wrong.At.Add(time.Nanosecond)
 		case "wrong actor":
 			wrong.Actor = "somebody-else"
 		case "wrong type":
@@ -75,7 +80,7 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 }
 
 func TestSlackAskReceiptAcknowledgement(t *testing.T) {
-	for _, mode := range []string{"append failed", "duplicate", "empty", "wrong sequence", "wrong actor", "wrong type", "wrong ID", "wrong payload",
+	for _, mode := range []string{"append failed", "duplicate", "empty", "wrong sequence", "wrong time", "wrong actor", "wrong type", "wrong ID", "wrong payload",
 		"unexpected auth", "conflicting tail", "lost acknowledgement", "lost acknowledgement and read"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()

@@ -164,8 +164,9 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 
 type ReviewConfig struct {
 	flow.PartialReviewSettings
-	invalidQuiet bool
-	emptyTrust   bool
+	invalidQuiet        bool
+	invalidHoldAskAfter bool
+	emptyTrust          bool
 }
 
 type reviewWire struct {
@@ -173,6 +174,7 @@ type reviewWire struct {
 	ChangesRequested    *bool             `json:"changes_requested"`
 	Command             *string           `json:"fix_command"`
 	Quiet               *string           `json:"quiet_period"`
+	HoldAskAfter        *string           `json:"hold_ask_after"`
 	Trust               json.RawMessage   `json:"trust"`
 	TrustedBots         *[]string         `json:"trusted_bots"`
 	RequiredAIReviewers *[]string         `json:"required_ai_reviewers"`
@@ -204,6 +206,15 @@ func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 			partial.QuietSeconds = &seconds
 		}
 	}
+	if wire.HoldAskAfter != nil {
+		duration, err := time.ParseDuration(*wire.HoldAskAfter)
+		if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
+			config.invalidHoldAskAfter = true
+		} else {
+			seconds := int(duration / time.Second)
+			partial.HoldAskAfterSeconds = &seconds
+		}
+	}
 	if len(wire.Trust) > 0 {
 		var trust string
 		if err := json.Unmarshal(wire.Trust, &trust); err != nil {
@@ -231,6 +242,9 @@ func (config *ReviewConfig) check(issues *validation.Issues, path string) {
 		return
 	}
 	if config.invalidQuiet && issues.Add(path+".quiet_period", fmt.Errorf("invalid review quiet_period")) {
+		return
+	}
+	if config.invalidHoldAskAfter && issues.Add(path+".hold_ask_after", fmt.Errorf("invalid review hold_ask_after")) {
 		return
 	}
 	if config.emptyTrust && issues.Add(path+".trust", fmt.Errorf("empty review trust list")) {

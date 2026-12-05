@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-func (d *decider) ownerDriver(it *Item, actor string, auth *EventAuth, granted, selfClaim bool) (string, bool) {
+func (d *decider) ownerDriver(it *Item, actor string, auth *EventAuth, granted, selfClaim, requestVerified bool) (string, bool) {
 	ws := d.s.Workstreams[it.Workstream]
 	if ws.OwnerOnClaimSetting() != "driver" || !it.OwnerFromSource || it.OwnerDriven || actor == "" || !ValidIdentity(actor) || actor == it.Owner {
 		return "", false
@@ -38,7 +38,11 @@ func (d *decider) ownerDriver(it *Item, actor string, auth *EventAuth, granted, 
 		return "", false
 	}
 	if !slices.Contains(ws.Owners, actor) && !d.cfg.isOperator(actor) {
-		return "", false
+		if !d.cfg.SignIn || !requestVerified || !slices.ContainsFunc(d.s.WorkstreamMembers(d.cfg, it.Workstream), func(member MemberView) bool {
+			return member.Active && member.Actor == actor
+		}) {
+			return "", false
+		}
 	}
 	return actor, true
 }

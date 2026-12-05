@@ -287,6 +287,7 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 			d.withdrawApproval(sl, headSHA)
 		}
 		d.closeReviewAsks(sl.ID, reason)
+		d.closeReplyAsks(sl.ID, reason)
 		d.emit(EvPRReworkRequested, request)
 		return nil
 	})

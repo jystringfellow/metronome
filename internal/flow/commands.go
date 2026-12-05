@@ -52,6 +52,9 @@ func ValidWorkstreamName(name string) bool { return workstreamName.MatchString(n
 func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot create a workstream")
 	}
@@ -236,6 +239,17 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	return items, nil
 }
 
+func backlogPositions(items []BacklogItem) (map[string]int, error) {
+	positions := make(map[string]int, len(items))
+	for index, item := range items {
+		if positions[item.Ref] != 0 {
+			return nil, fail(CodeInvalid, "repeated backlog ref %q", item.Ref)
+		}
+		positions[item.Ref] = index + 1
+	}
+	return positions, nil
+}
+
 func checkSourceField(ref, name, value string) error {
 	if utf8.RuneCountInString(value) > 200 || strings.ContainsFunc(value, unicode.IsControl) {
 		return fail(CodeInvalid, "backlog item %q %s must be at most 200 characters without control characters", ref, name)
@@ -274,6 +288,9 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if source != "" {
 		ws := e.state.Workstreams[workstream]
 		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
@@ -296,12 +313,9 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		if err != nil {
 			return err
 		}
-		positions := map[string]int{}
-		for i, bi := range items {
-			if positions[bi.Ref] != 0 {
-				return fail(CodeInvalid, "repeated backlog ref %q", bi.Ref)
-			}
-			positions[bi.Ref] = i + 1
+		positions, err := backlogPositions(items)
+		if err != nil {
+			return err
 		}
 		items, err = d.prepareDependencies(workstream, source, items, true)
 		if err != nil {
@@ -589,7 +603,7 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 		}
 		approver := it.Owner
-		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false); ok {
+		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false, VerifiedAuth(ctx) != nil); ok {
 			d.changeOwner(it, driver, false, true)
 			approver = driver
 		}
@@ -975,6 +989,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		if err := e.reconcileSlackReceipt(ctx); err != nil {
+			return Result{}, err
+		}
 		if flag := e.state.Flags[flagID]; flag != nil && flag.Subject.Kind == SubjectItem {
 			if item := e.state.Items[flag.Subject.ID]; item != nil && item.ReleaseSignoff == flagID {
 				return Result{}, fail(CodeForbidden, "a run token cannot sign off releases")
@@ -1011,6 +1028,9 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 	}
 	if f.Ask == AskReview {
 		return fail(CodeConflict, "review asks close themselves when human review is no longer needed")
+	}
+	if f.Ask == AskReply {
+		return fail(CodeConflict, "%s", ReplyAskRefusal)
 	}
 	if f.Subject.Kind == SubjectItem {
 		if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
@@ -1355,6 +1375,7 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 			reason = "PR head changed"
 		}
 		d.closeReviewAsks(sl.ID, reason)
+		d.closeReplyAsks(sl.ID, reason)
 		d.emit(EvPROpened, opened)
 		if sl.Status == SliceApproved {
 			d.withdrawApproval(sl, headSHA)
@@ -1378,6 +1399,7 @@ func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, slic
 		}
 		if !success {
 			d.closeReviewAsks(sl.ID, "PR checks failed")
+			d.closeReplyAsks(sl.ID, "PR checks failed")
 		}
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success, Ready: success && ready})
 		return nil
@@ -1501,6 +1523,11 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 		if !sl.PR.ChecksGreen {
 			return fail(CodeConflict, "slice %s has no green checks on %s", sl.ID, sl.PR.HeadSHA)
 		}
+		reason := "slice moved into review"
+		if gen != nil {
+			reason = noUnansweredReviewThread
+		}
+		d.closeReplyAsks(sl.ID, reason)
 		d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
 		return nil
 	})
@@ -1600,6 +1627,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		}
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
 		d.closeReviewAsks(sl.ID, "PR merged")
+		d.closeReplyAsks(sl.ID, "PR merged")
 		switch sl.Status {
 		case SlicePROpen, SliceInReview, SliceApproved:
 			if pr.HeadSHA != "" && pr.HeadSHA != sl.PR.HeadSHA {
@@ -1832,6 +1860,7 @@ func (d *decider) tick() {
 		if !parked[sl.ID] {
 			parked[sl.ID] = true
 			d.closeReviewAsks(sl.ID, "slice parked")
+			d.closeReplyAsks(sl.ID, "slice parked")
 			d.emit(EvSliceParked, sliceRef{SliceID: sl.ID})
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "slice parked")
 		}
@@ -1884,6 +1913,14 @@ func (d *decider) tick() {
 		}
 	}
 	for _, f := range sortedFlags(d.s) {
+		if !f.Closed && f.Ask == AskReply {
+			sl := d.s.Slices[f.Subject.ID]
+			if sl == nil || sl.Status != SlicePROpen || sl.ReviewHold == nil {
+				d.closeReplyAsks(f.Subject.ID, "slice left pr_open")
+			} else if d.s.Workstreams[sl.Workstream].ReviewSettings().HoldAskAfterSeconds == 0 {
+				d.closeReplyAsks(sl.ID, holdAsksTurnedOff)
+			}
+		}
 		if d.closedFlags[f.ID] || !f.answerTimedOut(d.now) {
 			continue
 		}
@@ -1929,7 +1966,7 @@ func (d *decider) tick() {
 
 func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string) {
 	var timeout time.Time
-	if ask != AskReview {
+	if ask != AskReview && ask != AskReply {
 		timeout = d.now.Add(d.cfg.AskTimeout)
 	}
 	d.emit(EvFlagRaised, flagRaised{

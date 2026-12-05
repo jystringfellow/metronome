@@ -43,6 +43,15 @@ type Board struct {
 	ReviewReads  map[string]BoardReviewRead `json:"review_reads"`
 }
 
+func (b Board) ItemOwner(itemID string) string {
+	for _, item := range b.Items {
+		if item.ID == itemID {
+			return item.Owner
+		}
+	}
+	return ""
+}
+
 type BoardProposal struct {
 	Source       string `json:"source"`
 	HandProposer string `json:"hand_proposer,omitempty"`
@@ -306,15 +315,16 @@ type server struct {
 	eng         *flow.Engine
 	health      *supervise.Health
 	reviews     ReviewReader
+	sources     SourceReader
 	reviewReads *reviewReadStore
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	return handler(eng, nil, nil, nil, newReviewReadStore())
+	return handler(eng, nil, nil, nil, newReviewReadStore(), nil)
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore) http.Handler {
-	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads}
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader) http.Handler {
+	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources}
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
@@ -557,6 +567,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/github/review-hold-cleared", command(func(r *http.Request, c call, req flow.ClearReviewHoldRequest) (flow.Result, error) {
 		return eng.ClearReviewHold(r.Context(), c.actor, req.RequestID(), req)
+	}))
+	mux.HandleFunc("POST /v1/github/hold-ask", command(func(r *http.Request, c call, req flow.HoldAskRequest) (flow.Result, error) {
+		return eng.HoldAskNeeded(r.Context(), c.actor, req.RequestID(), req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {

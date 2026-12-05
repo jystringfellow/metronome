@@ -9,11 +9,14 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-type HeldReview struct{ Kind, Reason string }
+type HeldReview struct {
+	Kind, Reason string
+	Ownerless    bool
+}
 
 func (res *PollResult) reviewHeld(sl flow.Slice) {
 	if hold := sl.ReviewHold; hold != nil {
-		res.Held[sl.ID] = HeldReview{hold.Kind, hold.Reason}
+		res.Held[sl.ID] = HeldReview{Kind: hold.Kind, Reason: hold.Reason}
 	} else {
 		delete(res.Held, sl.ID)
 	}
@@ -24,7 +27,7 @@ func matchesReviewHoldPR(sl flow.Slice, snap *Snapshot) bool {
 }
 
 func (p Poller) observeReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
-	current, err := p.currentSlice(ctx, sl.ID)
+	current, board, err := p.currentSliceBoard(ctx, sl.ID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
@@ -38,10 +41,11 @@ func (p Poller) observeReviewHold(ctx context.Context, sl flow.Slice, snap *Snap
 	}
 	read.pinHold(current)
 	p.readActivity(ctx, snap, read, readFull)
-	verdict, err := ReviewSettled(settings, current, snap, read, p.canWrite(ctx, snap.Repo, res))
+	owner := board.ItemOwner(current.ItemID)
+	verdict, err := ReviewSettled(settings, current, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(current, snap, read, err, res)
 	if verdict.Readiness != ReadinessReady {
-		p.recordReviewBlocker(ctx, current, snap, settings, read, verdict, res)
+		p.recordReviewBlocker(ctx, current, owner, snap, settings, read, verdict, res)
 	}
 }
 
@@ -52,7 +56,7 @@ func (p Poller) reportHoldScanError(sl flow.Slice, snap *Snapshot, read *Activit
 	}
 }
 
-func (p Poller) recordReviewBlocker(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, verdict HumanReviewResult, res *PollResult) {
+func (p Poller) recordReviewBlocker(ctx context.Context, sl flow.Slice, owner string, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, verdict HumanReviewResult, res *PollResult) {
 	if read.captureWriteFailed || read.stage == readNone {
 		return
 	}
@@ -61,7 +65,7 @@ func (p Poller) recordReviewBlocker(ctx context.Context, sl flow.Slice, snap *Sn
 	var activityHead string
 	if reason == flow.ReviewThreadsReason || reason == flow.ReviewPendingReason {
 		var err error
-		threads, err = UnansweredThreads(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+		threads, err = UnansweredThreads(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 		if err != nil {
 			p.reportHoldScanError(sl, snap, read, err, res)
 			reason = "review permission unavailable"
@@ -83,11 +87,40 @@ func (p Poller) writeReviewHold(ctx context.Context, sl flow.Slice, gen int, act
 	}
 	if req.Matches(sl.ReviewHold) {
 		res.reviewHeld(sl)
+	} else {
+		out, ok := p.postReviewHold(ctx, sl.ID, "review-hold", req.RequestID(), req, res)
+		if !ok {
+			return
+		}
+		res.Held[sl.ID] = HeldReview{Kind: kind, Reason: reason}
+		for _, event := range out.Events {
+			if event.Type == flow.EvReviewHoldRecorded {
+				req.Gen++
+			}
+		}
+	}
+	if kind != flow.ReviewHoldThreads {
 		return
 	}
-	if p.postReviewHold(ctx, sl.ID, "review-hold", req.RequestID(), req, res) {
-		res.Held[sl.ID] = HeldReview{kind, reason}
+	current, board, err := p.currentSliceBoard(ctx, sl.ID)
+	if err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		return
 	}
+	res.readItemOwners(board)
+	res.reviewHeld(current)
+	if current.ReviewHoldGen != req.Gen || !req.Matches(current.ReviewHold) {
+		res.Notes = append(res.Notes, sl.ID+": hold-ask: "+flow.ReviewHoldGenerationConflict)
+		return
+	}
+	if len(current.ReplyAsks) != 0 {
+		return
+	}
+	if owner, known := res.itemOwners[current.ItemID]; known && owner == "" {
+		return
+	}
+	ask := flow.HoldAskRequest{ReviewHoldTarget: req.ReviewHoldTarget, AfterAskID: current.LastReplyAskID}
+	p.postReviewHold(ctx, sl.ID, "hold-ask", ask.RequestID(), ask, res)
 }
 
 func (p Poller) endReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) bool {
@@ -135,13 +168,13 @@ func (p Poller) endReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot
 		ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: sl.ID, Repo: hold.Repo, Number: hold.Number, Head: hold.Head, Gen: sl.ReviewHoldGen},
 		ObservedState:    state, Reason: flow.ReviewHoldClearReason(state),
 	}
-	if p.postReviewHold(ctx, sl.ID, "review-hold-cleared", req.RequestID(), req, res) {
+	if _, ok := p.postReviewHold(ctx, sl.ID, "review-hold-cleared", req.RequestID(), req, res); ok {
 		delete(res.Held, sl.ID)
 	}
 	return true
 }
 
-func (p Poller) postReviewHold(ctx context.Context, sliceID, command, requestID string, req any, res *PollResult) bool {
+func (p Poller) postReviewHold(ctx context.Context, sliceID, command, requestID string, req any, res *PollResult) (flow.Result, bool) {
 	var out flow.Result
 	if err := p.Client.Post(ctx, "/v1/github/"+command, requestID, req, &out); err != nil {
 		message := sliceID + ": " + command + ": " + err.Error()
@@ -151,10 +184,10 @@ func (p Poller) postReviewHold(ctx context.Context, sliceID, command, requestID 
 		} else {
 			res.Errors = append(res.Errors, message)
 		}
-		return false
+		return out, false
 	}
 	if !out.Duplicate {
 		res.Holds = append(res.Holds, out.Events...)
 	}
-	return true
+	return out, true
 }
