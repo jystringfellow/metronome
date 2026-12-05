@@ -27,7 +27,7 @@ func matchesReviewHoldPR(sl flow.Slice, snap *Snapshot) bool {
 }
 
 func (p Poller) observeReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
-	current, board, err := p.currentSliceBoard(ctx, sl.ID)
+	current, board, err := p.cachedSliceBoard(ctx, res, sl.ID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
@@ -88,6 +88,14 @@ func (p Poller) writeReviewHold(ctx context.Context, sl flow.Slice, gen int, act
 	if req.Matches(sl.ReviewHold) {
 		res.reviewHeld(sl)
 	} else {
+		current, ok := p.preflight(ctx, sl, res)
+		if !ok {
+			return
+		}
+		if req.Matches(current.ReviewHold) {
+			res.reviewHeld(current)
+			return
+		}
 		out, ok := p.postReviewHold(ctx, sl.ID, "review-hold", req.RequestID(), req, res)
 		if !ok {
 			return
@@ -102,7 +110,7 @@ func (p Poller) writeReviewHold(ctx context.Context, sl flow.Slice, gen int, act
 	if kind != flow.ReviewHoldThreads {
 		return
 	}
-	current, board, err := p.currentSliceBoard(ctx, sl.ID)
+	current, board, err := p.cachedSliceBoard(ctx, res, sl.ID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
@@ -120,12 +128,16 @@ func (p Poller) writeReviewHold(ctx context.Context, sl flow.Slice, gen int, act
 		return
 	}
 	ask := flow.HoldAskRequest{ReviewHoldTarget: req.ReviewHoldTarget, AfterAskID: current.LastReplyAskID}
+	fresh, ok := p.preflight(ctx, current, res)
+	if !ok || fresh.ReviewHoldGen != req.Gen || !req.Matches(fresh.ReviewHold) || len(fresh.ReplyAsks) != 0 || fresh.LastReplyAskID != current.LastReplyAskID {
+		return
+	}
 	p.postReviewHold(ctx, sl.ID, "hold-ask", ask.RequestID(), ask, res)
 }
 
 func (p Poller) endReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) bool {
 	hold := sl.ReviewHold
-	current, err := p.currentSlice(ctx, sl.ID)
+	current, err := p.cachedSlice(ctx, res, sl.ID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return false
@@ -176,7 +188,7 @@ func (p Poller) endReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot
 
 func (p Poller) postReviewHold(ctx context.Context, sliceID, command, requestID string, req any, res *PollResult) (flow.Result, bool) {
 	var out flow.Result
-	if err := p.Client.Post(ctx, "/v1/github/"+command, requestID, req, &out); err != nil {
+	if err := p.trackerPost(ctx, "/v1/github/"+command, requestID, req, &out, res); err != nil {
 		message := sliceID + ": " + command + ": " + err.Error()
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code == http.StatusConflict {

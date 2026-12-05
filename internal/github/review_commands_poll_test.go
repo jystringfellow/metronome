@@ -17,6 +17,7 @@ import (
 )
 
 type commandPoll struct {
+	handler http.Handler
 	t       *testing.T
 	clock   time.Time
 	engine  *flow.Engine
@@ -36,7 +37,11 @@ func (test *commandPoll) RoundTrip(request *http.Request) (*http.Response, error
 			w.WriteHeader(http.StatusInternalServerError)
 		})}).RoundTrip(request)
 	}
-	return (handlerTransport{api.Handler(test.engine)}).RoundTrip(request)
+	handler := test.handler
+	if handler == nil {
+		handler = api.Handler(test.engine)
+	}
+	return (handlerTransport{handler}).RoundTrip(request)
 }
 
 func newCommandPoll(t *testing.T, ready bool) *commandPoll {

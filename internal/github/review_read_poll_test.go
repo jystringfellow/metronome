@@ -180,6 +180,15 @@ func TestPollReportsOnlyAttemptedSnapshotReviews(t *testing.T) {
 					poll.poller.Source = reviewReadSource{Snapshot: poll.snap, GH: gh}
 				}
 			}
+			if mode == "full activity" || mode == "complete lister" {
+				poll.handler = api.Handler(poll.engine)
+				sl := slice(t, poll.engine)
+				req := api.ReviewReadRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, HeadSeenAt: sl.PR.HeadSeenAt,
+					Parts: []api.ReviewReadPart{{Part: "snapshot.reviews", Read: 100, Total: 101, Reason: "budget exhausted", ObservedAt: poll.clock.Add(-time.Second)}}}
+				if err := poll.poller.Client.Post(t.Context(), "/v1/github/review-read", "seed", req, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var parts []api.ReviewReadPart
 			poll.before = func(r *http.Request) {
 				if r.URL.Path == "/v1/github/review-read" {

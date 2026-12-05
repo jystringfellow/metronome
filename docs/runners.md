@@ -615,6 +615,11 @@ same-head approval recovery while review data is incomplete, but still records v
 Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.
 The CLI and web board show one "review data incomplete" note on the affected slice with the PR, parts, counts
 and reasons. The note raises no ask and changes no status; the CLI can show it alongside "ready to merge".
+The poller re-posts an attempted review-read part only when its incomplete counts or reason change or
+when a visible gap clears; timestamps alone do not cause posts. With concurrent pollers an older delayed
+incomplete observation can appear after another poller observes completion while no note is present.
+It remains until the first later eligible round that observes that part complete and sees the note;
+unattempted parts are left alone. A single poller reports or clears a gap within its eligible round.
 It clears as the missing parts are read or the PR generation changes, stops appearing once the slice is merged
 or its item is done, and is lost on server restart until the next poll reports it again.
 

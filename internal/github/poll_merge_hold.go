@@ -85,8 +85,8 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 	}) {
 		return
 	}
-	var board api.Board
-	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
+	board, err := p.roundBoard(ctx, res)
+	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		for _, sl := range initial.Slices {
 			if _, followed := res.mergeObservations[sl.ID]; followed {
@@ -247,11 +247,11 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 			review = flow.DefaultReviewSettings()
 		}
 		if sl.MergeAsk != nil || (!obs.read.Truncated && obs.snap.readyToMerge(sl.Approvers)) {
-			p.recordMergeReadiness(ctx, sl.ID, obs.snap, review, &obs.read, res)
+			p.recordMergeReadiness(ctx, sl.ID, obs.snap, review, &obs.read, true, res)
 		}
 	}
-	var final api.Board
-	if err := p.Client.Get(ctx, "/v1/board", &final); err != nil {
+	final, err := p.roundBoard(ctx, res)
+	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
 	}
@@ -259,6 +259,28 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 }
 
 func (p Poller) recordMergeHold(ctx context.Context, sl flow.Slice, blocker *flow.Slice, reason string, res *PollResult) bool {
+	current, ok := p.preflight(ctx, sl, res)
+	if !ok || current.Version != sl.Version {
+		return false
+	}
+	if blocker != nil {
+		// A hold depends on two recorded PRs. Fence the blocker as well as the
+		// target, then check the target again in that same dependency view.
+		if _, ok := p.preflight(ctx, *blocker, res); !ok {
+			return false
+		}
+		latest, _, err := boardSlice(res.round.board, sl.ID)
+		if err != nil || !sameRecordedPR(current, latest) || current.Status != latest.Status || current.Version != latest.Version {
+			return false
+		}
+		current = latest
+		for _, ws := range res.round.board.Workstreams {
+			if ws.Name == sl.Workstream && !ws.Merge.LandOlderFirst {
+				return false
+			}
+		}
+	}
+	sl = current
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, SliceVersion: sl.Version, Reason: reason}
 	event := "merge-hold-lifted"
 	if blocker != nil {
@@ -266,15 +288,27 @@ func (p Poller) recordMergeHold(ctx context.Context, sl flow.Slice, blocker *flo
 		req.WaitsOnSlice, req.WaitsOnPR = blocker.ID, blocker.PR.Number
 	}
 	id := fmt.Sprintf("github:%s:%s#%d:%s:%s:%s", sl.ID, sl.PR.Repo, sl.PR.Number, event, sl.PR.HeadSHA, res.pollID)
-	_, ok := p.recordActions(ctx, []Action{{Event: event, RequestID: id, Request: req}}, res)
+	_, ok = p.recordActions(ctx, []Action{{Event: event, RequestID: id, Request: req}}, res)
 	return ok
 }
 
-func (p Poller) withdrawMergeAsk(ctx context.Context, sl flow.Slice, reason string, res *PollResult) {
+func mergeAskWithdrawal(sl flow.Slice, reason string) *Action {
 	if sl.MergeAsk == nil || sl.PR == nil {
-		return
+		return nil
 	}
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, AfterAskID: sl.MergeAsk.ID, Reason: reason}
 	id := fmt.Sprintf("github:%s:%s#%d:merge-unready:%s", sl.ID, sl.PR.Repo, sl.PR.Number, sl.MergeAsk.ID)
-	p.recordActions(ctx, []Action{{Event: "merge-ready", RequestID: id, Request: req}}, res)
+	return &Action{Event: "merge-ready", RequestID: id, Request: req}
+}
+
+func (p Poller) withdrawMergeAsk(ctx context.Context, sl flow.Slice, reason string, res *PollResult) {
+	action := mergeAskWithdrawal(sl, reason)
+	if action == nil {
+		return
+	}
+	current, ok := p.preflight(ctx, sl, res)
+	if !ok || current.MergeAsk == nil || current.MergeAsk.ID != sl.MergeAsk.ID {
+		return
+	}
+	p.recordActions(ctx, []Action{*action}, res)
 }
