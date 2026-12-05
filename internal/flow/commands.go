@@ -239,6 +239,17 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 	return items, nil
 }
 
+func backlogPositions(items []BacklogItem) (map[string]int, error) {
+	positions := make(map[string]int, len(items))
+	for index, item := range items {
+		if positions[item.Ref] != 0 {
+			return nil, fail(CodeInvalid, "repeated backlog ref %q", item.Ref)
+		}
+		positions[item.Ref] = index + 1
+	}
+	return positions, nil
+}
+
 func checkSourceField(ref, name, value string) error {
 	if utf8.RuneCountInString(value) > 200 || strings.ContainsFunc(value, unicode.IsControl) {
 		return fail(CodeInvalid, "backlog item %q %s must be at most 200 characters without control characters", ref, name)
@@ -302,12 +313,9 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		if err != nil {
 			return err
 		}
-		positions := map[string]int{}
-		for i, bi := range items {
-			if positions[bi.Ref] != 0 {
-				return fail(CodeInvalid, "repeated backlog ref %q", bi.Ref)
-			}
-			positions[bi.Ref] = i + 1
+		positions, err := backlogPositions(items)
+		if err != nil {
+			return err
 		}
 		items, err = d.prepareDependencies(workstream, source, items, true)
 		if err != nil {

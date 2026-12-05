@@ -102,6 +102,7 @@ Workstreams:
   workstream members list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
+  source adopt WORKSTREAM NAME [--dry-run] [--json] REF...
   dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--param KEY=VALUE ... | --no-params]
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
@@ -348,6 +349,14 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if len(rest) == 0 {
 		global.Usage()
 		return 2
+	}
+	if len(rest) >= 2 && rest[0] == "source" && rest[1] == "adopt" {
+		var keyed bool
+		global.Visit(func(option *flag.Flag) { keyed = keyed || option.Name == "request-id" })
+		if keyed {
+			fmt.Fprintln(errOut, "source adoption does not accept --request-id")
+			return 2
+		}
 	}
 	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
@@ -688,6 +697,7 @@ func (a *app) serve(ctx context.Context) error {
 	loopCtx := withServiceLifetime(ctx)
 	stored := &storedLoops{app: a, registry: registry, super: serveSuperviseNew(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens}
 	changed := stored.reconcile(eng)
+	svc.Sources(stored.readSource)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
 	go func() {
@@ -2130,17 +2140,25 @@ func newFlags(name string) *flag.FlagSet {
 	return fs
 }
 
-func parse(fs *flag.FlagSet, args []string, positional int) error {
+func positionalArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for len(args) > 0 {
 		if err := fs.Parse(args); err != nil {
-			return usagef("%v", err)
+			return nil, usagef("%v", err)
 		}
 		args = fs.Args()
 		if len(args) > 0 {
 			pos = append(pos, args[0])
 			args = args[1:]
 		}
+	}
+	return pos, nil
+}
+
+func parse(fs *flag.FlagSet, args []string, positional int) error {
+	pos, err := positionalArgs(fs, args)
+	if err != nil {
+		return err
 	}
 	if positional == -1 && len(pos) > 1 {
 		return usagef("want at most one argument")

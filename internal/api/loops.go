@@ -129,6 +129,7 @@ func registerLoopRoutes[S, P any](mux *routeMux, kind string,
 
 func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
+	mux.HandleFunc("POST /v1/workstreams/{name}/sources/{loop}/adopt", s.adoptSource)
 	const owners = "/v1/workstreams/{name}/owners"
 	mux.HandleFunc("GET "+owners, managementRead(eng, func(ws *flow.Workstream) OwnersResponse {
 		return OwnersResponse{Owners: append([]string{}, ws.Owners...)}

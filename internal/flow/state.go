@@ -146,6 +146,9 @@ type Item struct {
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`
 	HandProposer   string `json:"-"`
+
+	sourceAdoptedSeq int64
+	takeoverSeq      int64
 }
 
 func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
@@ -407,6 +410,7 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 type State struct {
 	defaults    *settingDefaults
 	byRef       map[string]string
+	adoptedFrom map[sourceProvenance]map[string]int64
 	Publishers  map[string]PublisherCursor `json:"-"`
 	Workstreams map[string]*Workstream     `json:"workstreams"`
 	Items       map[string]*Item           `json:"items"`
@@ -441,6 +445,7 @@ func NewState() *State {
 	return &State{
 		defaults:       defaults,
 		byRef:          map[string]string{},
+		adoptedFrom:    map[sourceProvenance]map[string]int64{},
 		Publishers:     map[string]PublisherCursor{},
 		Workstreams:    map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, defaults: defaults}},
 		Items:          map[string]*Item{},

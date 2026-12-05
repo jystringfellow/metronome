@@ -116,6 +116,11 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	collection := kind + "s"
 	fs := newFlags(kind + " " + action)
 	switch action {
+	case "adopt":
+		if kind != "source" {
+			return usagef("only stored sources support adoption")
+		}
+		return a.adoptSource(ctx, fs, args)
 	case "list":
 		asJSON := fs.Bool("json", false, "")
 		if err := parse(fs, args, 1); err != nil {
@@ -210,6 +215,48 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		return usagef("%s", err)
 	}
 	return a.post(ctx, path, spec)
+}
+
+func (a *app) adoptSource(ctx context.Context, fs *flag.FlagSet, args []string) error {
+	dryRun := fs.Bool("dry-run", false, "")
+	asJSON := fs.Bool("json", false, "")
+	pos, err := positionalArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 3 {
+		return usagef("usage: source adopt WORKSTREAM NAME [--dry-run] [--json] REF...")
+	}
+	path := workstreamPath(pos[0]) + "/sources/" + url.PathEscape(pos[1]) + "/adopt"
+	var result flow.SourceAdoptResult
+	if err := a.client.Post(ctx, path, "", api.SourceAdoptRequest{Refs: pos[2:], DryRun: *dryRun}, &result); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.out, result)
+	}
+	for _, move := range result.Moves {
+		action := "adopted"
+		if result.DryRun {
+			action = "would adopt"
+		}
+		if move.Unchanged {
+			action = "unchanged"
+		}
+		from := move.FromSource
+		if from == "" {
+			from = "legacy"
+		}
+		if move.FromTargetID != "" {
+			from += "/" + move.FromTargetID
+		}
+		to := move.Source
+		if move.SourceTargetID != "" {
+			to += "/" + move.SourceTargetID
+		}
+		fmt.Fprintf(a.out, "%s %s (%s): %s -> %s\n", action, move.Ref, move.ItemID, from, to)
+	}
+	return nil
 }
 
 func (a *app) dispatcherStatusCommand(ctx context.Context, action string, fs *flag.FlagSet, args []string) error {

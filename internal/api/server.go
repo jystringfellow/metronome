@@ -312,15 +312,16 @@ type server struct {
 	eng         *flow.Engine
 	health      *supervise.Health
 	reviews     ReviewReader
+	sources     SourceReader
 	reviewReads *reviewReadStore
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	return handler(eng, nil, nil, nil, newReviewReadStore())
+	return handler(eng, nil, nil, nil, newReviewReadStore(), nil)
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore) http.Handler {
-	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads}
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader) http.Handler {
+	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources}
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))

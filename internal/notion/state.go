@@ -17,10 +17,11 @@ const maxEntries = 1000
 const maxRing = 20
 
 type entry struct {
-	Seq    int64  `json:"q"`
-	Status string `json:"s,omitempty"`
-	Base   string `json:"b,omitempty"`
-	Target string `json:"t,omitempty"`
+	Adopted int64  `json:"a,omitempty"`
+	Seq     int64  `json:"q"`
+	Status  string `json:"s,omitempty"`
+	Base    string `json:"b,omitempty"`
+	Target  string `json:"t,omitempty"`
 }
 
 type acknowledgement struct {
@@ -73,7 +74,7 @@ func loadState(path, source string) (publishState, error) {
 	}
 	pending := 0
 	for key, page := range state.Pages {
-		if !validKey(key) || page.Seq < 0 || !validBaseline(page.Status) || !validBaseline(page.Base) ||
+		if !validKey(key) || page.Seq < 0 || page.Adopted < 0 || !validBaseline(page.Status) || !validBaseline(page.Base) ||
 			(page.Target == "" && page.Base != "") || (page.Target != "" && !hashPattern.MatchString(page.Target)) {
 			return state, fmt.Errorf("invalid Notion publisher page state")
 		}
@@ -138,7 +139,7 @@ func (s *publishState) put(key string, value entry) {
 func (s *publishState) acknowledge(seq int64, id, kind string) {
 	key := compactID(id)
 	if record := s.Pages[key]; record.Target != "" {
-		s.put(key, entry{Seq: seq, Status: record.Target})
+		s.put(key, entry{Seq: seq, Status: record.Target, Adopted: record.Adopted})
 	}
 	if len(s.Ring) == maxRing {
 		copy(s.Ring, s.Ring[1:])

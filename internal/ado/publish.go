@@ -113,11 +113,12 @@ func ProcessMapping(name string) (map[string]string, bool) {
 }
 
 type publishedItem struct {
-	State    string   `json:"state,omitempty"`
-	Baseline string   `json:"baseline,omitempty"`
-	Assigned string   `json:"assigned,omitempty"`
-	Linked   []string `json:"linked,omitempty"`
-	Taken    bool     `json:"taken,omitempty"`
+	AdoptedSeq int64    `json:"adopted_seq,omitempty"`
+	State      string   `json:"state,omitempty"`
+	Baseline   string   `json:"baseline,omitempty"`
+	Assigned   string   `json:"assigned,omitempty"`
+	Linked     []string `json:"linked,omitempty"`
+	Taken      bool     `json:"taken,omitempty"`
 }
 
 type publishState struct {
@@ -317,10 +318,15 @@ func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, o
 }
 
 func (az AZ) publishRecord(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, entry publishedItem, record flow.Transition, out, notes io.Writer) (WorkItem, publishedItem, error) {
+	if record.AdoptedSeq > 0 && record.AdoptedSeq != entry.AdoptedSeq {
+		entry = publishedItem{AdoptedSeq: record.AdoptedSeq}
+	}
 	if !entry.Taken && entry.Assigned == "" && record.Takeover != nil && includesFold(options.TakeAssigned, record.Takeover.Assignee) {
 		entry.Taken = true
-		entry.State = record.Takeover.State
-		entry.Baseline = "takeover"
+		if record.AdoptedSeq == 0 {
+			entry.State = record.Takeover.State
+			entry.Baseline = "takeover"
+		}
 	}
 	var ops []patchOp
 	var messages []string

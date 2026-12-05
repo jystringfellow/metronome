@@ -83,6 +83,41 @@ for items imported before this feature. A ref that belongs to another source or 
 over. Ref uniqueness, Ready capacity and WIP limits remain shared. Failed, invalid or superseded rounds
 sync nothing. Removing a source leaves its items and provenance intact.
 
+### Migrate open items to a stored source
+
+An instance operator can explicitly adopt listed refs from legacy intake, another stored source, or an old
+target of the same stored source. Create or update the destination source first. Quiesce the old paired
+publisher and wait for any in-flight writes before moving items: adoption does not cancel those writes.
+Stop standalone legacy publish streams for the workstream as well; they still see the unfiltered history.
+
+```sh
+metronome source adopt example incoming --dry-run 'acme/app#7' 'acme/app#8'
+metronome source adopt example incoming 'acme/app#7' 'acme/app#8'
+```
+
+Both commands run the destination's live query once. Every exact ref must be open in the workstream and
+present in a valid query result, even if the query reports a foreign claim or the ref already belongs to the
+destination. Adoption is all-or-nothing. Dry-run shows the moves without writing any Metronome events or
+advancing cursors. An unchanged repeat still checks the live query but writes nothing. Workstream ownership
+alone and run tokens do not authorize adoption; `--request-id` and `Idempotency-Key` are not accepted.
+Use `--json` for the ordered moves, the preview indicator, and any committed event receipts (target IDs
+are shown instead of connector configuration). The API is `POST /v1/workstreams/{name}/sources/{loop}/adopt`
+with `{"refs":["acme/app#7"],"dry_run":true}`; omit `dry_run` to apply the moves.
+
+The item keeps its identity, history, dependencies and held work. The destination's next sync uses the
+usual Ready/shelved reconciliation and held-item notes. It can apply an explicit source owner change even
+while an item is held; a defaulted owner does not change ownership. The pair publishes only transitions
+after adoption, establishing a fresh live status baseline for that ref without resetting other refs. An old
+Azure takeover snapshot stays on the item but does not carry to the new pair. A fresh allow-listed takeover
+(for example on restore) still protects assignment and claim-time State; later mapped State writes start
+from live State rather than the takeover snapshot.
+
+On its next nonempty publish batch, a Notion pair retires a pending status write for a departed page when
+the write's sequence is strictly older than the departure. This precedes processing any record, including
+when the page has already returned to the same pair and the next transition is for an unrelated page. The
+publisher does not read or patch the departed page to retire the write. Pending writes not superseded by a
+departure still use the ordinary recovery and halt rules.
+
 ### Built-in sources
 
 Select an operator-approved [connector profile](configuration.md#built-in-source-profiles) with the
@@ -513,6 +548,7 @@ same event; ask changes follow them.
 | `runner`, `branch` | Runner on claim; branch on submission. |
 | `ask` | On ask transitions: `id`, `type`, `question`, `owner`, and `answer` when answered. |
 | `takeover` | When captured, the frozen source `assignee` and `state` for the item at the time of the transition. |
+| `adopted_seq` | For adopted refs in paired batches, the latest adoption event's sequence. Older takeover snapshots are omitted. |
 
 | Transition | Meaning |
 | --- | --- |
@@ -549,6 +585,12 @@ done
 
 An actual source adapter should exit nonzero on a failed write, keep its own last-written values in the state
 file, and use repeat-safe source operations. Do not acknowledge partial work as complete.
+Custom paired publishers should reset only the matching entity's baseline when its nonzero `adopted_seq`
+changes. The publisher batch can include `adopted_away`, a map of ref to last departure sequence for that
+pair's intake target, restricted to departures after the pair's cursor. The child receives the same map as
+a JSON file at `METRONOME_PUBLISHER_ADOPTED_AWAY` (empty when absent). Before processing the batch, use the
+map to retire only matching obsolete pending targets whose recorded sequences precede the departure. Use the
+same entity identity as normal transition handling and persist cleanup even if a later transition fails.
 Custom publishers using a GitHub App get read-only tokens by default; publishers that write must set
 `github_permissions: write` or pass `--github-permissions write`.
 
