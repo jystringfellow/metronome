@@ -7,6 +7,12 @@ team_notify, publish and GitHub polling in a JSON file. Start the service with
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
 instances use `metronome serve --db-env METRONOME_DB --config instance.json` with a URL supplied securely.
 
+For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
+Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
+candidate replays the log and applies the instance file and owner seeds locally while external
+requests wait. The loops only start after successful startup; a failed startup wakes held requests
+with 503 and releases the writer lock. See [operations](operations.md) for rollout prerequisites.
+
 ```json
 {
   "version": 1,

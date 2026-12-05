@@ -1124,6 +1124,35 @@ Unverified (check):
 - Per-tool support for MCP, hooks, and background sessions in each tool above.
 - Whether any hosted policy-file approver can run advisory-only, report a tier, and fit data-retention constraints.
 
+### PostgreSQL writer handoff
+
+Several replicas are no longer out of scope for PostgreSQL handoff, but exactly one writer owns the
+instance. A standby does not preload state or run loops: it waits for the main session advisory lock,
+then cold-replays the log, applies configuration and seeds owners before admitting external traffic.
+SQLite and ordinary PostgreSQL opens retain their existing single-writer startup rules.
+
+Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
+marker), and `metronome-gate-v1:<schema>` (gate). A writer with positive drain takes the marker before
+main; append and schema setup take the exclusive transaction gate. A candidate takes the shared gate
+before establishing its read-only repeatable-read snapshot, checks the target schema and known event
+types, and verifies any main holder has the marker on the same PID before trying main. It releases the
+gate between attempts and repeats compatibility checks freshly under main before create-only setup.
+Advisory locks protect cooperating writers, not arbitrary ungated DDL. Future format changes require
+a durable gated compatibility barrier rejected by older candidates, including under main; a future
+`event_format_raised` event must reach the ordinary rule-matching path.
+
+Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
+ready after startup, and 503 draining or fenced. External requests wait through standby and takeover
+for up to `--standby-hold` (25s), before authentication; timeout or failed startup returns 503 with
+`Retry-After: 1`. The rollout client latency budget is 27s. With readiness measurement interval M,
+routing propagation P and overlap S, the supported routing condition is `P <= M + S` and `S < drain`.
+The default `--drain-delay` is 3s; a signal marks readiness draining immediately but serves ordinary
+requests during that interval. Parent cancellation does not add a drain. The shutdown budget is 15s
+after drain: stop HTTP admission, shut down HTTP (up to 5s), finish admitted handlers, cancel and join
+loops, close store admission, release main then marker, and close the session. Already admitted
+appends must finish, while queued appends after admission closes fail. Fencing preempts drain and
+exits nonzero. Board sign-in sessions and pending device flows are replica-local and do not transfer.
+
 ## 13. Build order and how to work
 
 Build order:

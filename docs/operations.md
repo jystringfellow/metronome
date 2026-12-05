@@ -156,10 +156,24 @@ The database role needs permission to create tables and write events in that sch
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
 
-Only one writer may hold the database/schema's advisory lock. A second instance refuses to start, so use
-a stop-then-start (Recreate) rollout, not overlapping replicas. If a connection is lost, Metronome reconnects
-and takes the lock again before accessing the log. If another writer holds the lock or the log sequence
-or schema version has changed, readiness fails and the instance refuses further writes. Restart it to replay the log.
+Schema setup and event append transactions acquire an exclusive transaction advisory gate, keyed by
+FNV-1a over `metronome-gate-v1:<schema>`. The gate serialises these operations with cooperating database
+sessions that take its shared counterpart; it is not a substitute for the exclusive writer lock.
+
+Only one writer may hold the database/schema's advisory lock. Ordinary startup still refuses a second
+writer. For overlapping PostgreSQL rollouts, `serve --standby` waits behind a handoff-capable writer:
+positive `--drain-delay` (default 3s) advertises a shared marker on the writer's lock session. The
+candidate takes the shared gate before checking the target schema, event types and holder marker,
+then tries the writer lock. After acquisition it rechecks compatibility and cold-replays before
+applying configuration and starting loops. Rollback requires a compatible schema and handoff-capable
+incumbent; use Recreate for legacy binaries. The gate does not protect against arbitrary ungated DDL.
+
+On SIGTERM readiness immediately reports draining and traffic continues for the drain delay. After
+drain, HTTP admission stops, HTTP shuts down, admitted handlers finish and loops cancel and join
+within the 15s shutdown budget before writer lock and marker release and connection close. An
+admitted append finishes; queued operations fail once store admission closes. A fenced writer
+cuts off new requests and exits nonzero, including during drain. Parent cancellation adds no drain.
+For routing requirements see [Kubernetes](kubernetes.md).
 
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
@@ -198,7 +212,11 @@ curl -i http://127.0.0.1:7340/readyz
 - `/readyz` returns 503 `{"status":"starting"}` during replay. After replay it checks that the event table
   is readable and returns 200 `{"status":"ready","last_seq":0}` (the sequence is zero for an empty log).
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
-- Other routes return 503 with `Retry-After: 1` until replay completes.
+- In standby mode `/readyz` reports 200 `standby` after compatibility and 200 `taking_over` during
+  cold replay and configuration. External requests wait up to `--standby-hold` (default 25s), then
+  return 503 with `Retry-After: 1` if startup is not complete. Shutdown or startup failure wakes
+  waiters with 503. Readiness reports 503 `draining` or `fenced` on those transitions. Without standby,
+  other routes return 503 with `Retry-After: 1` until replay completes.
 
 Supervised loop health is on the board. `/healthz` also includes aggregate [Slack ask counts](slack.md#ask-dms)
 after the first configured Slack pass; those counts do not change its liveness status.

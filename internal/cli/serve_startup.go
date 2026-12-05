@@ -55,6 +55,8 @@ func Main(ctx context.Context, argv []string, out, errOut io.Writer) int {
 }
 
 type serveStartup struct {
+	standby                            *bool
+	standbyHold, drainDelay            *time.Duration
 	fs                                 *flag.FlagSet
 	addr, dbPath, dbEnv, configPath    *string
 	tick                               *time.Duration
@@ -74,6 +76,9 @@ func parseServeFlags(args []string) *serveStartup {
 	startup.addr = fs.String("addr", "127.0.0.1:7340", "")
 	startup.tick = fs.Duration("tick", 30*time.Second, "")
 	startup.configPath = fs.String("config", "", "")
+	startup.standby = fs.Bool("standby", false, "wait for the PostgreSQL writer lock")
+	startup.standbyHold = fs.Duration("standby-hold", 25*time.Second, "maximum standby request hold")
+	startup.drainDelay = fs.Duration("drain-delay", 3*time.Second, "PostgreSQL signal drain delay")
 	startup.flagErr = parse(fs, args, 0)
 	return startup
 }

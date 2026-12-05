@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ var (
 	ErrInvalidPostgresURL = errors.New("invalid PostgreSQL connection string")
 	ErrLocked             = errors.New("another metronome instance holds the writer lock; only one writer runs")
 	ErrFenced             = errors.New("metronome lost its PostgreSQL writer lock and the event log may have changed; restart to replay")
+	ErrReleased           = errors.New("PostgreSQL writer lock released")
 )
 
 const postgresVersion = 2
@@ -31,9 +33,29 @@ type Postgres struct {
 	schema         string
 	lastSeq        int64
 	fenced, closed bool
+	marker         bool
+	released       atomic.Bool
+	fencedCh       chan struct{}
+	releaseOnce    sync.Once
+	releaseErr     error
 }
 
 func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
+	return OpenPostgresWriter(ctx, url, false)
+}
+
+func OpenPostgresWriter(ctx context.Context, url string, marker bool) (*Postgres, error) {
+	s, err := newPostgres(url, marker)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.connect(ctx, true); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func newPostgres(url string, marker bool) (*Postgres, error) {
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return nil, ErrInvalidPostgresURL
@@ -41,11 +63,16 @@ func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
 	config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
 		return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: time.Second}
 	}
-	s := &Postgres{config: config}
-	if err := s.connect(ctx, true); err != nil {
-		return nil, err
+	return &Postgres{config: config, marker: marker, fencedCh: make(chan struct{})}, nil
+}
+
+func (s *Postgres) Fenced() <-chan struct{} { return s.fencedCh }
+
+func (s *Postgres) setFenced() {
+	if !s.fenced {
+		s.fenced = true
+		close(s.fencedCh)
 	}
-	return s, nil
 }
 
 func (s *Postgres) Description() string {
@@ -80,6 +107,12 @@ func contextError(err error) error {
 	return context.DeadlineExceeded
 }
 
+func postgresLockKey(prefix, schema string) int64 {
+	key := fnv.New64a()
+	_, _ = key.Write([]byte(prefix + schema))
+	return int64(key.Sum64())
+}
+
 func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	conn, err := pgx.ConnectConfig(ctx, s.config.Copy())
 	if err != nil {
@@ -97,24 +130,27 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	}
 	if schema == nil {
 		if !initial {
-			s.fenced = true
+			s.setFenced()
 			return ErrFenced
 		}
 		return errors.New("PostgreSQL search_path has no current schema")
 	}
 	if !initial && *schema != s.schema {
-		s.fenced = true
+		s.setFenced()
 		return ErrFenced
 	}
-	key := fnv.New64a()
-	_, _ = key.Write([]byte("metronome:" + *schema))
 	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, int64(key.Sum64())).Scan(&locked); err != nil {
+	if s.marker {
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, postgresLockKey("metronome-handoff-v1:", *schema)); err != nil {
+			return postgresError("acquire handoff marker", err)
+		}
+	}
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, postgresLockKey("metronome:", *schema)).Scan(&locked); err != nil {
 		return postgresError("acquire writer lock", err)
 	}
 	if !locked {
 		if !initial {
-			s.fenced = true
+			s.setFenced()
 			return ErrFenced
 		}
 		return fmt.Errorf("%w (%s, schema %q)", ErrLocked, s.Description(), *schema)
@@ -122,9 +158,9 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	if _, err := conn.Exec(ctx, `SET search_path TO `+pgx.Identifier{*schema}.Sanitize()); err != nil {
 		return postgresError("set schema", err)
 	}
-	if err := setupPostgres(ctx, conn, initial); err != nil {
+	if err := setupPostgres(ctx, conn, *schema, initial); err != nil {
 		if errors.Is(err, ErrFenced) {
-			s.fenced = true
+			s.setFenced()
 		}
 		return err
 	}
@@ -133,7 +169,7 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 		return postgresError("read sequence", err)
 	}
 	if !initial && seq != s.lastSeq {
-		s.fenced = true
+		s.setFenced()
 		return ErrFenced
 	}
 	s.conn, s.schema, s.lastSeq = conn, *schema, seq
@@ -141,14 +177,22 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	return nil
 }
 
-func setupPostgres(ctx context.Context, conn *pgx.Conn, initial bool) error {
-	hasVersionTable, err := postgresRelationExists(ctx, conn, "metronome_schema")
+func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial bool) error {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return postgresError("begin schema migration", err)
+	}
+	defer rollbackPostgres(tx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, postgresLockKey("metronome-gate-v1:", schema)); err != nil {
+		return postgresError("acquire schema gate", err)
+	}
+	hasVersionTable, err := postgresRelationExists(ctx, tx, "metronome_schema")
 	if err != nil {
 		return err
 	}
 	var version int
 	if hasVersionTable {
-		if err := conn.QueryRow(ctx, `SELECT COALESCE(MAX(version),0) FROM metronome_schema`).Scan(&version); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(version),0) FROM metronome_schema`).Scan(&version); err != nil {
 			var pgErr *pgconn.PgError
 			if !initial && errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703") {
 				return ErrFenced
@@ -163,20 +207,15 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, initial bool) error {
 		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
 	if version == postgresVersion {
-		return nil
+		return postgresError("commit schema check", tx.Commit(ctx))
 	}
-	exists, err := postgresRelationExists(ctx, conn, "events")
+	exists, err := postgresRelationExists(ctx, tx, "events")
 	if err != nil {
 		return err
 	}
 	if exists && version != 1 {
 		return errors.New("PostgreSQL schema has an events table metronome did not create")
 	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return postgresError("begin schema migration", err)
-	}
-	defer rollbackPostgres(tx)
 	if !hasVersionTable {
 		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 			return postgresError("create schema version table", err)
@@ -197,13 +236,16 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, initial bool) error {
 	return postgresError("commit schema migration", tx.Commit(ctx))
 }
 
-func postgresRelationExists(ctx context.Context, conn *pgx.Conn, name string) (bool, error) {
+func postgresRelationExists(ctx context.Context, conn pgx.Tx, name string) (bool, error) {
 	var exists bool
 	err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1)`, name).Scan(&exists)
 	return exists, postgresError("check schema relation", err)
 }
 
 func (s *Postgres) ensure(ctx context.Context) error {
+	if s.released.Load() {
+		return ErrReleased
+	}
 	if s.fenced {
 		return ErrFenced
 	}
@@ -229,7 +271,7 @@ func (s *Postgres) checkSequence(ctx context.Context) error {
 		return postgresError("read sequence", err)
 	}
 	if seq != s.lastSeq {
-		s.fenced = true
+		s.setFenced()
 		return ErrFenced
 	}
 	return nil
@@ -242,10 +284,43 @@ func (s *Postgres) Ping(ctx context.Context) error {
 }
 
 func (s *Postgres) Close() error {
+	err := s.Release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
-	return postgresError("close", closePostgres(s.conn))
+	return errors.Join(err, postgresError("close", closePostgres(s.conn)))
+}
+
+func (s *Postgres) StopAdmission() { s.released.Store(true) }
+
+func (s *Postgres) Release() error {
+	s.StopAdmission()
+	s.releaseOnce.Do(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.conn == nil || s.conn.IsClosed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var unlocked bool
+		if err := s.conn.QueryRow(ctx, `SELECT pg_advisory_unlock($1)`, postgresLockKey("metronome:", s.schema)).Scan(&unlocked); err != nil {
+			s.releaseErr = postgresError("release writer lock", err)
+			return
+		}
+		if !unlocked {
+			s.releaseErr = ErrFenced
+			return
+		}
+		if s.marker {
+			if err := s.conn.QueryRow(ctx, `SELECT pg_advisory_unlock_shared($1)`, postgresLockKey("metronome-handoff-v1:", s.schema)).Scan(&unlocked); err != nil {
+				s.releaseErr = postgresError("release handoff marker", err)
+			} else if !unlocked {
+				s.releaseErr = errors.New("PostgreSQL handoff marker not held")
+			}
+		}
+	})
+	return s.releaseErr
 }
 
 func closePostgres(conn *pgx.Conn) error {
@@ -323,12 +398,15 @@ func (s *Postgres) append(ctx context.Context, events []flow.Event) ([]flow.Even
 		return nil, postgresError("begin append", err)
 	}
 	defer rollbackPostgres(tx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, postgresLockKey("metronome-gate-v1:", s.schema)); err != nil {
+		return nil, postgresError("acquire append gate", err)
+	}
 	var seq int64
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq),0) FROM events`).Scan(&seq); err != nil {
 		return nil, postgresError("read sequence", err)
 	}
 	if seq != s.lastSeq {
-		s.fenced = true
+		s.setFenced()
 		return nil, ErrFenced
 	}
 	var duplicate string

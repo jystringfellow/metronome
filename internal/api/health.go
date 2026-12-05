@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,11 @@ type Service struct {
 	reviews     atomic.Pointer[ReviewReader]
 	reviewReads *reviewReadStore
 	boardSessions
+	admission sync.Mutex
+	state     string
+	hold      time.Duration
+	wake      chan struct{}
+	inflight  sync.WaitGroup
 }
 
 type readyService struct {
@@ -47,7 +53,29 @@ func NewService(options ...AuthOptions) *Service {
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
 	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads)})
+	s.SetStatus("ready")
 }
+
+func (s *Service) StartStandby(hold time.Duration) {
+	s.admission.Lock()
+	defer s.admission.Unlock()
+	s.hold, s.state, s.wake = hold, "starting", make(chan struct{})
+}
+
+func (s *Service) SetStatus(status string) {
+	s.admission.Lock()
+	defer s.admission.Unlock()
+	if s.state == "fenced" || s.state == "stopped" {
+		return
+	}
+	s.state = status
+	if s.wake != nil && (status == "ready" || status == "stopped" || status == "fenced" || status == "draining") {
+		close(s.wake)
+		s.wake = nil
+	}
+}
+
+func (s *Service) WaitHandlers() { s.inflight.Wait() }
 
 func (s *Service) Bootstrap(eng *flow.Engine, store Pinger) {
 	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads)})
@@ -73,6 +101,44 @@ func (s *Service) Health(h *supervise.Health) {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	probe := (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/readyz" || r.URL.Path == "/healthz")
+	s.admission.Lock()
+	state, wake, hold := s.state, s.wake, s.hold
+	if probe && r.URL.Path == "/readyz" && state != "" && state != "ready" {
+		s.admission.Unlock()
+		code := http.StatusServiceUnavailable
+		if state == "standby" || state == "taking_over" {
+			code = http.StatusOK
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, code, map[string]string{"status": state})
+		return
+	}
+	if !probe && r.Context().Value(localRequest{}) != true && wake != nil {
+		s.admission.Unlock()
+		timer := time.NewTimer(hold)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+			writeStarting(w)
+			return
+		case <-wake:
+		}
+		s.admission.Lock()
+		state = s.state
+	}
+	if !probe && (state == "stopped" || state == "fenced") {
+		s.admission.Unlock()
+		writeStarting(w)
+		return
+	}
+	if !probe {
+		s.inflight.Add(1)
+		defer s.inflight.Done()
+	}
+	s.admission.Unlock()
 	if rejectReservedRequestID(w, r) {
 		return
 	}

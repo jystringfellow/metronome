@@ -110,7 +110,8 @@ or origin checks. For app-facing peer configuration and staging verification in 
 The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
 it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
 expiry, or at the next request after the actor loses their last eligible role. Sessions use one
-replica's memory, so a restart requires another sign-in. No refresh token is kept. `POST
+replica's memory, so a restart or standby takeover requires another sign-in. Pending device flows
+also do not transfer between replicas. No refresh token is kept. `POST
 /v1/session/sign-out` ends the local session without revoking the provider token.
 A successful re-sign-in replaces all existing local sessions identified by session cookies on the
 completing poll. Pending, expired, denied or ineligible attempts leave those sessions intact.

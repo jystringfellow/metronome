@@ -6,6 +6,15 @@ before a new one starts. PostgreSQL is the recommended hosted store and the char
 on a persistent volume is also supported. Neither the database server nor an identity provider is
 installed by the chart.
 
+The chart still uses Recreate in this slice. PostgreSQL supports opt-in standby handoff for a
+separately configured overlapping rollout: start the candidate with `--standby` behind a writer
+with positive `--drain-delay`. Route only after 200 readiness (`standby`, `taking_over` or `ready`),
+and remove a draining replica promptly. With probe measurement interval M, routing propagation P
+and overlap S, require `P <= M + S` and `S < drain` (default drain 3s). The default request hold is
+25s and the client latency budget is 27s. Allow termination grace greater than drain plus the 15s
+shutdown budget, with additional time for admitted writes to finish. Use only compatible,
+handoff-capable binaries for overlap and rollback; otherwise use Recreate.
+
 Use a published image version or digest. The examples use `1.4.2` as an illustrative version;
 replace it with a published version supporting the options you enable. By default the Service is private (ClusterIP), ingress is disabled,
 and no service account token is mounted. Enable [OIDC authentication](authentication.md) for a shared API.

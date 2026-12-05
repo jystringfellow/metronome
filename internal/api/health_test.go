@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/buildinfo"
@@ -17,6 +18,52 @@ import (
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestStandbyReadinessAndHold(t *testing.T) {
+	svc := api.NewService()
+	svc.StartStandby(time.Millisecond)
+	for _, state := range []struct {
+		name string
+		code int
+	}{{"starting", 503}, {"standby", 200}, {"taking_over", 200}} {
+		svc.SetStatus(state.name)
+		response := httptest.NewRecorder()
+		svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if response.Code != state.code || !strings.Contains(response.Body.String(), state.name) {
+			t.Fatalf("%s: %d %s", state.name, response.Code, response.Body.String())
+		}
+	}
+	response := httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/workstreams", nil))
+	if response.Code != 503 || response.Header().Get("Retry-After") != "1" {
+		t.Fatalf("hold timeout: %d %s", response.Code, response.Body.String())
+	}
+	db := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Bootstrap(eng, db)
+	svc.Ready(eng, db)
+	response = httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "ready") {
+		t.Fatalf("ready: %d %s", response.Code, response.Body.String())
+	}
+	svc.SetStatus("draining")
+	response = httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != 503 || !strings.Contains(response.Body.String(), "draining") {
+		t.Fatalf("draining: %d %s", response.Code, response.Body.String())
+	}
+	svc.SetStatus("fenced")
+	response = httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/workstreams", nil))
+	if response.Code != 503 {
+		t.Fatalf("fenced: %d", response.Code)
+	}
+	svc.WaitHandlers()
+}
 
 type unexpectedSlackKeyAuth struct{ t *testing.T }
 
