@@ -14,6 +14,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type commandPoll struct {
@@ -45,12 +46,16 @@ func newCommandPoll(t *testing.T, ready bool) *commandPoll {
 }
 
 func newCommandPollWithReviewDefaults(t *testing.T, ready bool, review flow.PartialReviewSettings) *commandPoll {
+	return newCommandPollWithStore(t, ready, review, store.NewMemory())
+}
+
+func newCommandPollWithStore(t *testing.T, ready bool, review flow.PartialReviewSettings, storage *store.Memory) *commandPoll {
 	t.Helper()
 	test := &commandPoll{t: t, clock: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	now := func() time.Time { return test.clock }
 	cfg := operatedConfig()
 	cfg.WorkstreamDefaults.Review = review
-	test.engine = discoveryEngineWithConfig(t, cfg, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
+	test.engine = discoveryEngineWithStore(t, cfg, storage, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
 	test.snap = &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksPending}
 	test.reviews = settledReviews(test.snap)
 	test.reviews.now = now

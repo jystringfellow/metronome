@@ -248,18 +248,19 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
-	Dispatcher   *DispatcherRef `json:"dispatcher,omitempty"`
-	TokenHash    string         `json:"token_hash,omitempty"`
-	RunAs        string         `json:"run_as,omitempty"`
-	AssignedTo   string         `json:"assigned_to,omitempty"`
-	AssignedBy   string         `json:"assigned_by,omitempty"`
-	Workstream   string         `json:"workstream,omitempty"`
-	RunID        string         `json:"run_id"`
-	SliceID      string         `json:"slice_id"`
-	RunnerID     string         `json:"runner_id"`
-	LeaseUntil   time.Time      `json:"lease_until"`
-	TakesExecute bool           `json:"takes_execute"`
-	TakesReview  bool           `json:"takes_review"`
+	ReviewSettings *ReviewSettings `json:"review_settings,omitempty"`
+	Dispatcher     *DispatcherRef  `json:"dispatcher,omitempty"`
+	TokenHash      string          `json:"token_hash,omitempty"`
+	RunAs          string          `json:"run_as,omitempty"`
+	AssignedTo     string          `json:"assigned_to,omitempty"`
+	AssignedBy     string          `json:"assigned_by,omitempty"`
+	Workstream     string          `json:"workstream,omitempty"`
+	RunID          string          `json:"run_id"`
+	SliceID        string          `json:"slice_id"`
+	RunnerID       string          `json:"runner_id"`
+	LeaseUntil     time.Time       `json:"lease_until"`
+	TakesExecute   bool            `json:"takes_execute"`
+	TakesReview    bool            `json:"takes_review"`
 }
 
 type heartbeat struct {
@@ -1052,7 +1053,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true
