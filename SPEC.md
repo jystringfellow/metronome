@@ -575,7 +575,12 @@ for replanning, not active answers on the board or in MCP; this history retires 
   incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
   current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
   own observation time: a complete read clears that part, and a part not attempted leaves its previous
-  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  observation alone. The poller re-posts an attempted part only when its incomplete counts or reason
+  change, or when a visible incomplete part clears; observation timestamps alone do not cause a post.
+  With concurrent pollers, an older delayed incomplete observation can become visible after another
+  poller observed completion while no note was present. It remains until the first later eligible round
+  that both observes that part complete and sees the note; unattempted parts are left alone.
+  The note raises or withdraws no ask, adds no event, and does not change slice status or
   the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
   data again.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -210,6 +211,12 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			res.Notes = append(res.Notes, sl.ID+": submitted PR differs from the PR in the review brief; replies deferred")
 			continue
 		}
+		checked := false
+		guard := func() bool {
+			checked = true
+			current, ok := p.preflight(ctx, sl, res)
+			return ok && slices.ContainsFunc(current.PendingReplies, func(entry flow.PendingReplies) bool { return reflect.DeepEqual(entry, pending) })
+		}
 		req := flow.ReviewRepliesRequest{SliceID: sl.ID, RunID: pending.RunID}
 		var conversation []string
 		var conversationMarkers []string
@@ -257,6 +264,9 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			}
 			id := find(thread.Comments, marker)
 			if id == "" {
+				if !guard() {
+					return
+				}
 				changed = true
 				id, err = p.Reviews.ReplyToThread(ctx, snap.Repo, snap.Number, comment.ID, body)
 				if err != nil {
@@ -264,6 +274,9 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 				}
 			}
 			if reply.Addressed && !thread.Resolved {
+				if !guard() {
+					return
+				}
 				changed = true
 				err = p.Reviews.ResolveThread(ctx, snap.Repo, comment.ID)
 				if err != nil {
@@ -300,6 +313,9 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 					}
 					bodies = append(bodies, signedReply(conversation[index], footer, conversationMarkers[index]))
 				}
+				if !guard() {
+					return
+				}
 				changed = true
 				id, err := p.Reviews.CommentOnPR(ctx, snap.Repo, snap.Number, strings.Join(bodies, "\n\n"))
 				if err != nil {
@@ -309,8 +325,11 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 				req.Posted = append(req.Posted, id)
 			}
 		}
+		if !checked && !guard() {
+			return
+		}
 		var out flow.Result
-		err = p.Client.Post(ctx, "/v1/github/review-replies", fmt.Sprintf("github:%s:replies:%s", sl.ID, pending.RunID), req, &out)
+		err = p.trackerPost(ctx, "/v1/github/review-replies", fmt.Sprintf("github:%s:replies:%s", sl.ID, pending.RunID), req, &out, res)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			return
