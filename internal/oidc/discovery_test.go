@@ -16,6 +16,7 @@ func TestDiscoverOptionalAuthorizationEndpoint(t *testing.T) {
 		want  string
 	}{
 		{name: "missing"},
+		{name: "null"},
 		{name: "valid", value: "https://example.com/authorize", want: "https://example.com/authorize"},
 		{name: "unusable", value: "not a URL", want: "not a URL"},
 		{name: "object", value: map[string]string{"endpoint": "example"}},
@@ -25,7 +26,7 @@ func TestDiscoverOptionalAuthorizationEndpoint(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				issuer := "http://" + r.Host
 				metadata := map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys", "device_authorization_endpoint": issuer + "/device", "token_endpoint": issuer + "/token"}
-				if test.value != nil {
+				if test.name != "missing" {
 					metadata["authorization_endpoint"] = test.value
 				}
 				_ = json.NewEncoder(w).Encode(metadata)
