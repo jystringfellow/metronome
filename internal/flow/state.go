@@ -46,6 +46,7 @@ const (
 	AskVerify  AskType = "verify"
 	AskMerge   AskType = "merge"
 	AskReview  AskType = "review"
+	AskReply   AskType = "reply"
 )
 
 func (a AskType) Valid() bool {
@@ -240,6 +241,8 @@ type Slice struct {
 	LastMergeAskID     string           `json:"last_merge_ask_id,omitempty"`
 	LastReviewAskID    string           `json:"last_review_ask_id,omitempty"`
 	ReviewAsks         []Flag           `json:"review_asks,omitempty"`
+	ReplyAsks          []Flag           `json:"reply_asks,omitempty"`
+	LastReplyAskID     string           `json:"last_reply_ask_id,omitempty"`
 	HoldAsks           []Flag           `json:"hold_asks,omitempty"`
 	ReviewAskHead      string           `json:"review_ask_head,omitempty"`
 
@@ -515,7 +518,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview {
+		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
 			flags = append(flags, flag)
 		}
 	}

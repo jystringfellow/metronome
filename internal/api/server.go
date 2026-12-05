@@ -43,6 +43,15 @@ type Board struct {
 	ReviewReads  map[string]BoardReviewRead `json:"review_reads"`
 }
 
+func (b Board) ItemOwner(itemID string) string {
+	for _, item := range b.Items {
+		if item.ID == itemID {
+			return item.Owner
+		}
+	}
+	return ""
+}
+
 type BoardProposal struct {
 	Source       string `json:"source"`
 	HandProposer string `json:"hand_proposer,omitempty"`
@@ -551,6 +560,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/github/review-hold-cleared", command(func(r *http.Request, c call, req flow.ClearReviewHoldRequest) (flow.Result, error) {
 		return eng.ClearReviewHold(r.Context(), c.actor, req.RequestID(), req)
+	}))
+	mux.HandleFunc("POST /v1/github/hold-ask", command(func(r *http.Request, c call, req flow.HoldAskRequest) (flow.Result, error) {
+		return eng.HoldAskNeeded(r.Context(), c.actor, req.RequestID(), req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {

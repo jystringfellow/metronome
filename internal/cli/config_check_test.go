@@ -181,6 +181,7 @@ func TestConfigCheckDecodeBoundary(t *testing.T) {
 		{"member type", `{"version":9,"workstreams":[{"Members":[false]}]}`, "workstreams.0.members: invalid configuration: expected a list of identities"},
 		{"member UTF-8", "{\"version\":9,\"workstreams\":[{\"members\":[\"\xff\"]}]}", "workstreams.0.members: invalid configuration: identities must be valid UTF-8"},
 		{"trust type", `{"version":9,"workstream_defaults":{"review":{"trust":false}}}`, "workstream_defaults.review.trust: incorrect JSON type"},
+		{"hold ask duration type", `{"version":9,"workstreams":[{"review":{"hold_ask_after":0}}]}`, "workstreams.0.review.hold_ask_after: incorrect JSON type"},
 		{"duplicates", `{"version":9,"teams":[],"Teams":[]}`, "teams: invalid configuration"},
 		{"utf8 footer", "{\"version\":9,\"workstreams\":[{\"review\":{\"reply_footer\":\"\xff\"}}]}", "workstreams.0.review.reply_footer: invalid configuration"},
 	} {
@@ -205,6 +206,21 @@ func TestConfigCheckDecodeBoundary(t *testing.T) {
 	for _, args := range [][]string{{"config"}, {"config", "oops"}, {"config", "check"}, {"config", "check", "first", "second"}, {"config", "check", "--invalid", "file"}, {"config", "check", "--secret-files-only=oops", "file"}, {"config", "check", "--db"}} {
 		if code := Run(t.Context(), args, io.Discard, io.Discard); code != 2 {
 			t.Errorf("%v: exit=%d", args, code)
+		}
+	}
+}
+
+func TestConfigCheckHoldAskAfter(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	body := checkFixture(`"workstream_defaults":{"review":{"hold_ask_after":"500ms"}},"workstreams":[{"name":"example","review":{"hold_ask_after":"169h","fix_command":"invalid"}}]`)
+	code, stdout, diagnostic := checkRun(t, writeCheckFile(t, body))
+	if code != 3 || stdout != "" {
+		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, diagnostic)
+	}
+	for _, field := range []string{"workstream_defaults.review.hold_ask_after", "workstreams.0.review.hold_ask_after", "workstreams.0.review.fix_command"} {
+		if !strings.Contains(diagnostic, field+":") {
+			t.Errorf("missing %s in %q", field, diagnostic)
 		}
 	}
 }

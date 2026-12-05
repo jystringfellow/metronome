@@ -18,7 +18,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
-      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
         "land_older_first": false, "hold_timeout": "4h"},
       "intake": {
@@ -283,6 +283,12 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
+  `hold_ask_after` is a string duration (`"30m"` by default; whole seconds up to seven days) before a
+  complete unanswered-thread hold may open a `reply` ask to the item owner. A per-workstream `"0"`
+  explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
+  --hold-ask-after 0` to disable it or `workstream set NAME --inherit review.hold_ask_after` to restore
+  inheritance. Disabling closes any open reply asks; it does not change review admission or open asks
+  for fallback approvers. See [review comments](runners.md#review-comments).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
   exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.

@@ -172,6 +172,7 @@ var reviewFields = []settingField[PartialReviewSettings, ReviewSettings]{
 	scalarSetting("review.changes_requested", func(p *PartialReviewSettings) **bool { return &p.ChangesRequested }, func(s *ReviewSettings) *bool { return &s.ChangesRequested }),
 	scalarSetting("review.fix_command", func(p *PartialReviewSettings) **string { return &p.Command }, func(s *ReviewSettings) *string { return &s.Command }),
 	scalarSetting("review.quiet_period", func(p *PartialReviewSettings) **int { return &p.QuietSeconds }, func(s *ReviewSettings) *int { return &s.QuietSeconds }),
+	scalarSetting("review.hold_ask_after", func(p *PartialReviewSettings) **int { return &p.HoldAskAfterSeconds }, func(s *ReviewSettings) *int { return &s.HoldAskAfterSeconds }),
 	reviewTrustField(),
 	setting("review.trusted_bots", func(p *PartialReviewSettings) **[]string { return &p.TrustedBots }, func(s *ReviewSettings) *[]string { return &s.TrustedBots }, slices.Equal[[]string]),
 	setting("review.required_ai_reviewers", func(p *PartialReviewSettings) **[]string { return &p.RequiredAIReviewers }, func(s *ReviewSettings) *[]string { return &s.RequiredAIReviewers }, slices.Equal[[]string]),
@@ -339,6 +340,9 @@ func (e *Engine) InheritWorkstreamSettings(ctx context.Context, actor, requestID
 			return err
 		}
 		d.emit(EvWorkstreamSettingsInherited, settingsInherited{Workstream: workstream, Fields: cleared})
+		if after.ReviewSettings().HoldAskAfterSeconds == 0 {
+			d.closeWorkstreamReplyAsks(workstream)
+		}
 		if reviewAskSettingsChanged(ws.ReviewSettings(), after.ReviewSettings()) {
 			d.closeWorkstreamReviewAsks(workstream, "review settings changed")
 		}

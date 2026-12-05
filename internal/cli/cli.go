@@ -89,6 +89,7 @@ Workstreams:
   workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
+  workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
@@ -1737,6 +1738,9 @@ func heldReviewSummary(held map[string]github.HeldReview) string {
 	for _, id := range slices.Sorted(maps.Keys(held)) {
 		observation := held[id]
 		detail := id
+		if observation.Ownerless {
+			detail += " (ownerless)"
+		}
 		if observation.Kind == flow.ReviewHoldUnknown {
 			detail += ": " + observation.Reason
 		}
@@ -1885,7 +1889,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout}
 	var landOlderFirst *string
-	var changes, command, quiet, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
+	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
@@ -1905,6 +1909,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		changes = fs.String("changes-requested", "", "")
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
+		holdAskAfter = fs.String("hold-ask-after", "", "")
 		trust = fs.String("trust", "", "")
 		readyRequires = fs.String("ready-requires", "", "")
 		for name := range reviewLists {
@@ -2020,6 +2025,13 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			}
 			seconds := int(duration / time.Second)
 			settings.QuietSeconds = &seconds
+		} else if f.Name == "hold-ask-after" {
+			duration, err := time.ParseDuration(*holdAskAfter)
+			if err != nil || duration < 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
+				settingErr = usagef("invalid hold-ask-after")
+			}
+			seconds := int(duration / time.Second)
+			settings.HoldAskAfterSeconds = &seconds
 		} else if f.Name == "trust" {
 			settings.Trust = trust
 		} else if f.Name == "ready-requires" {
@@ -2108,6 +2120,7 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 	if len(settings.FallbackApprovers) > 0 {
 		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
 	}
+	triggers = append(triggers, "hold-ask-after:"+(time.Duration(settings.HoldAskAfterSeconds)*time.Second).String())
 	return strings.Join(triggers, ",")
 }
 

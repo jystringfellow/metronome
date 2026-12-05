@@ -42,7 +42,7 @@ export function subjectItem(subject: Subject | undefined, lookup: {
 
 export const active = (item: Item) => !['done', 'dropped'].includes(item.status);
 export function canAnswerAsk(ask: Ask) {
-  return ask.ask !== 'merge' && ask.ask !== 'review' && (ask.ask !== 'approve' || ask.subject.kind !== 'item');
+  return ask.ask !== 'merge' && ask.ask !== 'review' && ask.ask !== 'reply' && (ask.ask !== 'approve' || ask.subject.kind !== 'item');
 }
 
 export function validRepo(repo?: string) {

@@ -118,7 +118,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
     case 'flag_resolved': if (flag && data.answer !== undefined) {
       const raised = lookup.flags.get(flag);
-      text = raised?.ask === 'merge' || raised?.ask === 'review' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
+      text = raised?.ask === 'merge' || raised?.ask === 'review' || raised?.ask === 'reply' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
     } break;
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;

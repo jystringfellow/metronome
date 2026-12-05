@@ -185,6 +185,12 @@ func (s *State) SliceView(id string) Slice {
 			sl.ReviewAskHead = sl.PR.HeadSHA
 		}
 	}
+	if flag := s.lastAsk(id, AskReply); flag != nil {
+		sl.LastReplyAskID = flag.ID
+		if !flag.Closed {
+			sl.ReplyAsks = []Flag{*flag}
+		}
+	}
 	if sl.Status == SliceQueued || sl.Status == SliceStalled {
 		sl.WaitsOnItems = s.waitsOnItems(&sl)
 		sl.HoldAsks = s.holdAsks(&sl)

@@ -1,6 +1,10 @@
 package github
 
-import "github.com/jystringfellow/metronome/internal/flow"
+import (
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
 
 func ReviewActivityComplete(snap *Snapshot, read *ActivityRead) (HumanReviewResult, error) {
 	switch {
@@ -24,7 +28,7 @@ func ReviewActivityComplete(snap *Snapshot, read *ActivityRead) (HumanReviewResu
 	return HumanReviewResult{Readiness: ReadinessReady}, nil
 }
 
-func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
+func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
 	if complete, err := ReviewActivityComplete(snap, read); complete.Readiness != ReadinessReady {
 		return complete, err
 	}
@@ -37,7 +41,7 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, 
 		}
 	}
 	for _, thread := range read.Activity.Threads {
-		opener, err := unansweredOpener(thread, settings, sl, snap, read.Activity, canWrite)
+		opener, err := unansweredOpener(thread, settings, sl, owner, snap, read.Activity, canWrite)
 		if err != nil {
 			return unknown("review permission unavailable"), err
 		}
@@ -48,10 +52,10 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, 
 	return HumanReviewResult{Readiness: ReadinessReady, Reason: "review activity settled"}, nil
 }
 
-func UnansweredThreads(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) ([]flow.HeldThread, error) {
+func UnansweredThreads(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) ([]flow.HeldThread, error) {
 	var threads []flow.HeldThread
 	for _, thread := range read.Activity.Threads {
-		opener, err := unansweredOpener(thread, settings, sl, snap, read.Activity, canWrite)
+		opener, err := unansweredOpener(thread, settings, sl, owner, snap, read.Activity, canWrite)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +66,7 @@ func UnansweredThreads(settings flow.ReviewSettings, sl flow.Slice, snap *Snapsh
 	return threads, nil
 }
 
-func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, activity *Activity, canWrite func(string) (bool, error)) (*Comment, error) {
+func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, activity *Activity, canWrite func(string) (bool, error)) (*Comment, error) {
 	if thread.Resolved || len(thread.Comments) == 0 {
 		return nil, nil
 	}
@@ -70,6 +74,11 @@ func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice
 	canAnswer := func(comment Comment) bool {
 		return isViewer(comment.Author, activity.Viewer) ||
 			(author != "" && author != "ghost" && author == flow.NormalizeBotLogin(comment.Author.Login))
+	}
+	isOwner := func(author Author) bool {
+		login := strings.ToLower(author.Login)
+		return author.Person && !author.Bot && login != "" && login != "ghost" &&
+			!strings.HasSuffix(login, "[bot]") && strings.EqualFold(login, owner)
 	}
 	first := thread.Comments[0].CreatedAt
 	for _, comment := range thread.Comments {
@@ -90,13 +99,23 @@ func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice
 		if err != nil {
 			return nil, err
 		}
-		if counted {
-			hasCommand, err := holdsFixCommand(thread, settings, sl, snap, activity, canWrite, canAnswer)
-			if hasCommand || err != nil {
+		if !counted {
+			continue
+		}
+		hasCommand, err := holdsFixCommand(thread, settings, sl, snap, activity, canWrite, canAnswer)
+		if hasCommand || err != nil {
+			return nil, err
+		}
+		for _, reply := range thread.Comments {
+			if !reply.CreatedAt.After(first) || !isOwner(reply.Author) {
+				continue
+			}
+			counted, err := Counted(reply, settings, sl, activity, canWrite)
+			if counted || err != nil {
 				return nil, err
 			}
-			return &opener, nil
 		}
+		return &opener, nil
 	}
 	return nil, nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,6 +184,196 @@ func TestReadyForReviewAtBindsPRAndHead(t *testing.T) {
 	h.ok(h.eng.ReadyForReview(ctx(), "operator", "", id))
 	if sl := h.slice(id); sl.Status != flow.SliceInReview || sl.CommandTracking != nil {
 		t.Fatal(sl)
+	}
+}
+
+func replyAskFixture(t *testing.T) (*harness, flow.RecordReviewHoldRequest, flow.Flag) {
+	t.Helper()
+	h, req := recordedHoldFixture(t)
+	h.ok(h.eng.RecordReviewHold(ctx(), "github", req.RequestID(), req))
+	h.clock.advance(30 * time.Minute)
+	req.Gen++
+	ask := flow.HoldAskRequest{ReviewHoldTarget: req.ReviewHoldTarget}
+	wantEventTypes(t, h.ok(h.eng.HoldAskNeeded(ctx(), "github", ask.RequestID(), ask)), flow.EvFlagRaised)
+	var flag flow.Flag
+	h.eng.View(func(state *flow.State) {
+		asks := state.SliceView(req.SliceID).ReplyAsks
+		if len(asks) != 1 {
+			t.Fatal(asks)
+		}
+		flag = asks[0]
+	})
+	return h, req, flag
+}
+
+func assertReplyClosed(t *testing.T, out flow.Result, id, reason string) {
+	t.Helper()
+	var count int
+	for _, event := range out.Events {
+		if event.Type != flow.EvFlagResolved {
+			continue
+		}
+		var data struct {
+			ID         string `json:"flag_id"`
+			Answer     string `json:"answer"`
+			Resolution string `json:"resolution"`
+		}
+		if err := json.Unmarshal(event.Data, &data); err != nil || data.ID != id || data.Answer != reason || data.Resolution != "closed_without_answer" {
+			t.Fatal(event, data, err)
+		}
+		count++
+	}
+	if count != 1 {
+		t.Fatal(out)
+	}
+}
+
+func TestReplyAskClosesInHoldEndingCommand(t *testing.T) {
+	type command func(*harness, flow.RecordReviewHoldRequest) flow.Result
+	for _, scenario := range []struct {
+		name, reason string
+		end          command
+	}{
+		{"new head", "PR head changed", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.PROpened(ctx(), "github", "end", req.SliceID, req.Repo, req.Number, "head-b"))
+		}},
+		{"replacement", "PR replaced", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.PROpened(ctx(), "github", "end", req.SliceID, req.Repo, req.Number+1, req.Head))
+		}},
+		{"checks reset", "PR checks reset", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.PROpened(ctx(), "github", "end", req.SliceID, req.Repo, req.Number, req.Head))
+		}},
+		{"failed checks", "PR checks failed", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.ChecksCompleted(ctx(), "github", "end", req.SliceID, req.Head, false))
+		}},
+		{"merged", "PR merged", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.PRMerged(ctx(), "github", "end", req.SliceID, "merger"))
+		}},
+		{"rework", flow.ResumeConflictsWithBase, func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.PRRework(ctx(), "github", "end", req.SliceID, req.Head, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+		}},
+		{"manual review", "slice moved into review", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.ReadyForReview(ctx(), "operator", "end", req.SliceID))
+		}},
+		{"automatic review", "no unanswered trusted review thread", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.ReadyForReviewFenced(ctx(), "github", "end", req.SliceID, req.Repo, req.Number, req.Head, &req.Gen))
+		}},
+		{"empty pending", "no unanswered trusted review thread", func(h *harness, req flow.RecordReviewHoldRequest) flow.Result {
+			req.Kind, req.Reason, req.Threads = flow.ReviewHoldPending, flow.ReviewPendingReason, nil
+			return h.ok(h.eng.RecordReviewHold(ctx(), "github", "end", req))
+		}},
+		{"disable", "hold asks turned off", func(h *harness, _ flow.RecordReviewHoldRequest) flow.Result {
+			return h.ok(h.eng.SetReviewSettings(ctx(), "operator", "end", "default", flow.PartialReviewSettings{HoldAskAfterSeconds: new(0)}))
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			h, req, flag := replyAskFixture(t)
+			assertReplyClosed(t, scenario.end(h, req), flag.ID, scenario.reason)
+			h.eng.View(func(state *flow.State) {
+				if sl := state.SliceView(req.SliceID); len(sl.ReplyAsks) != 0 || sl.LastReplyAskID != flag.ID {
+					t.Fatal(sl)
+				}
+			})
+		})
+	}
+	for state, reason := range map[string]string{"draft": "PR is a draft", "closed": "PR closed", "merged": "PR merged", "missing": "PR not found"} {
+		t.Run(state, func(t *testing.T) {
+			h, req, flag := replyAskFixture(t)
+			out := h.ok(h.eng.ClearReviewHold(ctx(), "github", "end", flow.ClearReviewHoldRequest{ReviewHoldTarget: req.ReviewHoldTarget, ObservedState: state, Reason: reason}))
+			wantEventTypes(t, out, flow.EvReviewHoldCleared, flow.EvFlagResolved)
+			assertReplyClosed(t, out, flag.ID, reason)
+		})
+	}
+}
+
+func TestReplyAskOwnerTimeoutAndChangedDefaults(t *testing.T) {
+	for _, inherit := range []bool{false, true} {
+		h, req, flag := replyAskFixture(t)
+		h.ok(h.eng.SetOwner(ctx(), "pat", "change-owner", "I1", "sam"))
+		checkInbox := func() {
+			h.eng.View(func(state *flow.State) {
+				if old, next := state.Inbox("pat"), state.Inbox("sam"); len(old) != 0 || len(next) != 1 || next[0].ID != flag.ID || !next[0].TimeoutAt.IsZero() {
+					t.Fatal(old, next)
+				}
+			})
+		}
+		checkInbox()
+		h.clock.advance(2 * h.cfg.AskTimeout)
+		wantEventTypes(t, h.ok(h.eng.Tick(ctx())))
+		checkInbox()
+		_, err := h.eng.ResolveFlag(ctx(), "sam", "answer", flag.ID, "done")
+		if flow.CodeOf(err) != flow.CodeConflict || !strings.Contains(err.Error(), flow.ReplyAskRefusal) {
+			t.Fatal(err)
+		}
+		_, err = h.eng.RaiseFlag(ctx(), "sam", "raise", flag.Subject, flow.AskReply, "Reply", "sam")
+		wantCode(t, err, flow.CodeInvalid)
+		if inherit {
+			h.ok(h.eng.SetReviewSettings(ctx(), "operator", "pin", "default", flow.PartialReviewSettings{HoldAskAfterSeconds: new(1800)}))
+		}
+		h.cfg.WorkstreamDefaults.Review.HoldAskAfterSeconds = new(0)
+		h.eng = h.reload()
+		checkInbox()
+		var out flow.Result
+		if inherit {
+			out = h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "inherit", "default", []string{"review.hold_ask_after"}))
+			wantEventTypes(t, out, flow.EvWorkstreamSettingsInherited, flow.EvFlagResolved)
+		} else {
+			out = h.ok(h.eng.Tick(ctx()))
+			wantEventTypes(t, out, flow.EvFlagResolved)
+		}
+		assertReplyClosed(t, out, flag.ID, "hold asks turned off")
+		h.eng.View(func(state *flow.State) {
+			if sl := state.SliceView(req.SliceID); sl.ReviewHold == nil || len(sl.ReplyAsks) != 0 {
+				t.Fatal(sl)
+			}
+		})
+	}
+}
+
+func TestReplyAskPendingAndNewEpisode(t *testing.T) {
+	h, req, flag := replyAskFixture(t)
+	pending := req
+	pending.Kind, pending.Reason = flow.ReviewHoldPending, flow.ReviewPendingReason
+	wantEventTypes(t, h.ok(h.eng.RecordReviewHold(ctx(), "github", pending.RequestID(), pending)), flow.EvReviewHoldRecorded)
+	pending.Gen++
+	pending.Threads = nil
+	out := h.ok(h.eng.RecordReviewHold(ctx(), "github", pending.RequestID(), pending))
+	wantEventTypes(t, out, flow.EvReviewHoldRecorded, flow.EvFlagResolved)
+	assertReplyClosed(t, out, flag.ID, "no unanswered trusted review thread")
+	if hold := h.slice(req.SliceID).ReviewHold; hold == nil || hold.Kind != flow.ReviewHoldPending || !hold.ThreadsSince.IsZero() {
+		t.Fatal(hold)
+	}
+	req.Gen = pending.Gen + 1
+	h.ok(h.eng.RecordReviewHold(ctx(), "github", req.RequestID(), req))
+	req.Gen++
+	ask := flow.HoldAskRequest{ReviewHoldTarget: req.ReviewHoldTarget, AfterAskID: flag.ID}
+	h.clock.advance(30*time.Minute - time.Second)
+	wantEventTypes(t, h.ok(h.eng.HoldAskNeeded(ctx(), "github", ask.RequestID(), ask)))
+	h.clock.advance(time.Second)
+	wantEventTypes(t, h.ok(h.eng.HoldAskNeeded(ctx(), "github", ask.RequestID(), ask)), flow.EvFlagRaised)
+}
+
+func TestReplyAskProposalsTransitionsAndRunHistory(t *testing.T) {
+	h, req, flag := replyAskFixture(t)
+	start := h.eng.LastSeq() - 1
+	_, err := h.eng.ProposeAction(flow.WithAuth(ctx(), "https://example.com", "sam"), "sam", "proposal", flow.ProposalRequest{
+		Kind: flow.ProposalAnswer, FlagID: flag.ID, Args: json.RawMessage(`{"answer":"Done"}`),
+	})
+	wantCode(t, err, flow.CodeConflict)
+	h.ok(h.eng.PRRework(ctx(), "github", "rework", req.SliceID, req.Head, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+	claim := h.claim("example")
+	if history := h.history(claim.RunID); len(history.Asks) != 0 {
+		t.Fatal(history.Asks)
+	}
+	transitions, _ := h.eng.Transitions("default", start, 30)
+	var kinds []string
+	for _, transition := range transitions {
+		if transition.Ask != nil && transition.Ask.ID == flag.ID {
+			kinds = append(kinds, transition.Transition)
+		}
+	}
+	if !slices.Equal(kinds, []string{"asked", "answered"}) {
+		t.Fatal(kinds)
 	}
 }
 
