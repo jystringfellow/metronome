@@ -33,6 +33,28 @@ func TestCanonicalDefaultsCollectsIndependentErrors(t *testing.T) {
 	}
 }
 
+func TestMergeSettingsCollectsHoldTimeoutWithOtherErrors(t *testing.T) {
+	incorrect, tooLong := "invalid", "169h"
+	partial := flow.PartialMergeSettings{OnConflict: &incorrect, HoldTimeout: &tooLong, OnBehind: &incorrect}
+	issues := &validation.Issues{All: true}
+	result := partial.MergeWith(flow.DefaultMergeSettings(), issues, "merge")
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"merge.hold_timeout", "merge.on_conflict", "merge.on_behind"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if result.HoldTimeout != flow.DefaultMergeSettings().HoldTimeout {
+		t.Fatalf("invalid hold_timeout was stored: %q", result.HoldTimeout)
+	}
+	stopping := &validation.Issues{}
+	partial.MergeWith(flow.DefaultMergeSettings(), stopping, "merge")
+	if len(stopping.List) != 1 || stopping.List[0].Path != "merge.hold_timeout" {
+		t.Fatalf("fail-fast issues = %v", stopping.List)
+	}
+}
+
 func workstreamView(eng *flow.Engine, name string) flow.WorkstreamView {
 	var view flow.WorkstreamView
 	eng.View(func(state *flow.State) {
