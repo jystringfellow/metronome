@@ -51,6 +51,19 @@ func TestGHOpenPR(t *testing.T) {
 	}
 }
 
+func TestGHOpenForkPR(t *testing.T) {
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		want := []string{"api", "-X", "POST", "repos/acme/app/pulls", "-f", "title=t", "-f", "head=acme:topic", "-f", "base=trunk", "-f", "body=", "-F", "draft=false", "-f", "head_repo=acme/app-fork"}
+		if !slices.Equal(args, want) {
+			t.Fatal(args)
+		}
+		return []byte(`{"number":1,"html_url":"https://example.com/1"}`), nil
+	}}
+	if _, _, err := gh.CreatePR(t.Context(), "acme/app", NewPR{Title: "t", Head: "acme:topic", HeadRepo: "acme/app-fork", Base: "trunk"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGHInstallationEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

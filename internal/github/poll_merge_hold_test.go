@@ -37,6 +37,8 @@ type mergeHoldPollFixture struct {
 	board       func(*api.Board)
 	beforeWrite func(string)
 	now         time.Time
+	fork        bool
+	adjustPR    func(int, *github.PullRequest)
 }
 
 func newMergeHoldPoll(t *testing.T) *mergeHoldPollFixture {
@@ -45,12 +47,20 @@ func newMergeHoldPoll(t *testing.T) *mergeHoldPollFixture {
 }
 
 func newMergeHoldPollWithAdoption(t *testing.T, adopt bool) *mergeHoldPollFixture {
+	return newMergeHoldPollWithFork(t, adopt, false)
+}
+
+func newMergeHoldPollWithFork(t *testing.T, adopt, fork bool) *mergeHoldPollFixture {
 	t.Helper()
 	ctx := t.Context()
 	fixture := &mergeHoldPollFixture{snaps: map[int]*github.Snapshot{}, branch: fakeGitHub{}, reads: map[int]int{}, reject: map[string]bool{}, now: time.Now(),
 		paths: map[int][]string{1: {"old.go", "new.go"}, 2: {"old.go"}, 3: {"elsewhere.go"}},
 		adopt: &adoptionSource{prs: map[int]*github.PullRequest{}, reads: map[int]int{}, errs: map[int]error{}}}
+	fixture.fork = fork
 	cfg := operatedConfig()
+	if fork {
+		cfg.Forks = map[string]string{"acme/app": "example/app"}
+	}
 	cfg.Limits.Release, cfg.Limits.Review = 4, 4
 	var err error
 	fixture.engine, err = flow.NewEngine(ctx, cfg, store.NewMemory(), func() time.Time { return fixture.now })
@@ -66,7 +76,11 @@ func newMergeHoldPollWithAdoption(t *testing.T, adopt bool) *mergeHoldPollFixtur
 			Reviews: []github.Review{{ID: "review", Author: "rev", State: github.ReviewApproved, CommitSHA: "head", SubmittedAt: fixture.now}}}
 		fixture.snaps[number], fixture.branch["acme/app "+branch] = snap, snap
 		if adopt && number > 1 {
-			check(fixture.engine.AdoptPR(ctx, "github", "", flow.Adoption{Repo: snap.Repo, HeadRepo: snap.Repo, Branch: branch, Number: number,
+			headRepo := snap.Repo
+			if fork {
+				headRepo = "example/app"
+			}
+			check(fixture.engine.AdoptPR(ctx, "github", "", flow.Adoption{Repo: snap.Repo, HeadRepo: headRepo, Branch: branch, Number: number,
 				HeadSHA: snap.HeadSHA, Author: "pat", Title: item}))
 			delete(fixture.branch, "acme/app "+branch)
 		} else {
@@ -146,7 +160,14 @@ func (fixture *mergeHoldPollFixture) run(t *testing.T, target string) github.Pol
 	fixture.adopt.prs = map[int]*github.PullRequest{}
 	for number, snap := range fixture.snaps {
 		if snap != nil {
-			fixture.adopt.prs[number] = &github.PullRequest{Snapshot: *snap}
+			pr := &github.PullRequest{Snapshot: *snap}
+			if fixture.fork {
+				pr.HeadRepo, pr.HeadRef = "example/app", fmt.Sprintf("feature-I%d", number)
+			}
+			if fixture.adjustPR != nil {
+				fixture.adjustPR(number, pr)
+			}
+			fixture.adopt.prs[number] = pr
 		}
 	}
 	var res github.PollResult
@@ -668,6 +689,296 @@ func TestPollMergeHoldDoesNotCompareAcrossScopes(t *testing.T) {
 			res := fixture.run(t, "I2.1")
 			if res.MergeHolds != 0 || len(res.Errors) != 0 || fixture.view("I2.1").MergeAsk == nil || fixture.adopt.reads[1] != 0 {
 				t.Fatalf("out-of-scope PR affected the merge: holds=%d, errors=%v, reads=%v", res.MergeHolds, res.Errors, fixture.adopt.reads)
+			}
+		})
+	}
+}
+
+func TestPollForkMergeHoldOrdering(t *testing.T) {
+	for _, method := range []string{"once", "follow"} {
+		t.Run(method, func(t *testing.T) {
+			fixture := newMergeHoldPollWithFork(t, method == "follow", true)
+			source := &forkDiscoverySource{}
+			fixture.poller.Source = source
+			ask := fixture.openAsk(t)
+			fixture.snaps[1].MergeState = "DIRTY"
+			target := ""
+			if method == "follow" {
+				target = "I2.1"
+			}
+			res := fixture.run(t, target)
+			if sl := fixture.view("I2.1"); len(res.Errors) != 0 || sl.MergeHold == nil || sl.MergeHold.WaitsOnPR != 1 || sl.MergeAsk != nil || sl.LastMergeAskID != ask {
+				t.Fatalf("fork overlap did not withdraw readiness: %+v; %v", sl, res.Errors)
+			}
+			if method == "follow" {
+				res = fixture.run(t, "I3.1")
+			}
+			if sl := fixture.view("I3.1"); len(res.Errors) != 0 || sl.MergeHold != nil || sl.MergeAsk == nil {
+				t.Fatalf("disjoint fork blocked: %+v; %v", sl, res.Errors)
+			}
+			fixture.paths[2] = []string{"separate.go"}
+			res = fixture.run(t, target)
+			if sl := fixture.view("I2.1"); len(res.Errors) != 0 || sl.MergeHold != nil || sl.MergeAsk == nil || sl.MergeAsk.ID == ask {
+				t.Fatalf("disjoint fork did not lift hold: %+v; %v", sl, res.Errors)
+			}
+			if len(source.legacy) != 0 || len(source.discovered) != 0 || len(source.forkReads) != 0 {
+				t.Fatalf("recorded fork used branch lookup: %+v", source)
+			}
+		})
+	}
+}
+
+func TestPollForkMergeHoldBlockerIdentity(t *testing.T) {
+	for _, method := range []string{"once", "follow"} {
+		for _, mode := range []string{"wrong number", "wrong upstream", "foreign URL closed", "foreign URL merged", "wrong fork", "wrong branch", "missing head repo", "missing head branch", "missing PR", "read error", "closed", "merged"} {
+			t.Run(method+"/"+mode, func(t *testing.T) {
+				fixture := newMergeHoldPollWithFork(t, false, true)
+				source := &forkDiscoverySource{}
+				fixture.poller.Source = source
+				fixture.snaps[1].MergeState = "DIRTY"
+				target := ""
+				if method == "follow" {
+					target = "I2.1"
+				}
+				fixture.run(t, target)
+				if fixture.view("I2.1").MergeHold == nil {
+					t.Fatal("expected initial hold")
+				}
+				reads := fixture.adopt.reads[1]
+				fixture.adjustPR = func(number int, pr *github.PullRequest) {
+					if number != 1 {
+						return
+					}
+					// Invalid ended observations must not establish that a blocker departed.
+					pr.State = github.PRClosed
+					switch mode {
+					case "wrong number":
+						pr.Number = 20
+					case "wrong upstream":
+						pr.Repo = "other/app"
+					case "foreign URL closed", "foreign URL merged":
+						pr.URL = "https://github.com/other/app/pull/1"
+						if mode == "foreign URL merged" {
+							pr.State, pr.MergedBy = github.PRMerged, "pat"
+						}
+					case "wrong fork":
+						pr.HeadRepo = "other/app"
+					case "wrong branch":
+						pr.HeadRef = "other-branch"
+					case "missing head repo":
+						pr.HeadRepo = ""
+					case "missing head branch":
+						pr.HeadRef = ""
+					case "merged":
+						pr.State, pr.MergedBy = github.PRMerged, "pat"
+					}
+				}
+				if mode == "missing PR" {
+					delete(fixture.snaps, 1)
+				}
+				if mode == "read error" {
+					fixture.adopt.errs[1] = errors.New("detail unavailable")
+				}
+				res := fixture.run(t, target)
+				ended := mode == "closed" || mode == "merged"
+				if sl := fixture.view("I2.1"); ended && (sl.MergeHold != nil || sl.MergeAsk == nil) || !ended && (sl.MergeHold == nil || sl.MergeAsk != nil) {
+					t.Fatalf("blocker identity not respected: %+v; %v", sl, res.Errors)
+				}
+				if fixture.adopt.reads[1] != reads+1 || len(source.legacy) != 0 || len(source.discovered) != 0 {
+					t.Fatalf("blocker re-read or legacy lookup: reads=%v, source=%+v", fixture.adopt.reads, source)
+				}
+				if !ended {
+					for _, action := range res.Recorded {
+						if action.Event == "merged" || action.Event == "approved" || action.Event == "merge-hold-lifted" || action.Event == "merge-ready" && action.Request.Success {
+							t.Fatalf("invalid blocker permitted fact: %+v", action)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPollForkMergeHoldRecordedReworkMerge(t *testing.T) {
+	for _, state := range []string{"queued", "stalled", "running"} {
+		t.Run(state, func(t *testing.T) {
+			fixture := newMergeHoldPollWithFork(t, false, true)
+			result, err := fixture.engine.PRRework(t.Context(), "github", "", "I1.1", "head", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{})
+			must(t, result, err)
+			if state != "queued" {
+				result, err = fixture.engine.Claim(t.Context(), "runner", "", "runner", "", "I1.1")
+				must(t, result, err)
+				claim, ok := flow.ClaimFrom(result)
+				if !ok {
+					t.Fatal(result)
+				}
+				if state == "stalled" {
+					result, err = fixture.engine.ReleaseRun(t.Context(), "runner", "", claim.RunID)
+					must(t, result, err)
+				}
+			}
+			source := &forkDiscoverySource{pr: &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 20, State: github.PROpen}, HeadRepo: "example/app", HeadRef: "feature-I1"}}
+			fixture.poller.Source = source
+			fixture.snaps[1].State, fixture.snaps[1].MergedBy, fixture.snaps[1].MergedAt = github.PRMerged, "pat", fixture.now
+			res := fixture.run(t, "I1.1")
+			if sl := fixture.view("I1.1"); len(res.Errors) != 0 || sl.Status != flow.SliceMerged || sl.PR.Number != 1 || fixture.adopt.reads[1] != 1 || len(source.forkReads) != 0 || len(source.legacy) != 0 {
+				t.Fatalf("recorded rework merge lost to branch reuse: %+v; %+v", sl, res)
+			}
+		})
+	}
+}
+
+func TestPollForkMergeHoldReplacementReadiness(t *testing.T) {
+	fixture := newMergeHoldPollWithFork(t, false, true)
+	source := &forkDiscoverySource{}
+	fixture.poller.Source = source
+	fixture.snaps[1].MergeState = "DIRTY"
+	fixture.run(t, "I2.1")
+	if fixture.view("I2.1").MergeHold == nil {
+		t.Fatal("expected initial hold")
+	}
+	fixture.now = fixture.now.Add(time.Minute)
+	fixture.snaps[2].State = github.PRClosed
+	replacement := *fixture.snaps[2]
+	replacement.Number, replacement.HeadSHA, replacement.State = 8, "replacement", github.PROpen
+	replacement.Reviews = []github.Review{{ID: "new-review", Author: "rev", State: github.ReviewApproved, CommitSHA: replacement.HeadSHA, SubmittedAt: fixture.now}}
+	fixture.snaps[8], fixture.paths[8] = &replacement, []string{"old.go"}
+	fixture.poller.Reviews = settledReviews(&replacement)
+	fixture.adjustPR = func(number int, pr *github.PullRequest) {
+		if number == 8 {
+			pr.HeadRef = "feature-I2"
+		}
+	}
+	source.pr = &github.PullRequest{Snapshot: replacement, HeadRepo: "example/app", HeadRef: "feature-I2"}
+	oldReads := fixture.adopt.reads[2]
+	res := fixture.run(t, "I2.1")
+	if sl := fixture.view("I2.1"); len(res.Errors) != 0 || sl.PR.Number != 8 || sl.MergeAsk != nil || sl.MergeHold != nil || !sl.PR.FirstSeenAt.Equal(fixture.now) {
+		t.Fatalf("replacement retained old readiness or age: %+v; %+v", sl, res)
+	}
+	res = fixture.run(t, "I2.1")
+	if sl := fixture.view("I2.1"); len(res.Errors) != 0 || sl.PR.Number != 8 || sl.MergeHold == nil || sl.MergeHold.WaitsOnPR != 1 || sl.MergeAsk != nil {
+		t.Fatalf("replacement bypassed ordering: %+v; %+v", sl, res)
+	}
+	fixture.paths[8] = []string{"separate.go"}
+	res = fixture.run(t, "I2.1")
+	if sl := fixture.view("I2.1"); len(res.Errors) != 0 || sl.MergeHold != nil || sl.MergeAsk == nil || sl.PR.Number != 8 {
+		t.Fatalf("replacement did not earn readiness: %+v; %+v", sl, res)
+	}
+	if fixture.adopt.reads[2] != oldReads+1 || fixture.adopt.reads[8] != 2 || len(source.forkReads) != 1 || len(source.legacy) != 0 || len(source.discovered) != 0 {
+		t.Fatalf("replacement not followed by validated number: reads=%v, source=%+v", fixture.adopt.reads, source)
+	}
+}
+
+func submitForkBlockerOnNewBranch(t *testing.T, fixture *mergeHoldPollFixture) {
+	t.Helper()
+	fixture.snaps[1].HeadSHA, fixture.snaps[1].HeadChecks = "failed-head", github.ChecksFailure
+	result, err := fixture.engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 1, "failed-head")
+	must(t, result, err)
+	result, err = fixture.engine.ChecksCompleted(t.Context(), "github", "", "I1.1", "failed-head", false)
+	must(t, result, err)
+	result, err = fixture.engine.Claim(t.Context(), "runner", "", "runner", "", "I1.1")
+	must(t, result, err)
+	claim, ok := flow.ClaimFrom(result)
+	if !ok {
+		t.Fatal(result)
+	}
+	result, err = fixture.engine.Submit(t.Context(), "runner", "", claim.RunID, "new-topic")
+	must(t, result, err)
+}
+
+func TestPollForkMergeHoldRetainsUnconfirmedBlocker(t *testing.T) {
+	for _, mode := range []string{"missing", "new branch"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newMergeHoldPollWithFork(t, false, true)
+			// Limit the board to the older blocker and its held successor.
+			fixture.board = func(board *api.Board) {
+				kept := board.Slices[:0]
+				for _, sl := range board.Slices {
+					if sl.ID != "I3.1" {
+						kept = append(kept, sl)
+					}
+				}
+				board.Slices = kept
+			}
+			source := &forkDiscoverySource{}
+			fixture.poller.Source = source
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.run(t, "I2.1")
+			if fixture.view("I2.1").MergeHold == nil {
+				t.Fatal("expected initial hold")
+			}
+			original := fixture.snaps[1]
+			firstSeen := fixture.view("I1.1").PR.FirstSeenAt
+			fixture.now = fixture.now.Add(10 * time.Second)
+			if mode == "missing" {
+				delete(fixture.snaps, 1)
+			} else {
+				submitForkBlockerOnNewBranch(t, fixture)
+			}
+			source.pr = &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 20, State: github.PROpen, HeadSHA: "new-head"}, HeadRepo: "example/app", HeadRef: fixture.view("I1.1").Branch}
+			for range 2 {
+				res := fixture.run(t, "")
+				older, newer := fixture.view("I1.1"), fixture.view("I2.1")
+				if len(res.Errors) != 0 || older.PR.Number != 1 || !older.PR.FirstSeenAt.Equal(firstSeen) || newer.MergeHold == nil || newer.MergeHold.WaitsOnPR != 1 || newer.MergeAsk != nil {
+					t.Fatalf("unconfirmed blocker replaced or hold lifted: older=%+v; newer=%+v; %+v", older, newer, res)
+				}
+				if len(source.forkReads) != 0 {
+					t.Fatalf("unconfirmed blocker triggered replacement lookup: %+v", source)
+				}
+			}
+			// Only a confirmed closure permits the identity and age to change.
+			fixture.snaps[1] = original
+			original.State = github.PRClosed
+			fixture.snaps[20] = &source.pr.Snapshot
+			fixture.poller.Reviews = &adoptionReviews{source: fixture.adopt}
+			res := fixture.run(t, "")
+			older, newer := fixture.view("I1.1"), fixture.view("I2.1")
+			if len(res.Errors) != 0 || older.PR.Number != 20 || !older.PR.FirstSeenAt.Equal(fixture.now) || newer.MergeHold != nil || newer.MergeAsk == nil || len(source.forkReads) != 1 || len(source.legacy) != 0 || len(source.discovered) != 0 {
+				t.Fatalf("confirmed closure did not allow replacement: older=%+v; newer=%+v; %+v", older, newer, res)
+			}
+		})
+	}
+}
+
+func TestPollForkMergeHoldBlockerAfterBranchChange(t *testing.T) {
+	for _, mode := range []string{"open", "closed", "merged", "wrong fork", "missing head"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newMergeHoldPollWithFork(t, false, true)
+			source := &forkDiscoverySource{}
+			fixture.poller.Source = source
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.run(t, "I2.1")
+			if fixture.view("I2.1").MergeHold == nil {
+				t.Fatal("expected initial hold")
+			}
+			submitForkBlockerOnNewBranch(t, fixture)
+			reads := fixture.adopt.reads[1]
+			switch mode {
+			case "closed", "wrong fork", "missing head":
+				fixture.snaps[1].State = github.PRClosed
+			case "merged":
+				fixture.snaps[1].State = github.PRMerged
+			}
+			fixture.adjustPR = func(number int, pr *github.PullRequest) {
+				if number == 1 {
+					if mode == "wrong fork" {
+						pr.HeadRepo = "other/app"
+					} else if mode == "missing head" {
+						pr.HeadRef = ""
+					}
+				}
+			}
+			res := fixture.run(t, "I2.1")
+			ended := mode == "closed" || mode == "merged"
+			if sl := fixture.view("I2.1"); ended && (sl.MergeHold != nil || sl.MergeAsk == nil) || !ended && (sl.MergeHold == nil || sl.MergeAsk != nil) {
+				t.Fatalf("old-branch identity not respected: %+v; %+v", sl, res)
+			}
+			wantErrors := 0
+			if mode == "wrong fork" || mode == "missing head" {
+				wantErrors = 1
+			}
+			if len(res.Errors) != wantErrors || fixture.adopt.reads[1] != reads+1 || len(source.forkReads) != 0 || len(source.legacy) != 0 {
+				t.Fatalf("old-branch blocker fetch failed validation: %+v; reads=%v", res, fixture.adopt.reads)
 			}
 		})
 	}

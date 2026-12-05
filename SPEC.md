@@ -47,6 +47,31 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 
 ### 2.3 Execute
 
+- An instance may configure up to 50 upstream-to-fork mappings in `forks`. Names are complete `OWNER/NAME`
+  pairs, normalized to lowercase; malformed, identical and duplicate upstream mappings are refused.
+  The optional map is exposed on `/v1/board` for both scheduled and standalone pollers and omitted when empty.
+  The first execute claim or adoption records the branch push repository in its event, including upstream
+  when no fork is configured; historical events without this field mean upstream.
+  Replay and rework preserve that identity independently of later configuration. Briefs expose it as
+  `slice.push_repo`. PR creation, follow, checks and review remain against upstream; fork PR lookup matches
+  the complete head repository and branch, and adoption accepts only upstream or the configured fork.
+  Creation includes both the owner-qualified head and full head repository, including for same-owner forks.
+  New adoptions with missing or invalid head metadata are refused; this does not change historical replay.
+  Recorded fork PRs are followed by number and verified against the pinned head. When a PR URL is
+  returned, its repository and PR number must agree with the lookup before any facts are recorded.
+  A missing or closed non-adopted PR may be replaced by an open PR on that same head repository and branch;
+  subsequent polls follow the replacement number. While merge-order evaluation is active (ordering enabled, a hold, or a
+  pending hold recheck), replacement requires confirmed closure: a missing or still-open recorded PR keeps
+  its identity and age, even after a rework submission changes branch. A recorded PR's merge remains
+  authoritative on its original branch; its number, upstream and pinned fork must still match and its
+  head branch metadata must be present. Discovery reconciles a merge only when it follows submission and names
+  the merger; an older merge on a reused branch is not the slice's merge. A merge of the recorded PR remains
+  authoritative during rework. Adopted slices remain bound to their recorded PR and branch.
+  Non-adopted rework submitted on a new branch discovers its PR in the pinned fork.
+  Fork observations use the same merge-order holds as upstream observations. Missing or invalid recorded
+  blocker metadata cannot establish closure or merge and cannot lift a hold; replacements reset PR-specific
+  readiness and must pass current-head checks, review and merge-order evaluation.
+  The fork setting grants no permission and does not change review trust or approval rules.
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.
 - Context: approved plan, AGENTS.md and repo skills, tool access and sandbox, work claimed through the claim protocol.
@@ -1017,6 +1042,10 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
+- After a runner exits, `run` treats a submit conflict as a successful already-closed outcome only after
+  reading a closed run. An open run or an unavailable state read makes the wrapper fail and prevents PR
+  opening. A refused submit leaves the active claim open; renewal has stopped, so the caller must correct
+  the submission or explicitly drop it before the lease deadline, or let it expire.
 - Hosted remote Execute, Plan, and Release dispatchers can record a task and its private status command when
   submit opts in with the JSON boolean `"resumable":true`. On restart,
   a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or

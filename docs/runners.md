@@ -102,6 +102,7 @@ metronome next --runner laptop --json
   "slice": {
     "id": "I1.1",
     "repo": "acme/app",
+    "push_repo": "acme/app",
     "title": "Export records",
     "criteria": ["Records can be saved as a file"],
     "approvers": [],
@@ -149,6 +150,7 @@ metronome next --runner laptop --json
   assigned runner and assigner, and are empty for unassigned work. Changes do not affect an existing claim
   or a retry of that claim.
 - `slice`: the work to deliver, its repository, title, acceptance criteria and named approvers.
+  `push_repo` is the pinned branch destination; `repo` remains upstream.
   `adopted` is `null` for fresh work, or an object with `repo`, `number`, `branch` and `author` for an adopted PR.
   `item_dependencies` lists the item-level and slice-specific prerequisites with `ref`, `item_id`, `status`
   and optional `reason` when a prerequisite is no longer waited on. A successful claim has no waiting
@@ -821,7 +823,10 @@ holding its slots. Another claim can resume it. Do not keep working under the ol
 metronome submit R2 --branch metronome/I1.1
 ```
 
-Use the current run ID. `--branch` is required. The work must arrive on that branch in the slice's repository.
+Use the current run ID. `--branch` is required. The work must arrive on that branch in `slice.push_repo`.
+`slice.repo` remains the upstream repository; `slice.push_repo` is pinned on the first claim or adoption
+and stays the same for rework. An older brief without this field means `slice.repo`. Text briefs show
+`push to:` only when the repositories differ.
 `metronome/<slice id>` is a naming convention, not a requirement. Submit closes the run as submitted. It does
 not push the branch, open the PR, approve it or merge it.
 
@@ -839,10 +844,13 @@ The poller also adopts PRs named by Ready source items without this flag.
 
 Without `--every`, the poller runs once. It follows the PR on the submitted branch and records the PR opening,
 checks on its head, review and merge. If the run recorded no PR, for example because it submitted without
-`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in the slice's repository.
+`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in `slice.push_repo`
+(`slice.repo` for older briefs), with the PR targeting upstream. Configured forks are matched by full repository
+name, so another fork's PR on the same branch is ignored.
 It links an open PR or, if there is none, records the most recently merged one when it merged after the slice
-was submitted and GitHub names who merged it. The poller reports earlier merges and any PRs it finds on the
-branch only under a different repository name, such as after a rename or transfer, for a person to look at.
+was submitted and GitHub names who merged it. The poller reports earlier merges for a person to look at.
+For same-repository slices, it also reports PRs found on that branch only under a different repository name,
+such as after a rename or transfer.
 Otherwise, the slice stays in Review and the poller keeps looking. A change request that sends the slice back
 to Execute makes it available for another claim as rework. The new brief identifies who requested changes in
 `history.changes_requested_by`.
@@ -873,6 +881,10 @@ An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
+The instance can adopt open PRs from upstream or its explicitly configured fork. The fork setting is not
+proof of push permission: runners must actually have permission to push to the recorded head repository.
+Adoption refuses missing or invalid head repository metadata. The adopted head is pinned in `slice.push_repo`
+and survives configuration changes; the slice stays bound to that PR and branch.
 An adopted slice follows a PR someone else opened, and others may keep pushing to its branch. On a rework
 claim, read `slice.adopted` and fetch the latest commits on its recorded branch before changing code.
 Bring your checkout up to date with those commits without losing anyone's work or force-pushing. If you
@@ -932,7 +944,8 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Command exits 0 without a branch | Drops the run. | 0 |
 | Command exits non-zero | Drops the run, even if a branch was written. | Command's code |
 | Command is killed by a signal | Drops the run. | 128 + signal number |
-| Run already closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Run confirmed closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Submit refused while the run is open, or closure cannot be confirmed | Reports the refusal; no PR is opened. A confirmed open run remains claimed, with renewal stopped. | 1 if the command succeeded, otherwise the command's code |
 | Service unreachable until after the lease expired | Reports lease expiry and the branch to resubmit, if any. | 1 if the command succeeded, otherwise the command's code |
 | Submit refused because the lease expired | Reports lease expiry and the branch to resubmit. | 1 |
 | Drop refused because the lease expired | Reports lease expiry; the slice is already stalled or parked. | Command's code |
@@ -955,6 +968,13 @@ renewed lease deadline (allowing for clock skew), 30 minutes after the first att
 received while closing. A signal still buffered from the command's exit does not prevent closing the run.
 Caller cancellation does not stop closing. Each attempt uses the same per-run request ID, so a lost
 response to a successful close can be retried safely. Pre-start drops remain single attempts.
+
+A conflict alone does not prove closure: the wrapper reads the run before reporting it as already closed.
+If a submit is refused while the run remains open (for example, conflict rework reported a different branch),
+correct the request and submit under that same run before its reported lease deadline, or explicitly drop it
+with `metronome drop RUN_ID`. The refusal does not close or release the claim, and the exited wrapper no longer
+renews it. If the run-state read fails, the wrapper reports an unconfirmed outcome and exits nonzero; check
+the run before retrying.
 
 If the lease expired before the submit could be confirmed, `run` reports the expired lease, slice and branch
 on stderr. Claim the slice again and submit the branch under the new run, for example:
@@ -995,6 +1015,25 @@ credentials; it does not give the child an App token for PR creation. No PR is o
 expired lease, or planning run. A remote status command can write the same branch and summary files.
 
 An open PR for the branch is reused without edits, including if another opener wins the creation race.
+For a fork slice, push to `slice.push_repo`; the host opens the PR against `slice.repo` with an owner-qualified
+head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
+The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
+When GitHub returns a PR URL, its repository and PR number must also match the lookup. An inconsistent
+URL is a poll error: it cannot record a merge or establish that a merge-order blocker has closed.
+For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
+When merge ordering is enabled or a hold or hold recheck is active, replacement requires confirmed closure.
+A missing or still-open recorded PR keeps its identity and age, including after rework changes branch.
+Later polls follow the replacement number. Fork PRs obey the same merge-order holds: missing or invalid
+recorded blocker metadata cannot clear a hold, and replacement PRs must earn readiness on their own head.
+An older merge found during discovery is not the slice's merge;
+a merge of its recorded PR remains authoritative, including during queued, stalled or running rework
+and after submission on a new branch. That recorded number must still match upstream and the pinned fork,
+with complete head metadata, even when its original branch differs from the submitted branch.
+A rework submission on a different branch discovers the PR on that new branch in the pinned fork.
+Without upstream write access, automatic branch updates or check
+reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
+resolve the thread: the poller reports the error, leaves the posted reply and keeps acknowledgement pending.
+Retries reuse the reply marker without duplicates; an authorised person can resolve the thread upstream.
 If the branch has only closed or merged PRs, no new one is created. A new PR targets the repository's
 default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
 flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
