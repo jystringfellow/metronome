@@ -613,3 +613,26 @@ func TestConfigCheckIsolation(t *testing.T) {
 		t.Fatalf("serve did not exercise production boundaries: exit=%d store=%d sqlite=%d loops=%d new=%d run=%d", code, stores.Load(), sqlite.Load(), loops.Load(), supervisors.Load(), runs.Load())
 	}
 }
+
+func TestConfigCheckAutoMergePolicyOffline(t *testing.T) {
+	for _, scope := range []string{"workstream_defaults", "workstreams"} {
+		field := `"workstream_defaults":{"merge":{"auto_tiers":[4],"approvers":["bad/login"],"auto_merge_delay":"0s"}}`
+		if scope == "workstreams" {
+			field = `"workstreams":[{"name":"team","merge":{"auto_tiers":[4],"approvers":["bad/login"],"auto_merge_delay":"0s"}}]`
+		}
+		file := writeCheckFile(t, checkFixture(field))
+		code, out, errOut := checkRun(t, file)
+		if code == 0 {
+			t.Fatal(out, errOut)
+		}
+		for _, key := range []string{"auto_tiers", "approvers", "auto_merge_delay"} {
+			if !strings.Contains(out+errOut, key) {
+				t.Fatal(out, errOut)
+			}
+		}
+	}
+	file := writeCheckFile(t, checkFixture(`"workstream_defaults":{"merge":{"auto_tiers":[1,3],"approvers":["example[bot]"],"auto_merge_delay":"1s"}}`))
+	if code, out, errOut := checkRun(t, file); code != 0 {
+		t.Fatal(out, errOut)
+	}
+}

@@ -250,42 +250,44 @@ type SubmitRequest struct {
 }
 
 type GitHubRequest struct {
-	WaitsOnPR     int                  `json:"waits_on_pr,omitempty"`
-	WaitsOnSlice  string               `json:"waits_on_slice,omitempty"`
-	SliceVersion  int                  `json:"slice_version,omitempty"`
-	ReviewHoldGen *int                 `json:"review_hold_gen,omitempty"`
-	BaseSHA       string               `json:"base_sha,omitempty"`
-	Attempt       int                  `json:"attempt,omitempty"`
-	Permission    bool                 `json:"permission,omitempty"`
-	TimedOut      bool                 `json:"timed_out,omitempty"`
-	Reviewers     []string             `json:"reviewers,omitempty"`
-	AfterAskID    string               `json:"after_ask_id,omitempty"`
-	AskIDs        []string             `json:"ask_ids,omitempty"`
-	TargetRepo    string               `json:"target_repo,omitempty"`
-	TargetNumber  int                  `json:"target_number,omitempty"`
-	TargetHead    string               `json:"target_head,omitempty"`
-	ObservedState string               `json:"observed_state,omitempty"`
-	ActivityHead  string               `json:"activity_head,omitempty"`
-	PollID        string               `json:"poll_id,omitempty"`
-	PushedBy      string               `json:"pushed_by,omitempty"`
-	ChecksGreen   bool                 `json:"checks_green,omitempty"`
-	MergeCommit   string               `json:"merge_commit,omitempty"`
-	MergedAt      time.Time            `json:"merged_at,omitzero"`
-	Reason        string               `json:"reason,omitempty"`
-	ReworkEvent   string               `json:"rework_event,omitempty"`
-	Detail        string               `json:"detail,omitempty"`
-	FailedAt      time.Time            `json:"failed_at,omitzero"`
-	Trigger       string               `json:"trigger,omitempty"`
-	Comments      []flow.ReviewComment `json:"comments,omitempty"`
-	SliceID       string               `json:"slice_id"`
-	Repo          string               `json:"repo"`
-	Number        int                  `json:"number"`
-	HeadSHA       string               `json:"head_sha"`
-	URL           string               `json:"url,omitempty"`
-	Success       bool                 `json:"success"`
-	Ready         bool                 `json:"ready,omitempty"`
-	Held          bool                 `json:"held,omitempty"`
-	By            string               `json:"by"`
+	AuthorType     string               `json:"author_type,omitempty"`
+	AuthorCanWrite bool                 `json:"author_can_write,omitempty"`
+	WaitsOnPR      int                  `json:"waits_on_pr,omitempty"`
+	WaitsOnSlice   string               `json:"waits_on_slice,omitempty"`
+	SliceVersion   int                  `json:"slice_version,omitempty"`
+	ReviewHoldGen  *int                 `json:"review_hold_gen,omitempty"`
+	BaseSHA        string               `json:"base_sha,omitempty"`
+	Attempt        int                  `json:"attempt,omitempty"`
+	Permission     bool                 `json:"permission,omitempty"`
+	TimedOut       bool                 `json:"timed_out,omitempty"`
+	Reviewers      []string             `json:"reviewers,omitempty"`
+	AfterAskID     string               `json:"after_ask_id,omitempty"`
+	AskIDs         []string             `json:"ask_ids,omitempty"`
+	TargetRepo     string               `json:"target_repo,omitempty"`
+	TargetNumber   int                  `json:"target_number,omitempty"`
+	TargetHead     string               `json:"target_head,omitempty"`
+	ObservedState  string               `json:"observed_state,omitempty"`
+	ActivityHead   string               `json:"activity_head,omitempty"`
+	PollID         string               `json:"poll_id,omitempty"`
+	PushedBy       string               `json:"pushed_by,omitempty"`
+	ChecksGreen    bool                 `json:"checks_green,omitempty"`
+	MergeCommit    string               `json:"merge_commit,omitempty"`
+	MergedAt       time.Time            `json:"merged_at,omitzero"`
+	Reason         string               `json:"reason,omitempty"`
+	ReworkEvent    string               `json:"rework_event,omitempty"`
+	Detail         string               `json:"detail,omitempty"`
+	FailedAt       time.Time            `json:"failed_at,omitzero"`
+	Trigger        string               `json:"trigger,omitempty"`
+	Comments       []flow.ReviewComment `json:"comments,omitempty"`
+	SliceID        string               `json:"slice_id"`
+	Repo           string               `json:"repo"`
+	Number         int                  `json:"number"`
+	HeadSHA        string               `json:"head_sha"`
+	URL            string               `json:"url,omitempty"`
+	Success        bool                 `json:"success"`
+	Ready          bool                 `json:"ready,omitempty"`
+	Held           bool                 `json:"held,omitempty"`
+	By             string               `json:"by"`
 
 	Command *flow.RecordedCommand `json:"command,omitempty"`
 
@@ -621,7 +623,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "ready-for-review":
 			return eng.ReadyForReviewFenced(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.ReviewHoldGen)
 		case "approved":
-			return eng.PRApproved(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By)
+			return eng.PRApprovedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By, req.AuthorType, req.AuthorCanWrite)
 		case "changes-requested":
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
 				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted})

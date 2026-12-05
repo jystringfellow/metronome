@@ -604,7 +604,7 @@ func TestChecksRerunRequiresApprovedFailure(t *testing.T) {
 
 func TestMergeHoldTimeoutValidation(t *testing.T) {
 	defaults := flow.DefaultMergeSettings()
-	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || (flow.MergeSettings{}).Normalized() != defaults {
+	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || !reflect.DeepEqual((flow.MergeSettings{}).Normalized(), defaults) {
 		t.Fatal(defaults)
 	}
 	for input, want := range map[string]string{"1s": "1s", "240m": "4h0m0s", "168h": "168h0m0s", "1.5m": "1m30s"} {
@@ -631,7 +631,7 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	wantEventTypes(t, result, flow.EvWorkstreamMergeSet)
 	h.eng.View(func(s *flow.State) {
 		ws := s.Workstreams["default"]
-		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || ws.MergeSettings() != flow.DefaultMergeSettings() {
+		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || !reflect.DeepEqual(ws.MergeSettings(), flow.DefaultMergeSettings()) {
 			t.Fatal("pin changed the effective merge settings or did not become own")
 		}
 	})
@@ -643,7 +643,7 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	h.eng.View(func(s *flow.State) {
 		want := flow.DefaultMergeSettings()
 		want.OnBehind = ignore
-		if got := s.Workstreams["default"].MergeSettings(); got != want {
+		if got := s.Workstreams["default"].MergeSettings(); !reflect.DeepEqual(got, want) {
 			t.Fatal(got)
 		}
 	})

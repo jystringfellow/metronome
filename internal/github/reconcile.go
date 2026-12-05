@@ -134,7 +134,7 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 	return reconcileInPhase(sl, snap, settings, review, discovered, phaseAll)
 }
 
-func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool, phase reconcilePhase) (actions []Action, notes []string) {
+func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool, phase reconcilePhase, policies ...approvalPolicy) (actions []Action, notes []string) {
 	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
@@ -160,7 +160,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	}
 	recordVerdicts := func(green bool) {
 		if phase != phaseLifecycle {
-			recordReviews(sl, snap, base, green, review.CanApprove, add, appendNote)
+			recordReviews(sl, snap, base, green, review.CanApprove, add, appendNote, policies...)
 		}
 	}
 
@@ -355,7 +355,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	return actions, notes
 }
 
-func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any)) {
+func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any), policies ...approvalPolicy) {
 	if snap.ReviewsIncomplete {
 		note(reviewListHold)
 		return
@@ -367,16 +367,32 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 			return
 		}
 	}
+	var selected *api.GitHubRequest
+	selectedFact, best := "", -1
 	for _, r := range latest {
 		if r.State != ReviewApproved {
 			continue
 		}
-		if !canApprove(r.Author) {
-			note("approval by %s does not count: required AI reviewers and trusted bots never approve a slice", r.Author)
-			continue
-		}
 		if r.CommitSHA != snap.HeadSHA {
 			note("approval by %s is for %s, not the head %s", r.Author, short(r.CommitSHA), short(snap.HeadSHA))
+			continue
+		}
+		kind, allowed, canWrite := "", canApprove(r.Author), false
+		if len(policies) > 0 {
+			policy := policies[0]
+			if r.AuthorPerson && policy.canWrite != nil && policy.review.CanApprove(r.Author) &&
+				((policy.item.PlanConfirmedTier && policy.merge.AutoTierAllowed(policy.item.ConfirmedTier)) || policy.merge.ApproverMatches(r.Author)) {
+				value, err := policy.canWrite(r.Author)
+				canWrite = value && err == nil
+			}
+			kind, allowed = policy.merge.ApprovalKind(policy.item, policy.review, sl.Approvers, r.Author, reviewAuthorType(r), canWrite)
+			if allowed && kind == "delegate" && len(policy.review.RequiredAIReviewers) > 0 && !policy.requiredReviewReady {
+				note("delegate approval by %s is waiting for required AI review readiness", r.Author)
+				continue
+			}
+		}
+		if !allowed {
+			note("approval by %s does not count: identity is not eligible under the current review and merge policy", r.Author)
 			continue
 		}
 		if !green {
@@ -384,10 +400,39 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 			return
 		}
 		req := base
-		req.By = r.Author
-		add("approved", fmt.Sprintf("review:%s:v%d", r.ID, sl.Version), req)
-		return
+		req.By, req.AuthorType, req.AuthorCanWrite = r.Author, reviewAuthorType(r), canWrite
+		rank := 0
+		if kind == "human" {
+			rank = 2
+		} else if kind == "delegate" {
+			rank = 1
+		}
+		if rank > best {
+			selected, selectedFact, best = &req, fmt.Sprintf("review:%s:v%d", r.ID, sl.Version), rank
+		}
 	}
+	if selected != nil {
+		add("approved", selectedFact, *selected)
+	}
+}
+
+type approvalPolicy struct {
+	item     flow.Item
+	merge    flow.MergeSettings
+	review   flow.ReviewSettings
+	canWrite func(string) (bool, error)
+	// Unknown or unread required-review evidence cannot authorize a delegate.
+	requiredReviewReady bool
+}
+
+func reviewAuthorType(r Review) string {
+	if r.AuthorPerson {
+		return "User"
+	}
+	if r.AuthorBot {
+		return "Bot"
+	}
+	return ""
 }
 
 func latestVerdicts(reviews []Review, approvers []string) []Review {

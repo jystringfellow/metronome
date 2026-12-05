@@ -24,7 +24,7 @@ func TestAdoptPR(t *testing.T) {
 		t.Fatal(result)
 	}
 	it, sl := h.item("I1"), h.slice("I1.1")
-	if it.Status != flow.ItemExecuting || it.Owner != "pat" || it.Workstream != "example" || it.Ref != "acme/app#12" || it.ConfirmedTier != 1 || !it.TierDefaulted {
+	if it.PlanConfirmedTier || it.Status != flow.ItemExecuting || it.Owner != "pat" || it.Workstream != "example" || it.Ref != "acme/app#12" || it.ConfirmedTier != 1 || !it.TierDefaulted {
 		t.Fatal(it)
 	}
 	if sl.Status != flow.SlicePROpen || !sl.HoldsReview || sl.HoldsExecute || sl.Branch != req.Branch || sl.PR.HeadSHA != req.HeadSHA || sl.Adopted.Author != req.Author {

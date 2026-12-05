@@ -42,11 +42,13 @@ const (
 )
 
 type Review struct {
-	ID          string
-	Author      string
-	State       ReviewState
-	CommitSHA   string
-	SubmittedAt time.Time
+	AuthorPerson bool
+	AuthorBot    bool
+	ID           string
+	Author       string
+	State        ReviewState
+	CommitSHA    string
+	SubmittedAt  time.Time
 }
 
 type Snapshot struct {

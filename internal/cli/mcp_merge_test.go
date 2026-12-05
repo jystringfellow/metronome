@@ -188,10 +188,16 @@ func TestMCPMergePinsTrackerApproval(t *testing.T) {
 		{"held despite an open ask", false, func(board *api.Board) { board.Slices[0].MergeHold = &flow.MergeHold{WaitsOnPR: 6} }},
 		{"recorded target changed", true, func(board *api.Board) { board.Slices[0].PR.Number++ }},
 		{"required AI policy changed", true, func(board *api.Board) { board.Workstreams[0].Review.RequiredAIReviewers = []string{"review-bot"} }},
+		{"delegate removed", true, func(board *api.Board) { board.Workstreams[0].Merge.Approvers = nil }},
+		{"auto tier removed", true, func(board *api.Board) { board.Workstreams[0].Merge.AutoTiers = nil }},
+		{"confirmation withdrawn", true, func(board *api.Board) { board.Items[0].PlanConfirmedTier = false }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scenario := writeFixture(t, "merge_pr")
 			board := scenario.env.board()
+			board.Items[0].PlanConfirmedTier = true
+			board.Workstreams[0].Merge.AutoTiers = []int{board.Items[0].ConfirmedTier}
+			board.Workstreams[0].Merge.Approvers = []string{"team"}
 			original, err := json.Marshal(board)
 			if err != nil {
 				t.Fatal(err)
@@ -222,7 +228,15 @@ func TestMCPMergePinsTrackerApproval(t *testing.T) {
 				changed.Store(true)
 				return acceptMCP(ctx, req)
 			}}, mcpArgs("pat", "--write")...)
-			peer.fails("merge_pr", scenario.args)
+			out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "merge_pr", Arguments: scenario.args})
+			if test.drift {
+				assertToolError(t, out, err, "conflict", 409)
+			} else if err == nil && !out.IsError {
+				t.Fatal("unexpected merge")
+			}
+			if strings.Contains(scenario.fake.log(t), "<-X>|<PUT>") {
+				t.Fatal("policy drift called MergePR")
+			}
 			assertNoWrite(t, scenario, before)
 			if !test.drift && scenario.fake.log(t) != "" {
 				t.Fatal("unapproved recorded head accessed GitHub")
@@ -371,5 +385,70 @@ func TestMCPMergeUnknownOutcome(t *testing.T) {
 	peer.fails("merge_pr", scenario.args, "outcome unknown", "check the PR")
 	if count := strings.Count(scenario.fake.log(t), "<-X>|<PUT>"); count != 1 {
 		t.Fatalf("want a single PUT, got %d", count)
+	}
+}
+
+func TestMCPMergeUsesLiveDelegatePolicy(t *testing.T) {
+	for _, test := range []struct {
+		name                                     string
+		recordedKind                             string
+		required                                 int
+		listed, auto, confirmed, person, allowed bool
+	}{
+		{name: "eligible delegate", listed: true, auto: true, confirmed: true, allowed: true},
+		{name: "unlisted bot", auto: true, confirmed: true},
+		{name: "recorded human cannot replace live person", auto: true, confirmed: true, recordedKind: "human"},
+		{name: "recorded human delegate cannot meet required people count", listed: true, auto: true, confirmed: true, recordedKind: "human", required: 1},
+		{name: "non auto delegate", listed: true, confirmed: true},
+		{name: "unconfirmed delegate", listed: true, auto: true},
+		{name: "live human with unverified recorded kind", person: true, allowed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := writeFixture(t, "merge_pr")
+			board := scenario.env.board()
+			tiers, logins := []int{}, []string{}
+			if test.auto {
+				tiers = []int{board.Items[0].ConfirmedTier}
+			}
+			if test.listed {
+				logins = []string{"rev"}
+			}
+			result, err := scenario.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &logins})
+			mustWrite(t, result, err)
+			scenario.engine.View(func(s *flow.State) {
+				s.Items[board.Items[0].ID].PlanConfirmedTier = test.confirmed
+				s.Slices[board.Slices[0].ID].PR.ApprovedKind = test.recordedKind
+			})
+			if test.required > 0 {
+				rules := fmt.Sprintf(`[[{"type":"pull_request","parameters":{"required_approving_review_count":%d}}]]`, test.required)
+				if err := scenario.fake.replace("rules_branches", "[[]]", rules); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !test.person {
+				if err := scenario.fake.replace("review_activity", `"__typename": "User"`, `"__typename": "Bot"`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			confirmed := false
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				confirmed = true
+				return acceptMCP(ctx, req)
+			}}, mcpArgs("pat", "--write")...)
+			out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "merge_pr", Arguments: scenario.args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if confirmed != test.allowed {
+				t.Fatal("unexpected confirmation; refused review evidence must stop before commitMerge")
+			}
+			if out.IsError == test.allowed {
+				t.Fatal(out)
+			}
+			wrote := strings.Contains(scenario.fake.log(t), "<-X>|<PUT>")
+			if wrote != test.allowed {
+				t.Fatal("unexpected merge write", scenario.fake.log(t))
+			}
+		})
 	}
 }

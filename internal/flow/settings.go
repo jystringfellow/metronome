@@ -182,6 +182,9 @@ var reviewFields = []settingField[PartialReviewSettings, ReviewSettings]{
 }
 
 var mergeFields = []settingField[PartialMergeSettings, MergeSettings]{
+	setting("merge.auto_tiers", func(p *PartialMergeSettings) **[]int { return &p.AutoTiers }, func(s *MergeSettings) *[]int { return &s.AutoTiers }, slices.Equal[[]int]),
+	setting("merge.approvers", func(p *PartialMergeSettings) **[]string { return &p.Approvers }, func(s *MergeSettings) *[]string { return &s.Approvers }, slices.Equal[[]string]),
+	scalarSetting("merge.auto_merge_delay", func(p *PartialMergeSettings) **string { return &p.AutoMergeDelay }, func(s *MergeSettings) *string { return &s.AutoMergeDelay }),
 	scalarSetting("merge.on_conflict", func(p *PartialMergeSettings) **string { return &p.OnConflict }, func(s *MergeSettings) *string { return &s.OnConflict }),
 	scalarSetting("merge.on_behind", func(p *PartialMergeSettings) **string { return &p.OnBehind }, func(s *MergeSettings) *string { return &s.OnBehind }),
 	scalarSetting("merge.on_red_after_approval", func(p *PartialMergeSettings) **string { return &p.OnRedAfterApproval }, func(s *MergeSettings) *string { return &s.OnRedAfterApproval }),

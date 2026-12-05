@@ -147,6 +147,7 @@
     }
   ],
   {
+    "plan_confirmed_tier": false,
     "pr_check": 1,
     "workstream": "default",
     "id": "I1",
@@ -180,6 +181,7 @@
     "proposal_revision": 4
   },
   {
+    "plan_confirmed_tier": false,
     "last_plan_run_id": "R1",
     "proposal_run": "R1",
     "proposal_runner": "laptop",
@@ -217,6 +219,7 @@
     "proposal_revision": 9
   },
   {
+    "plan_confirmed_tier": true,
     "plan_approved_by": "pat",
     "last_plan_run_id": "R1",
     "proposal_run": "R1",
