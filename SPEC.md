@@ -480,6 +480,16 @@ for replanning, not active answers on the board or in MCP; this history retires 
   dialog only asks for acknowledgement; the stored notice is unchanged.
 - Test fails: returns to Execute on the same slice, which keeps its Execute slot and its Review reservation. Automatic.
   A slice waiting for rework after failed checks returns to review when the same head turns green on a rerun.
+- Conflict fixed outside a run: a queued or stalled `conflicts_with_base` rework clears into `pr_open`
+  when its recorded open, non-draft PR has a head different from the conflict-causing head (`FailedHead`,
+  falling back to the recorded head) and GitHub reports `MERGEABLE`, neither mergeability field `UNKNOWN`,
+  and merge state other than `DIRTY`. `BLOCKED` is allowed. Clearing does not assert green checks or review
+  readiness: ordinary checks, review-entry holds and behind policy apply, including immediate `behind_base`
+  rework where configured. Unknown or conflicting observations keep the old recorded head even with green checks
+  and retry the same observed SHA later. The clear command fences on an explicit expected recorded prior head,
+  records a moved head before a separate `rework_cleared` event, and preserves Execute until review admission,
+  Review capacity, the rework cycle and uncarried commands. Running and flagged slices are excluded.
+  Other rework reasons retain new-green-head recovery; manual `github rework-fixed` is unchanged.
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
 - A trusted reviewer's fix command seen during a review-entry hold, in review or during rework is recorded and carried into a later rework brief (Default).

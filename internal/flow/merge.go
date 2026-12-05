@@ -402,3 +402,37 @@ func (d *decider) withdrawApproval(sl *Slice, headSHA string) {
 		d.fillReleaseSlot(sl.Workstream)
 	}
 }
+
+// ClearConflictRework records a fix outside a run without asserting checks or review readiness.
+func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, sliceID, repo string, number int, expectedHeadSHA, headSHA, by string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		if repo == "" || number <= 0 || expectedHeadSHA == "" || headSHA == "" {
+			return fail(CodeInvalid, "a conflict fix needs a repo, a number, an expected prior head SHA and a head SHA")
+		}
+		if (sl.Status != SliceQueued && sl.Status != SliceStalled) || !sl.Rework || sl.ReworkReason != ResumeConflictsWithBase {
+			return fail(CodeConflict, "slice %s is not waiting for conflicts_with_base rework (queued or stalled)", sl.ID)
+		}
+		if repo != sl.PR.Repo || number != sl.PR.Number {
+			return fail(CodeConflict, "only the recorded PR can clear conflict rework for slice %s", sl.ID)
+		}
+		if expectedHeadSHA != sl.PR.HeadSHA {
+			return fail(CodeConflict, "expected prior head %s but the PR head is %s", expectedHeadSHA, sl.PR.HeadSHA)
+		}
+		conflictHead := sl.FailedHead
+		if conflictHead == "" {
+			conflictHead = sl.PR.HeadSHA
+		}
+		if headSHA == conflictHead {
+			return fail(CodeConflict, "the head %s is the one sent back for conflict rework", headSHA)
+		}
+		if headSHA != sl.PR.HeadSHA {
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+		}
+		d.emit(EvReworkCleared, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
+		return nil
+	})
+}

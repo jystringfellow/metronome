@@ -405,3 +405,20 @@ func TestMergeStepGraceAndPrecedence(t *testing.T) {
 		t.Fatal(step)
 	}
 }
+
+func TestConflictClearingAppliesBehindPolicyAndLifecyclePhase(t *testing.T) {
+	sl := inReview("A")
+	sl.Status, sl.Rework, sl.ReworkReason, sl.FailedHead = flow.SliceStalled, true, flow.ResumeConflictsWithBase, "A"
+	snap := open("B", ChecksSuccess)
+	snap.Mergeable, snap.MergeState = "MERGEABLE", "BEHIND"
+	settings := flow.DefaultMergeSettings()
+	settings.OnBehind = "rework"
+	actions, _ := reconcileInPhase(sl, snap, settings, flow.DefaultReviewSettings(), false, phaseLifecycle)
+	if len(actions) != 2 || actions[0].Event != "rework-cleared" || actions[1].Event != "pr-rework" || actions[1].Request.Reason != flow.ResumeBehindBase {
+		t.Fatal(actions)
+	}
+	verdicts, _ := reconcileInPhase(sl, snap, settings, flow.DefaultReviewSettings(), false, phaseVerdicts)
+	if len(verdicts) != 0 {
+		t.Fatal(verdicts)
+	}
+}
