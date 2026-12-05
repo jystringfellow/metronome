@@ -1168,9 +1168,15 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", fact.SliceID)
 		}
-		sl.mergeHoldHandoff = nil
-		if fact.KeepLifetime {
+		if !fact.KeepLifetime {
+			sl.mergeHoldHandoff = nil
+		} else if sl.MergeHold != nil {
 			sl.mergeHoldHandoff = sl.MergeHold
+		}
+		if fact.ExpiresAt != nil && sl.mergeHoldHandoff != nil {
+			hold := *sl.mergeHoldHandoff
+			hold.ExpiresAt = *fact.ExpiresAt
+			sl.mergeHoldHandoff = &hold
 		}
 		sl.MergeHold, sl.MergeHoldBypassHead = nil, fact.BypassHead
 		sl.Version++
@@ -1186,7 +1192,12 @@ func (s *State) apply(e Event) error {
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
 			sl.clearKeptApproval()
-			sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead = nil, nil, ""
+			if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number {
+				sl.mergeHoldHandoff = nil
+			} else if sl.MergeHold != nil {
+				sl.mergeHoldHandoff = sl.MergeHold
+			}
+			sl.MergeHold, sl.MergeHoldBypassHead = nil, ""
 		}
 		if sl.PR != nil && sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
 			first = sl.PR.FirstSeenAt

@@ -170,7 +170,7 @@ func (s *State) SliceView(id string) Slice {
 		hold := *sl.MergeHold
 		sl.MergeHold = &hold
 	}
-	sl.MergeHoldRecheck = sl.mergeHoldHandoff != nil
+	sl.MergeHoldRecheck = sl.mergeHoldPending()
 	sl.mergeHoldHandoff = nil
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID

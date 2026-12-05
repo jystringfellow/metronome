@@ -25,17 +25,18 @@ func (read mergePathsFunc) PRMergeChangedPaths(_ context.Context, repo string, n
 }
 
 type mergeHoldPollFixture struct {
-	engine *flow.Engine
-	poller github.Poller
-	snaps  map[int]*github.Snapshot
-	branch fakeGitHub
-	adopt  *adoptionSource
-	paths  map[int][]string
-	reads  map[int]int
-	writes []github.Action
-	reject map[string]bool
-	board  func(*api.Board)
-	now    time.Time
+	engine      *flow.Engine
+	poller      github.Poller
+	snaps       map[int]*github.Snapshot
+	branch      fakeGitHub
+	adopt       *adoptionSource
+	paths       map[int][]string
+	reads       map[int]int
+	writes      []github.Action
+	reject      map[string]bool
+	board       func(*api.Board)
+	beforeWrite func(string)
+	now         time.Time
 }
 
 func newMergeHoldPoll(t *testing.T) *mergeHoldPollFixture {
@@ -103,6 +104,9 @@ func newMergeHoldPollWithAdoption(t *testing.T, adopt bool) *mergeHoldPollFixtur
 					t.Fatal(err)
 				}
 				fixture.writes = append(fixture.writes, github.Action{Event: event, Request: req, RequestID: r.Header.Get(api.HeaderRequestID)})
+				if fixture.beforeWrite != nil {
+					fixture.beforeWrite(event)
+				}
 				if fixture.reject[event] {
 					http.Error(w, "write rejected", http.StatusServiceUnavailable)
 					return
@@ -225,15 +229,15 @@ func TestPollMergeHoldWithdrawsOpenAsk(t *testing.T) {
 					return fixture.paths[number], false, nil
 				})
 			case "unknown":
-				hold, fixture.snaps[1].MergeState = false, "UNKNOWN"
+				fixture.snaps[1].MergeState = "UNKNOWN"
 			case "missing merge state":
-				hold, fixture.snaps[1].MergeState = false, ""
+				fixture.snaps[1].MergeState = ""
 			case "missing mergeability":
-				hold, fixture.snaps[1].MergeState, fixture.snaps[1].Mergeable = false, "CLEAN", ""
+				fixture.snaps[1].MergeState, fixture.snaps[1].Mergeable = "CLEAN", ""
 			case "read failed":
-				hold, fixture.adopt.errs[1] = false, errors.New("PR observation failed")
+				fixture.adopt.errs[1] = errors.New("PR observation failed")
 			case "wrong identity":
-				hold, fixture.snaps[1].Number = false, 20
+				fixture.snaps[1].Number = 20
 			case "hold write failed", "both writes failed":
 				hold, fixture.reject["merge-hold"] = false, true
 				fixture.reject["merge-ready"] = reason == "both writes failed"
@@ -382,7 +386,8 @@ func TestPollMergeHoldLiftAndBypass(t *testing.T) {
 				check(fixture.engine.ReadyForReview(ctx, "github", "", "I2.1"))
 				check(fixture.engine.PRApproved(ctx, "github", "", "I2.1", snap.HeadSHA, "rev"))
 				res = fixture.run(t, "I2.1")
-				if sl := fixture.view("I2.1"); res.MergeHolds != 1 || len(res.Errors) != 0 || sl.MergeHold == nil || sl.MergeHold.HeadSHA != snap.HeadSHA || sl.MergeAsk != nil {
+				expired := strings.Contains(transition, "timeout")
+				if sl := fixture.view("I2.1"); len(res.Errors) != 0 || (sl.MergeHold == nil) != expired || (sl.MergeAsk != nil) != expired {
 					t.Fatalf("new head did not hold again: %+v; %v", sl, res.Errors)
 				}
 			}
@@ -440,29 +445,150 @@ func TestPollMergeHoldDoesNotCacheUnusablePaths(t *testing.T) {
 }
 
 func TestPollMergeHoldBypassRejectsStaleTargetHead(t *testing.T) {
-	fixture := newMergeHoldPoll(t)
-	fixture.snaps[1].MergeState = "DIRTY"
-	fixture.run(t, "I2.1")
-	result, err := fixture.engine.ReleaseMergeHold(t.Context(), "operator", "", "I2.1")
-	must(t, result, err)
-	fixture.run(t, "I2.1")
-	if fixture.view("I2.1").MergeAsk == nil {
-		t.Fatal("expected a merge ask after release")
+	for _, cause := range []error{github.ErrMergeHeadUnverified, errors.New("unclassified source failure")} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			fixture := newMergeHoldPoll(t)
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.run(t, "I2.1")
+			result, err := fixture.engine.ReleaseMergeHold(t.Context(), "operator", "", "I2.1")
+			must(t, result, err)
+			fixture.run(t, "I2.1")
+			if fixture.view("I2.1").MergeAsk == nil {
+				t.Fatal("expected a merge ask after release")
+			}
+			fixture.poller.MergeFiles = mergePathsFunc(func(_ string, number int, _ string, _ int) ([]string, bool, error) {
+				if number == 2 {
+					return fixture.paths[number], false, cause
+				}
+				return fixture.paths[number], false, nil
+			})
+			res := fixture.run(t, "I2.1")
+			if sl := fixture.view("I2.1"); len(res.Errors) != 1 || sl.MergeHold != nil || sl.MergeAsk != nil {
+				t.Fatalf("stale target head did not withdraw the ask on the bypassed head: %+v, %v", sl.MergeAsk, res.Errors)
+			}
+			for _, write := range fixture.writes {
+				if write.Event == "merge-ready" && write.Request.Success {
+					t.Fatal("published readiness for a stale head")
+				}
+			}
+		})
 	}
-	fixture.poller.MergeFiles = mergePathsFunc(func(_ string, number int, _ string, _ int) ([]string, bool, error) {
-		if number == 2 {
-			return fixture.paths[number], false, errors.New("target head changed during pagination")
-		}
-		return fixture.paths[number], false, nil
-	})
-	res := fixture.run(t, "I2.1")
-	if sl := fixture.view("I2.1"); len(res.Errors) != 1 || sl.MergeHold != nil || sl.MergeAsk != nil {
-		t.Fatalf("stale target head did not withdraw the ask on the bypassed head: %+v, %v", sl.MergeAsk, res.Errors)
+}
+
+func TestPollMergeHoldBypassAllowsUnavailablePaths(t *testing.T) {
+	for _, transition := range []string{"release", "timeout"} {
+		t.Run(transition, func(t *testing.T) {
+			fixture := newMergeHoldPoll(t)
+			fixture.snaps[1].MergeState = "UNKNOWN"
+			res := fixture.run(t, "I2.1")
+			if sl := fixture.view("I2.1"); res.MergeHolds != 1 || sl.MergeHold == nil || sl.MergeHold.WaitsOnPR != 1 {
+				t.Fatalf("uncertainty must have a visible hold: %+v", sl)
+			}
+			if transition == "release" {
+				result, err := fixture.engine.ReleaseMergeHold(t.Context(), "operator", "", "I2.1")
+				must(t, result, err)
+			} else {
+				fixture.now = fixture.now.Add(time.Minute)
+				result, err := fixture.engine.Tick(t.Context())
+				must(t, result, err)
+			}
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.poller.MergeFiles = mergePathsFunc(func(_ string, _ int, _ string, _ int) ([]string, bool, error) {
+				return nil, false, github.ErrMergePathsUnavailable
+			})
+			for range 2 {
+				res = fixture.run(t, "I2.1")
+				if sl := fixture.view("I2.1"); res.MergeHolds != 0 || sl.MergeAsk == nil {
+					t.Fatalf("path-only failure defeated bypass: %+v, %v", sl, res.Errors)
+				}
+			}
+		})
 	}
-	for _, write := range fixture.writes {
-		if write.Event == "merge-ready" && write.Request.Success {
-			t.Fatal("published readiness for a stale head")
-		}
+}
+
+func TestPollMergeHoldLiftAtDeadline(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprint("pending=", pending), func(t *testing.T) {
+			fixture := newMergeHoldPoll(t)
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.run(t, "I2.1")
+			deadline := fixture.view("I2.1").MergeHold.ExpiresAt
+			if pending {
+				snap := fixture.snaps[2]
+				snap.HeadSHA, snap.Reviews[0].CommitSHA = "updated", "updated"
+				check := func(result flow.Result, err error) { t.Helper(); must(t, result, err) }
+				check(fixture.engine.PROpened(t.Context(), "github", "", "I2.1", snap.Repo, snap.Number, snap.HeadSHA))
+				check(fixture.engine.ChecksCompleted(t.Context(), "github", "", "I2.1", snap.HeadSHA, true))
+				check(fixture.engine.ReadyForReview(t.Context(), "github", "", "I2.1"))
+				check(fixture.engine.PRApproved(t.Context(), "github", "", "I2.1", snap.HeadSHA, "rev"))
+			}
+			fixture.snaps[1].MergeState = "CLEAN"
+			fixture.beforeWrite = func(event string) {
+				if event == "merge-hold-lifted" {
+					fixture.now = deadline
+				}
+			}
+			res := fixture.run(t, "I2.1")
+			if sl := fixture.view("I2.1"); len(res.Errors) != 0 || res.MergeHolds != 0 || sl.MergeHoldRecheck || sl.MergeAsk == nil || sl.MergeHoldBypassHead != sl.PR.HeadSHA {
+				t.Fatalf("lift at deadline failed: %+v, %v", sl, res.Errors)
+			}
+		})
+	}
+}
+
+func TestPollMergeHoldTerminalWithoutObservations(t *testing.T) {
+	for _, terminal := range []string{"done", "dropped", "merged"} {
+		t.Run(terminal, func(t *testing.T) {
+			fixture := newMergeHoldPoll(t)
+			fixture.snaps[1].MergeState = "DIRTY"
+			fixture.run(t, "I2.1")
+			fixture.board = func(board *api.Board) {
+				for index := range board.Slices {
+					board.Slices[index].Branch = ""
+					if terminal == "merged" && board.Slices[index].ID == "I2.1" {
+						board.Slices[index].Status = flow.SliceMerged
+					}
+				}
+				for index := range board.Items {
+					if board.Items[index].ID == "I2" && terminal != "merged" {
+						board.Items[index].Status = flow.ItemStatus(terminal)
+					}
+				}
+			}
+			res := fixture.run(t, "")
+			if sl := fixture.view("I2.1"); res.MergeHolds != 0 || len(res.Errors) != 0 || sl.MergeHold != nil || len(res.Coverage) != 0 {
+				t.Fatalf("terminal hold not cleared: %+v, %+v", sl, res)
+			}
+		})
+	}
+}
+
+func TestPollMergeHoldPersistentUncertaintyTimesOut(t *testing.T) {
+	for _, method := range []string{"once", "follow"} {
+		t.Run(method, func(t *testing.T) {
+			fixture := newMergeHoldPollWithAdoption(t, method == "follow")
+			ask := fixture.openAsk(t)
+			fixture.snaps[1].MergeState = "UNKNOWN"
+			target := ""
+			if method == "follow" {
+				target = "I2.1"
+			}
+			fixture.run(t, target)
+			first := fixture.view("I2.1")
+			if first.MergeHold == nil || first.MergeHold.WaitsOnPR != 1 || first.MergeAsk != nil || first.LastMergeAskID != ask {
+				t.Fatalf("uncertainty should close the ask with a visible hold: %+v", first)
+			}
+			fixture.now = fixture.now.Add(30 * time.Second)
+			fixture.run(t, target)
+			if current := fixture.view("I2.1").MergeHold; current == nil || current.ExpiresAt != first.MergeHold.ExpiresAt {
+				t.Fatalf("uncertainty reset the deadline: %+v", current)
+			}
+			fixture.now = fixture.now.Add(30 * time.Second)
+			fixture.run(t, target)
+			if current := fixture.view("I2.1"); current.MergeHold != nil || current.MergeAsk == nil {
+				t.Fatalf("persistent uncertainty defeated the timeout: %+v", current)
+			}
+		})
 	}
 }
 

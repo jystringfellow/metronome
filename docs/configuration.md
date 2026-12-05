@@ -302,10 +302,12 @@ for chart checks and image upgrades.
   Within the same workstream and repo, newer PRs wait when their changed paths overlap an older GitHub
   `DIRTY`/conflicting PR or one in tracker `conflicts_with_base` rework. The poller checks both heads
   before and after reading their files, including both names of renames. Missing sources or incomplete
-  evidence do not permit a merge ask. The timeout starts with the first hold on a head and does not reset
-  when its blocker changes, including when the original blocker merges and another takes its place.
-  Timeout and `metronome merge-hold release SLICE_ID` bypass that head only,
-  including holds caused by incomplete paths; failed validation of the target head still blocks readiness.
+  evidence create visible timed holds, including uncertain older PR observations. The timeout starts with
+  the first hold and survives same-PR head updates and blocker changes. Age is Metronome's first sighting
+  (including adoption); replacement PR identities restart age and the clock.
+  Timeout re-grants a head-pinned bypass after updates; `metronome merge-hold release SLICE_ID` bypasses
+  the current head, preserving the deadline for later heads. Path-only failures do not defeat a bypass;
+  failed validation of the target head still blocks readiness.
   A workstream owner or operator can also release through `POST /v1/slices/{id}/merge-hold/release`, never
   with a run token. The poller lifts holds on a confirmed merge, closure, conflict resolution or path
   disjointness, or when the setting turns off; observed Dropped or Done blockers are terminal defensively.

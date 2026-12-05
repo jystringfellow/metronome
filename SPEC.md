@@ -365,11 +365,13 @@ pills and slices and asks as inset bordered list cards.
   are also terminal defensively; DropPlan is still Planning-only. Shifting blockers does not extend the hold.
   When a blocker merges, the tracker lifts the active hold but retains its deadline until the poller
   checks for another blocker. A confirmed clear head ends that hold episode; no merge ask opens while
-  that recheck is pending.
-  Timeout or an authorized operator/workstream-owner release bypasses a hold for that head only,
-  even if incomplete changed paths caused the hold. Failed target head validation still blocks readiness. Use
+  that recheck is pending. Uncertain older PR observations also create visible, timed holds. Age is
+  Metronome's first observation (adoption for an adopted PR); replacement PR identities restart age.
+  The original hold deadline survives same-PR head updates. Expiry re-grants a head-pinned bypass
+  on subsequent heads; operator release bypasses only the current head until expiry. Path-only failures
+  after verified metadata do not defeat a bypass; failed target head validation still blocks readiness. Use
   `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release`, not a run token or
-  browser board action. A new head or parking clears the hold and bypass. An ordinary lift does not reopen
+  browser board action. Parking or replacement PR identity clears the clock and bypass. An ordinary lift does not reopen
   an ask. The board API, CLI and UI show `waits on #A`; GitHub polling health counts active holds.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:

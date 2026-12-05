@@ -1796,7 +1796,17 @@ func (d *decider) approve(sl *Slice, headSHA, by string) bool {
 
 func (d *decider) tick() {
 	for _, sl := range sortedSlices(d.s) {
-		if hold := sl.MergeHold; hold != nil {
+		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
+			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || item.Status == ItemDone || item.Status == ItemDropped {
+				d.liftMergeHold(sl, false, "held PR is terminal")
+				continue
+			}
+		}
+		hold := sl.MergeHold
+		if hold == nil && sl.mergeHoldPending() {
+			hold = sl.mergeHoldHandoff
+		}
+		if hold != nil {
 			cap := hold.HeldAt.Add(d.s.Workstreams[sl.Workstream].MergeSettings().HoldTimeoutDuration())
 			if !d.now.Before(hold.ExpiresAt) || !d.now.Before(cap) {
 				d.liftMergeHold(sl, true, "merge hold timed out")

@@ -34,10 +34,11 @@ type mergeHoldSet struct {
 }
 
 type mergeHoldLifted struct {
-	SliceID      string `json:"slice_id"`
-	BypassHead   string `json:"bypass_head,omitempty"`
-	KeepLifetime bool   `json:"keep_lifetime,omitempty"`
-	Reason       string `json:"reason"`
+	SliceID      string     `json:"slice_id"`
+	BypassHead   string     `json:"bypass_head,omitempty"`
+	KeepLifetime bool       `json:"keep_lifetime,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	Reason       string     `json:"reason"`
 }
 
 func (e *Engine) SetMergeHold(ctx context.Context, actor, requestID, sliceID string, hold MergeHold) (Result, error) {
@@ -89,13 +90,17 @@ func (e *Engine) SetMergeHold(ctx context.Context, actor, requestID, sliceID str
 }
 
 func OlderPR(left, right *Slice) bool {
-	if order := left.PR.FirstSeenAt.Compare(right.PR.FirstSeenAt); order != 0 {
+	if order := comparePRAge(left.PR, right.PR); order != 0 {
 		return order < 0
 	}
 	if left.PR.Number != right.PR.Number {
 		return left.PR.Number < right.PR.Number
 	}
 	return left.ID < right.ID
+}
+
+func (sl *Slice) mergeHoldPending() bool {
+	return sl.mergeHoldHandoff != nil && sl.PR != nil && sl.MergeHoldBypassHead != sl.PR.HeadSHA
 }
 
 func (e *Engine) LiftMergeHold(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, version int, reason string) (Result, error) {
@@ -107,7 +112,7 @@ func (e *Engine) LiftMergeHold(ctx context.Context, actor, requestID, sliceID, r
 		if sl.PR == nil || sl.PR.Repo != repo || sl.PR.Number != number || sl.PR.HeadSHA != head {
 			return fail(CodeConflict, "merge hold lift does not match the current PR")
 		}
-		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
+		if sl.MergeHold != nil || sl.mergeHoldPending() {
 			if sl.Version != version {
 				return fail(CodeConflict, "merge hold observation is superseded")
 			}
@@ -153,6 +158,17 @@ func (d *decider) liftMergeHold(sl *Slice, bypass bool, reason string) {
 	fact := mergeHoldLifted{SliceID: sl.ID, Reason: reason}
 	if bypass {
 		fact.BypassHead = sl.PR.HeadSHA
+		fact.KeepLifetime = true
+		prior := sl.MergeHold
+		if prior == nil {
+			prior = sl.mergeHoldHandoff
+		}
+		if prior != nil {
+			cap := prior.HeldAt.Add(d.s.Workstreams[sl.Workstream].MergeSettings().HoldTimeoutDuration())
+			if cap.Before(prior.ExpiresAt) {
+				fact.ExpiresAt = &cap
+			}
+		}
 	}
 	d.emit(EvMergeHoldLifted, fact)
 }

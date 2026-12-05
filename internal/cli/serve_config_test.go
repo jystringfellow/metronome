@@ -2244,3 +2244,42 @@ func TestServeConfigSettingsDoNotGrantTheInstanceActor(t *testing.T) {
 		t.Fatalf("instance actor changed settings over HTTP: %v", err)
 	}
 }
+
+func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	writeServeConfig(t, config, `{"version":1,"actor":"operator"}`)
+	client, _, stop := startConfiguredService(t, db, config)
+	e := &env{t: t, dir: dir, url: client.BaseURL}
+	args := []string{"workstream", "set", "default", "--land-older-first", "on", "--hold-timeout", "90m"}
+	if output, code := e.run("operator", args...); code == 0 || !strings.Contains(output, "owner or operator") {
+		t.Fatalf("unconfigured actor changed merge settings: exit=%d output=%s", code, output)
+	}
+	check := func(enabled bool, timeout string) {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+			t.Fatal(err)
+		}
+		if len(board.Workstreams) != 1 || board.Workstreams[0].Merge.LandOlderFirst != enabled || board.Workstreams[0].Merge.HoldTimeout != timeout {
+			t.Fatalf("unexpected board merge settings: %+v", board.Workstreams)
+		}
+		text := e.ok("operator", "board", "--json")
+		var cliBoard api.Board
+		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || cliBoard.Workstreams[0].Merge != board.Workstreams[0].Merge {
+			t.Fatalf("CLI board differs from API: %s, %v", text, err)
+		}
+	}
+	check(false, "4h0m0s")
+	stop()
+	writeServeConfig(t, config, `{"version":1,"actor":"operator","operators":["operator"]}`)
+	client, _, stop = startConfiguredService(t, db, config)
+	e.url = client.BaseURL
+	e.ok("operator", args...)
+	check(true, "1h30m0s")
+	stop()
+	client, _, stop = startConfiguredService(t, db, config)
+	e.url = client.BaseURL
+	check(true, "1h30m0s")
+	stop()
+}

@@ -369,7 +369,7 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 	switch {
 	case sl.MergeHold != nil:
 		return sl.MergeHold.Status()
-	case sl.mergeHoldHandoff != nil:
+	case sl.mergeHoldPending():
 		return "merge hold awaiting blocker recheck"
 	case sl.Status != SliceApproved || headSHA == "" || sl.PR.HeadSHA != headSHA || sl.PR.ApprovedSHA != headSHA:
 		return "no longer ready: the current head is not approved"

@@ -125,6 +125,7 @@ func TestMergeHoldLifetimeTransitions(t *testing.T) {
 		t.Run(transition, func(t *testing.T) {
 			h, hold := heldMergeFixture(t)
 			h.ok(h.eng.SetMergeHold(ctx(), "github", "hold", "I3.1", hold))
+			original := *mergeHoldView(h).MergeHold
 			bypass := ""
 			switch transition {
 			case "tick", "implicit tick":
@@ -158,7 +159,17 @@ func TestMergeHoldLifetimeTransitions(t *testing.T) {
 			case "inherit off":
 				h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"merge.land_older_first"}))
 			case "new head":
+				first := *mergeHoldView(h).MergeHold
+				h.clock.advance(10 * time.Second)
 				h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, "next-head"))
+				hold.HeadSHA = "next-head"
+				h.eng = h.reload()
+				h.ok(h.eng.SetMergeHold(ctx(), "github", "new-head", "I3.1", hold))
+				current := mergeHoldView(h).MergeHold
+				if current == nil || current.HeldAt != first.HeldAt || current.ExpiresAt != first.ExpiresAt {
+					t.Fatalf("head update reset hold lifetime: %+v", current)
+				}
+				return
 			}
 			h.eng = h.reload()
 			if sl := mergeHoldView(h); sl.MergeHold != nil || sl.MergeHoldBypassHead != bypass || sl.MergeAsk != nil {
@@ -169,15 +180,127 @@ func TestMergeHoldLifetimeTransitions(t *testing.T) {
 				if !slices.Contains(result.Notes, flow.MergeHoldBypassed) || mergeHoldView(h).MergeHold != nil {
 					t.Fatalf("bypass not respected: %+v", result)
 				}
+				if transition == "release" {
+					h.clock.advance(10 * time.Second)
+				}
 				h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, "next-head"))
 				hold.HeadSHA = "next-head"
 				h.ok(h.eng.SetMergeHold(ctx(), "github", "new-head", "I3.1", hold))
-				if sl := mergeHoldView(h); sl.MergeHold == nil || sl.MergeHoldBypassHead != "" {
+				if sl := mergeHoldView(h); (sl.MergeHold != nil) != (transition == "release") || (sl.MergeHoldBypassHead == "next-head") != (transition != "release") {
 					t.Fatalf("new head did not allow hold: %+v", sl)
+				}
+				if transition == "release" {
+					current := mergeHoldView(h).MergeHold
+					if current.HeldAt != original.HeldAt || current.ExpiresAt != original.ExpiresAt {
+						t.Fatalf("release reset deadline: %+v", current)
+					}
+					h.clock.advance(50 * time.Second)
+					h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, "expired-head"))
+					hold.HeadSHA = "expired-head"
+					h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+					if sl := mergeHoldView(h); sl.MergeHold != nil || sl.MergeHoldBypassHead != hold.HeadSHA {
+						t.Fatalf("expired release episode re-held: %+v", sl)
+					}
 				}
 			}
 		})
 	}
+}
+
+func TestMergeHoldLiftAfterBypass(t *testing.T) {
+	for _, transition := range []string{"active expiry", "pending expiry", "released"} {
+		t.Run(transition, func(t *testing.T) {
+			h, hold := heldMergeFixture(t)
+			h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+			if transition == "pending expiry" {
+				h.clock.advance(time.Minute)
+				h.ok(h.eng.Tick(ctx()))
+				hold.HeadSHA = "updated"
+				h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, hold.HeadSHA))
+			} else if transition == "released" {
+				h.ok(h.eng.ReleaseMergeHold(ctx(), "operator", "", "I3.1"))
+			} else {
+				h.clock.advance(time.Minute)
+			}
+			observed := mergeHoldView(h)
+			h.ok(h.eng.LiftMergeHold(ctx(), "github", "", observed.ID, hold.Repo, hold.PRNumber, hold.HeadSHA, observed.Version, "blocker clear"))
+			current := mergeHoldView(h)
+			if current.MergeHold != nil || current.MergeHoldRecheck || current.MergeHoldBypassHead != hold.HeadSHA {
+				t.Fatalf("lift clobbered bypass: %+v", current)
+			}
+			if transition == "pending expiry" {
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", current.ID, hold.HeadSHA, true))
+				h.ok(h.eng.ReadyForReview(ctx(), "github", "", current.ID))
+				h.ok(h.eng.PRApproved(ctx(), "github", "", current.ID, hold.HeadSHA, "rev"))
+			}
+			h.ok(h.eng.MergeReadiness(ctx(), "github", "", current.ID, hold.Repo, hold.PRNumber, hold.HeadSHA, "", true, ""))
+			if mergeHoldView(h).MergeAsk == nil {
+				t.Fatal("expected merge readiness after bypass")
+			}
+		})
+	}
+}
+
+func TestMergeHoldCappedExpiryReplays(t *testing.T) {
+	h, hold := heldMergeFixture(t)
+	h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+	shorter, longer := "15s", "4h"
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{HoldTimeout: &shorter}))
+	h.clock.advance(15 * time.Second)
+	h.ok(h.eng.Tick(ctx()))
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{HoldTimeout: &longer}))
+	h.eng = h.reload()
+	hold.HeadSHA = "updated"
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, hold.HeadSHA))
+	h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+	if sl := mergeHoldView(h); sl.MergeHold != nil || sl.MergeHoldRecheck || sl.MergeHoldBypassHead != hold.HeadSHA {
+		t.Fatalf("replay lost capped expiry: %+v", sl)
+	}
+}
+
+func TestMergeHoldTickClearsTerminalSlices(t *testing.T) {
+	for _, status := range []flow.ItemStatus{flow.ItemDone, flow.ItemDropped} {
+		for _, pending := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pending=%t", status, pending), func(t *testing.T) {
+				h, hold := heldMergeFixture(t)
+				h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+				_, err := h.eng.DropPlan(ctx(), "operator", "", "I3")
+				wantCode(t, err, flow.CodeConflict)
+				if pending {
+					h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, "updated"))
+				}
+				h.eng.View(func(s *flow.State) { s.Items["I3"].Status = status })
+				h.ok(h.eng.Tick(ctx()))
+				h.eng = h.reload()
+				if sl := mergeHoldView(h); sl.MergeHold != nil || sl.MergeHoldRecheck || sl.MergeHoldBypassHead != "" {
+					t.Fatalf("terminal hold not cleared: %+v", sl)
+				}
+			})
+		}
+	}
+}
+
+func TestOlderPR(t *testing.T) {
+	known := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name        string
+		left, right flow.PR
+	}{
+		{"known before zero", flow.PR{FirstSeenAt: known, Number: 9}, flow.PR{Number: 1}},
+		{"zero number tie-break", flow.PR{Number: 1}, flow.PR{Number: 2}},
+		{"slice ID tie-break", flow.PR{FirstSeenAt: known, Number: 1}, flow.PR{FirstSeenAt: known, Number: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			left, right := flow.Slice{ID: "I1.1", PR: &test.left}, flow.Slice{ID: "I2.1", PR: &test.right}
+			if !flow.OlderPR(&left, &right) || flow.OlderPR(&right, &left) || flow.OlderPR(&left, &left) {
+				t.Fatal("age order is not strict")
+			}
+		})
+	}
+	h, hold := heldMergeFixture(t)
+	h.eng.View(func(s *flow.State) { s.Slices[hold.WaitsOnSlice].PR.FirstSeenAt = time.Time{} })
+	_, err := h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold)
+	wantCode(t, err, flow.CodeConflict)
 }
 
 func TestMergeHoldShorterTimeoutCapsExpiry(t *testing.T) {
@@ -195,6 +318,42 @@ func TestMergeHoldShorterTimeoutCapsExpiry(t *testing.T) {
 	}
 	_, err := h.eng.DropPlan(ctx(), "operator", "", "I2")
 	wantCode(t, err, flow.CodeConflict)
+}
+
+func TestMergeHoldRepeatedHeadUpdates(t *testing.T) {
+	h, hold := heldMergeFixture(t)
+	h.ok(h.eng.SetMergeHold(ctx(), "github", "initial", "I3.1", hold))
+	first := *mergeHoldView(h).MergeHold
+	for index := 1; index <= 3; index++ {
+		h.clock.advance(20 * time.Second)
+		old := hold
+		hold.HeadSHA = fmt.Sprintf("update-%d", index)
+		h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, hold.HeadSHA))
+		h.eng = h.reload()
+		pending := mergeHoldView(h)
+		if pending.MergeHold != nil || !pending.MergeHoldRecheck {
+			t.Fatalf("expected pending recheck: %+v", pending)
+		}
+		_, err := h.eng.SetMergeHold(ctx(), "github", "", pending.ID, old)
+		wantCode(t, err, flow.CodeConflict)
+		_, err = h.eng.LiftMergeHold(ctx(), "github", "", pending.ID, old.Repo, old.PRNumber, old.HeadSHA, pending.Version, "stale")
+		wantCode(t, err, flow.CodeConflict)
+		result := h.ok(h.eng.SetMergeHold(ctx(), "github", "", pending.ID, hold))
+		current := mergeHoldView(h)
+		if index == 3 {
+			if current.MergeHold != nil || current.MergeHoldRecheck || current.MergeHoldBypassHead != hold.HeadSHA || !slices.Contains(result.Notes, flow.MergeHoldBypassed) {
+				t.Fatalf("original deadline should expire on the updated head: %+v", current)
+			}
+		} else if current.MergeHold == nil || current.MergeHold.HeldAt != first.HeldAt || current.MergeHold.ExpiresAt != first.ExpiresAt {
+			t.Fatalf("update reset clock: %+v", current)
+		}
+	}
+	hold.PRNumber, hold.HeadSHA = 4, "replacement"
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I3.1", hold.Repo, hold.PRNumber, hold.HeadSHA))
+	h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold))
+	if current := mergeHoldView(h).MergeHold; current == nil || !current.HeldAt.Equal(first.ExpiresAt) {
+		t.Fatalf("replacement PR should have a new clock: %+v", current)
+	}
 }
 
 func TestMergeHoldBlockerMergeHandoffReplays(t *testing.T) {

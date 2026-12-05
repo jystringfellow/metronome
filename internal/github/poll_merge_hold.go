@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -79,7 +80,9 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 		}
 	}
 	count(initial)
-	if len(res.mergeObservations) == 0 {
+	if len(res.mergeObservations) == 0 && !slices.ContainsFunc(initial.Slices, func(sl flow.Slice) bool {
+		return sl.PR != nil && (sl.MergeHold != nil || sl.MergeHoldRecheck)
+	}) {
 		return
 	}
 	var board api.Board
@@ -100,6 +103,11 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 	}
 	terminal := func(sl flow.Slice) bool {
 		return sl.Status == flow.SliceMerged || items[sl.ItemID] == flow.ItemDone || items[sl.ItemID] == flow.ItemDropped
+	}
+	for _, sl := range board.Slices {
+		if sl.PR != nil && terminal(sl) && (sl.MergeHold != nil || sl.MergeHoldRecheck) {
+			p.recordMergeHold(ctx, sl, nil, "held PR is terminal", res)
+		}
 	}
 	ordered := slices.DeleteFunc(slices.Clone(board.Slices), func(sl flow.Slice) bool { return sl.PR == nil || terminal(sl) })
 	slices.SortFunc(ordered, func(left, right flow.Slice) int {
@@ -192,9 +200,7 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 				}
 				if !mergeBlockerKnown(snap) {
 					unsafe, reason = true, fmt.Sprintf("older PR #%d observation unavailable", older.PR.Number)
-					if rework || (sl.MergeHold != nil && sl.MergeHold.WaitsOnSlice == older.ID && sl.MergeHold.WaitsOnPR == older.PR.Number) {
-						blocker = &older
-					}
+					blocker = &older
 					break
 				}
 				if !rework && !snap.conflicting() && snap.MergeState != "DIRTY" {
@@ -228,7 +234,7 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 					continue
 				}
 			}
-			if !bypass || currentPathsErr != nil {
+			if !bypass || (currentPathsErr != nil && !errors.Is(currentPathsErr, ErrMergePathsUnavailable)) {
 				p.withdrawMergeAsk(ctx, sl, reason, res)
 				continue
 			}

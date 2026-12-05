@@ -372,13 +372,15 @@ GitHub polling and adoption both check older recorded PRs for GitHub `DIRTY`/con
 new names of renames. For each PR the poller checks identity, open state, head, changed-file count and base
 ref before and after reading the paginated files. Missing file sources, missing counts, truncated files,
 incomplete renames, stale heads and uncertain blocker observations (including missing mergeability data)
-cannot authorize a merge ask.
+cannot authorize a merge ask without a tracker-confirmed bypass. Uncertain older PR observations create
+visible timed holds. Age is Metronome's first sighting, including adoption; replacement PR identities restart age.
 
 Recording a hold closes any open merge ask atomically. If the poller cannot safely record a hold or its
 write fails, it sends a separate merge-unready withdrawal for the open ask. If both writes fail or the
 tracker is unreachable, the old tracker state remains until a write succeeds. MCP refuses a held or
 withdrawn merge ask before touching GitHub, without writing to the tracker. This does not prevent merges
-made directly in GitHub.
+made directly in GitHub. A hold recorded between the final tracker check and the GitHub merge call can
+also race that call; the GitHub expected-head check remains in effect.
 
 The hold lifts when the blocker merges, its recorded PR is confirmed closed (even if the branch is now
 used by another PR), it resolves conflict without pending conflict rework or becomes disjoint, the held
@@ -387,9 +389,11 @@ opening a merge ask. If another blocker takes over, it inherits the original dea
 or Done blocker is also terminal defensively;
 `DropPlan` is not a way to abandon executing work. A workstream owner or operator can use
 `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release` (not a run token or a
-board action). The CLI uses operator credentials even if `METRONOME_RUN_TOKEN` is set. Timeout or release
-bypasses the hold on that head until it changes or the slice is parked, even if incomplete paths caused
-the hold. The target head and other readiness checks still apply. The board API exposes `merge_hold`,
+board action). The CLI uses operator credentials even if `METRONOME_RUN_TOKEN` is set. The deadline
+survives same-PR head updates: timeout re-grants a bypass on the next head, while operator release
+before expiry permits re-holding only for the remaining time. Missing path evidence can be bypassed,
+including file-list failures with verified metadata; invalid or unverified target heads cannot.
+Parking or replacing the PR clears the clock. Other readiness checks still apply. The board API exposes `merge_hold`,
 the CLI and browser show the blocking PR, and GitHub poll loop health reports the count of active holds.
 
 Metronome reads GitHub's required-check flags for each open PR head. If any checks are required, only those

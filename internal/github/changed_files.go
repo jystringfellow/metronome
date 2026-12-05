@@ -17,9 +17,12 @@ type MergeChangedFilesSource interface {
 	PRMergeChangedPaths(ctx context.Context, repo string, number int, headSHA string, changed int) ([]string, bool, error)
 }
 
+var ErrMergePathsUnavailable = errors.New("could not read complete head-pinned PR files")
+var ErrMergeHeadUnverified = errors.New("PR metadata does not match the observed head")
+
 func (g GH) PRMergeChangedPaths(ctx context.Context, repo string, number int, headSHA string, changed int) ([]string, bool, error) {
 	const pageSize, maxEntries, maxBytes = 100, 300, 64 << 10
-	invalid := errors.New("could not read complete head-pinned PR files")
+	invalid := ErrMergeHeadUnverified
 	if !ValidRepo(repo) || number < 1 || strings.TrimSpace(headSHA) == "" || changed < 0 {
 		return nil, false, invalid
 	}
@@ -34,7 +37,7 @@ func (g GH) PRMergeChangedPaths(ctx context.Context, repo string, number int, he
 		}
 		body, err := g.call(ctx, repo, "api", "--method", "GET", endpoint)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("%w: %w", invalid, err)
 		}
 		if !utf8.Valid(body) || json.Unmarshal(body, &pr) != nil || pr.Number != number || pr.State != "open" ||
 			pr.Head.SHA != headSHA || pr.ChangedFiles == nil || *pr.ChangedFiles != changed || pr.Base.Ref == "" {
@@ -45,6 +48,19 @@ func (g GH) PRMergeChangedPaths(ctx context.Context, repo string, number int, he
 	base, err := observe()
 	if err != nil {
 		return nil, false, err
+	}
+	fileFailure := func(cause error) ([]string, bool, error) {
+		after, err := observe()
+		if err != nil {
+			return nil, false, err
+		}
+		if after != base {
+			return nil, false, invalid
+		}
+		if cause == nil || errors.Is(cause, ErrMergePathsUnavailable) {
+			return nil, false, ErrMergePathsUnavailable
+		}
+		return nil, false, fmt.Errorf("%w: %w", ErrMergePathsUnavailable, cause)
 	}
 	if changed > maxEntries {
 		return nil, true, nil
@@ -57,19 +73,19 @@ pages:
 	for page := 1; page <= maxEntries/pageSize; page++ {
 		body, err := g.call(ctx, repo, "api", "--method", "GET", fmt.Sprintf("%s/files?per_page=%d&page=%d", endpoint, pageSize, page))
 		if err != nil {
-			return nil, false, err
+			return fileFailure(err)
 		}
 		var files []struct {
 			Filename, Status string
 			Previous         string `json:"previous_filename"`
 		}
 		if !utf8.Valid(body) || json.Unmarshal(body, &files) != nil || files == nil || len(files) > pageSize || count+len(files) > changed {
-			return nil, false, invalid
+			return fileFailure(ErrMergePathsUnavailable)
 		}
 		for _, file := range files {
 			if !valid(file.Filename) || seenFiles[file.Filename] || (file.Status == "renamed" && !valid(file.Previous)) ||
 				(file.Previous != "" && !valid(file.Previous)) {
-				return nil, false, invalid
+				return fileFailure(ErrMergePathsUnavailable)
 			}
 			seenFiles[file.Filename] = true
 			for _, path := range []string{file.Filename, file.Previous} {
@@ -95,7 +111,7 @@ pages:
 		}
 	}
 	if !truncated && count != changed {
-		return nil, false, invalid
+		return fileFailure(ErrMergePathsUnavailable)
 	}
 	after, err := observe()
 	if err != nil {
