@@ -43,39 +43,79 @@ func TestSlackDigestInboxAcrossWorkstreamsAndResumeEach(t *testing.T) {
 	f.must(f.eng.SyncBacklog(ctx, "operator", "", "team", []flow.BacklogItem{{Ref: "TEAM-1", Title: "Other stream", Owner: digestTestPerson}}))
 	old := f.digestAsk("I2", "first question", "")
 	f.digestAsk("I2", "keep the individual receipt open", "")
+	f.digestAsk("I1", "move the individual receipt", "")
 	f.deliver()
+	individual := append([]askWrite(nil), f.fake.writes...)
+	if len(individual) != 3 {
+		t.Fatalf("expected three individual messages: %+v", individual)
+	}
 	f.digest(digestTestPerson, "1h")
+	f.digest("sam@example.com", "1h")
 	f.digest("denied@example.com", "1h")
 	f.now = f.now.Add(time.Minute)
-	f.digestAsk("I1", "second question", "")
+	f.digestAsk("I2", "second question", "")
+	f.digestAsk("I1", "separate eligible inbox", "sam@example.com")
 	f.digestAsk("I1", "separate denied inbox", "denied@example.com")
-	if counts := f.deliver(); len(f.fake.writes) != 2 || len(counts.Skipped) != 0 {
+	if counts := f.deliver(); len(f.fake.writes) != 3 || len(counts.Skipped) != 0 {
 		t.Fatalf("digest got per-ask posts or skips: %+v", counts)
 	}
 	f.now = f.now.Add(59*time.Minute - time.Nanosecond)
 	f.deliver()
-	if len(f.fake.writes) != 2 {
+	if len(f.fake.writes) != 3 {
 		t.Fatal("sent before due")
 	}
 	f.now = f.now.Add(time.Nanosecond)
-	if counts := f.deliver(); counts.Posted != 1 || len(counts.Skipped) != 0 || len(f.fake.writes) != 3 {
-		t.Fatalf("expected one digest and no denied skips: %+v, %+v", counts, f.fake.writes)
+	if counts := f.deliver(); counts.Posted != 2 || len(counts.Skipped) != 0 || len(f.fake.writes) != 5 {
+		t.Fatalf("expected two separate digests and no denied skips: %+v, %+v", counts, f.fake.writes)
 	}
-	digest := f.fake.writes[2]
-	first, second := strings.Index(digest.text, "TEAM-1"), strings.Index(digest.text, "ACME-1")
-	if digest.channel != "DPAT" || first < 0 || second <= first || !strings.Contains(digest.text, "<"+f.cfg.BoardURL+"|Open on the board>") || strings.Contains(digest.text, "separate denied inbox") {
-		t.Fatalf("unexpected workstream inbox: %+v", digest)
+	heading := "Metronome asks waiting for you:\n"
+	footer := "<" + f.cfg.BoardURL + "|Open on the board>"
+	wantDigests := map[string]string{
+		"DPAT": heading + "• TEAM-1 — Other stream (decide): first question\n" +
+			"• TEAM-1 — Other stream (decide): keep the individual receipt open\n" +
+			"• ACME-1 — Export (decide): move the individual receipt\n" +
+			"• TEAM-1 — Other stream (decide): second question\n" + footer,
+		"DSAM": heading + "• ACME-1 — Export (decide): separate eligible inbox\n" + footer,
+	}
+	for _, digest := range f.fake.writes[3:] {
+		if digest.text != wantDigests[digest.channel] || digest.method != "chat.postMessage" {
+			t.Fatalf("unexpected workstream inbox: %+v", digest)
+		}
+		delete(wantDigests, digest.channel)
 	}
 	f.must(f.eng.ResolveFlag(ctx, digestTestPerson, "", old, "private answer"))
+	f.must(f.eng.SetOwner(ctx, "operator", "", "I1", "sam@example.com"))
 	f.deliver()
-	if len(f.fake.writes) != 4 || f.fake.writes[3].method != "chat.update" || f.fake.writes[3].ts != f.fake.writes[0].ts || strings.Contains(f.fake.writes[3].text, "private answer") {
-		t.Fatalf("only the previously sent individual DM should be edited: %+v", f.fake.writes)
+	if len(f.fake.writes) != 7 {
+		t.Fatalf("expected two individual edits and no digest edits: %+v", f.fake.writes)
+	}
+	wantEdits := map[string]string{}
+	for _, message := range individual {
+		switch {
+		case strings.Contains(message.text, "first question"):
+			wantEdits[message.ts] = "Answered by pat@example.com"
+		case strings.Contains(message.text, "move the individual receipt"):
+			wantEdits[message.ts] = "Moved to sam@example.com"
+		}
+	}
+	for _, edit := range f.fake.writes[5:] {
+		if fragment := wantEdits[edit.ts]; fragment == "" || !strings.Contains(edit.text, fragment) ||
+			edit.method != "chat.update" || edit.channel != "DPAT" || strings.Contains(edit.text, "private answer") {
+			t.Fatalf("unexpected individual edit: %+v", edit)
+		}
+		delete(wantEdits, edit.ts)
 	}
 	f.digestAsk("I2", "individual span kept open", "")
 	f.mode(digestTestPerson, "each")
 	f.deliver()
-	if f.fake.calls["chat.postMessage"] != 5 || f.fake.calls["chat.update"] != 1 || len(f.fake.writes) != 6 {
+	if f.fake.calls["chat.postMessage"] != 7 || f.fake.calls["chat.update"] != 2 || len(f.fake.writes) != 9 {
 		t.Fatalf("return to each did not post only the unreceipted asks: %+v", f.fake.writes)
+	}
+	wantPosts := []string{"second question", "individual span kept open"}
+	for index, message := range f.fake.writes[7:] {
+		if message.channel != "DPAT" || !strings.Contains(message.text, wantPosts[index]) {
+			t.Fatalf("unexpected individual post after switching to each: %+v", message)
+		}
 	}
 }
 
@@ -101,6 +141,56 @@ func TestSlackDigestNoEmptyPostOrOffCadenceEdits(t *testing.T) {
 		if ev.Type == flow.EvSlackAskMessage || ev.Type == flow.EvWaitsNotified {
 			t.Fatalf("digest emitted a per-ask or notify receipt: %+v", ev)
 		}
+	}
+}
+
+func TestSlackDigestEmptyInboxWithPriorSlackTraffic(t *testing.T) {
+	f := newAskFixture(t)
+	ctx := t.Context()
+	old := f.digestAsk("I1", "previously delivered ask", "")
+	if counts := f.deliver(); counts.Posted != 1 || len(f.fake.writes) != 1 || f.fake.writes[0].channel != "DPAT" {
+		t.Fatalf("missing prior Pat post: %+v, %+v", counts, f.fake.writes)
+	}
+	f.must(f.eng.ResolveFlag(ctx, digestTestPerson, "", old, "private answer"))
+	f.deliver()
+
+	pat := f.digest(digestTestPerson, "1h")
+	sam := f.digest("sam@example.com", "1h")
+	f.digestAsk("I1", "Sam's open ask", sam.Person)
+	f.now = f.now.Add(time.Hour)
+	before := len(f.fake.writes)
+	counts := f.deliver()
+	if writes := f.fake.writes[before:]; counts.Posted != 1 || len(writes) != 1 || writes[0].channel != "DSAM" ||
+		!f.eng.Seen(sam.RequestID()) || f.eng.Seen(pat.RequestID()) {
+		t.Fatalf("only Sam should get a message and receipt this round: %+v, %+v", counts, writes)
+	}
+
+	closed := f.digestAsk("I1", "closed while opening DM", "")
+	f.fake.hook = func(method string) {
+		if method == "conversations.open" {
+			f.must(f.eng.ResolveFlag(ctx, digestTestPerson, "", closed, "private answer"))
+		}
+	}
+	before = len(f.fake.writes)
+	openCalls := f.fake.calls["conversations.open"]
+	if counts := f.deliver(); f.fake.calls["conversations.open"] != openCalls+1 || counts.Posted != 0 ||
+		len(f.fake.writes) != before || f.eng.Seen(pat.RequestID()) {
+		t.Fatalf("Pat's emptied inbox should not post or record a receipt: %+v, %+v", counts, f.fake.writes[before:])
+	}
+	f.fake.hook = nil
+
+	f.must(f.eng.CreateWorkstream(ctx, "operator", "", "team", flow.PartialLimits{}))
+	f.must(f.eng.SyncBacklog(ctx, "operator", "", "team", []flow.BacklogItem{{Ref: "TEAM-1", Title: "Other stream", Owner: pat.Person}}))
+	f.digestAsk("I2", "Pat's newly open ask", "")
+	counts = f.deliver()
+	if writes := f.fake.writes[before:]; counts.Posted != 1 || len(writes) != 1 || writes[0].channel != "DPAT" ||
+		!strings.Contains(writes[0].text, "Pat's newly open ask") || strings.Contains(writes[0].text, "closed while opening DM") ||
+		!f.eng.Seen(pat.RequestID()) {
+		t.Fatalf("Pat should post the new ask against the original due basis: %+v, %+v", counts, writes)
+	}
+	before = len(f.fake.writes)
+	if counts := f.deliver(); counts.Posted != 0 || len(f.fake.writes) != before {
+		t.Fatalf("digest repeated before the next interval: %+v, %+v", counts, f.fake.writes[before:])
 	}
 }
 
@@ -378,6 +468,39 @@ func TestSlackDigestMessageBounds(t *testing.T) {
 		if text, listed := digestMessage(board, []flow.SlackAsk{{ItemID: "I1", Ask: flow.AskDecide}}); text != "" || listed != 0 {
 			t.Fatal("invalid framing or link accepted")
 		}
+	}
+}
+
+func TestSlackDigestDeliveryStopsAtByteBudget(t *testing.T) {
+	f := newAskFixture(t)
+	f.digest(digestTestPerson, "1h")
+	const inboxSize = 55
+	for index := range inboxSize {
+		f.digestAsk("I1", fmt.Sprintf("row-%02d %s", index, strings.Repeat("<&>界", 100)), "")
+		f.now = f.now.Add(time.Second)
+	}
+	f.now = f.now.Add(time.Hour)
+	if counts := f.deliver(); counts.Posted != 1 || len(f.fake.writes) != 1 {
+		t.Fatalf("expected one digest for the large inbox: %+v, %+v", counts, f.fake.writes)
+	}
+	message := f.fake.writes[0]
+	text := message.text
+	listed := strings.Count(text, "\n• ")
+	footer := "<" + f.cfg.BoardURL + "|Open on the board>"
+	if message.channel != "DPAT" || message.method != "chat.postMessage" || len(text) > digestByteBudget ||
+		!utf8.ValidString(text) || listed < 1 || listed >= flow.SlackDigestMaxLines ||
+		!strings.HasSuffix(text, fmt.Sprintf("\nand %d more\n%s", inboxSize-listed, footer)) ||
+		!strings.Contains(text, "&lt;&amp;&gt;界") || strings.Contains(text, "<&>界") {
+		t.Fatalf("invalid bounded Slack message: %d bytes, %d rows, %q", len(text), listed, text)
+	}
+	lines := strings.Split(text, "\n")
+	for index, line := range lines[1 : listed+1] {
+		if !strings.HasPrefix(line, fmt.Sprintf("• ACME-1 — Export (decide): row-%02d ", index)) {
+			t.Fatalf("wrong row %d in oldest-first prefix: %q", index, line)
+		}
+	}
+	if len(text)+len(lines[1])+1 <= digestByteBudget {
+		t.Fatal("another same-width row would fit within the byte budget")
 	}
 }
 

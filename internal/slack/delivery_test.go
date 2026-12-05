@@ -309,6 +309,67 @@ func TestDeliveryReplaysOneReceiptThroughDecision(t *testing.T) {
 	}
 }
 
+func TestDeliveryRechecksUncertainSlackReceiptBeforeWriting(t *testing.T) {
+	for _, test := range []struct {
+		hook   string
+		update bool
+	}{
+		{hook: "conversations.open"},
+		{hook: "auth.test", update: true},
+	} {
+		t.Run(test.hook, func(t *testing.T) {
+			ctx := t.Context()
+			f := newDeliveryFixture(t, "pat")
+			fake := &deliverySlack{team: "T123", member: eligibleMember}
+			client := fake.client(t, f.id)
+			if test.update {
+				counts, err := client.Deliver(ctx, f.engine, f.config)
+				if err != nil || counts.Posted != 1 {
+					t.Fatalf("could not send initial proposal: %s, %v", counts, err)
+				}
+				f.ok(f.engine.ResolveFlag(ctx, "pat", "resolve", "F1", "different answer"))
+			}
+			storage := &askTestStore{Store: f.storage, digestFault: "lost ack and read"}
+			engine, err := flow.NewEngine(ctx, f.engine.Config(), storage, func() time.Time { return f.now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			setting := f.ok(engine.SetSlackPreference(flow.WithAuth(ctx, "https://login.example.com", "sam-id"), "sam", "", flow.SlackPreference{Mode: "digest", Every: "1h"}))
+			receipt := flow.SlackDigestSent{SlackDigestKey: flow.SlackDigestKey{Person: "sam", BasisSeq: setting.Events[0].Seq}, Channel: "DSAM", TS: "123.0002", Listed: 1}
+			candidates := engine.SlackProposals()
+			if len(candidates) != 1 || candidates[0].ID != f.id {
+				t.Fatalf("expected proposal to be eligible: %+v", candidates)
+			}
+			injected := false
+			client.http.Transport = askTransport(func(req *http.Request) (*http.Response, error) {
+				if !injected && req.URL.Path == "/"+test.hook {
+					injected = true
+					if _, err := engine.RecordSlackDigestSent(ctx, receipt); err == nil || !storage.digestReadLost {
+						t.Fatal("receipt commit did not become uncertain")
+					}
+				}
+				return http.DefaultTransport.RoundTrip(req)
+			})
+			before := len(fake.messages)
+			counts, err := client.Deliver(ctx, engine, f.config)
+			if !injected || err != nil || counts.Skipped["proposal-changed"] != 1 || len(fake.messages) != before {
+				t.Fatalf("proposal delivery was not blocked by an uncertain receipt: %s, %v, messages %v", counts, err, fake.messages)
+			}
+			if got, ok := engine.SlackProposal(f.id); !ok || got != candidates[0] {
+				t.Fatalf("Socket Mode proposal read changed during uncertainty: %+v, %v", got, ok)
+			}
+			storage.digestReadLost = false
+			if result := f.ok(engine.RecordSlackDigestSent(ctx, receipt)); !result.Duplicate || len(storage.digestAttempts) != 1 {
+				t.Fatalf("receipt was not reconciled without another append: %+v", result)
+			}
+			counts, err = client.Deliver(ctx, engine, f.config)
+			if err != nil || counts.Posted+counts.Updated != 1 || (counts.Updated == 1) != test.update || len(fake.messages) != before+1 {
+				t.Fatalf("proposal delivery did not resume after reconciliation: %s, %v, messages %v", counts, err, fake.messages)
+			}
+		})
+	}
+}
+
 func TestDeliveryIsLinkOnlyAtEveryTierAuthority(t *testing.T) {
 	for _, test := range []struct {
 		name  string

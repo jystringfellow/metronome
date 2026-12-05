@@ -94,6 +94,16 @@ func (e *Engine) SlackProposal(id string) (SlackProposal, bool) {
 	return e.slackProposal(proposal, e.clock()), true
 }
 
+func (e *Engine) SlackProposalDeliveryCurrent(candidate SlackProposal) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.uncertainSlackReceipt != nil {
+		return false
+	}
+	proposal := e.state.Proposal(candidate.ID)
+	return proposal != nil && candidate == e.slackProposal(proposal, e.clock())
+}
+
 func SlackRequestID(id string, update bool, revision int64) string {
 	if update {
 		return fmt.Sprintf("slack:update:%s:%d", id, revision)

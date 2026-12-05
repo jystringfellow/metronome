@@ -118,11 +118,7 @@ func (c *Client) Deliver(ctx context.Context, eng *flow.Engine, cfg instance.Con
 }
 
 func (c *Client) deliverOne(ctx context.Context, eng *flow.Engine, proposal flow.SlackProposal, team, email string, board *url.URL, update bool) (string, error) {
-	current := func() bool {
-		latest, ok := eng.SlackProposal(proposal.ID)
-		return ok && proposal == latest
-	}
-	if !current() {
+	if !eng.SlackProposalDeliveryCurrent(proposal) {
 		return "proposal-changed", nil
 	}
 	if eng.Seen(flow.SlackRequestID(proposal.ID, update, proposal.Revision)) {
@@ -139,21 +135,21 @@ func (c *Client) deliverOne(ctx context.Context, eng *flow.Engine, proposal flow
 		if reason := checkUser(func(string) {}, member, email, team); reason != "" {
 			return reason, nil
 		}
-		if !current() {
+		if !eng.SlackProposalDeliveryCurrent(proposal) {
 			return "proposal-changed", nil
 		}
 		channel, err = c.openDM(ctx, member.ID)
 		if err != nil {
 			return "", err
 		}
-		if !current() {
-			return "proposal-changed", nil
-		}
 		receipt.Recipient = member.ID
 		receipt.Buttons = proposal.ButtonsEligible && c.buttons.Load()
 		if receipt.Buttons {
 			buttonsFor = proposal.ID
 		}
+	}
+	if !eng.SlackProposalDeliveryCurrent(proposal) {
+		return "proposal-changed", nil
 	}
 	ts, err := c.writeDM(ctx, channel, ts, messageText(board, proposal), buttonsFor)
 	if err != nil {

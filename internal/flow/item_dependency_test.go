@@ -531,22 +531,26 @@ func TestApprovedSliceNotesDoNotInstallAnItemDependency(t *testing.T) {
 	if upstream := h.item("I1"); upstream.Status != flow.ItemReleasing {
 		t.Fatalf("upstream must still be releasing: %s", upstream.Status)
 	}
-	claim := h.claim("laptop")
-	if claim.SliceID != "I2.2" {
-		t.Fatalf("missing structured edge should leave the slice claimable: %+v", claim)
-	}
-	brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I2.1")}, h.item("I2"), h.history(claim.RunID))
-	data, err := json.Marshal(brief)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var issued api.Brief
-	if err := json.Unmarshal(data, &issued); err != nil {
-		t.Fatal(err)
-	}
-	if issued.Slice.Notes != specs[1].Notes || issued.Slice.ItemDependencies == nil || len(issued.Slice.ItemDependencies) != 0 ||
-		len(issued.Slice.After) != 1 || issued.Slice.After[0].SliceID != "I2.1" || issued.Slice.After[0].Status != flow.SliceMerged {
-		t.Fatalf("issued brief should show the merged sibling and notes, but an empty item_dependencies array: %+v", issued.Slice)
+	for _, requested := range []string{"I2.2", ""} {
+		claim, ok := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", requested)))
+		if !ok || claim.SliceID != "I2.2" {
+			t.Fatalf("missing structured edge should leave the slice claimable (requested %q): %+v", requested, claim)
+		}
+		brief := api.ExecutionBrief(claim, itemDependencyView(h, claim.SliceID), []flow.Slice{h.slice("I2.1")}, h.item("I2"), h.history(claim.RunID))
+		data, err := json.Marshal(brief)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var issued api.Brief
+		if err := json.Unmarshal(data, &issued); err != nil {
+			t.Fatal(err)
+		}
+		if issued.Slice.Notes != specs[1].Notes || issued.Slice.ItemDependencies == nil || len(issued.Slice.ItemDependencies) != 0 ||
+			len(issued.Slice.After) != 1 || issued.Slice.After[0].SliceID != "I2.1" || issued.Slice.After[0].Status != flow.SliceMerged {
+			t.Fatalf("issued brief should show the merged sibling and notes, but an empty item_dependencies array (requested %q): %+v", requested, issued.Slice)
+		}
+		h.ok(h.eng.ReleaseRun(ctx(), "pat", "", claim.RunID))
+		h.eng = h.reload()
 	}
 }
 
