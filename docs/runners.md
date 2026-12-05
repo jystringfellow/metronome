@@ -265,7 +265,7 @@ are unassigned or assigned to the source runner. It skips unassigned items with 
 runner. Use `--workstream NAME` to limit the batch. Release-stage and closed items are not moved.
 
 A handoff changes assignments, not leases. `--release-running` also drops your open claims on the
-source runner for the affected items; **it does not kill local processes** or release someone else's
+source runner for the affected items; **the handoff itself sends no local signal** and does not release someone else's
 claims. Released slices stall and retain their branch and slots; if not reclaimed, they park after the
 stall timeout (two hours by default), freeing their slots but keeping the branch. If you already moved
 the assignments, you can repeat the command with `--release-running` and no note to drop the remaining
@@ -881,8 +881,28 @@ The environment contract is additive only. Both files live in a private temporar
 `run` returns. Copy anything you need to keep. The URL and actor let the child call Metronome as the same
 actor against the same service.
 
-The wrapper renews every `--every` interval. A conflict stops renewal but does not kill the command. Other
-renewal errors are reported and retried. The agent must stop work if it learns its run has closed.
+The wrapper renews every `--every` interval. A conflict stops renewal. For a local command, a conflict
+identifying this run as `superseded`, `released` or `lease_expired` also triggers a one-shot stop: SIGTERM,
+then SIGKILL after a 30-second cleanup grace period if the target is still running. There is no grace-period
+flag. Command-initiated closures (`submitted`, `flagged`, `proposed`, `reported`) and unknown or malformed
+close reasons stop renewal without signalling the command. Other renewal errors are reported and retried.
+Remote submit commands keep running to collect their platform task reference; remote polling is unchanged.
+
+Standalone `run` preserves the shared process group described below and signals only the child PID on
+server closure. Its orphaned descendants can survive. A standalone `sh` runner may defer its TERM trap
+until its foreground command exits: PID-only TERM can therefore reach the SIGKILL deadline without
+running the cleanup trap. Under `dispatch`, the child has its own process group, including its foreground
+command. Metronome signals that group and escalates against remaining members after the same deadline, even if the
+leader exited during cleanup or descendants redirected their output. Local output-pipe draining is bounded
+to five seconds after command/group teardown, so an orphan or escaped descendant retaining inherited
+stdout/stderr cannot hold a dispatcher slot indefinitely. For an unstopped command, forced draining emits
+a warning and may truncate late output, but does not change its exit code or successful submission. Genuine
+output read/write and flush errors still fail. Output copying finishes before buffers are flushed. A child
+exit observed before signalling, including an exited but unreaped child, retains its actual exit status
+rather than becoming a server-stopped completion.
+A server-stopped command causes no later submit, drop, plan proposal, release report or PR creation, even if
+it wrote its artifact before stopping. A later renewal can observe `released` after a handoff and apply this
+same stop behavior. Agents must also stop work when they independently learn that their run has closed.
 
 When the command exits, renewal stops before the wrapper closes the run:
 
@@ -896,6 +916,7 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Command exits 0 without a branch | Drops the run. | 0 |
 | Command exits non-zero | Drops the run, even if a branch was written. | Command's code |
 | Command is killed by a signal | Drops the run. | 128 + signal number |
+| Server closure stops a local command | Leaves the closed run alone; no further report or PR. | Command's code (128 + signal number when signalled) |
 | Run already closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
 | Service unreachable until after the lease expired | Reports lease expiry and the branch to resubmit, if any. | 1 if the command succeeded, otherwise the command's code |
 | Submit refused because the lease expired | Reports lease expiry and the branch to resubmit. | 1 |
@@ -1050,7 +1071,7 @@ specific item before managing its plan:
 | `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |
 | `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses before confirmation at Plan capacity (including 0/0) or for a PR-backed item without earlier work. Rechecks eligibility, PR references and backlog scope before writing. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. Re-reads these before writing and sends the confirmed status, revision and run to the tracker. |
-| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
+| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. The handoff sends no local signal; a later renewal observing released closure stops a local wrapper's command. A release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
@@ -1179,6 +1200,16 @@ confirmed, its slot remains reserved until the tracker confirms closure. Only a 
 whose tracker run was submitted, proposed, flagged (asked), or closed with a valid release report resets the
 failure count. Both `released` and `failed` release reports count as success for dispatch. Drops, including
 exit zero without a branch for execute work or without a valid report for release work, count as failures.
+A local run stopped by a confirmed `superseded` heartbeat is neutral: dispatch logs
+`run RN closed by the server (superseded); stopped its command`, frees the slot after bounded teardown,
+and does not read the run record before reusing the slot. It neither increments nor resets consecutive
+failures, adds no failure backoff and does not turn a clean drain into a failure. A local command that exits
+zero before stop delivery can also be neutral when a rejected close is independently confirmed superseded
+(including a planning or release run-token 401). Its log omits `; stopped its command`. That exception requires
+a zero child exit without dispatch cancellation and no unrelated artifact, output, flush, wrapper or run-read
+error. An ordinary refusal of wrapper credentials remains a failure, even if a later read confirms superseded
+closure. A nonzero exit that precedes stop delivery remains a failure; a nonzero cleanup-trap exit after delivery remains neutral.
+Server-stopped `released` and `lease_expired` runs and all remote runs retain failure accounting.
 After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
 that dispatcher stays stopped until service restart; other loops continue.
@@ -1191,7 +1222,9 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
-It leaves recorded resumable remote execute, planning, and release runs open for the next service to adopt.
+When these paths request child termination, they send SIGTERM and wait without SIGKILL escalation. The
+bounded server-closed stop described above is separate; a qualifying heartbeat conflict still starts it.
+Service shutdown leaves recorded resumable remote execute, planning, and release runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
@@ -1202,7 +1235,8 @@ assignment, concurrency, lease interval, remote polling, backoff and PR flags as
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
 registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
 As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
-commands to exit; it does not force-kill them.
+commands to exit; the configuration change itself does not force-kill them. A later heartbeat observing
+the stored revision's released run can independently trigger the server-closed SIGKILL deadline.
 The tracker releases recorded runs of the replaced or removed stored revision in the same command,
 with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.

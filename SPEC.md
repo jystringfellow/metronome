@@ -919,6 +919,32 @@ Local vs cloud:
 - Liveness: the platform tracks cloud jobs. Local relies on heartbeats and is lost when the laptop sleeps.
 - Evidence trust: cloud runs in a controlled environment. Local evidence is a claim until CI confirms it.
 
+Local runner closure (2026-12-05): a heartbeat conflict identifying the held run as `superseded`, `released`
+or `lease_expired` stops its command once: SIGTERM followed by SIGKILL after 30 seconds if needed, with
+no new CLI flag. Standalone `run` keeps the shared terminal process group and signals only the child PID;
+orphaned descendants can survive. `dispatch` owns a separate group and escalates against surviving group
+members even after leader exit. Local inherited-output draining is bounded to five seconds after teardown,
+including escaped descendants. For an unstopped command, forced draining warns that inherited output
+pipes were closed and may truncate late output; it does not fail the run. Genuine output errors still fail.
+Leader exit is observed separately from output EOF, including before reaping; a nonzero exit observed
+before signalling cannot be reclassified by a queued stop notification. After a delivered server stop,
+no submit, drop, proposal, release report or PR creation follows, even with an existing artifact.
+Command-initiated (`submitted`, `flagged`, `proposed`, `reported`) and unknown close reasons stop renewal
+without stopping the child. Other heartbeat errors retain retries. Remote submit, polling, recovery and
+failure accounting are unchanged.
+
+Dispatch reuses a server-stopped local slot after bounded teardown without a post-exit run GET. A local
+superseded stop logs `run RN closed by the server (superseded); stopped its command` and is neutral:
+it neither increments nor resets consecutive failures, adds no failure backoff and introduces no drain
+failure. An unstopped zero child exit with an independently confirmed rejected superseded close is also
+neutral, including execute conflict and planning/release run-token 401; its log omits the stopped suffix.
+This excludes dispatch cancellation and ordinary wrapper-credential refusals and requires no unrelated
+artifact, output, flush, wrapper or run-read error. Nonzero exits before stop delivery remain failures;
+a nonzero cleanup exit after delivery does not defeat neutrality. Released and lease-expired stops remain
+failures. Service shutdown, caller cancellation, dispatch drain and stored
+dispatcher changes alone retain SIGTERM-only behavior, without force-killing. An independently observed
+qualifying server closure still starts the server-stop deadline. See docs/runners.md for the full contract.
+
 ## 9. Context bundle and resolution
 
 Every runner receives the same bundle from one resolver, wherever work starts. The resolver is a context service, reached over MCP.
