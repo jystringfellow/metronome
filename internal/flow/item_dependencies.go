@@ -166,6 +166,12 @@ func (s *State) SliceView(id string) Slice {
 		sl.CommandTracking = &tracking
 	}
 	sl.ItemDependencies = s.ItemDependencies(id)
+	if sl.MergeHold != nil {
+		hold := *sl.MergeHold
+		sl.MergeHold = &hold
+	}
+	sl.MergeHoldRecheck = sl.mergeHoldPending()
+	sl.mergeHoldHandoff = nil
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {
@@ -183,6 +189,12 @@ func (s *State) SliceView(id string) Slice {
 		sort.Slice(sl.ReviewAsks, func(left, right int) bool { return flagIDLess(sl.ReviewAsks[left].ID, sl.ReviewAsks[right].ID) })
 		if len(sl.ReviewAsks) > 0 && sl.PR != nil {
 			sl.ReviewAskHead = sl.PR.HeadSHA
+		}
+	}
+	if flag := s.lastAsk(id, AskReply); flag != nil {
+		sl.LastReplyAskID = flag.ID
+		if !flag.Closed {
+			sl.ReplyAsks = []Flag{*flag}
 		}
 	}
 	if sl.Status == SliceQueued || sl.Status == SliceStalled {

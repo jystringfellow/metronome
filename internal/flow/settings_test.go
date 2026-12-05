@@ -92,6 +92,26 @@ func TestReadyRequiresOverrideAndInheritance(t *testing.T) {
 	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceDefaults)
 }
 
+func TestLegacyReviewSettingsDoNotOwnHoldAskAfter(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		h := newHarness(t, nil)
+		payload := map[string]any{"workstream": "default", "settings": json.RawMessage(`{"changes_requested":true,"command":"/legacy fix","quiet_seconds":600,"trust":"auto"}`)}
+		if own {
+			payload["own"] = []string{"review.fix_command"}
+		}
+		appendHistoricalSettings(t, h, flow.EvWorkstreamReviewSet, payload)
+		view := workstreamView(h.reload(), "default")
+		if view.Review.Command != "/legacy fix" || view.Review.HoldAskAfterSeconds != 1800 || view.Sources["review.hold_ask_after"] != flow.SettingSourceBuiltIn {
+			t.Fatal(view)
+		}
+		h.cfg.WorkstreamDefaults.Review.HoldAskAfterSeconds = new(0)
+		view = workstreamView(h.reload(), "default")
+		if view.Review.HoldAskAfterSeconds != 0 || view.Sources["review.hold_ask_after"] != flow.SettingSourceDefaults {
+			t.Fatal(view)
+		}
+	}
+}
+
 func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
 	bots := []string{"example-bot"}
 	behind, command := "ignore", "/fix"

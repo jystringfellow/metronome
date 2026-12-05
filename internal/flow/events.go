@@ -44,6 +44,7 @@ const (
 	EvItemShelved             = "item_shelved"
 	EvItemUnlisted            = "item_unlisted"
 	EvItemRestored            = "item_restored"
+	EvItemSourceAdopted       = "item_source_adopted"
 	EvPlanStarted             = "plan_started"
 	EvPlanClaimed             = "plan_claimed"
 	EvWorkstreamReposSet      = "workstream_repos_set"
@@ -158,6 +159,16 @@ type itemOwnerChanged struct {
 	Source   bool     `json:"source,omitempty"`
 	Driver   bool     `json:"driver,omitempty"`
 	Approver bool     `json:"approver,omitempty"`
+}
+
+type itemSourceAdopted struct {
+	Workstream   string `json:"workstream"`
+	ItemID       string `json:"item_id"`
+	Ref          string `json:"ref"`
+	FromSource   string `json:"from_source"`
+	FromTarget   string `json:"from_target"`
+	Source       string `json:"source"`
+	SourceTarget string `json:"source_target"`
 }
 
 type itemUpdated struct {
@@ -466,7 +477,7 @@ func (s *State) apply(e Event) error {
 		}
 		return replaySettings(planGateFields, &ws.OwnPlanGate, &ws.stored.planGate, DefaultPlanGate(), p.Gate, p.Own)
 	case EvWorkstreamReviewSet:
-		var p reviewSettingsSet
+		p := reviewSettingsSet{Settings: ReviewSettings{HoldAskAfterSeconds: DefaultReviewSettings().HoldAskAfterSeconds}}
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
 		}
@@ -550,7 +561,27 @@ func (s *State) apply(e Event) error {
 			OwnerFromSource: true,
 		}
 		s.Items[p.ItemID].resetPRCheck()
+		if p.Takeover != nil {
+			s.Items[p.ItemID].takeoverSeq = e.Seq
+		}
 		s.byRef[p.Ref] = p.ItemID
+	case EvItemSourceAdopted:
+		var p itemSourceAdopted
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		it := s.Items[p.ItemID]
+		if it == nil {
+			return errUnknown("item", p.ItemID)
+		}
+		if p.FromSource != "" {
+			key := sourceProvenance{p.Workstream, p.FromSource, intakeTargetFromLegacy(p.FromTarget)}
+			if s.adoptedFrom[key] == nil {
+				s.adoptedFrom[key] = map[string]int64{}
+			}
+			s.adoptedFrom[key][p.Ref] = e.Seq
+		}
+		it.Source, it.SourceTarget, it.sourceAdoptedSeq = p.Source, intakeTargetFromLegacy(p.SourceTarget), e.Seq
 	case EvItemOwnerChanged:
 		var p itemOwnerChanged
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -641,6 +672,10 @@ func (s *State) apply(e Event) error {
 		it.Started = p.Started
 		if e.Type == EvItemRestored || it.Takeover == nil {
 			it.Takeover = p.Takeover
+			it.takeoverSeq = 0
+			if p.Takeover != nil {
+				it.takeoverSeq = e.Seq
+			}
 		}
 		it.Status, it.ShelvedReason, it.ClaimedBy = ItemReady, "", ""
 	case EvItemPRsObserved:
@@ -1159,6 +1194,39 @@ func (s *State) apply(e Event) error {
 			sl.Resume = ResumeAskTimedOut
 		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview, sl.Front, sl.StalledAt = SliceQueued, false, false, true, time.Time{}
+		sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead = nil, nil, ""
+		sl.Version++
+	case EvMergeHoldSet:
+		var fact mergeHoldSet
+		if err := json.Unmarshal(e.Data, &fact); err != nil {
+			return err
+		}
+		sl := s.Slices[fact.SliceID]
+		if sl == nil {
+			return errUnknown("slice", fact.SliceID)
+		}
+		sl.MergeHold, sl.mergeHoldHandoff = &fact.Hold, nil
+		sl.Version++
+	case EvMergeHoldLifted:
+		var fact mergeHoldLifted
+		if err := json.Unmarshal(e.Data, &fact); err != nil {
+			return err
+		}
+		sl := s.Slices[fact.SliceID]
+		if sl == nil {
+			return errUnknown("slice", fact.SliceID)
+		}
+		if !fact.KeepLifetime {
+			sl.mergeHoldHandoff = nil
+		} else if sl.MergeHold != nil {
+			sl.mergeHoldHandoff = sl.MergeHold
+		}
+		if fact.ExpiresAt != nil && sl.mergeHoldHandoff != nil {
+			hold := *sl.mergeHoldHandoff
+			hold.ExpiresAt = *fact.ExpiresAt
+			sl.mergeHoldHandoff = &hold
+		}
+		sl.MergeHold, sl.MergeHoldBypassHead = nil, fact.BypassHead
 		sl.Version++
 	case EvPROpened:
 		var p prOpened
@@ -1172,6 +1240,12 @@ func (s *State) apply(e Event) error {
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
 			sl.clearKeptApproval()
+			if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number {
+				sl.mergeHoldHandoff = nil
+			} else if sl.MergeHold != nil {
+				sl.mergeHoldHandoff = sl.MergeHold
+			}
+			sl.MergeHold, sl.MergeHoldBypassHead = nil, ""
 		}
 		if sl.PR != nil && sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
 			first = sl.PR.FirstSeenAt

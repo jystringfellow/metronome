@@ -25,6 +25,48 @@ type holdHealthSource struct {
 	err error
 }
 
+func TestPollHealthReportsMergeHoldCountAndClearsIt(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		board := api.Board{
+			Workstreams: []flow.WorkstreamView{{Name: "default", Merge: flow.MergeSettings{LandOlderFirst: true}}},
+			Slices:      []flow.Slice{{ID: "I2.1", Workstream: "default", MergeHold: &flow.MergeHold{WaitsOnPR: 1}}},
+		}
+		if failed {
+			board.Slices = append(board.Slices, flow.Slice{ID: "I3.1", Workstream: "default", Repo: "acme/app", Branch: "feature", Status: flow.SliceApproved})
+		}
+		client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/board" {
+				t.Errorf("unexpected request: %s", r.URL.Path)
+			}
+			_ = json.NewEncoder(w).Encode(board)
+		}))}
+		app := &app{out: io.Discard, errOut: io.Discard}
+		health := supervise.NewHealth(time.Now, nil)
+		poller := github.Poller{Client: client, Source: github.GH{Run: func(context.Context, ...string) ([]byte, error) {
+			return nil, errors.New("PR observation failed")
+		}}}
+		round := 0
+		supervise.Run(t.Context(), []supervise.Loop{{Name: "poll", Kind: "github_poll", Every: time.Hour, Round: func(ctx context.Context) error {
+			return app.pollOnce(ctx, poller)
+		}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+			status := health.Snapshot().Loops[0]
+			if round == 0 {
+				if status.MergeHolds != 1 || !strings.Contains(status.Summary, "1 merge hold") || (status.State == "failing") != failed {
+					t.Errorf("round with hold: %+v", status)
+				}
+				board.Slices = nil
+				board.Workstreams[0].Merge.LandOlderFirst = false
+				round++
+				return nil
+			}
+			if status.MergeHolds != 0 || !strings.Contains(status.Summary, "0 merge holds") || status.State != "healthy" {
+				t.Errorf("round without hold: %+v", status)
+			}
+			return context.Canceled
+		}})
+	}
+}
+
 func (*holdHealthSource) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
 	return &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksSuccess}, nil
 }
@@ -42,7 +84,9 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), clock)
+	cfg := flow.DefaultConfig()
+	cfg.WorkstreamDefaults.Review.FallbackApprovers = &[]string{"team"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,12 +134,28 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 	if err := app.board(ctx, nil); err != nil || !strings.Contains(output.String(), "I1.1: review held: a trusted review thread is unanswered (1 threads)") {
 		t.Fatal(output.String(), err)
 	}
-	now = now.Add(time.Minute)
+	now = now.Add(31 * time.Minute)
 	source.err = errors.New("activity read failed")
 	if got := round(); got.State != "failing" || got.Failures != 1 || !got.NextRunAt.Equal(now.Add(time.Second)) ||
 		!strings.Contains(got.LastError, "held: 1 on unknown (I1.1: review activity unavailable); first:") {
 		t.Fatal(got)
 	}
+	checkNoFlags := func() {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Flags) != 0 {
+			t.Fatal(board.Flags, err)
+		}
+	}
+	checkNoFlags()
+	eng.View(func(state *flow.State) { state.Items["I1"].Owner = "" })
+	source.err = nil
+	output.Reset()
+	if got := round(); got.State != "healthy" || !strings.Contains(got.Summary, "held: 1 on threads (I1.1 (ownerless))") ||
+		!strings.Contains(output.String(), "no item owner can receive a reply ask") {
+		t.Fatal(got, output.String())
+	}
+	checkNoFlags()
 }
 
 func TestPollHealthReportsRequiredChecksUnavailable(t *testing.T) {

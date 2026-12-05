@@ -638,10 +638,6 @@ func planApprovedAutomatically(result flow.Result) bool {
 }
 
 func (a *app) reportCloseError(close runClose, err error) error {
-	if flow.CodeOf(err) == flow.CodeConflict {
-		fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", close.runID, close.wanted, err)
-		return nil
-	}
 	if err != nil {
 		fmt.Fprintf(a.errOut, "metronome run: could not %s run %s: %v\n", close.action, close.target, err)
 	}
@@ -822,6 +818,15 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 						return nil
 					}
 					return err
+				}
+				if readErr == nil && run.Closed {
+					fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", operation.runID, operation.wanted, err)
+					return nil
+				}
+				if readErr == nil {
+					fmt.Fprintf(a.errOut, "metronome run: run %s remains open until %s; renewal has stopped; retry the corrected request or run metronome drop %s\n", run.ID, run.LeaseUntil.UTC().Format(time.RFC3339), run.ID)
+				} else {
+					fmt.Fprintf(a.errOut, "metronome run: could not confirm whether run %s is closed: %v\n", operation.runID, readErr)
 				}
 			}
 			return a.reportCloseError(operation, err)

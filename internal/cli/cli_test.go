@@ -31,8 +31,8 @@ type env struct {
 
 func TestWorkstreamInheritCLI(t *testing.T) {
 	env := newEnv(t)
-	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS               MERGE                                                                                PLAN GATE\n" +
-		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s  always\n"
+	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                PLAN GATE\n" +
+		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s  always\n"
 	if text := env.ok("operator", "workstream", "list"); text != wantText {
 		t.Fatalf("workstream list = %q", text)
 	}
@@ -65,6 +65,25 @@ func (ht handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
 	ht.h.ServeHTTP(rec, r)
 	return rec.Result(), nil
+}
+
+func TestHoldAskAfterCLI(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.WorkstreamDefaults.Review.HoldAskAfterSeconds = new(1800)
+	env := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	check := func(seconds int, source string) {
+		t.Helper()
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(env.ok("operator", "workstream", "list", "--json")), &views); err != nil || len(views) != 1 ||
+			views[0].Review.HoldAskAfterSeconds != seconds || views[0].Sources["review.hold_ask_after"] != source {
+			t.Fatal(views, err)
+		}
+	}
+	check(1800, flow.SettingSourceDefaults)
+	env.ok("operator", "workstream", "set", "default", "--hold-ask-after", "0")
+	check(0, flow.SettingSourceWorkstream)
+	env.ok("operator", "workstream", "set", "default", "--inherit", "review.hold_ask_after")
+	check(1800, flow.SettingSourceDefaults)
 }
 
 func newEnv(t *testing.T) *env {

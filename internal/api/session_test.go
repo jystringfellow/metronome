@@ -521,6 +521,14 @@ func TestOwnerOnClaimRunTokenRoutesRefused(t *testing.T) {
 	}
 }
 
+func TestMergeHoldReleaseIsNotABoardAction(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	session := fixture.signIn("operator", "operator-sub", time.Hour)
+	request := fixture.marked("/v1/slices/I1.1/merge-hold/release", session)
+	request.body = `{}`
+	fixture.request(request).check(t, http.StatusForbidden)
+}
+
 func TestBoardSessionRequestTable(t *testing.T) {
 	for _, front := range []string{"direct", "hosted"} {
 		t.Run(front, func(t *testing.T) {

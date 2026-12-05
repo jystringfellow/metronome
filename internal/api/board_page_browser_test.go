@@ -945,7 +945,7 @@ func TestBoardPageReviewRead(t *testing.T) {
 
 func TestBoardPageReviewHold(t *testing.T) {
 	boardBrowserPath(t)
-	eng, req := reviewHoldBoardFixture(t)
+	eng, req, _ := reviewHoldBoardFixture(t)
 	handler := api.Handler(eng)
 	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
 	if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
@@ -978,6 +978,37 @@ func TestBoardPageLoopHealthHeld(t *testing.T) {
 	page := openBoardBrowser(t, svc)
 	page.open("/?workstream=default")
 	page.waitFor(`document.querySelector('.loop-health')?.textContent.includes('held: 1 on unknown (I1.1: review activity unavailable); first: read failed')`)
+}
+
+func TestBoardPageMergeHold(t *testing.T) {
+	boardBrowserPath(t)
+	eng, req := mergeHoldBoardFixture(t)
+	health := supervise.NewHealth(time.Now, nil)
+	supervise.Run(t.Context(), []supervise.Loop{{Name: "github poll", Kind: "github_poll", Every: time.Hour, Round: func(ctx context.Context) error {
+		reporter := supervise.ReporterFrom(ctx)
+		reporter.MergeHoldCount(1)
+		reporter.Summarize("recorded 1; 1 merge hold")
+		return nil
+	}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, nil)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(svc)}
+	if err := client.Post(t.Context(), "/v1/github/merge-hold", "hold", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	page := openBoardBrowser(t, svc)
+	page.open("/?workstream=default")
+	for _, card := range []string{`[data-card][data-id="I2.1"]`, `[data-card][data-id="I2"]`} {
+		page.waitFor(fmt.Sprintf(`document.querySelector(%q)?.closest('article')?.textContent.includes('Merge held: waits on #1')`, card))
+		page.check(fmt.Sprintf(`!document.querySelector(%q).closest('article').textContent.includes('Ready to merge')`, card))
+	}
+	page.click(`[data-key="health:toggle"]`)
+	page.waitFor(`document.querySelector('.loop-health')?.textContent.includes('1 merge hold')`)
+	page.open("/items/I2?workstream=default")
+	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+	page.waitFor(`(` + nextStep + `)?.textContent.includes('Merge held: waits on #1')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('Ready to merge')`)
 }
 
 func TestBoardPageDialogFitsLongContent(t *testing.T) {

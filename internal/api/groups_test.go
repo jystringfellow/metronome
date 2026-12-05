@@ -176,3 +176,69 @@ func TestWorkstreamGroupsAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkstreamGroupsBoardEmptyLoopsJSON(t *testing.T) {
+	ctx := t.Context()
+	mem := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), mem, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct{ owner, workstream, group string }{
+		{"pat", "billing", "platform"},
+		{"sam", "search", "acme"},
+	} {
+		if _, err := eng.CreateWorkstream(ctx, fixture.owner, "", fixture.workstream, flow.PartialLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.SetWorkstreamGroups(ctx, fixture.owner, "", fixture.workstream, []string{fixture.group}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	clock := func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC) }
+	health := supervise.NewHealth(clock, nil)
+	health.Register([]supervise.Loop{{Name: "intake billing", Workstream: "billing", Kind: "intake", Every: time.Minute}})
+	svc := api.NewService()
+	svc.Health(health)
+	svc.Ready(eng, mem)
+
+	getBoard := func(handler http.Handler, target string) (map[string]json.RawMessage, []byte) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		body := rec.Body.Bytes()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: got status %d, want 200: %s", target, rec.Code, body)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s: decode raw board JSON: %v: %s", target, err, body)
+		}
+		return raw, body
+	}
+	assertEmptyLoops := func(handler http.Handler, target string, wantLoopsSince bool) {
+		t.Helper()
+		raw, body := getBoard(handler, target)
+		if string(raw["loops"]) != "[]" {
+			t.Fatalf("%s: raw loops = %q, want []: %s", target, raw["loops"], body)
+		}
+		if _, exists := raw["loops_since"]; exists != wantLoopsSince {
+			t.Fatalf("%s: loops_since present = %t, want %t: %s", target, exists, wantLoopsSince, body)
+		}
+	}
+
+	assertEmptyLoops(svc, "/v1/board?group=acme", true)
+
+	const matchingTarget = "/v1/board?group=platform"
+	raw, body := getBoard(svc, matchingTarget)
+	var loops []supervise.LoopStatus
+	if err := json.Unmarshal(raw["loops"], &loops); err != nil {
+		t.Fatalf("%s: decode loops: %v: %s", matchingTarget, err, body)
+	}
+	if len(loops) != 1 || loops[0].Name != "intake billing" || loops[0].Workstream != "billing" {
+		t.Fatalf("%s: want only the billing intake loop: %s", matchingTarget, body)
+	}
+
+	assertEmptyLoops(api.Handler(eng), matchingTarget, false)
+}

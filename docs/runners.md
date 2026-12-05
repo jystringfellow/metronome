@@ -25,7 +25,7 @@ combine `--inherit` with other settings flags. Clearing an already inherited fie
 Use `metronome workstream list --json` for the complete CLI settings view. Its `sources` object, also
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
-- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.trust` (including its login list),
+- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`
@@ -363,13 +363,42 @@ The poller continues checking approved PRs. Workstreams choose these policies wi
 - `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base.
 - `--update-behind approved|always` (default `approved`): with `--on-behind update`, wait until the slice is approved. `always` also updates open PRs before approval. With the defaults, an otherwise reviewable BEHIND PR can raise or keep a human-review ask, but cannot raise a merge ask.
 - `--on-red-after-approval rerun_then_rework|rework` (default `rerun_then_rework`): rerun failed jobs once in the Actions runs with failing required checks; if they fail again or cannot be rerun, withdraw approval and queue rework. A known scope never widens to other runs.
-- `--land-older-first on|off` (default `off`): prioritize `conflicts_with_base` rework within the workstream.
+- `--land-older-first on|off` (default `off`): prioritize `conflicts_with_base` rework and hold newer overlapping PRs within the same workstream and repository.
 - `--hold-timeout DURATION` (default `4h0m0s`): a positive whole-second Go duration up to seven days.
-  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
+  Changing the blocking PR does not extend the timeout.
 
 For example, `metronome workstream set NAME --land-older-first on --hold-timeout 90m` uses the same settings as
 `POST /v1/workstreams/{name}/merge` with `{"land_older_first":true,"hold_timeout":"90m"}`. Both settings
 can be inherited independently from `workstream_defaults.merge` or the built-ins.
+
+GitHub polling and adoption both check older recorded PRs for GitHub `DIRTY`/conflicting state or tracker
+`conflicts_with_base` rework. A newer PR waits if the exact changed paths overlap, counting both old and
+new names of renames. For each PR the poller checks identity, open state, head, changed-file count and base
+ref before and after reading the paginated files. Missing file sources, missing counts, truncated files,
+incomplete renames, stale heads and uncertain blocker observations (including missing mergeability data)
+cannot authorize a merge ask without a tracker-confirmed bypass. Uncertain older PR observations create
+visible timed holds. Age is Metronome's first sighting, including adoption; replacement PR identities restart age.
+
+Recording a hold closes any open merge ask atomically. If the poller cannot safely record a hold or its
+write fails, it sends a separate merge-unready withdrawal for the open ask. If both writes fail or the
+tracker is unreachable, the old tracker state remains until a write succeeds. MCP refuses a held or
+withdrawn merge ask before touching GitHub, without writing to the tracker. This does not prevent merges
+made directly in GitHub. A hold recorded between the final tracker check and the GitHub merge call can
+also race that call; the GitHub expected-head check remains in effect.
+
+The hold lifts when the blocker merges, its recorded PR is confirmed closed (even if the branch is now
+used by another PR), it resolves conflict without pending conflict rework or becomes disjoint, the held
+PR merges, or the setting turns off. After a blocker merges, the poller checks for another blocker before
+opening a merge ask. If another blocker takes over, it inherits the original deadline. An observed Dropped
+or Done blocker is also terminal defensively;
+`DropPlan` is not a way to abandon executing work. A workstream owner or operator can use
+`metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release` (not a run token or a
+board action). The CLI uses operator credentials even if `METRONOME_RUN_TOKEN` is set. The deadline
+survives same-PR head updates: timeout re-grants a bypass on the next head, while operator release
+before expiry permits re-holding only for the remaining time. Missing path evidence can be bypassed,
+including file-list failures with verified metadata; invalid or unverified target heads cannot.
+Parking or replacing the PR clears the clock. Other readiness checks still apply. The board API exposes `merge_hold`,
+the CLI and browser show the blocking PR, and GitHub poll loop health reports the count of active holds.
 
 Metronome reads GitHub's required-check flags for each open PR head. If any checks are required, only those
 checks set the head's check state. Failing optional checks are named in a poll note but do not block review or
@@ -519,18 +548,34 @@ Request changes. A note does not create an event, and a restart can report the c
 
 The poller waits to record `ready-for-review` until activity is complete for the recorded PR head, the viewer
 is known, and pending replies on that PR are posted. An unresolved thread opened by a trusted commenter other
-than the PR author or poller viewer is answered only when the author or viewer comments in that thread strictly
-later. An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not
-hold review entry: the rework can answer it. Required AI reviewer status alone does not make a bot trusted.
+than the PR author or poller viewer is answered when the author or viewer comments in that thread strictly
+later. A strictly later reply from a human GitHub account also counts if its login matches the current item
+owner (ignoring case) and the comment counts under `review.trust`. Metronome matches by name, not through a
+verified GitHub identity link. An unanswered thread with a live trusted fix command or an uncarried recorded
+fix command does not hold review entry: the rework can answer it. Required AI reviewer status alone does not
+make a bot trusted.
 Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
 
 The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
-slice in `pr_open` with its Execute slot and does not open an ask. `threads` lists unanswered trusted threads;
+slice in `pr_open` with its Execute slot. `threads` lists unanswered trusted threads;
 `pending` keeps the current list (possibly empty) while replies are queued. `unknown` shows why the poll
 could not decide and marks any previous thread evidence stale. A no-checks snapshot can expose a blocker
 only if green checks are already recorded for that head, and never admits the slice.
+
+After `review.hold_ask_after` (30 minutes by default), a complete current-head `threads` scan can open one
+`reply` ask for the item owner, with the PR and every unanswered thread URL. Set `--hold-ask-after 0` to turn
+it off or `--inherit review.hold_ask_after` to restore inheritance. Ownerless holds appear in poll notes and
+loop health; they never ask fallback approvers. The owner's inbox lists the ask until it closes. Reply to or
+resolve the threads on GitHub, not through `metronome answer`, MCP, or the board.
+
+An incomplete read or a pending-replies round with threads neither opens nor closes the ask. The board shows
+the current thread list even when an open ask still has its original URLs. A complete empty scan closes it
+even if pending replies still hold admission, and new threads on the same head start a new grace period.
+Otherwise the ask closes when the slice enters review, the hold ends, or hold asks are turned off. It has no timeout.
+If checks on the same non-draft PR head go from green to pending during the hold, the poller
+resets the recorded checks and closes the ask with `PR checks reset`, but keeps the thread hold.
 
 Leaving `pr_open` or changing the recorded PR or head removes the hold, including on manual review entry.
 The poller also clears it when the held PR becomes a draft, closes, merges, or is confirmed missing by PR
@@ -855,7 +900,8 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Command exits 0 without a branch | Drops the run. | 0 |
 | Command exits non-zero | Drops the run, even if a branch was written. | Command's code |
 | Command is killed by a signal | Drops the run. | 128 + signal number |
-| Run already closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Run confirmed closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Submit refused while the run is open, or closure cannot be confirmed | Reports the refusal; no PR is opened. A confirmed open run remains claimed, with renewal stopped. | 1 if the command succeeded, otherwise the command's code |
 | Service unreachable until after the lease expired | Reports lease expiry and the branch to resubmit, if any. | 1 if the command succeeded, otherwise the command's code |
 | Submit refused because the lease expired | Reports lease expiry and the branch to resubmit. | 1 |
 | Drop refused because the lease expired | Reports lease expiry; the slice is already stalled or parked. | Command's code |
@@ -878,6 +924,13 @@ renewed lease deadline (allowing for clock skew), 30 minutes after the first att
 received while closing. A signal still buffered from the command's exit does not prevent closing the run.
 Caller cancellation does not stop closing. Each attempt uses the same per-run request ID, so a lost
 response to a successful close can be retried safely. Pre-start drops remain single attempts.
+
+A conflict alone does not prove closure: the wrapper reads the run before reporting it as already closed.
+If a submit is refused while the run remains open (for example, conflict rework reported a different branch),
+correct the request and submit under that same run before its reported lease deadline, or explicitly drop it
+with `metronome drop RUN_ID`. The refusal does not close or release the claim, and the exited wrapper no longer
+renews it. If the run-state read fails, the wrapper reports an unconfirmed outcome and exits nonzero; check
+the run before retrying.
 
 If the lease expired before the submit could be confirmed, `run` reports the expired lease, slice and branch
 on stderr. Claim the slice again and submit the branch under the new run, for example:
@@ -922,8 +975,14 @@ For a fork slice, push to `slice.push_repo`; the host opens the PR against `slic
 head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
 The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
 For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
-Later polls follow the replacement number. An older merge found during discovery is not the slice's merge;
-a merge of its recorded PR remains authoritative, including during queued, stalled or running rework.
+When merge ordering is enabled or a hold or hold recheck is active, replacement requires confirmed closure.
+A missing or still-open recorded PR keeps its identity and age, including after rework changes branch.
+Later polls follow the replacement number. Fork PRs obey the same merge-order holds: missing or invalid
+recorded blocker metadata cannot clear a hold, and replacement PRs must earn readiness on their own head.
+An older merge found during discovery is not the slice's merge;
+a merge of its recorded PR remains authoritative, including during queued, stalled or running rework
+and after submission on a new branch. That recorded number must still match upstream and the pinned fork,
+with complete head metadata, even when its original branch differs from the submitted branch.
 A rework submission on a different branch discovers the PR on that new branch in the pinned fork.
 Without upstream write access, automatic branch updates or check
 reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
@@ -970,7 +1029,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 | `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
-| `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review asks have no tool; review the PR on GitHub. Read-only. |
+| `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review and reply asks have no tool; take the requested action on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
 | `renew` | Renews the lease of a held run. |
 | `report` | Records a progress note and renews the lease. |

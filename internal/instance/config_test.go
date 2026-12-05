@@ -1528,6 +1528,18 @@ func TestReviewConfig(t *testing.T) {
 	}
 }
 
+func TestHoldAskAfterConfig(t *testing.T) {
+	for _, input := range []string{`0`, `"-1s"`, `"1ms"`, `"169h"`} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"hold_ask_after":` + input + `}}]}`)); err == nil || !strings.Contains(err.Error(), "hold_ask_after") {
+			t.Fatal(input, err)
+		}
+	}
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":{"hold_ask_after":"30m"}},"workstreams":[{"name":"example","review":{"hold_ask_after":"0"}}]}`))
+	if err != nil || *cfg.Workstreams[0].Review.HoldAskAfterSeconds != 0 {
+		t.Fatal(cfg, err)
+	}
+}
+
 func TestPRFooterConfig(t *testing.T) {
 	for _, footer := range []string{"Attribution", ""} {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"pr_footer":"` + footer + `"}}]}`))

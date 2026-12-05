@@ -4,7 +4,7 @@ import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
-import { proposalText } from './nextStep';
+import { mergeHoldText, proposalText } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
 import type { Selection } from './route';
@@ -109,10 +109,11 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
   </>;
 }
 
-function prChips(pr: PR, mergeAsk?: Ask) {
+function prChips(pr: PR, slice: Slice) {
   const chips: { label: string; tone: Tone }[] = [!pr.checks_recorded ? { label: 'Checks not recorded', tone: 'info' } :
     pr.checks_green ? { label: 'Checks passed', tone: 'ok' } : { label: 'Checks failed', tone: 'danger' }];
-  if (mergeAsk) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  if (slice.merge_hold) chips.push({ label: mergeHoldText(slice.merge_hold), tone: 'warn' });
+  else if (slice.merge_ask) chips.push({ label: 'Ready to merge', tone: 'ok' });
   return chips;
 }
 
@@ -125,7 +126,7 @@ function badges(slices: Slice[], askCount: number, now: number, slice?: Slice) {
     add(slice.stalled_at ? `Stalled ${duration((now - Date.parse(slice.stalled_at)) / 1000)} ago` : 'Stalled', 'warn');
   }
   if (slice?.rework) add(slice.rework_reason ? `Rework: ${statusText(slice.rework_reason)}` : 'Rework', 'warn');
-  if (slice?.pr) chips.push(...prChips(slice.pr, slice.merge_ask));
+  if (slice?.pr) chips.push(...prChips(slice.pr, slice));
   return chips;
 }
 
@@ -177,7 +178,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
           </Typography>}
           {runs.map(({ run, state }) => <RunView key={run.id} {...{ run, state, now }} leaseSeconds={lookup.leaseSeconds} />)}
           {!slice && item.release_wait && <Typography variant="body2" className="release-wait">{item.release_wait.text}</Typography>}
-          {slice?.merge_ask && <Typography variant="body2">for @{slice.merge_ask.owner}</Typography>}
+          {slice?.merge_ask && !slice.merge_hold && <Typography variant="body2">for @{slice.merge_ask.owner}</Typography>}
           {chips.length > 0 && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>
             {chips.map(({ label, tone }) => <Chip key={label} data-tone={tone} label={label} size="small" />)}
           </Stack>}
@@ -190,9 +191,9 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
       </Stack>}
       {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
         {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
-          <PRLink pr={part.pr!} ask={part.merge_ask} />
-          {!slice && prChips(part.pr!, part.merge_ask).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
-          {!slice && part.merge_ask && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
+          <PRLink pr={part.pr!} ask={part.merge_hold ? undefined : part.merge_ask} />
+          {!slice && prChips(part.pr!, part).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
+          {!slice && part.merge_ask && !part.merge_hold && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
         </Stack>)}
       </Stack>}
     </Card>;

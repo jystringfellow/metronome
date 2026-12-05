@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -46,6 +47,12 @@ func (a *app) notionPublish(ctx context.Context, args []string) error {
 	})
 	if err := parse(fs, args, 0); err != nil {
 		return err
+	}
+	if file := os.Getenv("METRONOME_PUBLISHER_ADOPTED_AWAY"); file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(data, &options.AdoptedAway) != nil {
+			return fmt.Errorf("invalid Notion publisher adoption departures")
+		}
 	}
 	if !*noDefault {
 		mapping := notion.DefaultMapping()

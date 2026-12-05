@@ -187,6 +187,9 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 	if err != nil {
 		return confirmation[askPin]{}, err
 	}
+	if flag.Ask == flow.AskReply {
+		return confirmation[askPin]{}, errors.New(flow.ReplyAskRefusal)
+	}
 	item := boardItem(board, flag.Subject.ID)
 	tool, otherTools, revision := inboxTools(board, flag, item)
 	switch tool {

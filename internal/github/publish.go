@@ -42,9 +42,10 @@ func KnownTransition(name string) bool {
 }
 
 type publishedIssue struct {
-	Status   string   `json:"status,omitempty"`
-	Assigned string   `json:"assigned,omitempty"`
-	Linked   []string `json:"linked,omitempty"`
+	AdoptedSeq int64    `json:"adopted_seq,omitempty"`
+	Status     string   `json:"status,omitempty"`
+	Assigned   string   `json:"assigned,omitempty"`
+	Linked     []string `json:"linked,omitempty"`
 }
 
 type publishState struct {
@@ -195,8 +196,8 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		} else {
 			ref := strings.ToLower(issue.ref())
 			entry := state.Issues[ref]
-			if entry == nil {
-				entry = &publishedIssue{}
+			if entry == nil || record.AdoptedSeq > 0 && record.AdoptedSeq != entry.AdoptedSeq {
+				entry = &publishedIssue{AdoptedSeq: record.AdoptedSeq}
 				state.Issues[ref] = entry
 			}
 			if err := g.publishRecord(ctx, options, board, issue, entry, record, created, save, out, notes); err != nil {

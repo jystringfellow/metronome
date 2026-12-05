@@ -215,6 +215,7 @@ func TestReleaseAPI(t *testing.T) {
 		t.Fatal(refused.Body.String(), err)
 	}
 	request(http.MethodPost, "/v1/workstreams/default/inherit", "", executeClaim.RunToken, `{"fields":["release.claim_tiers"]}`, http.StatusForbidden)
+	request(http.MethodPost, "/v1/slices/I1.1/merge-hold/release", "", executeClaim.RunToken, ``, http.StatusForbidden)
 	post("/v1/runs/R1/submit", `{"branch":"feature"}`)
 	post("/v1/github/pr-opened", `{"slice_id":"I1.1","repo":"acme/app","number":42,"head_sha":"abc"}`)
 	request(http.MethodPost, "/v1/github/merged", "github", "", `{"slice_id":"I1.1","by":"pat","merged_at":"invalid"}`, 400)

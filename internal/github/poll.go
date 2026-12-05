@@ -19,6 +19,7 @@ import (
 )
 
 type Poller struct {
+	MergeFiles MergeChangedFilesSource
 	Merges     MergeSource
 	Reviews    ReviewSource
 	Skipped    *SkippedCommands
@@ -53,6 +54,10 @@ func (s *SkippedCommands) first(sliceID, commentID string) bool {
 }
 
 type PollResult struct {
+	MergeHolds                int
+	MergeOrdering             bool
+	mergeObservations         map[string]mergeObservation
+	mergeIdentities           map[mergePRKey]mergeObservation
 	RequiredChecksUnavailable []string
 	pollID                    string
 	mergeSettings             map[string]flow.MergeSettings
@@ -65,6 +70,7 @@ type PollResult struct {
 	Coverage                  []Coverage
 	missing                   map[string]bool
 	settings                  map[string]flow.ReviewSettings
+	itemOwners                map[string]string
 	permissions               map[string]bool
 }
 
@@ -73,9 +79,18 @@ func (res *PollResult) reviewSettings(board api.Board) {
 	res.mergeSettings = map[string]flow.MergeSettings{}
 	res.baseHeads = map[string]string{}
 	res.permissions = map[string]bool{}
+	res.readItemOwners(board)
 	for _, ws := range board.Workstreams {
 		res.settings[ws.Name] = ws.Review
 		res.mergeSettings[ws.Name] = ws.Merge
+		res.MergeOrdering = res.MergeOrdering || ws.Merge.LandOlderFirst
+	}
+}
+
+func (res *PollResult) readItemOwners(board api.Board) {
+	res.itemOwners = make(map[string]string, len(board.Items))
+	for _, item := range board.Items {
+		res.itemOwners[item.ID] = item.Owner
 	}
 }
 
@@ -104,9 +119,11 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 	if p.Adopt != nil {
 		p.adoptAll(ctx, b, &res)
 		if len(res.Recorded) > 0 {
+			b = api.Board{}
 			if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 				return res, err
 			}
+			res.readItemOwners(b)
 		}
 	}
 	waiters := map[string][]dependencyWaiter{}
@@ -133,6 +150,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 		}
 		p.follow(ctx, sl, waiters, &res)
 	}
+	p.evaluateMergeHolds(ctx, b, &res)
 	return res, nil
 }
 
@@ -149,11 +167,13 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 			break
 		}
 	}
+	p.evaluateMergeHolds(ctx, b, &res)
 	return res, nil
 }
 
 func (p Poller) newPollResult() PollResult {
-	res := PollResult{missing: map[string]bool{}, Held: map[string]HeldReview{}}
+	res := PollResult{missing: map[string]bool{}, Held: map[string]HeldReview{}, mergeObservations: map[string]mergeObservation{},
+		mergeIdentities: map[mergePRKey]mergeObservation{}}
 	if p.PollID != nil {
 		res.pollID = p.PollID()
 	} else {
@@ -170,8 +190,29 @@ func discovers(sl flow.Slice) bool {
 	return sl.Status == flow.SliceSubmitted && sl.PR == nil && sl.Adopted == nil && !sl.Rework && sl.Repo != "" && sl.Branch != ""
 }
 
+// A rework submission can change Branch while PR still identifies the previous branch's PR.
+// Its number and repositories remain authoritative; adoption always keeps its exact branch.
+func checkRecordedForkHead(sl flow.Slice, pr *PullRequest, repo string, number int) error {
+	if pr.Number != number {
+		return fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
+	}
+	branch := sl.Branch
+	if sl.Adopted == nil && sl.Status == flow.SliceSubmitted && pr.HeadRef != "" {
+		branch = pr.HeadRef
+	}
+	return CheckForkHead(pr, sl.Repo, sl.PushRepo, branch)
+}
+
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
 	res.reviewHeld(sl)
+	defer func() {
+		hold, held := res.Held[sl.ID]
+		if owner, known := res.itemOwners[sl.ItemID]; held && known && owner == "" {
+			hold.Ownerless = true
+			res.Held[sl.ID] = hold
+			res.Notes = append(res.Notes, sl.ID+": no item owner can receive a reply ask")
+		}
+	}()
 	var coverage reviewCoverage
 	read := ActivityRead{coverage: &coverage}
 	target := api.GitHubRequest{SliceID: sl.ID, TargetHead: sl.ReviewAskHead, PollID: res.pollID}
@@ -183,7 +224,16 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	}
 	var snap *Snapshot
 	var err error
+	var reconciled bool
+	deferred := res.mergeSettings[sl.Workstream].LandOlderFirst || sl.MergeHold != nil || sl.MergeHoldRecheck
+	if deferred {
+		id := sl.ID
+		defer func() {
+			res.mergeObservations[id] = mergeObservation{snap: snap, err: err, read: read, reconciled: reconciled}
+		}()
+	}
 	var discovered bool
+	replacement := false
 	finder, canDiscover := p.Source.(BranchPRFinder)
 	fork := sl.PushRepo != "" && !strings.EqualFold(sl.PushRepo, sl.Repo)
 	if fork {
@@ -204,17 +254,25 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				}
 				pr, err = p.Adopt.PR(ctx, repo, number)
 				if err == nil && pr != nil {
-					if pr.Number != number {
-						err = fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
-					} else if sl.Adopted == nil && sl.Status == flow.SliceSubmitted && pr.HeadRef != "" && pr.HeadRef != sl.Branch && strings.EqualFold(pr.Repo, sl.Repo) && strings.EqualFold(pr.HeadRepo, sl.PushRepo) {
-						pr = nil
-					} else {
-						err = CheckForkHead(pr, sl.Repo, sl.PushRepo, sl.Branch)
-					}
+					err = checkRecordedForkHead(sl, pr, repo, number)
+				}
+			}
+			if deferred && sl.PR != nil {
+				res.cacheMergeIdentity(sl, pr, err)
+			}
+			if err == nil && pr != nil && sl.Adopted == nil && sl.Status == flow.SliceSubmitted && pr.HeadRef != sl.Branch {
+				if deferred && pr.State == PROpen {
+					// The new branch cannot retire a still-open recorded blocker or reset its age.
+					snap = &pr.Snapshot
+					res.Notes = append(res.Notes, fmt.Sprintf("%s: recorded PR %s is still open; waiting for closure before discovering the new branch", sl.ID, FormatPRRef(pr.Repo, pr.Number)))
+					return
+				}
+				if !deferred && pr.State != PRMerged {
+					pr = nil
 				}
 			}
 		}
-		if err == nil && sl.Adopted == nil && (pr == nil || pr.State == PRClosed) {
+		if err == nil && sl.Adopted == nil && (pr == nil && (!deferred || sl.PR == nil) || pr != nil && pr.State == PRClosed) {
 			forkFinder, ok := p.Source.(ForkPRFinder)
 			if !ok {
 				err = fmt.Errorf("fork PR lookup is unavailable")
@@ -224,7 +282,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				if err == nil && replacement != nil {
 					err = CheckForkHead(replacement, sl.Repo, sl.PushRepo, sl.Branch)
 				}
-				if pr == nil || (replacement != nil && replacement.State == PROpen) {
+				if err == nil && (pr == nil || (replacement != nil && replacement.State == PROpen)) {
 					pr, discovered = replacement, true
 				}
 			}
@@ -232,6 +290,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		if pr != nil {
 			snap = &pr.Snapshot
 		}
+		replacement = discovered && sl.PR != nil && snap != nil && snap.State == PROpen && !matchesMergePR(sl, snap)
 	} else if sl.Adopted != nil && p.Adopt != nil {
 		var pr *PullRequest
 		pr, err = p.Adopt.PR(ctx, sl.Adopted.Repo, sl.Adopted.Number)
@@ -260,16 +319,38 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		res.repoError(repo, sl.ID, err)
 		return
 	}
-	if !fork && p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && canMergeRework(sl) &&
-		(snap == nil || snap.Repo != sl.PR.Repo || snap.Number != sl.PR.Number) {
-		pr, err := p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
+	if !fork && p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && (deferred || canMergeRework(sl)) && !matchesMergePR(sl, snap) {
+		var pr *PullRequest
+		pr, err = p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
+		var observed *Snapshot
+		if deferred {
+			observed = res.cacheMergeIdentity(sl, pr, err).snap
+		}
 		if err != nil {
 			res.repoError(sl.PR.Repo, fmt.Sprintf("%s %s#%d", sl.ID, sl.PR.Repo, sl.PR.Number), err)
 			return
 		}
-		if pr != nil && pr.State == PRMerged {
+		if deferred {
+			if observed == nil {
+				return
+			}
+			switch observed.State {
+			case PROpen, PRMerged:
+				snap, discovered = observed, false
+			case PRClosed:
+				replacement = snap != nil && snap.State == PROpen
+				if !replacement {
+					snap, discovered = observed, false
+				}
+			default:
+				return
+			}
+		} else if pr != nil && pr.State == PRMerged {
 			snap = &pr.Snapshot
 		}
+	}
+	if deferred && !replacement && sl.PR != nil && snap != nil && !matchesMergePR(sl, snap) {
+		return
 	}
 	if reader, ok := p.Source.(RequiredCheckReader); ok && snap != nil && snap.State == PROpen {
 		if err := reader.RequiredChecks(ctx, snap); err != nil {
@@ -418,7 +499,8 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
-	if !merged && (sl.MergeAsk != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
+	reconciled = ok && !merged && !replacement
+	if !deferred && !merged && (sl.MergeAsk != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, res)
 	}
 }
@@ -427,14 +509,16 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 	note := func(reason string) {
 		res.Notes = append(res.Notes, sl.ID+": ready for review held: "+reason)
 	}
+	var owner string
 	refresh := func() bool {
-		current, err := p.currentSlice(ctx, sl.ID)
+		current, board, err := p.currentSliceBoard(ctx, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			note("slice unavailable")
 			return false
 		}
 		sl = current
+		owner = board.ItemOwner(sl.ItemID)
 		res.reviewHeld(sl)
 		return true
 	}
@@ -500,11 +584,11 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		note("slice PR or state changed")
 		return sl, false
 	}
-	settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+	settled, err := ReviewSettled(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(sl, snap, read, err, res)
 	if settled.Readiness != ReadinessReady {
 		note(settled.Reason)
-		p.recordReviewBlocker(ctx, sl, snap, settings, read, settled, res)
+		p.recordReviewBlocker(ctx, sl, owner, snap, settings, read, settled, res)
 		return sl, false
 	}
 	held.Request.ReviewHoldGen = &read.holdGen
@@ -615,13 +699,25 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 }
 
 func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
-	sl, err := p.currentSlice(ctx, sliceID)
+	sl, board, err := p.currentSliceBoard(ctx, sliceID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
 	}
 	if sl.PR == nil {
 		return
+	}
+	_, gated := res.mergeObservations[sliceID]
+	if gated && (sl.MergeHold != nil || sl.MergeHoldRecheck || !matchesMergeHead(sl, snap)) {
+		return
+	}
+	if !gated || !res.mergeSettings[sl.Workstream].LandOlderFirst {
+		for _, ws := range board.Workstreams {
+			if ws.Name == sl.Workstream && ws.Merge.LandOlderFirst {
+				p.withdrawMergeAsk(ctx, sl, "merge hold evaluation deferred after settings change", res)
+				return
+			}
+		}
 	}
 	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}
 	if snap == nil || snap.Repo != req.Repo || snap.Number != req.Number {
@@ -637,7 +733,7 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				return
 			}
 			p.readActivity(ctx, snap, read, readFull)
-			settled, err := ReviewSettled(settings, sl, snap, read, p.canWrite(ctx, snap.Repo, res))
+			settled, err := ReviewSettled(settings, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
 			if err != nil {
 				if read.Err == nil && !read.reported {
 					res.repoError(snap.Repo, sl.ID, err)
@@ -708,8 +804,11 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 			res.Errors = append(res.Errors, action.String()+": "+err.Error())
 			return merged, false
 		}
-		if action.Event == "human-review" {
+		if action.Event == "human-review" || action.Event == "merge-hold" {
 			res.Notes = append(res.Notes, out.Notes...)
+		}
+		if out.Duplicate && (action.Event == "merge-hold" || action.Event == "merge-hold-lifted") {
+			return merged, false
 		}
 		if out.Duplicate && action.Event == "changes-requested" {
 			res.Notes = append(res.Notes, action.Request.SliceID+": the change request from "+action.Request.By+" on this head was already acted on; waiting for them to review again")

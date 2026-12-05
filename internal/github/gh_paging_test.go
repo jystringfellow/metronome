@@ -526,8 +526,8 @@ func adoptPagePR(t *testing.T, gh github.GH) (*flow.Engine, github.Poller) {
 }
 
 func TestPollOnePageCost(t *testing.T) {
-	const fields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,closedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision"
-	const viewFields = fields + ",baseRefOid,changedFiles,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
+	const fields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,closedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision,changedFiles"
+	const viewFields = fields + ",baseRefOid,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
 	const comment = `id url body createdAt author { login __typename }`
 	const page = `totalCount pageInfo { hasNextPage hasPreviousPage }`
 	const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + page + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + page + ` nodes{` + comment + `}}}} comments(last:100){` + page + ` nodes{` + comment + `}} reviews(last:100){` + page + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`

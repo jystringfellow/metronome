@@ -31,15 +31,15 @@ func TestUnansweredThreadsScansBeyondAdmissionBlocker(t *testing.T) {
 		}
 		return true, nil
 	}
-	if verdict, err := ReviewSettled(settings, flow.Slice{}, snap, read, canWrite); verdict.Reason != flow.ReviewThreadsReason || err != nil {
+	if verdict, err := ReviewSettled(settings, flow.Slice{}, "", snap, read, canWrite); verdict.Reason != flow.ReviewThreadsReason || err != nil {
 		t.Fatal(verdict, err)
 	}
-	if threads, err := UnansweredThreads(settings, flow.Slice{}, snap, read, canWrite); threads != nil || !errors.Is(err, failure) {
+	if threads, err := UnansweredThreads(settings, flow.Slice{}, "", snap, read, canWrite); threads != nil || !errors.Is(err, failure) {
 		t.Fatal(threads, err)
 	}
 	read.Activity.Threads = read.Activity.Threads[:3]
 	want := []flow.HeldThread{{ID: "unanswered", URL: opener.URL, Path: "app.go", Line: 12}}
-	if threads, err := UnansweredThreads(settings, flow.Slice{}, snap, read, canWrite); !slices.Equal(threads, want) || err != nil {
+	if threads, err := UnansweredThreads(settings, flow.Slice{}, "", snap, read, canWrite); !slices.Equal(threads, want) || err != nil {
 		t.Fatal(threads, err)
 	}
 }
@@ -174,9 +174,101 @@ func TestReviewSettled(t *testing.T) {
 			f := fixture{snap: &Snapshot{Repo: "acme/app", Number: 7, State: PROpen, HeadSHA: "head"}, settings: flow.DefaultReviewSettings(),
 				read: &ActivityRead{Activity: &Activity{Visibility: "PRIVATE", Viewer: "example[bot]", HeadSHA: "head", Author: Author{Login: "pat"}}}}
 			test.change(&f)
-			got, err := ReviewSettled(f.settings, f.sl, f.snap, f.read, f.canWrite)
+			got, err := ReviewSettled(f.settings, f.sl, "", f.snap, f.read, f.canWrite)
 			if got.Readiness != test.want || got.Reason == "" || (test.reason != "" && got.Reason != test.reason) || !errors.Is(err, test.err) {
 				t.Fatalf("result = %+v, %v; want readiness %v, reason %q, error %v", got, err, test.want, test.reason, test.err)
+			}
+		})
+	}
+}
+
+func TestItemOwnerReply(t *testing.T) {
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	opener := Comment{Author: Author{Login: "sam", Person: true}, CreatedAt: start}
+	ownerReply := Comment{Author: Author{Login: "Lee", Person: true}, CreatedAt: start.Add(time.Second)}
+	tied := ownerReply
+	tied.CreatedAt = start
+	bot := ownerReply
+	bot.Author = Author{Login: "Lee", Bot: true}
+	ghost := ownerReply
+	ghost.Author.Login = "Ghost"
+	settings := flow.DefaultReviewSettings()
+	snap := &Snapshot{State: PROpen, HeadSHA: "head"}
+	for _, test := range []struct {
+		name     string
+		owner    string
+		comments []Comment
+		answered bool
+	}{
+		{"later reply", "lee", []Comment{opener, ownerReply}, true},
+		{"former owner", "pat", []Comment{opener, ownerReply}, false},
+		{"owner opens thread", "lee", []Comment{tied}, false},
+		{"same timestamp", "lee", []Comment{opener, tied}, false},
+		{"bot with matching login", "lee", []Comment{opener, bot}, false},
+		{"ghost", "ghost", []Comment{opener, ghost}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			read := &ActivityRead{Activity: &Activity{Visibility: "PRIVATE", HeadSHA: snap.HeadSHA, Viewer: "example[bot]",
+				Threads: []Thread{{ID: "T1", Comments: test.comments}}}}
+			verdict, err := ReviewSettled(settings, flow.Slice{}, test.owner, snap, read, nil)
+			want := ReadinessNotReady
+			if test.answered {
+				want = ReadinessReady
+			}
+			if err != nil || verdict.Readiness != want {
+				t.Fatalf("settled = %+v, %v; want %v", verdict, err, want)
+			}
+			threads, err := UnansweredThreads(settings, flow.Slice{}, test.owner, snap, read, nil)
+			if err != nil || (len(threads) == 0) != test.answered {
+				t.Fatalf("unanswered = %+v, %v; want answered %v", threads, err, test.answered)
+			}
+		})
+	}
+}
+
+func TestItemOwnerReplyTrust(t *testing.T) {
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	opener := Comment{Author: Author{Login: "sam", Person: true}, CreatedAt: start}
+	reply := Comment{Author: Author{Login: "Lee", Person: true}, CreatedAt: start.Add(time.Second)}
+	snap := &Snapshot{State: PROpen, HeadSHA: "head"}
+	read := &ActivityRead{Activity: &Activity{Visibility: "PUBLIC", HeadSHA: snap.HeadSHA, Viewer: "example[bot]",
+		Threads: []Thread{{ID: "T1", Comments: []Comment{opener, reply}}}}}
+	failure := errors.New("permission unavailable")
+	for _, test := range []struct {
+		name       string
+		ownerWrite bool
+		lookupErr  error
+		want       Readiness
+		wantReason string
+	}{
+		{"no write access", false, nil, ReadinessNotReady, flow.ReviewThreadsReason},
+		{"write access", true, nil, ReadinessReady, "review activity settled"},
+		{"permission lookup fails", false, failure, ReadinessUnknown, "review permission unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			canWrite := func(login string) (bool, error) {
+				switch login {
+				case "sam":
+					return true, nil
+				case "lee":
+					return test.ownerWrite, test.lookupErr
+				default:
+					t.Fatalf("unexpected permission lookup for %q", login)
+					return false, nil
+				}
+			}
+			settings := flow.DefaultReviewSettings()
+			verdict, err := ReviewSettled(settings, flow.Slice{}, "lee", snap, read, canWrite)
+			if verdict.Readiness != test.want || verdict.Reason != test.wantReason || !errors.Is(err, test.lookupErr) {
+				t.Errorf("settled = %+v, %v; want %v, %q, %v", verdict, err, test.want, test.wantReason, test.lookupErr)
+			}
+			var wantThreads []flow.HeldThread
+			if test.want == ReadinessNotReady {
+				wantThreads = []flow.HeldThread{{ID: "T1"}}
+			}
+			threads, err := UnansweredThreads(settings, flow.Slice{}, "lee", snap, read, canWrite)
+			if !slices.Equal(threads, wantThreads) || !errors.Is(err, test.lookupErr) {
+				t.Errorf("unanswered = %+v, %v; want %+v, %v", threads, err, wantThreads, test.lookupErr)
 			}
 		})
 	}
@@ -188,7 +280,7 @@ func TestReviewSettledDoesNotTrustRequiredAIReviewer(t *testing.T) {
 	snap := &Snapshot{State: PROpen, HeadSHA: "head", HeadChecks: ChecksSuccess}
 	read := &ActivityRead{Activity: &Activity{Viewer: "example[bot]", HeadSHA: snap.HeadSHA,
 		Threads: []Thread{{Comments: []Comment{{Author: Author{Login: "Checker[bot]", Bot: true}}}}}}}
-	settled, err := ReviewSettled(settings, flow.Slice{}, snap, read, nil)
+	settled, err := ReviewSettled(settings, flow.Slice{}, "", snap, read, nil)
 	if err != nil || settled.Readiness != ReadinessReady {
 		t.Fatal(settled, err)
 	}

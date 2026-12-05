@@ -245,7 +245,7 @@ func TestServeWorkstreamDefaultsTrustedBots(t *testing.T) {
 func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
-	const declared = `"version":1,"actor":"owner","workstreams":[{"name":"team","review":{"changes_requested":true},
+	const declared = `"version":1,"actor":"owner","workstreams":[{"name":"team","review":{"changes_requested":true,"hold_ask_after":"0"},
 		"merge":{"on_conflict":"rework","land_older_first":false,"hold_timeout":"90m"},"limits":{"execute":5},"plan_gate":{"approval":"human_from_tier","human_from_tier":2}}]`
 	writeServeConfig(t, config, `{`+declared+`}`)
 	client, stop := startConfiguredReleaseService(t, db, config)
@@ -256,7 +256,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	stop()
 
 	writeServeConfig(t, config, `{`+declared+`,"workstream_defaults":{
-		"review":{"ready_requires":"complete_activity","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","trust":["acme"],
+		"review":{"ready_requires":"complete_activity","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","hold_ask_after":"30m","trust":["acme"],
 			"trusted_bots":["example-bot"],"required_ai_reviewers":["acme-bot"],"fallback_approvers":["team"],
 			"reply_footer":"Example reply.","pr_footer":"Example PR."},
 		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework","update_behind":"always","land_older_first":true,"hold_timeout":"300m"},
@@ -280,7 +280,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	}
 	for index, ws := range after {
 		want := before[index]
-		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, Command: "/example fix", QuietSeconds: 60, Trust: "logins", Logins: []string{"acme"},
+		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, Command: "/example fix", QuietSeconds: 60, HoldAskAfterSeconds: 1800, Trust: "logins", Logins: []string{"acme"},
 			TrustedBots: []string{"example-bot"}, RequiredAIReviewers: []string{"acme-bot"}, FallbackApprovers: []string{"team"},
 			ReplyFooter: "Example reply.", PRFooter: "Example PR."}
 		beforeTimeout := "4h0m0s"
@@ -299,6 +299,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		want.Sources = maps.Clone(want.Sources)
 		if want.Name == "team" {
 			want.Review.ChangesRequested = true
+			want.Review.HoldAskAfterSeconds = 0
 			want.Merge.OnConflict = "rework"
 			want.Merge.LandOlderFirst, want.Merge.HoldTimeout = false, "1h30m0s"
 			want.PlanGate = flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}
@@ -306,7 +307,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		}
 		var inherited []string
 		for field := range want.Sources {
-			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "merge.on_conflict", "merge.land_older_first", "merge.hold_timeout", "plan_gate.approval", "limits.execute"}, field) {
+			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "review.hold_ask_after", "merge.on_conflict", "merge.land_older_first", "merge.hold_timeout", "plan_gate.approval", "limits.execute"}, field) {
 				want.Sources[field] = flow.SettingSourceWorkstream
 			} else {
 				want.Sources[field] = flow.SettingSourceDefaults
@@ -2297,4 +2298,43 @@ func TestServeConfigSettingsDoNotGrantTheInstanceActor(t *testing.T) {
 	if !errors.As(err, &status) || status.Code != http.StatusForbidden {
 		t.Fatalf("instance actor changed settings over HTTP: %v", err)
 	}
+}
+
+func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	writeServeConfig(t, config, `{"version":1,"actor":"operator"}`)
+	client, _, stop := startConfiguredService(t, db, config)
+	e := &env{t: t, dir: dir, url: client.BaseURL}
+	args := []string{"workstream", "set", "default", "--land-older-first", "on", "--hold-timeout", "90m"}
+	if output, code := e.run("operator", args...); code == 0 || !strings.Contains(output, "owner or operator") {
+		t.Fatalf("unconfigured actor changed merge settings: exit=%d output=%s", code, output)
+	}
+	check := func(enabled bool, timeout string) {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+			t.Fatal(err)
+		}
+		if len(board.Workstreams) != 1 || board.Workstreams[0].Merge.LandOlderFirst != enabled || board.Workstreams[0].Merge.HoldTimeout != timeout {
+			t.Fatalf("unexpected board merge settings: %+v", board.Workstreams)
+		}
+		text := e.ok("operator", "board", "--json")
+		var cliBoard api.Board
+		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || cliBoard.Workstreams[0].Merge != board.Workstreams[0].Merge {
+			t.Fatalf("CLI board differs from API: %s, %v", text, err)
+		}
+	}
+	check(false, "4h0m0s")
+	stop()
+	writeServeConfig(t, config, `{"version":1,"actor":"operator","operators":["operator"]}`)
+	client, _, stop = startConfiguredService(t, db, config)
+	e.url = client.BaseURL
+	e.ok("operator", args...)
+	check(true, "1h30m0s")
+	stop()
+	client, _, stop = startConfiguredService(t, db, config)
+	e.url = client.BaseURL
+	check(true, "1h30m0s")
+	stop()
 }

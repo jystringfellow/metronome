@@ -56,10 +56,17 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   New adoptions with missing or invalid head metadata are refused; this does not change historical replay.
   Recorded fork PRs are followed by number and verified against the pinned head. A missing or closed
   non-adopted PR may be replaced by an open PR on that same head repository and branch; subsequent polls
-  follow the replacement number. Discovery reconciles a merge only when it follows submission and names
+  follow the replacement number. While merge-order evaluation is active (ordering enabled, a hold, or a
+  pending hold recheck), replacement requires confirmed closure: a missing or still-open recorded PR keeps
+  its identity and age, even after a rework submission changes branch. A recorded PR's merge remains
+  authoritative on its original branch; its number, upstream and pinned fork must still match and its
+  head branch metadata must be present. Discovery reconciles a merge only when it follows submission and names
   the merger; an older merge on a reused branch is not the slice's merge. A merge of the recorded PR remains
   authoritative during rework. Adopted slices remain bound to their recorded PR and branch.
   Non-adopted rework submitted on a new branch discovers its PR in the pinned fork.
+  Fork observations use the same merge-order holds as upstream observations. Missing or invalid recorded
+  blocker metadata cannot establish closure or merge and cannot lift a hold; replacements reset PR-specific
+  readiness and must pass current-head checks, review and merge-order evaluation.
   The fork setting grants no permission and does not change review trust or approval rules.
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.
@@ -178,7 +185,8 @@ no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
 when a merge ask is open.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
-Execute slot and raises no ask. This is not the Held lane or the `hold_asks` field.
+Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
+can raise a separate reply ask for the item owner.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -245,6 +253,21 @@ pills and slices and asks as inset bordered list cards.
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
+  over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
+  full query response, then rechecks the source revision and ref eligibility. The whole request fails if a
+  ref is absent from the query, the source definition changed, or a ref is no longer eligible. No run token
+  or request key is accepted. Preview, refusal and an already-owned repeat write no events or cursors.
+  Each changed ref records an `item_source_adopted` event with old and new source and target. Replay changes
+  only provenance and adoption metadata; no transition is emitted. The next sync follows ordinary rules,
+  including updating explicit owners on held items without discarding held work.
+- Paired publishers receive only transitions after the ref's latest adoption and only while the current
+  source and intake target match. A new `adopted_seq` starts a fresh live baseline for that ref. Past ADO
+  takeover snapshots do not transfer; fresh allow-listed snapshots keep takeover protections without
+  seeding the State baseline. The batch reports `adopted_away` departures after the pair cursor, even
+  across a return to the same source. Notion uses the page identity and departure sequence to retire an
+  older pending status write before other records run. Adoption does not cancel in-flight writes or
+  filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -368,7 +391,31 @@ pills and slices and asks as inset bordered list cards.
   `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
   seven days, stored in canonical form. Both fields independently resolve from workstream override to
   `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
-  Slice 1 accepts and stores the timeout; merge-hold enforcement arrives in Slice 2.
+  In the same workstream and repo, a newer PR waits on the oldest applicable open PR that is GitHub
+  `DIRTY`/conflicting or in tracker `conflicts_with_base` rework. Exact changed-path overlap (including
+  both names of a rename) is a conservative proxy for conflicts. The poller brackets paginated path
+  reads with live PR identity, open state, head, changed-file count and base-ref checks. Missing file
+  sources or counts, incomplete files or rename data, stale heads and uncertain blocker observations
+  (including missing mergeability data) cannot prove safety. Disjoint PRs can proceed through the ordinary
+  readiness checks.
+  A hold is recorded against the newer head and closes its merge ask atomically. If safety is uncertain
+  and a hold cannot be recorded, the poller retries withdrawal via a merge-unready fact, never ready.
+  If neither write succeeds, tracker state is unchanged until a later write succeeds. MCP refuses held
+  or withdrawn asks before GitHub access and without writing to the tracker.
+  A hold lifts when the blocker merges, its recorded PR is confirmed closed, it resolves or becomes
+  disjoint, the held PR merges, or the setting is disabled. A replacement on the branch does not
+  establish the recorded PR's state; the poller checks it by PR identity. Observed Dropped/Done blockers
+  are also terminal defensively; DropPlan is still Planning-only. Shifting blockers does not extend the hold.
+  When a blocker merges, the tracker lifts the active hold but retains its deadline until the poller
+  checks for another blocker. A confirmed clear head ends that hold episode; no merge ask opens while
+  that recheck is pending. Uncertain older PR observations also create visible, timed holds. Age is
+  Metronome's first observation (adoption for an adopted PR); replacement PR identities restart age.
+  The original hold deadline survives same-PR head updates. Expiry re-grants a head-pinned bypass
+  on subsequent heads; operator release bypasses only the current head until expiry. Path-only failures
+  after verified metadata do not defeat a bypass; failed target head validation still blocks readiness. Use
+  `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release`, not a run token or
+  browser board action. Parking or replacement PR identity clears the clock and bypass. An ordinary lift does not reopen
+  an ask. The board API, CLI and UI show `waits on #A`; GitHub polling health counts active holds.
 - Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
@@ -469,8 +516,11 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
   a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
   counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
-  the PR author or viewer comments in that thread strictly later. An unanswered thread with a live trusted fix
-  command or an uncarried recorded fix command does not hold review entry: command rework can answer it.
+  the PR author or poller viewer comments in that thread strictly later. A strictly later reply by a human
+  GitHub account also counts if the login matches the current item owner (ignoring case) and the comment
+  counts under `review.trust`. Metronome matches by name, not through a verified GitHub identity link.
+  An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not hold
+  review entry: command rework can answer it.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
@@ -479,6 +529,15 @@ for replanning, not active answers on the board or in MCP; this history retires 
   scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
+- A complete current-head `threads` round may raise one `reply` ask to the item owner after
+  `review.hold_ask_after` (default 30 minutes, zero disables) on the engine clock since `threads_since`.
+  The ask names the PR and every unanswered thread URL. Ownerless holds are reported in loop health, not sent
+  to fallback approvers. A changed nonempty set updates board evidence, not the open ask. Unknown evidence
+  or a pending round with threads neither raises nor closes the ask; a complete empty set ends the episode
+  and closes the ask even if pending replies still block admission. A subsequent episode earns a new grace
+  period. Admission, other hold endings and disabling hold asks close the ask in the corresponding command.
+  While the hold is active on a non-draft PR, a same-head change from green to pending checks resets the
+  recorded checks and closes the ask with `PR checks reset` in the same command, without discarding the hold.
 - The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
   closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
   branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
@@ -538,14 +597,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
 
 Humans are a flag and an inbox, not a stage.
 
-- Every work item can carry a needs-human flag with an ask type, a one-line question, an owner, and time waiting.
+- Every work item can carry a needs-human flag with an ask type, a question or notice, an owner, and time waiting.
 - A runner ask without a named owner goes to the person who assigned the item at claim time, or to the item owner if the run was claimed without an assignment. Asks on an item or slice without a run default to the item owner. The workstream's `run_as` service identity is not a fallback.
 - A driver transfer uses the normal owner-change routing: open asks and plan approvals addressed to the old
   owner move, and pending action proposals on moved asks become stale. If `plan start` transfers ownership
   while proposing an authored plan, the new owner is its approver and receives the approval ask.
   A later source owner change moves that routing but does not make direct approval of a backlog-authored
   plan owner-only. The current-owner guard still applies to approvals of plans proposed with a run token.
-- Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge).
+- Ask types: Decide (priorities, rollback or fix forward), Answer (open questions, unblocking a runner), Approve (plans, PRs, rollouts), Verify (UAT, things automation cannot judge), and automatic Reply (reply to or resolve held review threads on GitHub). Reply asks close automatically, have no timeout and cannot be answered in Metronome.
 - The inbox is a query per person, oldest first, not a column.
 - Answer asks have a timeout: remind, then reassign, then park. A GitHub review ask is an automatic,
   non-answerable notice to the item owner (or the configured fallbacks for an ownerless item). It requires
@@ -642,7 +701,7 @@ specific plan revision. Proposing does not answer or approve anything. Only the 
 using their own verified bearer; the tracker then runs the normal command as that actor and records both
 identities in the audit trail. Approval proposals pin the current revision's own open ask and tier, respect
 the same actor rules as direct plan approval, and record the pinned revision when confirmed. Answer proposals
-cannot target item or slice approval, merge, GitHub human review, or release sign-off asks. Closing or
+cannot target item or slice approval, merge, GitHub human review, reply, or release sign-off asks. Closing or
 superseding the pinned ask makes confirmation stale, including when the plan is declined. A timed-out
 pinned answer ask makes a pending proposal stale with reason `timed_out` even before housekeeping closes it.
 Moving the ask to a new owner permanently closes its pending proposals. The CLI previews the pinned target
@@ -837,6 +896,10 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
+- After a runner exits, `run` treats a submit conflict as a successful already-closed outcome only after
+  reading a closed run. An open run or an unavailable state read makes the wrapper fail and prevents PR
+  opening. A refused submit leaves the active claim open; renewal has stopped, so the caller must correct
+  the submission or explicitly drop it before the lease deadline, or let it expire.
 - Hosted remote Execute, Plan, and Release dispatchers can record a task and its private status command when
   submit opts in with the JSON boolean `"resumable":true`. On restart,
   a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
@@ -968,7 +1031,7 @@ Behavior:
   inbox actions, not grant them new privileges.
 
 `get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
-It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review asks without an action
+It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review and reply asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,

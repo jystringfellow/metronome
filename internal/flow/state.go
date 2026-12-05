@@ -46,6 +46,7 @@ const (
 	AskVerify  AskType = "verify"
 	AskMerge   AskType = "merge"
 	AskReview  AskType = "review"
+	AskReply   AskType = "reply"
 )
 
 func (a AskType) Valid() bool {
@@ -145,6 +146,9 @@ type Item struct {
 	ProposalSource string `json:"-"`
 	ProposalFlag   string `json:"-"`
 	HandProposer   string `json:"-"`
+
+	sourceAdoptedSeq int64
+	takeoverSeq      int64
 }
 
 func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
@@ -201,48 +205,54 @@ type Slice struct {
 	BranchUpdates         int      `json:"branch_updates,omitempty"`
 	PermissionReworkBases []string `json:"permission_rework_bases,omitempty"`
 
-	ReviewRequestIDs   []string         `json:"review_request_ids,omitempty"`
-	PendingReplies     []PendingReplies `json:"pending_replies,omitempty"`
-	ReviewHandled      []string         `json:"review_handled,omitempty"`
-	ReviewReplies      []string         `json:"review_replies,omitempty"`
-	ReworkAt           time.Time        `json:"rework_at,omitzero"`
-	ReviewTrigger      string           `json:"review_trigger,omitempty"`
-	ReworkBy           string           `json:"rework_by,omitempty"`
-	ReviewComments     []ReviewComment  `json:"review_comments,omitempty"`
-	Adopted            *AdoptedPR       `json:"adopted,omitempty"`
-	Workstream         string           `json:"workstream"`
-	ID                 string           `json:"id"`
-	ItemID             string           `json:"item_id"`
-	Seq                int              `json:"seq"`
-	Title              string           `json:"title"`
-	Repo               string           `json:"repo"`
-	Criteria           []string         `json:"criteria"`
-	Approvers          []string         `json:"approvers"`
-	After              []string         `json:"after,omitempty"`
-	WaitsOn            []string         `json:"waits_on,omitempty"`
-	Status             SliceStatus      `json:"status"`
-	HoldsExecute       bool             `json:"holds_execute"`
-	HoldsReview        bool             `json:"holds_review"`
-	Rework             bool             `json:"rework"`
-	Resume             string           `json:"resume,omitempty"`
-	ReworkReason       string           `json:"rework_reason,omitempty"`
-	ReworkEvent        string           `json:"rework_event,omitempty"`
-	FailedHead         string           `json:"failed_head,omitempty"`
-	ChangesRequestedBy string           `json:"changes_requested_by,omitempty"`
-	LastRunID          string           `json:"last_run_id,omitempty"`
-	Front              bool             `json:"front"`
-	RunID              string           `json:"run_id,omitempty"`
-	StalledAt          time.Time        `json:"stalled_at,omitzero"`
-	SubmittedAt        time.Time        `json:"submitted_at,omitzero"`
-	Branch             string           `json:"branch,omitempty"`
-	Version            int              `json:"version"`
-	PR                 *PR              `json:"pr,omitempty"`
-	MergeAsk           *Flag            `json:"merge_ask,omitempty"`
-	LastMergeAskID     string           `json:"last_merge_ask_id,omitempty"`
-	LastReviewAskID    string           `json:"last_review_ask_id,omitempty"`
-	ReviewAsks         []Flag           `json:"review_asks,omitempty"`
-	HoldAsks           []Flag           `json:"hold_asks,omitempty"`
-	ReviewAskHead      string           `json:"review_ask_head,omitempty"`
+	ReviewRequestIDs    []string         `json:"review_request_ids,omitempty"`
+	PendingReplies      []PendingReplies `json:"pending_replies,omitempty"`
+	ReviewHandled       []string         `json:"review_handled,omitempty"`
+	ReviewReplies       []string         `json:"review_replies,omitempty"`
+	ReworkAt            time.Time        `json:"rework_at,omitzero"`
+	ReviewTrigger       string           `json:"review_trigger,omitempty"`
+	ReworkBy            string           `json:"rework_by,omitempty"`
+	ReviewComments      []ReviewComment  `json:"review_comments,omitempty"`
+	Adopted             *AdoptedPR       `json:"adopted,omitempty"`
+	Workstream          string           `json:"workstream"`
+	ID                  string           `json:"id"`
+	ItemID              string           `json:"item_id"`
+	Seq                 int              `json:"seq"`
+	Title               string           `json:"title"`
+	Repo                string           `json:"repo"`
+	Criteria            []string         `json:"criteria"`
+	Approvers           []string         `json:"approvers"`
+	After               []string         `json:"after,omitempty"`
+	WaitsOn             []string         `json:"waits_on,omitempty"`
+	Status              SliceStatus      `json:"status"`
+	HoldsExecute        bool             `json:"holds_execute"`
+	HoldsReview         bool             `json:"holds_review"`
+	Rework              bool             `json:"rework"`
+	Resume              string           `json:"resume,omitempty"`
+	ReworkReason        string           `json:"rework_reason,omitempty"`
+	ReworkEvent         string           `json:"rework_event,omitempty"`
+	FailedHead          string           `json:"failed_head,omitempty"`
+	ChangesRequestedBy  string           `json:"changes_requested_by,omitempty"`
+	LastRunID           string           `json:"last_run_id,omitempty"`
+	Front               bool             `json:"front"`
+	RunID               string           `json:"run_id,omitempty"`
+	StalledAt           time.Time        `json:"stalled_at,omitzero"`
+	SubmittedAt         time.Time        `json:"submitted_at,omitzero"`
+	Branch              string           `json:"branch,omitempty"`
+	Version             int              `json:"version"`
+	PR                  *PR              `json:"pr,omitempty"`
+	MergeAsk            *Flag            `json:"merge_ask,omitempty"`
+	MergeHold           *MergeHold       `json:"merge_hold,omitempty"`
+	MergeHoldRecheck    bool             `json:"merge_hold_recheck,omitempty"`
+	MergeHoldBypassHead string           `json:"-"`
+	mergeHoldHandoff    *MergeHold
+	LastMergeAskID      string `json:"last_merge_ask_id,omitempty"`
+	LastReviewAskID     string `json:"last_review_ask_id,omitempty"`
+	ReviewAsks          []Flag `json:"review_asks,omitempty"`
+	ReplyAsks           []Flag `json:"reply_asks,omitempty"`
+	LastReplyAskID      string `json:"last_reply_ask_id,omitempty"`
+	HoldAsks            []Flag `json:"hold_asks,omitempty"`
+	ReviewAskHead       string `json:"review_ask_head,omitempty"`
 
 	ReviewCommands  []RecordedCommand `json:"review_commands,omitempty"`
 	CommandTracking *CommandTracking  `json:"command_tracking,omitempty"`
@@ -405,6 +415,7 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 type State struct {
 	defaults    *settingDefaults
 	byRef       map[string]string
+	adoptedFrom map[sourceProvenance]map[string]int64
 	Publishers  map[string]PublisherCursor `json:"-"`
 	Workstreams map[string]*Workstream     `json:"workstreams"`
 	Items       map[string]*Item           `json:"items"`
@@ -439,6 +450,7 @@ func NewState() *State {
 	return &State{
 		defaults:       defaults,
 		byRef:          map[string]string{},
+		adoptedFrom:    map[sourceProvenance]map[string]int64{},
 		Publishers:     map[string]PublisherCursor{},
 		Workstreams:    map[string]*Workstream{DefaultWorkstream: {Name: DefaultWorkstream, defaults: defaults}},
 		Items:          map[string]*Item{},
@@ -516,7 +528,7 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview {
+		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
 			flags = append(flags, flag)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -832,6 +833,259 @@ func TestTeamNotifyStrictPolicySharesReadAndSkipsEnds(t *testing.T) {
 	notices := fixture.round(fixture.loop(), nil, "acme/app#1", "acme/app#2", "acme/app#3")
 	if notices[0].Stage != "review_ready" || notices[1].Stage != "merged" || notices[2].Stage != "closed" || reviews.reads != 1 || fixture.boardReads != 1 {
 		t.Fatalf("notices = %+v, activity reads = %d, board reads = %d", notices, reviews.reads, fixture.boardReads)
+	}
+}
+
+const teamEndTestPR = "acme/app#1"
+
+func countTeamEndTestPR(keys []string) int {
+	count := 0
+	for _, key := range keys {
+		if key == teamEndTestPR {
+			count++
+		}
+	}
+	return count
+}
+
+func (fixture *teamNotifyFixture) requireEndTestReads(before, want int) {
+	fixture.t.Helper()
+	if got := countTeamEndTestPR(fixture.source.reads[before:]); got != want {
+		fixture.t.Fatalf("candidate GitHub reads = %d, want %d", got, want)
+	}
+}
+
+func (fixture *teamNotifyFixture) requireNoDelivery(records int) {
+	fixture.t.Helper()
+	if _, err := os.Stat(filepath.Join(fixture.dir, "attempt")); !os.IsNotExist(err) {
+		fixture.t.Fatalf("expected no delivery command attempt, stat error = %v", err)
+	}
+	if fixture.recordCalls != records {
+		fixture.t.Fatalf("receipt calls = %d, want %d", fixture.recordCalls, records)
+	}
+}
+
+func (fixture *teamNotifyFixture) setLiveEnd(pr *github.PullRequest, state github.PRState) time.Time {
+	fixture.now = fixture.now.Add(2 * time.Minute)
+	reach := fixture.now.Add(-time.Minute)
+	pr.State = state
+	if state == github.PRMerged {
+		pr.MergedAt = reach
+	} else {
+		pr.ClosedAt = reach
+	}
+	return reach
+}
+
+func (fixture *teamNotifyFixture) requireEnd(state github.PRState, at, reach time.Time, draft bool) {
+	fixture.t.Helper()
+	pr := fixture.registered(teamEndTestPR)
+	if pr.EndState != strings.ToLower(string(state)) || !pr.EndedAt.Equal(at) || !pr.EndReachAt.Equal(reach) || pr.EndDraft != draft {
+		fixture.t.Fatalf("end = (%s, %s, %s, draft=%v), want (%s, %s, %s, draft=%v)",
+			pr.EndState, pr.EndedAt, pr.EndReachAt, pr.EndDraft, state, at, reach, draft)
+	}
+}
+
+func (fixture *teamNotifyFixture) endTestOpen(stage string) {
+	fixture.t.Helper()
+	notice := fixture.stage(fixture.loop(), teamEndTestPR, stage)
+	if stage == "" && (notice.HeadSHA != "" || notice.Thread != "") {
+		fixture.t.Fatalf("legacy notice includes staged fields: %+v", notice)
+	}
+	if end := fixture.registered(teamEndTestPR); end.EndState != "" || !end.EndedAt.IsZero() {
+		fixture.t.Fatalf("open control left a persisted end: %+v", end)
+	}
+}
+
+func (fixture *teamNotifyFixture) endTestRound(pr *github.PullRequest, state github.PRState, terminal string, reviews *teamReviewSource) {
+	fixture.t.Helper()
+	prior := fixture.registered(teamEndTestPR)
+	reach := fixture.setLiveEnd(pr, state)
+	reads, records, ends := len(fixture.source.reads), fixture.recordCalls, fixture.endedCalls
+	activity, board := reviews.reads, fixture.boardReads
+	if terminal != "" && strings.EqualFold(terminal, string(state)) && !pr.Draft {
+		fixture.stage(fixture.loop(), teamEndTestPR, terminal)
+		if fixture.recordCalls != records+1 {
+			fixture.t.Fatalf("receipt calls = %d, want %d", fixture.recordCalls, records+1)
+		}
+	} else {
+		fixture.round(fixture.loop(), nil)
+		fixture.requireNoDelivery(records)
+	}
+	fixture.requireEndTestReads(reads, 1)
+	if fixture.endedCalls != ends+1 || reviews.reads != activity || fixture.boardReads != board {
+		fixture.t.Fatalf("ended, review and board call deltas = %d, %d, %d; want 1, 0, 0",
+			fixture.endedCalls-ends, reviews.reads-activity, fixture.boardReads-board)
+	}
+	at := fixture.now
+	if !prior.EndedAt.IsZero() {
+		at = prior.EndedAt
+	}
+	staged := fixture.cfg.TeamStaged()
+	if !staged {
+		reach = time.Time{}
+	}
+	fixture.requireEnd(state, at, reach, staged && pr.Draft)
+	fixture.restart()
+	fixture.requireEnd(state, at, reach, staged && pr.Draft)
+}
+
+func TestTeamNotifyFirstRoundEnded(t *testing.T) {
+	for _, test := range []struct {
+		name, target, terminal string
+		approved               bool
+	}{
+		{name: "legacy"},
+		{name: "in review ready", target: "ready"},
+		{name: "in review checks and merged", target: "checks_green", terminal: "merged"},
+		{name: "in review review ready", target: "review_ready"},
+		{name: "in review review ready and closed", target: "review_ready", terminal: "closed"},
+		{name: "approved ready", target: "ready", approved: true},
+		{name: "approved checks", target: "checks_green", approved: true},
+		{name: "approved", target: "approved", approved: true},
+		{name: "merge ready and closed", target: "merge_ready", terminal: "closed", approved: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, state := range []github.PRState{github.PROpen, github.PRMerged, github.PRClosed} {
+				t.Run(string(state), func(t *testing.T) {
+					fixture := newTeamNotifyFixture(t, 5)
+					var pr *github.PullRequest
+					var reviews *teamReviewSource
+					if test.approved {
+						pr = fixture.add("acme/app", 1, false, github.ChecksSuccess)
+						pr.Mergeable, pr.MergeState, pr.ChecksGreenAt = "MERGEABLE", "CLEAN", fixture.now
+						fixture.approve(teamEndTestPR, pr.HeadSHA)
+						if _, err := fixture.engine.MergeReadiness(t.Context(), "instance", "", fixture.registered(teamEndTestPR).SliceID,
+							pr.Repo, pr.Number, pr.HeadSHA, "", true, ""); err != nil {
+							t.Fatal(err)
+						}
+						reviews = &teamReviewSource{}
+						fixture.app.reviews = reviews
+					} else {
+						pr, reviews, _ = fixture.reviewReady()
+						if _, err := fixture.engine.SetReviewSettings(t.Context(), "operator", "", "default",
+							flow.PartialReviewSettings{ReadyRequires: new(flow.ReadyRequiresNoOpenThreads)}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if test.target != "" {
+						fixture.cfg.TeamNotify.Stages = []string{test.target}
+					}
+					if test.terminal != "" {
+						fixture.cfg.TeamNotify.Stages = append(fixture.cfg.TeamNotify.Stages, test.terminal)
+					}
+					if staged := fixture.cfg.TeamStaged(); staged != (test.target != "") {
+						t.Fatalf("TeamStaged() = %v for %s", staged, test.name)
+					}
+					if state == github.PROpen {
+						fixture.endTestOpen(test.target)
+						return
+					}
+					fixture.endTestRound(pr, state, test.terminal, reviews)
+				})
+			}
+		})
+	}
+	t.Run("closed draft", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		pr, reviews, _ := fixture.reviewReady()
+		pr.Draft = true
+		fixture.cfg.TeamNotify.Stages = []string{"review_ready", "closed"}
+		fixture.endTestRound(pr, github.PRClosed, "closed", reviews)
+	})
+}
+
+func TestTeamNotifyReconfiguredRoundEnded(t *testing.T) {
+	for _, test := range []struct {
+		name, oldStage, target, terminal string
+		perHead, untold, priorClose      bool
+	}{
+		{name: "stage set", oldStage: "ready", target: "review_ready", terminal: "merged"},
+		{name: "enable per head", oldStage: "checks_green", target: "checks_green", perHead: true},
+		{name: "legacy to staged", target: "checks_green", terminal: "closed"},
+		{name: "watch legacy close", target: "checks_green", terminal: "merged", priorClose: true},
+		{name: "staged to legacy", oldStage: "ready", untold: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, state := range []github.PRState{github.PROpen, github.PRMerged, github.PRClosed} {
+				if test.priorClose && state == github.PRClosed {
+					continue
+				}
+				t.Run(string(state), func(t *testing.T) {
+					fixture := newTeamNotifyFixture(t, 5)
+					pr, reviews, _ := fixture.reviewReady()
+					notify := fixture.cfg.TeamNotify
+					if test.oldStage != "" {
+						notify.Stages = []string{test.oldStage}
+					}
+					if fixture.cfg.TeamStaged() != (test.oldStage != "") {
+						t.Fatal("wrong initial mode")
+					}
+					switch {
+					case test.priorClose:
+						fixture.setLiveEnd(pr, github.PRClosed)
+						fixture.round(fixture.loop(), nil)
+						fixture.requireNoDelivery(0)
+						fixture.requireEnd(github.PRClosed, fixture.now, time.Time{}, false)
+						pr.State, pr.ClosedAt = github.PROpen, time.Time{}
+					case !test.untold:
+						fixture.endTestOpen(test.oldStage)
+					}
+					notify.Stages, notify.PerHead = nil, test.perHead
+					if test.target != "" {
+						notify.Stages = []string{test.target}
+					}
+					if test.terminal != "" {
+						notify.Stages = append(notify.Stages, test.terminal)
+					}
+					seeded := fixture.registered(teamEndTestPR)
+					fixture.restart()
+					if replayed := fixture.registered(teamEndTestPR); !reflect.DeepEqual(seeded, replayed) {
+						t.Fatalf("restart changed the seeded PR state: before %+v, after %+v", seeded, replayed)
+					}
+					fixture.app.reviews = reviews
+					if fixture.cfg.TeamStaged() != (test.target != "") {
+						t.Fatal("wrong reconfigured mode")
+					}
+					if test.perHead {
+						pr.HeadSHA, pr.ChecksGreenAt = testTeamNextHead, fixture.now
+					}
+					if state == github.PROpen {
+						fixture.endTestOpen(test.target)
+						return
+					}
+					fixture.endTestRound(pr, state, test.terminal, reviews)
+				})
+			}
+		})
+	}
+}
+
+func TestTeamNotifyReconfiguredReplaySkipsCandidate(t *testing.T) {
+	for _, priorEnd := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prior end=%v", priorEnd), func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+			fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			if priorEnd {
+				fixture.setLiveEnd(pr, github.PRMerged)
+				fixture.round(fixture.loop(), nil)
+				fixture.requireEnd(github.PRMerged, fixture.now, pr.MergedAt, false)
+			} else {
+				fixture.stage(fixture.loop(), teamEndTestPR, "ready")
+			}
+			pr.State, pr.MergedAt = github.PROpen, time.Time{}
+			fixture.cfg.TeamNotify.Stages = nil
+			fixture.restart()
+			before := fixture.registered(teamEndTestPR)
+			reads, records := len(fixture.source.reads), fixture.recordCalls
+			fixture.round(fixture.loop(), nil)
+			fixture.requireEndTestReads(reads, 0)
+			fixture.requireNoDelivery(records)
+			if after := fixture.registered(teamEndTestPR); !reflect.DeepEqual(before, after) {
+				t.Fatalf("replay changed the registered PR: before %+v, after %+v", before, after)
+			}
+		})
 	}
 }
 

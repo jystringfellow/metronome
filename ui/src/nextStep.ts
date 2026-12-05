@@ -1,8 +1,12 @@
-import type { Ask, Item, PR, Slice } from './api';
+import type { Ask, Item, MergeHold, PR, Slice } from './api';
 import { active, canAnswerAsk, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
 
 export function shellArg(value: string) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function mergeHoldText(hold: MergeHold) {
+  return `Merge held: waits on #${hold.waits_on_pr}`;
 }
 
 export function proposalText(item: Item) {
@@ -40,7 +44,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
       wait?.kind === 'unclaimed' ? wait.text : 'Waiting for a release runner.', manual];
   }
   if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
-  const ready = slices.find(slice => slice.merge_ask && slice.pr);
+  const ready = slices.find(slice => !slice.merge_hold && slice.merge_ask && slice.pr);
   if (ready?.merge_ask && ready.pr) {
     const ask = ready.merge_ask;
     return ['', `Merge ${ready.pr.repo}#${ready.pr.number}; ready since ${new Date(ask.raised_at ?? 0).toLocaleString()}; ${ask.owner} is responsible.`,
@@ -51,6 +55,8 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     const owners = [...new Set(reviewReady.review_asks.map(ask => ask.owner))];
     return ['', `Review ${reviewReady.pr.repo}#${reviewReady.pr.number} on GitHub · ${owners.join(', ')}`, '', reviewReady.pr, reviewReady.review_asks[0]];
   }
+  const held = slices.find(slice => slice.merge_hold);
+  if (held?.merge_hold) return ['', mergeHoldText(held.merge_hold)];
   if (item.status === 'ready') {
     if (item.prs?.length && !item.earlier_work) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];
     if (stageFull(workstream, 'Plan')) return ['', `Waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];

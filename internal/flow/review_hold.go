@@ -14,11 +14,14 @@ const (
 	EvReviewHoldRecorded = "review_hold_recorded"
 	EvReviewHoldCleared  = "review_hold_cleared"
 
-	ReviewHoldThreads   = "threads"
-	ReviewHoldPending   = "pending"
-	ReviewHoldUnknown   = "unknown"
-	ReviewThreadsReason = "a trusted review thread is unanswered"
-	ReviewPendingReason = "review replies are pending"
+	ReviewHoldThreads        = "threads"
+	ReviewHoldPending        = "pending"
+	ReviewHoldUnknown        = "unknown"
+	ReviewThreadsReason      = "a trusted review thread is unanswered"
+	ReviewPendingReason      = "review replies are pending"
+	ReplyAskRefusal          = "this ask is a reply request; reply to or resolve the review threads on GitHub — it closes by itself"
+	noUnansweredReviewThread = "no unanswered trusted review thread"
+	holdAsksTurnedOff        = "hold asks turned off"
 )
 
 const ReviewHoldGenerationConflict = "review hold generation changed; retry with fresh activity"
@@ -62,6 +65,19 @@ type ClearReviewHoldRequest struct {
 	ReviewHoldTarget
 	ObservedState string `json:"observed_state"`
 	Reason        string `json:"reason"`
+}
+
+type HoldAskRequest struct {
+	ReviewHoldTarget
+	AfterAskID string `json:"after_ask_id,omitempty"`
+}
+
+func (req HoldAskRequest) RequestID() string {
+	after := req.AfterAskID
+	if after == "" {
+		after = "none"
+	}
+	return fmt.Sprintf("github:%s:%s#%d@%s:reply-ask:gen:%d:after:%s", req.SliceID, req.Repo, req.Number, req.Head, req.Gen, after)
 }
 
 func orderedHeldThreads(threads []HeldThread) []HeldThread {
@@ -150,8 +166,60 @@ func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, 
 			hold.Threads = threads
 		}
 		d.emit(EvReviewHoldRecorded, reviewHoldRecorded{SliceID: sl.ID, ReviewHold: hold})
+		if current && len(hold.Threads) == 0 {
+			d.closeReplyAsks(sl.ID, noUnansweredReviewThread)
+		}
 		return nil
 	})
+}
+
+func (e *Engine) HoldAskNeeded(ctx context.Context, actor, requestID string, req HoldAskRequest) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl := d.s.Slices[req.SliceID]
+		if sl == nil || !sl.onReviewHoldHead(req.Repo, req.Number, req.Head) || sl.ReviewHoldGen != req.Gen {
+			return fail(CodeConflict, "slice %s review hold target or generation changed", req.SliceID)
+		}
+		hold := sl.ReviewHold
+		if hold == nil || hold.Kind != ReviewHoldThreads || !hold.ThreadsCurrent || len(hold.Threads) == 0 || hold.ThreadsSince.IsZero() || !sl.PR.ChecksGreen {
+			return nil
+		}
+		seconds := d.s.Workstreams[sl.Workstream].ReviewSettings().HoldAskAfterSeconds
+		if seconds <= 0 || d.now.Sub(hold.ThreadsSince) < time.Duration(seconds)*time.Second {
+			return nil
+		}
+		item := d.s.Items[sl.ItemID]
+		if item == nil || item.Owner == "" {
+			return nil
+		}
+		lastID := ""
+		if last := d.s.lastAsk(sl.ID, AskReply); last != nil {
+			if !last.Closed {
+				return nil
+			}
+			lastID = last.ID
+		}
+		if lastID != req.AfterAskID {
+			return nil
+		}
+		question := fmt.Sprintf("Reply to or resolve the unanswered review threads on %s#%d:", hold.Repo, hold.Number)
+		for _, thread := range hold.Threads {
+			question += "\n" + thread.URL
+		}
+		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, AskReply, item.Owner, question)
+		return nil
+	})
+}
+
+func (d *decider) closeReplyAsks(sliceID, reason string) {
+	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sliceID}, AskReply, reason)
+}
+
+func (d *decider) closeWorkstreamReplyAsks(workstream string) {
+	for _, sl := range sortedSlices(d.s) {
+		if sl.Workstream == workstream {
+			d.closeReplyAsks(sl.ID, holdAsksTurnedOff)
+		}
+	}
 }
 
 func (e *Engine) ClearReviewHold(ctx context.Context, actor, requestID string, req ClearReviewHoldRequest) (Result, error) {
@@ -171,6 +239,7 @@ func (e *Engine) ClearReviewHold(ctx context.Context, actor, requestID string, r
 			return fail(CodeInvalid, "invalid review hold clear reason for %q", req.ObservedState)
 		}
 		d.emit(EvReviewHoldCleared, req)
+		d.closeReplyAsks(sl.ID, req.Reason)
 		return nil
 	})
 }

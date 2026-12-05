@@ -174,6 +174,7 @@ type ReviewSettings struct {
 	ChangesRequested    bool     `json:"changes_requested"`
 	Command             string   `json:"command"`
 	QuietSeconds        int      `json:"quiet_seconds"`
+	HoldAskAfterSeconds int      `json:"hold_ask_after_seconds"`
 	Trust               string   `json:"trust"`
 	Logins              []string `json:"logins,omitempty"`
 	TrustedBots         []string `json:"trusted_bots"`
@@ -184,7 +185,7 @@ type ReviewSettings struct {
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
 func NormalizeBotLogin(login string) string {
@@ -222,6 +223,7 @@ type PartialReviewSettings struct {
 	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
 	Command             *string      `json:"command,omitempty"`
 	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
+	HoldAskAfterSeconds *int         `json:"hold_ask_after_seconds,omitempty"`
 	Trust               *string      `json:"trust,omitempty"`
 	Logins              *[]string    `json:"logins,omitempty"`
 	TrustedBots         *[]string    `json:"trusted_bots,omitempty"`
@@ -313,6 +315,9 @@ func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *valida
 	if p.QuietSeconds != nil {
 		settings.QuietSeconds = *p.QuietSeconds
 	}
+	if p.HoldAskAfterSeconds != nil {
+		settings.HoldAskAfterSeconds = *p.HoldAskAfterSeconds
+	}
 	if p.Trust != nil {
 		settings.Trust = *p.Trust
 		settings.Logins = nil
@@ -392,6 +397,11 @@ func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *valida
 			return settings
 		}
 	}
+	if settings.HoldAskAfterSeconds < 0 || settings.HoldAskAfterSeconds > 7*24*3600 {
+		if issues.Add(validation.Path(path, "hold_ask_after"), fail(CodeInvalid, "hold_ask_after must be between zero and seven days")) {
+			return settings
+		}
+	}
 	cmd := settings.Command
 	invalidCommandCharacter := func(char rune) bool {
 		return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) || (unicode.IsSpace(char) && char != ' ')
@@ -419,6 +429,9 @@ func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workst
 		}
 		if own, changed := settingsUpdate(reviewFields, ws.OwnReview, partial, before, settings); changed {
 			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			if settings.HoldAskAfterSeconds == 0 {
+				d.closeWorkstreamReplyAsks(workstream)
+			}
 			if reviewAskSettingsChanged(before, settings) {
 				d.closeWorkstreamReviewAsks(workstream, "review settings changed")
 			}

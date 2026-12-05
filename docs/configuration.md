@@ -18,7 +18,7 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
       "limits": {"ready": 10, "plan": 3, "execute": 2, "review": 6, "release": 2},
       "adopt_label": "metronome:adopt",
       "run_as": "svc-example",
-      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
+      "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
         "land_older_first": false, "hold_timeout": "4h"},
       "intake": {
@@ -295,6 +295,12 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
+  `hold_ask_after` is a string duration (`"30m"` by default; whole seconds up to seven days) before a
+  complete unanswered-thread hold may open a `reply` ask to the item owner. A per-workstream `"0"`
+  explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
+  --hold-ask-after 0` to disable it or `workstream set NAME --inherit review.hold_ask_after` to restore
+  inheritance. Disabling closes any open reply asks; it does not change review admission or open asks
+  for fallback approvers. See [review comments](runners.md#review-comments).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
   exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.
@@ -316,7 +322,21 @@ for chart checks and image upgrades.
   `land_older_first` is a boolean (default `false`). When enabled, `conflicts_with_base` rework runs first
   within that workstream, oldest by first PR observation, then by PR number. `hold_timeout` is a Go duration
   string (default `4h0m0s`), from `1s` through `168h` in whole seconds, stored in canonical form.
-  Slice 1 accepts and stores `hold_timeout`; merge-hold enforcement arrives in Slice 2.
+  Within the same workstream and repo, newer PRs wait when their changed paths overlap an older GitHub
+  `DIRTY`/conflicting PR or one in tracker `conflicts_with_base` rework. The poller checks both heads
+  before and after reading their files, including both names of renames. Missing sources or incomplete
+  evidence create visible timed holds, including uncertain older PR observations. The timeout starts with
+  the first hold and survives same-PR head updates and blocker changes. Age is Metronome's first sighting
+  (including adoption); replacement PR identities restart age and the clock.
+  Timeout re-grants a head-pinned bypass after updates; `metronome merge-hold release SLICE_ID` bypasses
+  the current head, preserving the deadline for later heads. Path-only failures do not defeat a bypass;
+  failed validation of the target head still blocks readiness.
+  A workstream owner or operator can also release through `POST /v1/slices/{id}/merge-hold/release`, never
+  with a run token. The poller lifts holds on a confirmed merge, closure, conflict resolution or path
+  disjointness, or when the setting turns off; observed Dropped or Done blockers are terminal defensively.
+  Holds close open merge asks. If a hold cannot be recorded, the poller sends a fallback withdrawal;
+  if neither write succeeds, tracker state remains unchanged. The board API, CLI and UI show the blocker
+  and polling health counts active holds.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.
