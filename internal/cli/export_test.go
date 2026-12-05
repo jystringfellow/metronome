@@ -30,3 +30,9 @@ func SetBeforeStoredReconcileHook(hook func(context.Context)) (restore func()) {
 	beforeStoredReconcile = hook
 	return func() { beforeStoredReconcile = previous }
 }
+
+func SetServerStopGrace(grace time.Duration) (restore func()) {
+	previous := serverStopGrace
+	serverStopGrace = grace
+	return func() { serverStopGrace = previous }
+}

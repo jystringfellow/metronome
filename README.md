@@ -376,7 +376,11 @@ The command receives the claim and service details in `METRONOME_*` environment 
 [docs/runners.md](docs/runners.md)). The brief file contains the same JSON as `next --json`. By default the wrapper
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
-its run is left alone. Metronome prints its own messages to stderr.
+its run is left alone. A local command whose renewal reports server closure as `superseded`, `released`
+or `lease_expired` receives SIGTERM, then SIGKILL after 30 seconds if needed; the wrapper records no further
+result or PR. Standalone run targets the child PID; dispatch tears down the owned child process group.
+See [runner stop behavior](docs/runners.md#wrap-an-agent-with-metronome-run) for output bounds and failure accounting.
+Metronome prints its own messages to stderr.
 A branch file containing a credential drops the run with exit 1 without submitting or printing the branch.
 
 Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent` to keep two execute
