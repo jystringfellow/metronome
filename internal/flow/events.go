@@ -339,6 +339,32 @@ func (s *State) Apply(e Event) error {
 	return nil
 }
 
+func KnownEventType(eventType string) bool {
+	switch eventType {
+	case EvReviewHoldRecorded, EvReviewHoldCleared, EvTickRequestBound,
+		EvPlanDecided, EvAmendQueued, EvAmendStarted, EvAmendProposed, EvAmendApproved, EvAmendDeclined, EvAmendParked, EvAmendCancelled,
+		EvActionProposed, EvActionConfirmed, EvActionClosed, EvSlackDelivery, EvSlackAskMessage, EvSlackDigestSent, EvPersonSettingSet,
+		EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvSourceSet, EvSourceRemoved,
+		EvDispatcherSet, EvDispatcherRemoved, EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamRunAsSet,
+		EvWorkstreamOwnerOnClaimSet, EvWorkstreamAdoptLabelSet, EvPRAdopted, EvPublisherAdvanced, EvWorkstreamReleaseSet,
+		EvWorkstreamMergeSet, EvWorkstreamPlanGateSet, EvWorkstreamReviewSet, EvWorkstreamCreated, EvWorkstreamLimitsSet,
+		EvWorkstreamSettingsInherited, EvItemAdded, EvItemOwnerChanged, EvItemAssigned, EvItemUnassigned, EvItemHandedOff,
+		EvItemHandoffTakenBack, EvItemUpdated, EvItemRestored, EvItemPRsObserved, EvItemShelved, EvItemUnlisted,
+		EvPlanStarted, EvPlanProposed, EvPlanApproved, EvPlanAutoApproved, EvPlanDeclined, EvPlanSentBack, EvPlanDropped,
+		EvItemParked, EvFlagRaised, EvFlagResolved, EvFlagTimedOut, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
+		EvPlanClaimed, EvReleaseClaimed, EvSliceClaimed, EvRunTokenIssued, EvHeartbeat, EvRemoteTaskRecorded, EvRunClosed,
+		EvSliceParked, EvPROpened, EvChecksCompleted, EvReworkFixed, EvReworkMerged, EvPRReadyForReview, EvPRApproved,
+		EvApprovalWithdrawn, EvBranchUpdateRequested, EvBranchUpdateRefused, EvChecksRerunRequested, EvPRReworkRequested,
+		EvPRChangesRequested, EvReviewCommandsTracked, EvReviewCommandRecorded, EvReviewReworkRequested,
+		EvReviewRepliesSubmitted, EvReviewRepliesPosted, EvItemAwaitsRelease, EvReleaseSlotTaken, EvPRMerged,
+		EvItemDone, EvReleaseReported, EvReleaseDone, EvWaitsNotified, EvRuleAdded, EvRuleRemoved, EvRuleShared,
+		EvRuleUnshared, EvRuleMatchesNotified, EvPREnded, EvPRNoticesRecorded, EvPRStageNoticesRecorded, EvPRReopened, EvPRRouted:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *State) apply(e Event) error {
 	switch e.Type {
 	case EvReviewHoldRecorded, EvReviewHoldCleared:
