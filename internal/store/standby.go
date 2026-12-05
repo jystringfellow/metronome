@@ -14,6 +14,9 @@ import (
 
 var standbyAttempts atomic.Uint64
 
+// standbyChecked is a barrier for package-local protocol tests.
+var standbyChecked = func() {}
+
 func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string) error {
 	rows, err := tx.Query(ctx, `SELECT a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN '' ELSE ':nullable' END
 		FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
@@ -59,11 +62,11 @@ func postgresLockHolder(ctx context.Context, tx pgx.Tx, key, marker int64) (int3
 }
 
 func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, error) {
-	versionExists, err := postgresRelationExists(ctx, tx, "metronome_schema")
+	versionExists, err := postgresRelationExists(ctx, tx, schema, "metronome_schema")
 	if err != nil {
 		return false, 0, err
 	}
-	eventsExist, err := postgresRelationExists(ctx, tx, "events")
+	eventsExist, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
 		return false, 0, err
 	}
@@ -72,6 +75,11 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 			return false, 0, errors.New("standby: foreign events table")
 		}
 		return true, 0, nil
+	}
+	// Keep the inspected relations stable through validation and create-only
+	// setup. ACCESS SHARE is legal in the read-only attempt and permits appends.
+	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
+		return false, 0, postgresError("standby metadata lock", err)
 	}
 	var version *int
 	if err := tx.QueryRow(ctx, `SELECT MAX(version) FROM `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()).Scan(&version); err != nil {
@@ -85,6 +93,9 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	}
 	if !eventsExist {
 		return false, 0, errors.New("standby: missing events table")
+	}
+	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
+		return false, 0, postgresError("standby events lock", err)
 	}
 	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", []string{"version:integer", "applied_at:timestamp with time zone"}); err != nil {
 		return false, 0, err
@@ -132,10 +143,14 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 			_ = closePostgres(conn)
 		}
 	}()
-	var schema string
-	if err := conn.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+	var current *string
+	if err := conn.QueryRow(ctx, `SELECT current_schema()`).Scan(&current); err != nil {
 		return nil, postgresError("standby schema", err)
 	}
+	if current == nil {
+		return nil, errors.New("standby: search_path has no current schema")
+	}
+	schema := *current
 	if _, err := conn.Exec(ctx, `SET search_path TO `+pgx.Identifier{schema}.Sanitize()); err != nil {
 		return nil, postgresError("standby search path", err)
 	}
@@ -184,9 +199,9 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 		return nil, err
 	}
 	if empty {
-		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
-			CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '');
-			INSERT INTO metronome_schema(version) VALUES (2)`); err != nil {
+		if _, err := tx.Exec(ctx, `CREATE TABLE `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+` (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+			CREATE TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '');
+			INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version) VALUES (2)`); err != nil {
 			return nil, postgresError("standby create schema", err)
 		}
 	}
@@ -207,6 +222,7 @@ func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, ma
 	if _, _, err := checkStandby(ctx, tx, schema); err != nil {
 		return false, err
 	}
+	standbyChecked()
 	pid, marked, err := postgresLockHolder(ctx, tx, main, marker)
 	if err != nil {
 		return false, err

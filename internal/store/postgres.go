@@ -186,7 +186,7 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, postgresLockKey("metronome-gate-v1:", schema)); err != nil {
 		return postgresError("acquire schema gate", err)
 	}
-	hasVersionTable, err := postgresRelationExists(ctx, tx, "metronome_schema")
+	hasVersionTable, err := postgresRelationExists(ctx, tx, schema, "metronome_schema")
 	if err != nil {
 		return err
 	}
@@ -209,7 +209,7 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if version == postgresVersion {
 		return postgresError("commit schema check", tx.Commit(ctx))
 	}
-	exists, err := postgresRelationExists(ctx, tx, "events")
+	exists, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
 		return err
 	}
@@ -236,9 +236,9 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	return postgresError("commit schema migration", tx.Commit(ctx))
 }
 
-func postgresRelationExists(ctx context.Context, conn pgx.Tx, name string) (bool, error) {
+func postgresRelationExists(ctx context.Context, conn pgx.Tx, schema, name string) (bool, error) {
 	var exists bool
-	err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1)`, name).Scan(&exists)
+	err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2)`, schema, name).Scan(&exists)
 	return exists, postgresError("check schema relation", err)
 }
 
@@ -298,17 +298,24 @@ func (s *Postgres) Release() error {
 	s.releaseOnce.Do(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.conn == nil || s.conn.IsClosed() {
+		if s.conn == nil {
+			return
+		}
+		if s.conn.IsClosed() {
+			s.setFenced()
+			s.releaseErr = ErrFenced
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var unlocked bool
 		if err := s.conn.QueryRow(ctx, `SELECT pg_advisory_unlock($1)`, postgresLockKey("metronome:", s.schema)).Scan(&unlocked); err != nil {
-			s.releaseErr = postgresError("release writer lock", err)
+			s.setFenced()
+			s.releaseErr = errors.Join(ErrFenced, postgresError("release writer lock", err))
 			return
 		}
 		if !unlocked {
+			s.setFenced()
 			s.releaseErr = ErrFenced
 			return
 		}
@@ -329,7 +336,6 @@ func closePostgres(conn *pgx.Conn) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`)
 	return conn.Close(ctx)
 }
 

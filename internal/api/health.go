@@ -52,8 +52,17 @@ func NewService(options ...AuthOptions) *Service {
 }
 
 func (s *Service) Ready(eng *flow.Engine, store Pinger) {
+	s.admission.Lock()
+	defer s.admission.Unlock()
+	if s.state == "fenced" || s.state == "stopped" || s.state == "draining" {
+		return
+	}
 	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads)})
-	s.SetStatus("ready")
+	s.state = "ready"
+	if s.wake != nil {
+		close(s.wake)
+		s.wake = nil
+	}
 }
 
 func (s *Service) StartStandby(hold time.Duration) {
@@ -65,7 +74,7 @@ func (s *Service) StartStandby(hold time.Duration) {
 func (s *Service) SetStatus(status string) {
 	s.admission.Lock()
 	defer s.admission.Unlock()
-	if s.state == "fenced" || s.state == "stopped" {
+	if s.state == "fenced" || (s.state == "stopped" && status != "fenced") {
 		return
 	}
 	s.state = status

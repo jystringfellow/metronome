@@ -245,3 +245,55 @@ func TestProbesAfterReplay(t *testing.T) {
 	}
 	checkProbe(t, server, "/healthz", 200, `"status":"ok"`)
 }
+
+func TestStandbyBootstrapAndTerminalAdmission(t *testing.T) {
+	for _, terminal := range []string{"stopped", "fenced"} {
+		t.Run(terminal, func(t *testing.T) {
+			svc := api.NewService()
+			svc.StartStandby(time.Second)
+			svc.SetStatus("taking_over")
+			db := store.NewMemory()
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.Bootstrap(eng, db)
+			remote := &api.Client{BaseURL: "http://example.com", Actor: "owner", HTTP: api.LocalHTTP(svc)}
+			if err := remote.Post(t.Context(), "/v1/workstreams", "", api.WorkstreamCreateRequest{Name: "inside"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			probe := httptest.NewRecorder()
+			svc.ServeHTTP(probe, httptest.NewRequest("GET", "/readyz", nil))
+			if probe.Code != 200 || !strings.Contains(probe.Body.String(), "taking_over") {
+				t.Fatal("bootstrap changed readiness")
+			}
+			// All application routes, including pre-authentication routes, stay held.
+			done := make(chan int, 3)
+			for _, path := range []string{"/v1/workstreams", "/v1/auth/config", "/"} {
+				go func() {
+					r := httptest.NewRecorder()
+					svc.ServeHTTP(r, httptest.NewRequest("GET", path, nil))
+					done <- r.Code
+				}()
+			}
+			svc.SetStatus(terminal)
+			svc.Ready(eng, db)
+			for range 3 {
+				select {
+				case code := <-done:
+					if code != 503 {
+						t.Fatalf("terminal response: %d", code)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("terminal did not wake waiter")
+				}
+			}
+			svc.WaitHandlers()
+			probe = httptest.NewRecorder()
+			svc.ServeHTTP(probe, httptest.NewRequest("GET", "/readyz", nil))
+			if probe.Code != 503 || !strings.Contains(probe.Body.String(), terminal) {
+				t.Fatal("late Ready reopened admission")
+			}
+		})
+	}
+}

@@ -103,3 +103,70 @@ func Role(t testing.TB, dsn string) string {
 	parsed.User = url.UserPassword(name, password)
 	return parsed.String()
 }
+
+// TakeoverWriter queues a session for main before terminating its incumbent.
+// Observing the queued lock removes the reconnect race without taking the gate
+// in the opposite order to a reconnecting writer (main, then gate).
+func TakeoverWriter(t testing.TB, dsn string, main int64, pid int32) *pgx.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal("cannot connect takeover observer")
+	}
+	defer admin.Close(context.Background())
+	successor, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal("cannot connect replacement holder")
+	}
+	lockCtx, stopLock := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	var lockErr error
+	go func() {
+		defer close(finished)
+		_, lockErr = successor.Exec(lockCtx, `SELECT pg_advisory_lock($1)`, main)
+	}()
+	t.Cleanup(func() {
+		stopLock()
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("replacement lock wait did not stop")
+			return
+		}
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = successor.Close(cleanup)
+	})
+	for {
+		var queued bool
+		err := admin.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND pid=$1 AND NOT granted AND mode='ExclusiveLock' AND objsubid=1 AND classid::bigint=$2 AND objid::bigint=$3)`, int32(successor.PgConn().PID()), int64(uint32(uint64(main)>>32)), int64(uint32(uint64(main)))).Scan(&queued)
+		if err != nil {
+			t.Fatal("cannot observe replacement lock queue")
+		}
+		if queued {
+			break
+		}
+		select {
+		case <-finished:
+			t.Fatal("replacement acquired before incumbent termination")
+		case <-ctx.Done():
+			t.Fatal("replacement never queued for main")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	var terminated bool
+	if err := admin.QueryRow(ctx, `SELECT pg_terminate_backend($1,5000)`, pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatal("cannot terminate incumbent lock session")
+	}
+	select {
+	case <-finished:
+		if lockErr != nil {
+			t.Fatal("replacement did not inherit main")
+		}
+	case <-ctx.Done():
+		t.Fatal("replacement takeover deadline")
+	}
+	return successor
+}

@@ -1136,10 +1136,20 @@ marker), and `metronome-gate-v1:<schema>` (gate). A writer with positive drain t
 main; append and schema setup take the exclusive transaction gate. A candidate takes the shared gate
 before establishing its read-only repeatable-read snapshot, checks the target schema and known event
 types, and verifies any main holder has the marker on the same PID before trying main. It releases the
-gate between attempts and repeats compatibility checks freshly under main before create-only setup.
+gate between attempts and repeats compatibility checks in a fresh exclusive-gated transaction under
+main before create-only setup. Resolve the target schema once; qualify catalog lookups and DDL so
+later search-path schemas cannot supply the target tables. Check the complete stored type set on
+every attempt and again under main, rather than trusting an unchanged sequence watermark. Retain
+relation locks through validation/setup; no DDL precedes the successful under-main check. The
+unsigned high/low halves of bigint keys match `pg_locks` with `objsubid=1`; marker detection uses
+the actual main holder PID and requires no monitoring or superuser role.
 Advisory locks protect cooperating writers, not arbitrary ungated DDL. Future format changes require
 a durable gated compatibility barrier rejected by older candidates, including under main; a future
-`event_format_raised` event must reach the ordinary rule-matching path.
+`event_format_raised` event must reach the ordinary `matchRules` path in `events.go`, before any
+writer uses the new format. Do not copy a switch arm that returns early. A marker advertises the
+handoff protocol, not schema or payload compatibility; cold replay can still refuse invalid data.
+The fresh check catches ungated changes committed before it; arbitrary concurrent SQL outside
+the protocol after validation is outside this guarantee.
 
 Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
 ready after startup, and 503 draining or fenced. External requests wait through standby and takeover
@@ -1150,8 +1160,18 @@ The default `--drain-delay` is 3s; a signal marks readiness draining immediately
 requests during that interval. Parent cancellation does not add a drain. The shutdown budget is 15s
 after drain: stop HTTP admission, shut down HTTP (up to 5s), finish admitted handlers, cancel and join
 loops, close store admission, release main then marker, and close the session. Already admitted
-appends must finish, while queued appends after admission closes fail. Fencing preempts drain and
-exits nonzero. Board sign-in sessions and pending device flows are replica-local and do not transfer.
+appends must finish, while queued appends after admission closes fail with `ErrReleased`. Deadline
+expiry closes store admission atomically, without waiting for its mutex; it does not close the
+connection beneath a transaction. The 15s budget is a graceful orchestration budget, not an absolute
+exit limit: a previously admitted append may finish within its existing 30s cancellation-independent
+transaction bound, followed by bounded release/close. Loop joins end at the graceful deadline,
+reporting overdue loops and continuing to release. Release takes the store mutex, so admitted
+appends finish before unlock without an unbounded wait for unrelated loop work. Stop/join the
+watchdog before explicit main unlock (which must return true), then shared marker unlock, then
+session close. A 2s watchdog
+detects idle session loss; if safe reconnect cannot recover exclusive ownership and the same log,
+fencing preempts drain, cancels loops and exits nonzero with an error wrapping `store.ErrFenced`.
+Board sign-in sessions and pending device flows are replica-local and do not transfer.
 
 ## 13. Build order and how to work
 

@@ -11,7 +11,13 @@ For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--d
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
 candidate replays the log and applies the instance file and owner seeds locally while external
 requests wait. The loops only start after successful startup; a failed startup wakes held requests
-with 503 and releases the writer lock. See [operations](operations.md) for rollout prerequisites.
+with 503 (`Retry-After: 1`) and releases the writer lock. `/readyz` intentionally reports 200
+`standby` after compatibility/holder checks and 200 `taking_over` through config application and
+owner seeding. A request's hold is measured once from arrival across both states, before sign-in
+checks; local startup calls use the trusted local transport and retain their normal authorization
+rules. A positive drain advertises handoff capability even without `--standby`; zero drain disables
+that advertisement and is unsuitable as an incumbent for overlap. Parent cancellation skips the
+signal drain. See [operations](operations.md) for shutdown budgets and rollout prerequisites.
 
 ```json
 {
