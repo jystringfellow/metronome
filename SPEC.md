@@ -1178,10 +1178,11 @@ types, and verifies any main holder has the marker on the same PID before trying
 gate between attempts and repeats compatibility checks in a fresh exclusive-gated transaction under
 main before create-only setup. Resolve the target schema once; qualify catalog lookups and DDL so
 later search-path schemas cannot supply the target tables. Check the complete stored type set on
-every attempt and again under main, rather than trusting an unchanged sequence watermark. Retain
-relation locks through validation/setup; no DDL precedes the successful under-main check. The
-unsigned high/low halves of bigint keys match `pg_locks` with `objsubid=1`; marker detection uses
-the actual main holder PID and requires no monitoring or superuser role.
+every attempt and again under main, rather than trusting an unchanged sequence watermark. Recognized
+event types come from the replay dispatcher, so supported additions cannot be omitted from a separate
+compatibility list. Retain relation locks through validation/setup; no DDL precedes the successful
+under-main check. The unsigned high/low halves of bigint keys match `pg_locks` with `objsubid=1`;
+marker detection uses the actual main holder PID and requires no monitoring or superuser role.
 Advisory locks protect cooperating writers, not arbitrary ungated DDL. Future format changes require
 a durable gated compatibility barrier rejected by older candidates, including under main; a future
 `event_format_raised` event must reach the ordinary `matchRules` path in `events.go`, before any

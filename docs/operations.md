@@ -180,6 +180,8 @@ FNV-1a(`metronome-handoff-v1:<schema>`), and the gate key is described above. Th
 before main on initial connection and reconnect when drain is positive. Gate snapshots begin only
 after the candidate has obtained the shared session gate, which it releases between attempts.
 A marker advertises handoff capability, not compatibility: cold replay may still reject payloads.
+The event-type check uses the replay dispatcher, so every type this binary can replay is recognized;
+payload validation still happens during cold replay.
 
 On SIGTERM readiness immediately reports draining and traffic continues for the drain delay. After
 drain, HTTP admission stops, HTTP shuts down, admitted handlers finish and loops cancel and join

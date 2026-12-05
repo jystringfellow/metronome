@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -350,31 +351,11 @@ func (s *State) Apply(e Event) error {
 	return nil
 }
 
+var errUnknownEventType = errors.New("unknown event type")
+
+// KnownEventType reports whether replay recognizes the type, independent of payload validity.
 func KnownEventType(eventType string) bool {
-	switch eventType {
-	case EvItemSourceAdopted, EvMergeHoldSet, EvMergeHoldLifted,
-		EvReviewHoldRecorded, EvReviewHoldCleared, EvTickRequestBound,
-		EvPlanDecided, EvAmendQueued, EvAmendStarted, EvAmendProposed, EvAmendApproved, EvAmendDeclined, EvAmendParked, EvAmendCancelled,
-		EvActionProposed, EvActionConfirmed, EvActionClosed, EvSlackDelivery, EvSlackAskMessage, EvSlackDigestSent, EvPersonSettingSet,
-		EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvSourceSet, EvSourceRemoved,
-		EvDispatcherSet, EvDispatcherRemoved, EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamRunAsSet,
-		EvWorkstreamOwnerOnClaimSet, EvWorkstreamAdoptLabelSet, EvPRAdopted, EvPublisherAdvanced, EvWorkstreamReleaseSet,
-		EvWorkstreamMergeSet, EvWorkstreamPlanGateSet, EvWorkstreamReviewSet, EvWorkstreamCreated, EvWorkstreamLimitsSet,
-		EvWorkstreamSettingsInherited, EvItemAdded, EvItemOwnerChanged, EvItemAssigned, EvItemUnassigned, EvItemHandedOff,
-		EvItemHandoffTakenBack, EvItemUpdated, EvItemRestored, EvItemPRsObserved, EvItemShelved, EvItemUnlisted,
-		EvPlanStarted, EvPlanProposed, EvPlanApproved, EvPlanAutoApproved, EvPlanDeclined, EvPlanSentBack, EvPlanDropped,
-		EvItemParked, EvFlagRaised, EvFlagResolved, EvFlagTimedOut, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
-		EvPlanClaimed, EvReleaseClaimed, EvSliceClaimed, EvRunTokenIssued, EvHeartbeat, EvRemoteTaskRecorded, EvRunClosed,
-		EvSliceParked, EvPROpened, EvChecksCompleted, EvReworkFixed, EvReworkMerged, EvPRReadyForReview, EvPRApproved,
-		EvApprovalWithdrawn, EvBranchUpdateRequested, EvBranchUpdateRefused, EvChecksRerunRequested, EvPRReworkRequested,
-		EvPRChangesRequested, EvReviewCommandsTracked, EvReviewCommandRecorded, EvReviewReworkRequested,
-		EvReviewRepliesSubmitted, EvReviewRepliesPosted, EvItemAwaitsRelease, EvReleaseSlotTaken, EvPRMerged,
-		EvItemDone, EvReleaseReported, EvReleaseDone, EvWaitsNotified, EvRuleAdded, EvRuleRemoved, EvRuleShared,
-		EvRuleUnshared, EvRuleMatchesNotified, EvPREnded, EvPRNoticesRecorded, EvPRStageNoticesRecorded, EvPRReopened, EvPRRouted:
-		return true
-	default:
-		return false
-	}
+	return !errors.Is(NewState().apply(Event{Type: eventType}), errUnknownEventType)
 }
 
 func (s *State) apply(e Event) error {
@@ -1622,7 +1603,7 @@ func (s *State) apply(e Event) error {
 	case EvPRRouted:
 		return s.applyPRRouted(e)
 	default:
-		return fmt.Errorf("unknown event type %q", e.Type)
+		return fmt.Errorf("%w %q", errUnknownEventType, e.Type)
 	}
 	s.matchRules(e)
 	return nil
