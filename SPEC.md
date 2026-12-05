@@ -554,6 +554,7 @@ for replanning, not active answers on the board or in MCP; this history retires 
   conflict or behind rework do not wait for follow-up pages. Each activity read and each bounded snapshot
   review read allows 50 GraphQL calls by default,
   including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
+  Snapshot reads from `gh pr list` or `gh pr view` with at least 100 reviews are incomplete until verified.
   Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
   Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
   withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an

@@ -75,6 +75,10 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 		return nil, err
 	}
 	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.ghPR.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
+	if len(pr.Reviews) >= 100 {
+		pr.ReviewsIncomplete = true
+		pr.ReviewsGap = Gap{"snapshot.reviews", len(pr.Reviews), -1, "gh pr view returns at most 100"}
+	}
 	if raw.HeadRepository.Name != "" && raw.HeadRepositoryOwner.Login != "" {
 		pr.HeadRepo = raw.HeadRepositoryOwner.Login + "/" + raw.HeadRepository.Name
 	}
@@ -106,7 +110,9 @@ func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, erro
 	if pr.Number != number {
 		return nil, fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
 	}
-	pr.ReviewsIncomplete, pr.ReviewsGap = gap.Part != "", gap
+	if gap.Part != "" {
+		pr.ReviewsIncomplete, pr.ReviewsGap = true, gap
+	}
 	return pr, nil
 }
 

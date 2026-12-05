@@ -606,7 +606,7 @@ fresh full read. After a PR merges or closes, the poller only reads activity whe
 post or threads to resolve. It does not complete the snapshot review list or record verdicts for those PRs.
 
 The first page counts against `github poll --review-page-budget N` (default 50, minimum 1). The same limit
-applies separately to a bounded snapshot review read when `gh pr list` returns at least 100 reviews and the
+applies separately to a bounded snapshot review read when `gh pr list` or `gh pr view` returns at least 100 reviews and the
 poll does not read activity to fill the list. The per-round required-check read does not count against
 this budget. A failed `gh pr view` can be retried without reviews to record lifecycle facts without treating
 the missing reviews as an empty list or bypassing the review-entry hold. Incomplete reads
