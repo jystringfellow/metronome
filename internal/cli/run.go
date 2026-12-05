@@ -359,7 +359,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	}
 	if err := cmd.Start(); err != nil {
 		output.closeWriters()
-		_ = output.finish(true)
+		_, _ = output.finish()
 		return err
 	}
 	started = true
@@ -370,7 +370,11 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		outcome.code = a.waitCommand(ctx, cmd, signals, terminal)
 	} else {
 		outcome = a.waitLocalCommand(ctx, cmd, signals, terminal, monitor.serverStop)
-		result.wrapperErr = errors.Join(outcome.err, output.finish(outcome.stopped))
+		forced, outputErr := output.finish()
+		result.wrapperErr = errors.Join(outcome.err, outputErr)
+		if forced && !outcome.stopped {
+			fmt.Fprintf(a.errOut, "metronome run: run %s output drain timed out; closed inherited output pipes\n", runID)
+		}
 	}
 	code := outcome.code
 	if childStderr != nil {

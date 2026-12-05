@@ -71,7 +71,7 @@ func TestQueuedServerStopPreservesReapedExit(t *testing.T) {
 			}
 			if err := cmd.Start(); err != nil {
 				pipes.closeWriters()
-				_ = pipes.finish(true)
+				_, _ = pipes.finish()
 				t.Fatal(err)
 			}
 			pipes.closeWriters()
@@ -110,8 +110,8 @@ func TestQueuedServerStopPreservesReapedExit(t *testing.T) {
 				t.Fatalf("outcome: %+v", outcome)
 			}
 			<-reaped
-			if err := pipes.finish(false); !errors.Is(err, exec.ErrWaitDelay) {
-				t.Fatalf("pipe drain: %v", err)
+			if forced, err := pipes.finish(); !forced || err != nil {
+				t.Fatalf("pipe drain: forced=%t err=%v", forced, err)
 			}
 		})
 	}
@@ -334,5 +334,239 @@ func TestSupersededRenewalReconciliationReadError(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Keep Wait blocked until the stop handler has observed the zombie. A pre-exit
+// marker or Signal(0) cannot prove this ordering.
+func TestQueuedServerStopPreservesUnreapedExit(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		for _, code := range []int{0, 3} {
+			t.Run(fmt.Sprintf("group=%t/code=%d", group, code), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				dir := t.TempDir()
+				pidFile := filepath.Join(dir, "pid")
+				release := make(chan struct{})
+				var once sync.Once
+				unblock := func() { once.Do(func() { close(release) }) }
+				defer unblock()
+				old := localCommandLifecycle
+				localCommandLifecycle = func(event string) {
+					switch event {
+					case "before wait":
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+					case "probed":
+						unblock()
+					}
+				}
+				defer func() { localCommandLifecycle = old }()
+				var observed bool
+				client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(req.URL.Path, "/heartbeat") {
+						if err := waitDiagnosticFile(ctx, pidFile); err != nil {
+							return nil, err
+						}
+						data, err := os.ReadFile(pidFile)
+						if err != nil {
+							return nil, err
+						}
+						var pid int
+						if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
+							return nil, err
+						}
+						for {
+							exited, err := commandExited(pid)
+							if err != nil {
+								return nil, err
+							}
+							if exited {
+								observed = true
+								return closedHeartbeatResponse(), nil
+							}
+							if err := waitDelay(ctx, time.Millisecond); err != nil {
+								return nil, err
+							}
+						}
+					}
+					if req.Method == "GET" {
+						return closedRunResponse(), nil
+					}
+					t.Error("unexpected write after server closure:", req.URL.Path)
+					return closedHeartbeatResponse(), nil
+				})}
+				local := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay, terminal: func() bool { return false }}
+				options := runOptions{runner: "example", every: time.Millisecond, args: []string{"sh", "-c", serverClosureArtifact("execute") + fmt.Sprintf("; echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exit %d", code), "runner", pidFile}}
+				var raw runResult
+				var err error
+				if group {
+					finished := local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
+						raw, err = child.runClaim(ctx, serverClosureBrief("execute"), options)
+						return raw, err
+					})
+					if finished.stoppedByServer || finished.supersededCleanExit != (code == 0) {
+						t.Fatalf("finished=%+v", finished)
+					}
+				} else {
+					raw, err = local.runClaim(ctx, serverClosureBrief("execute"), options)
+				}
+				if !observed || raw.stoppedByServer || raw.childExitedZero != (code == 0) {
+					t.Fatalf("observed=%t raw=%+v err=%v", observed, raw, err)
+				}
+				if code != 0 && !errors.Is(err, exitStatus(code)) {
+					t.Fatalf("exit=%v, want %d", err, code)
+				}
+			})
+		}
+	}
+}
+
+func TestCommandOutputForcedDrain(t *testing.T) {
+	for _, streams := range []string{"stdout", "stderr", "both", "eof", "write error", "read error"} {
+		t.Run(streams, func(t *testing.T) {
+			old := serverStopGrace
+			serverStopGrace = 20 * time.Millisecond
+			defer func() { serverStopGrace = old }()
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command("sh", "-c", "exit 0")
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if streams == "write error" {
+				cmd.Stdout = failingCommandWriter{}
+			}
+			var output commandOutput
+			if err := output.prepare(cmd); err != nil {
+				t.Fatal(err)
+			}
+			if streams == "stderr" || streams == "eof" {
+				_ = output.pipes[0].writer.Close()
+			}
+			if streams == "stdout" || streams == "eof" {
+				_ = output.pipes[1].writer.Close()
+			}
+			if streams == "write error" {
+				_, _ = output.pipes[0].writer.Write([]byte("example"))
+				// Leave stderr held open while the independent writer fails.
+			}
+			if streams == "read error" {
+				_ = output.pipes[0].reader.Close()
+			}
+			forced, err := output.finish()
+			output.closeWriters()
+			if forced != (streams != "eof") || (err != nil) != (streams == "write error" || streams == "read error") {
+				t.Fatalf("forced=%t err=%v", forced, err)
+			}
+		})
+	}
+}
+
+type failingCommandWriter struct{}
+
+func (failingCommandWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
+func TestDispatchUnreapedExitCountsAsFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	old := localCommandLifecycle
+	localCommandLifecycle = func(event string) {
+		switch event {
+		case "before wait":
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		case "probed":
+			unblock()
+		}
+	}
+	defer func() { localCommandLifecycle = old }()
+	response := func(body string) *http.Response {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/claims":
+			return response(`{"events":[{"type":"slice_claimed","data":{"run_id":"R1","slice_id":"I1.1","lease_until":"2099-01-01T00:00:00Z"}}]}`), nil
+		case "/v1/board":
+			return response(`{"slices":[{"id":"I1.1","item_id":"I1"}],"items":[{"id":"I1"}]}`), nil
+		case "/v1/runs/R1/history":
+			return response("{}"), nil
+		case "/v1/runs/R1/heartbeat":
+			if err := waitDiagnosticFile(ctx, pidFile); err != nil {
+				return nil, err
+			}
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return nil, err
+			}
+			var pid int
+			if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
+				return nil, err
+			}
+			for {
+				exited, err := commandExited(pid)
+				if err != nil {
+					return nil, err
+				}
+				if exited {
+					return closedHeartbeatResponse(), nil
+				}
+				if err := waitDelay(ctx, time.Millisecond); err != nil {
+					return nil, err
+				}
+			}
+		case "/v1/runs/R1":
+			return closedRunResponse(), nil
+		default:
+			t.Error("unexpected request:", req.Method, req.URL.Path)
+			return closedHeartbeatResponse(), nil
+		}
+	})}
+	var output bytes.Buffer
+	code := RunWithDeps(ctx, []string{"--server", "http://example.com", "--as", "pat", "dispatch", "--runner", "example", "--max-failures", "1", "--every", "1ms", "--", "sh", "-c", `echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; exit 3`, "runner", pidFile}, &output, &output, Deps{HTTP: client})
+	if code != 1 || !strings.Contains(output.String(), "after 1 consecutive failed runs; last: R1 (superseded, command exited 3)") ||
+		strings.Contains(output.String(), "; stopped its command") {
+		t.Fatal(code, output.String())
+	}
+}
+
+// A stopped leader must still receive server-stop TERM and the KILL deadline.
+func TestCommandExitedWhileStopped(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "kill -STOP $$; exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	var status syscall.WaitStatus
+	for {
+		_, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED, nil)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil || !status.Stopped() {
+			t.Fatalf("observe stopped child: status=%v err=%v", status, err)
+		}
+		break
+	}
+	exited, err := commandExited(cmd.Process.Pid)
+	if err != nil || exited {
+		t.Fatalf("stopped child reported exited=%t err=%v", exited, err)
+	}
+	oldGrace := serverStopGrace
+	serverStopGrace = 50 * time.Millisecond
+	defer func() { serverStopGrace = oldGrace }()
+	stop := make(chan struct{})
+	close(stop)
+	a := app{errOut: io.Discard}
+	outcome := a.waitLocalCommand(t.Context(), cmd, nil, false, stop)
+	if !outcome.stopped || outcome.code != 128+int(syscall.SIGKILL) || outcome.err != nil {
+		t.Fatalf("stopped-child teardown: %+v", outcome)
 	}
 }

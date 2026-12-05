@@ -889,11 +889,17 @@ close reasons stop renewal without signalling the command. Other renewal errors 
 Remote submit commands keep running to collect their platform task reference; remote polling is unchanged.
 
 Standalone `run` preserves the shared process group described below and signals only the child PID on
-server closure. Its orphaned descendants can survive. Under `dispatch`, the child has its own process group:
-Metronome signals that group and escalates against remaining members after the same deadline, even if the
+server closure. Its orphaned descendants can survive. A standalone `sh` runner may defer its TERM trap
+until its foreground command exits: PID-only TERM can therefore reach the SIGKILL deadline without
+running the cleanup trap. Under `dispatch`, the child has its own process group, including its foreground
+command. Metronome signals that group and escalates against remaining members after the same deadline, even if the
 leader exited during cleanup or descendants redirected their output. Local output-pipe draining is bounded
 to five seconds after command/group teardown, so an orphan or escaped descendant retaining inherited
-stdout/stderr cannot hold a dispatcher slot indefinitely. Output copying finishes before buffers are flushed.
+stdout/stderr cannot hold a dispatcher slot indefinitely. For an unstopped command, forced draining emits
+a warning and may truncate late output, but does not change its exit code or successful submission. Genuine
+output read/write and flush errors still fail. Output copying finishes before buffers are flushed. A child
+exit observed before signalling, including an exited but unreaped child, retains its actual exit status
+rather than becoming a server-stopped completion.
 A server-stopped command causes no later submit, drop, plan proposal, release report or PR creation, even if
 it wrote its artifact before stopping. A later renewal can observe `released` after a handoff and apply this
 same stop behavior. Agents must also stop work when they independently learn that their run has closed.

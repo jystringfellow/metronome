@@ -16,7 +16,7 @@ import (
 
 var serverStopGrace = 30 * time.Second
 
-// localCommandLifecycle is a test barrier at the reaped-exit/stop boundary.
+// localCommandLifecycle is a test barrier at the wait/stop boundary.
 var localCommandLifecycle func(string)
 
 // Own the copy pipes so Wait observes leader exit independently of inherited
@@ -55,7 +55,7 @@ func (output *commandOutput) prepare(cmd *exec.Cmd) error {
 		reader, writer, err := os.Pipe()
 		if err != nil {
 			output.closeWriters()
-			_ = output.finish(true)
+			_, _ = output.finish()
 			return err
 		}
 		done := make(chan error, 1)
@@ -73,11 +73,9 @@ func (output *commandOutput) closeWriters() {
 	}
 }
 
-func (output *commandOutput) finish(stopped bool) error {
+func (output *commandOutput) finish() (forced bool, result error) {
 	timer := time.NewTimer(min(serverStopGrace, 5*time.Second))
 	defer timer.Stop()
-	var result error
-	forced := false
 	for _, pipe := range output.pipes {
 		var err error
 		select {
@@ -95,10 +93,7 @@ func (output *commandOutput) finish(stopped bool) error {
 		}
 		_ = pipe.reader.Close()
 	}
-	if forced && !stopped {
-		result = errors.Join(result, exec.ErrWaitDelay)
-	}
-	return result
+	return forced, result
 }
 
 type commandOutcome struct {
@@ -132,6 +127,9 @@ func (a *app) waitLocalCommand(ctx context.Context, cmd *exec.Cmd, signals <-cha
 	hook := localCommandLifecycle
 	waited := make(chan commandOutcome, 1)
 	go func() {
+		if hook != nil {
+			hook("before wait")
+		}
 		waited <- commandExit(cmd, cmd.Wait())
 		if hook != nil {
 			hook("waited")
@@ -178,9 +176,8 @@ func (a *app) waitLocalCommand(ctx context.Context, cmd *exec.Cmd, signals <-cha
 			if hook != nil {
 				hook("stop")
 			}
-			// A queued notification must not turn an already reaped nonzero exit
-			// into a server stop. Signal(0) also checks os.Process's reaped state;
-			// a successful group signal alone could only have reached descendants.
+			// Observe exited leaders without reaping them; Cmd.Wait remains the
+			// sole owner of the exit status, even while its goroutine is delayed.
 			select {
 			case outcome := <-waited:
 				return finish(outcome)
@@ -191,6 +188,18 @@ func (a *app) waitLocalCommand(ctx context.Context, cmd *exec.Cmd, signals <-cha
 					signalErr = fmt.Errorf("check command: %w", err)
 					fmt.Fprintf(a.errOut, "metronome run: %v\n", signalErr)
 				}
+				continue
+			}
+			exited, err := commandExited(cmd.Process.Pid)
+			if hook != nil {
+				hook("probed")
+			}
+			if err != nil {
+				signalErr = fmt.Errorf("check command exit: %w", err)
+				fmt.Fprintf(a.errOut, "metronome run: %v\n", signalErr)
+				continue
+			}
+			if exited {
 				continue
 			}
 			if err := a.signalCommand(cmd, syscall.SIGTERM); err != nil {

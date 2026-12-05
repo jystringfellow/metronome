@@ -110,7 +110,7 @@ func cleanupStopHelpers(t *testing.T, dir string) {
 	t.Cleanup(func() {
 		for _, name := range []string{"ready", "descendant"} {
 			data, _ := os.ReadFile(filepath.Join(dir, name))
-			pid, _ := strconv.Atoi(string(data))
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 			if pid > 0 {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
@@ -141,7 +141,7 @@ func TestRunServerStopFencesArtifacts(t *testing.T) {
 	for _, stage := range []string{"execute", "plan", "release"} {
 		for _, reason := range []string{flow.CloseSuperseded, flow.CloseReleased, flow.CloseLeaseExpired} {
 			t.Run(stage+"/"+reason, func(t *testing.T) {
-				t.Cleanup(cli.SetServerStopGrace(400 * time.Millisecond))
+				t.Cleanup(cli.SetServerStopGrace(2 * time.Second))
 				var e *env
 				switch stage {
 				case "plan":
@@ -183,11 +183,11 @@ func TestRunServerStopFencesArtifacts(t *testing.T) {
 				options = append(options, "--")
 				options = append(options, helper(t, "server-stop-helper", "trap", dir)...)
 				var out bytes.Buffer
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 				defer cancel()
 				start := time.Now()
 				code := cli.RunWithDeps(ctx, as("pat", options...), &out, &out, deps)
-				if code != 7 || time.Since(start) > 3*time.Second || !fileExists(filepath.Join(dir, "cleaned")) || fileExists(filepath.Join(dir, "repeated")) || writes.Load() != 0 || reads.Load() != 0 {
+				if code != 7 || time.Since(start) > 6*time.Second || !fileExists(filepath.Join(dir, "cleaned")) || fileExists(filepath.Join(dir, "repeated")) || writes.Load() != 0 || reads.Load() != 0 {
 					t.Fatalf("code=%d writes=%d reads=%d output=%s", code, writes.Load(), reads.Load(), out.String())
 				}
 				signals, _ := os.ReadFile(filepath.Join(dir, "signals"))
@@ -209,7 +209,11 @@ func TestRunServerStopFencesArtifacts(t *testing.T) {
 func TestServerStopBoundedTeardown(t *testing.T) {
 	for _, mode := range []string{"ignore-tree", "early-tree", "redirected-tree", "escaped-tree", "pipe", "ignore-pipe"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Cleanup(cli.SetServerStopGrace(150 * time.Millisecond))
+			grace := 2 * time.Second
+			if mode == "ignore-tree" || mode == "ignore-pipe" {
+				grace = 150 * time.Millisecond
+			}
+			t.Cleanup(cli.SetServerStopGrace(grace))
 			e := newBriefEnv(t)
 			dir := t.TempDir()
 			cleanupStopHelpers(t, dir)
@@ -237,7 +241,7 @@ func TestServerStopBoundedTeardown(t *testing.T) {
 			start := time.Now()
 			out, code := e.run("pat", options...)
 			elapsed := time.Since(start)
-			if elapsed > 3*time.Second || reads.Load() != 0 {
+			if elapsed > 2*grace+4*time.Second || reads.Load() != 0 {
 				t.Fatalf("elapsed=%s reads=%d code=%d: %s", elapsed, reads.Load(), code, out)
 			}
 			if command == "dispatch" && !strings.Contains(out, "closed by the server (superseded); stopped its command") {
@@ -247,7 +251,7 @@ func TestServerStopBoundedTeardown(t *testing.T) {
 				t.Fatal(code, out)
 			}
 			if mode == "ignore-pipe" {
-				if code != 128+int(syscall.SIGKILL) || elapsed < 150*time.Millisecond {
+				if code != 128+int(syscall.SIGKILL) || elapsed < grace {
 					t.Fatalf("code=%d elapsed=%s: %s", code, elapsed, out)
 				}
 				data, err := os.ReadFile(filepath.Join(dir, "ready"))
@@ -276,7 +280,7 @@ func TestServerStopBoundedTeardown(t *testing.T) {
 				}
 			} else {
 				waitFor(t, func() bool { return !processRunning(pid) })
-				if elapsed < 150*time.Millisecond {
+				if elapsed < grace {
 					t.Fatalf("did not allow grace: %s", elapsed)
 				}
 			}
@@ -290,7 +294,7 @@ func TestServerStopBoundedTeardown(t *testing.T) {
 func TestDispatchServerStopFailureAccounting(t *testing.T) {
 	for _, reason := range []string{flow.CloseSuperseded, flow.CloseReleased, flow.CloseLeaseExpired} {
 		t.Run(reason, func(t *testing.T) {
-			t.Cleanup(cli.SetServerStopGrace(150 * time.Millisecond))
+			t.Cleanup(cli.SetServerStopGrace(2 * time.Second))
 			e := newBriefEnv(t)
 			dir := t.TempDir()
 			cleanupStopHelpers(t, dir)
@@ -502,7 +506,7 @@ func TestRunNonStoppingClosureReasons(t *testing.T) {
 }
 
 func TestDispatchServerStopDrain(t *testing.T) {
-	t.Cleanup(cli.SetServerStopGrace(150 * time.Millisecond))
+	t.Cleanup(cli.SetServerStopGrace(2 * time.Second))
 	e := newBriefEnv(t)
 	dir := t.TempDir()
 	cleanupStopHelpers(t, dir)
@@ -527,4 +531,51 @@ func TestDispatchServerStopDrain(t *testing.T) {
 	if code != 0 || reads.Load() != 0 || !strings.Contains(out, "closed by the server (superseded); stopped its command") || !strings.Contains(out, "stopping; waiting for 1 running runs") {
 		t.Fatal(code, reads.Load(), out)
 	}
+}
+
+func TestSuccessfulCommandInheritedOutput(t *testing.T) {
+	for _, command := range []string{"run", "dispatch"} {
+		t.Run(command, func(t *testing.T) {
+			t.Cleanup(cli.SetServerStopGrace(50 * time.Millisecond))
+			e := newBriefEnv(t)
+			dir := t.TempDir()
+			cleanupStopHelpers(t, dir)
+			script := `echo example > "$METRONOME_BRANCH_FILE"; sleep 30 & echo $! > "$1"`
+			args := []string{command, "--runner", "example"}
+			if command == "dispatch" {
+				// Success between failures must reset the ordinary failure count.
+				script = `if [ "$METRONOME_RUN_ID" != R3 ]; then exit 1; fi; ` + script
+				args = append(args, "--idle", "1ms", "--max-failures", "3")
+			}
+			args = append(args, "--", "sh", "-c", script, "runner", filepath.Join(dir, "descendant"))
+			out, code := e.run("pat", args...)
+			if !strings.Contains(out, "output drain timed out; closed inherited output pipes") ||
+				strings.Contains(out, "WaitDelay") || strings.Contains(out, "failed (submitted") {
+				t.Fatal(code, out)
+			}
+			if command == "run" {
+				if code != 0 || !strings.Contains(out, "submitted") {
+					t.Fatal(code, out)
+				}
+			} else if code != 1 || !strings.Contains(out, "last: R6 (") || !strings.Contains(out, "after 3 consecutive failed runs") {
+				t.Fatal(code, out)
+			}
+		})
+	}
+}
+
+func TestCleanupStopHelpersShellPID(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	t.Run("cleanup", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "descendant"), []byte(fmt.Sprintf("%d\n", cmd.Process.Pid)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cleanupStopHelpers(t, dir)
+	})
+	waitFor(t, func() bool { return !processRunning(cmd.Process.Pid) })
 }
