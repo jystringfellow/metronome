@@ -439,7 +439,7 @@ func TestPRApprovedRefusesAIReviewer(t *testing.T) {
 	if err != nil || len(after) != len(before) {
 		t.Fatalf("event count changed from %d to %d: %v", len(before), len(after), err)
 	}
-	h.ok(h.eng.PRApproved(ctx(), "github", "", claim.SliceID, head, "pat"))
+	h.ok(h.eng.PRApproved(ctx(), "github", "", claim.SliceID, head, "rev"))
 	if sl := h.slice(claim.SliceID); sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != head {
 		t.Fatal(sl.Status, sl.PR)
 	}

@@ -275,7 +275,8 @@ for chart checks and image upgrades.
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
   `required_ai_reviewers` lists GitHub logins expected to review the current head. Like `trusted_bots`, it
   trims whitespace, lowercases logins, and strips `[bot]`. It grants no rework trust: add a login to
-  `trusted_bots` for that. Reviews from either list never approve a slice. The empty default turns the
+  `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
+  `merge.approvers` delegate on a plan-confirmed `merge.auto_tiers` tier. The empty default turns the
   human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
   `ready_requires` governs non-terminal [team notices](team-notify.md) for this workstream. `checks`
   (default) adds no activity requirement; `complete_activity` requires a complete read of current-head
@@ -328,6 +329,40 @@ for chart checks and image upgrades.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.
+  `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
+  `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
+  sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
+  settings: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and single
+  hyphens between alphanumeric groups (no leading, trailing or consecutive hyphens). There is no GitHub account-existence
+  lookup. A syntactically valid misspelling simply never matches.
+  `auto_merge_delay` is a positive whole-second Go duration from `1s` through `168h`, default `10m0s`,
+  stored canonically. It is separate from the conflict `hold_timeout` above.
+  All three keys inherit independently from `workstream_defaults.merge`. Explicit `[]` pins empty lists;
+  omitted keys inherit. Use `--inherit merge.auto_tiers,merge.approvers,merge.auto_merge_delay` to clear pins.
+  Only workstream owners and instance operators may change them; run tokens are refused.
+  For example, `metronome workstream set team --auto-tiers 0,1 --merge-approvers 'example[bot]'
+  --auto-merge-delay 10m` corresponds to `POST /v1/workstreams/team/merge` with
+  `{"auto_tiers":[0,1],"approvers":["example[bot]"],"auto_merge_delay":"10m"}`.
+  Empty CLI list arguments (`--auto-tiers '' --merge-approvers ''`) pin empty lists.
+
+  Delegation requires a plan-confirmed tier: both human plan approval and `plan_gate` automatic approval
+  count, send-back clears confirmation, and adopted PRs remain unconfirmed and manual. Thus a plan gate
+  with `human_from_tier: 2` composes with `auto_tiers: [0,1]`. Configured approvers may overlap trusted bots
+  and required AI reviewers; they override `CanApprove` only for approval eligibility on these tiers.
+  Rework trust and required-review gating remain intact: before recording delegate approval or raising
+  a merge ask, the poller requires complete current-head required AI reviews and no unresolved threads
+  opened by those reviewers. Missing, stale or unread evidence cannot satisfy that gate.
+  Slice named approvers still restrict eligibility.
+  Human evidence requires a GitHub User with verified repository write, maintain or admin access;
+  delegate evidence requires an eligible configured identity. Other accepted approvals are unverified.
+  On non-auto or unconfirmed tiers a listed User must pass `CanApprove` and the write permission check;
+  listed bots or unverified listed Users cannot delegate there.
+
+  With empty `merge.approvers`, `merge.auto_tiers` still requires a write-access human approval and only
+  skips the merge click once automated execution arrives. Unset settings preserve current manual
+  `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
+  Interim: this slice stores policy and approval evidence; hold lifecycle and automated execution come
+  in later slices, so all merges still require a person's action. Existing checks and review gates remain.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
@@ -336,6 +371,9 @@ for chart checks and image upgrades.
 - `plan_gate`: optional plan approval policy, for example `{"approval":"human_from_tier","human_from_tier":2}`.
   `approval` can also be `always` or `never`; omit `human_from_tier` for those modes. With
   `human_from_tier` approval, the tier must be 1–3. Omitting `plan_gate` leaves the existing override alone.
+  Automatic approval establishes `PlanConfirmedTier` for `merge.auto_tiers` just like human approval;
+  `human_from_tier: 2` can compose with `merge.auto_tiers: [0,1]`. Send-back clears confirmation and
+  adoption never establishes it. The other execution, review and release gates still apply.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

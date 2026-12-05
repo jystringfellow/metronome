@@ -350,6 +350,47 @@ func TestIdlePlanningRefreshAfterSendBack(t *testing.T) {
 	})
 }
 
+func TestPlanningRefreshDoesNotRestoreMergeTierConfirmation(t *testing.T) {
+	h := newHarness(t, nil)
+	items := sourceItems(1)
+	items[0].PredictedTier = new(1)
+	h.intake(items...)
+	tiers, approvers := []int{1}, []string{"team"}
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &approvers}))
+	proposeWithToken(h, claimGatePlan(h))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+	if !h.item("I1").PlanConfirmedTier {
+		t.Fatal("approved plan has no tier confirmation")
+	}
+	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Revise criteria"))
+	items[0].Intent = "Updated intent"
+	items[0].Criteria = []string{"Updated criterion"}
+	wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+	check := func(confirmed bool) {
+		t.Helper()
+		h.eng.View(func(s *flow.State) {
+			it, ws := s.Items["I1"], s.Workstreams["default"]
+			kind, allowed := ws.MergeSettings().ApprovalKind(*it, ws.ReviewSettings(), nil, "team[bot]", "Bot", false)
+			if it.PlanConfirmedTier != confirmed || !it.SendBackReasonStale || allowed != confirmed || confirmed && kind != "delegate" {
+				t.Fatalf("confirmation=%v stale=%v kind=%q allowed=%v, want confirmation=%v", it.PlanConfirmedTier, it.SendBackReasonStale, kind, allowed, confirmed)
+			}
+		})
+	}
+	check(false)
+	h.eng = h.reload()
+	check(false)
+	h.ok(h.eng.SetPlanGate(ctx(), "operator", "", "default", flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}))
+	proposeWithToken(h, claimGatePlan(h))
+	// A sent-back plan requires human approval even with an automatic plan gate.
+	if h.item("I1").PlanConfirmedTier {
+		t.Fatal("proposal restored confirmation before approval")
+	}
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+	check(true)
+	h.eng = h.reload()
+	check(true)
+}
+
 func TestPlanningRefreshExclusions(t *testing.T) {
 	for _, scenario := range []string{"run", "proposal", "ask", "approved", "foreign"} {
 		t.Run(scenario, func(t *testing.T) {

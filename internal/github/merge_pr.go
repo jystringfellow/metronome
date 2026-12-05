@@ -10,11 +10,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jystringfellow/metronome/internal/flow"
 )
 
 type MergeTarget struct {
 	Host, Repo, Head string
 	Number           int
+	Delegates        []string
 	Approvers        []string
 	RequiredAI       []string
 }
@@ -154,20 +157,27 @@ func (g GH) manualMergeReviews(ctx context.Context, target MergeTarget, snap *Sn
 		people[review.Author.Login] = review.Author.Person
 		reviews = append(reviews, review.verdict())
 	}
-	count := 0
+	peopleCount := 0
+	eligible := false
 	for _, review := range latestVerdicts(reviews, nil) {
 		if review.State == ReviewChangesRequested {
 			return errors.New("a reviewer has requested changes")
 		}
 		if review.State == ReviewApproved && review.CommitSHA == snap.HeadSHA && people[review.Author] {
-			count++
+			peopleCount++
 		}
 	}
+
 	snap.Reviews = reviews
 	if blocker := snap.reviewBlocker(target.Approvers); blocker != "" {
 		return errors.New(blocker)
 	}
-	if count < max(1, requiredApprovals) {
+	for _, review := range latestVerdicts(reviews, target.Approvers) {
+		if review.State == ReviewApproved && review.CommitSHA == snap.HeadSHA && (people[review.Author] || slices.Contains(target.Delegates, flow.NormalizeBotLogin(review.Author))) {
+			eligible = true
+		}
+	}
+	if peopleCount < requiredApprovals || !eligible {
 		return errors.New("not enough current-head approvals")
 	}
 	for _, login := range target.RequiredAI {

@@ -31,8 +31,8 @@ type env struct {
 
 func TestWorkstreamInheritCLI(t *testing.T) {
 	env := newEnv(t)
-	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                PLAN GATE\n" +
-		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s  always\n"
+	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                                                                PLAN GATE\n" +
+		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s,auto_tiers=[],approvers=,auto_merge_delay=10m0s  always\n"
 	if text := env.ok("operator", "workstream", "list"); text != wantText {
 		t.Fatalf("workstream list = %q", text)
 	}

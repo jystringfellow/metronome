@@ -34,7 +34,7 @@ type HumanReviewEvaluation struct {
 	Err         error
 }
 
-func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error)) HumanReviewEvaluation {
+func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) HumanReviewEvaluation {
 	var result HumanReviewEvaluation
 	if snap == nil || snap.State != PROpen || sl.Status != flow.SliceInReview ||
 		!sl.MatchesPR(snap.Repo, snap.Number) || snap.HeadSHA == "" || sl.PR.HeadSHA != snap.HeadSHA {
@@ -80,7 +80,7 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 		}
 	}
 	if err == nil {
-		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite)
+		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite, items...)
 	}
 	if err != nil {
 		result.Err = err
@@ -96,12 +96,20 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 	return result
 }
 
-func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
+func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) (*Action, []string, []SkippedCommand, error) {
 	action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
 	if action != nil || err != nil {
 		return action, notes, skipped, err
 	}
-	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
+	var item flow.Item
+	if len(items) > 0 {
+		item = items[0]
+	}
+	enrichReviewAuthors(snap, activity)
+	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts, approvalPolicy{
+		item: item, merge: merge, review: settings, canWrite: canWrite,
+		requiredReviewReady: HumanReviewReadiness(settings, merge, snap, &ActivityRead{Activity: activity, stage: readFull}).Readiness == ReadinessReady,
+	})
 	notes = append(notes, verdictNotes...)
 	for _, verdict := range actions {
 		if verdict.Event == "approved" {
@@ -343,4 +351,19 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 		return reviewNotReady("PR is not ready for review alone")
 	}
 	return HumanReviewResult{Readiness: ReadinessReady}
+}
+
+// Only head-matched activity can supply account type for snapshot verdicts.
+func enrichReviewAuthors(snap *Snapshot, activity *Activity) {
+	if activity == nil || activity.HeadSHA != snap.HeadSHA {
+		return
+	}
+	snap.Reviews = slices.Clone(snap.Reviews)
+	for i := range snap.Reviews {
+		for _, body := range activity.ReviewBodies {
+			if body.ID == snap.Reviews[i].ID && body.Author.Login == snap.Reviews[i].Author && body.CommitSHA == snap.Reviews[i].CommitSHA {
+				snap.Reviews[i].AuthorPerson, snap.Reviews[i].AuthorBot = body.Author.Person, body.Author.Bot
+			}
+		}
+	}
 }

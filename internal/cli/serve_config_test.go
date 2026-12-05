@@ -306,6 +306,10 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		}
 		var inherited []string
 		for field := range want.Sources {
+			if slices.Contains([]string{"merge.auto_tiers", "merge.approvers", "merge.auto_merge_delay"}, field) {
+				want.Sources[field] = flow.SettingSourceBuiltIn
+				continue
+			}
 			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "review.hold_ask_after", "merge.on_conflict", "merge.land_older_first", "merge.hold_timeout", "plan_gate.approval", "limits.execute"}, field) {
 				want.Sources[field] = flow.SettingSourceWorkstream
 			} else {
@@ -2267,7 +2271,7 @@ func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
 		}
 		text := e.ok("operator", "board", "--json")
 		var cliBoard api.Board
-		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || cliBoard.Workstreams[0].Merge != board.Workstreams[0].Merge {
+		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || !reflect.DeepEqual(cliBoard.Workstreams[0].Merge, board.Workstreams[0].Merge) {
 			t.Fatalf("CLI board differs from API: %s, %v", text, err)
 		}
 	}

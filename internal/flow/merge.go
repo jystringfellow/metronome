@@ -25,16 +25,19 @@ const (
 )
 
 type MergeSettings struct {
-	OnConflict         string `json:"on_conflict"`
-	OnBehind           string `json:"on_behind"`
-	OnRedAfterApproval string `json:"on_red_after_approval"`
-	UpdateBehind       string `json:"update_behind"`
-	LandOlderFirst     bool   `json:"land_older_first"`
-	HoldTimeout        string `json:"hold_timeout"`
+	AutoTiers          []int    `json:"auto_tiers"`
+	Approvers          []string `json:"approvers"`
+	AutoMergeDelay     string   `json:"auto_merge_delay"`
+	OnConflict         string   `json:"on_conflict"`
+	OnBehind           string   `json:"on_behind"`
+	OnRedAfterApproval string   `json:"on_red_after_approval"`
+	UpdateBehind       string   `json:"update_behind"`
+	LandOlderFirst     bool     `json:"land_older_first"`
+	HoldTimeout        string   `json:"hold_timeout"`
 }
 
 func DefaultMergeSettings() MergeSettings {
-	return MergeSettings{OnConflict: "rework", OnBehind: "update", OnRedAfterApproval: "rerun_then_rework", UpdateBehind: "approved", HoldTimeout: defaultMergeHoldTimeout.String()}
+	return MergeSettings{AutoTiers: []int{}, Approvers: []string{}, AutoMergeDelay: "10m0s", OnConflict: "rework", OnBehind: "update", OnRedAfterApproval: "rerun_then_rework", UpdateBehind: "approved", HoldTimeout: defaultMergeHoldTimeout.String()}
 }
 
 func (s MergeSettings) HoldTimeoutDuration() time.Duration {
@@ -47,6 +50,12 @@ func (s MergeSettings) HoldTimeoutDuration() time.Duration {
 
 func (s MergeSettings) Normalized() MergeSettings {
 	defaults := DefaultMergeSettings()
+	if s.AutoTiers == nil {
+		s.AutoTiers = []int{}
+	}
+	if s.Approvers == nil {
+		s.Approvers = []string{}
+	}
 	if s.OnConflict == "" {
 		s.OnConflict = defaults.OnConflict
 	}
@@ -62,20 +71,26 @@ func (s MergeSettings) Normalized() MergeSettings {
 	if s.HoldTimeout == "" {
 		s.HoldTimeout = defaults.HoldTimeout
 	}
-	return s
+	if s.AutoMergeDelay == "" {
+		s.AutoMergeDelay = defaults.AutoMergeDelay
+	}
+	return s.clone()
 }
 
 func (ws Workstream) MergeSettings() MergeSettings {
-	return resolveSettings(mergeFields, DefaultMergeSettings(), ws.settingDefaults().Merge, ws.OwnMerge)
+	return resolveSettings(mergeFields, DefaultMergeSettings(), ws.settingDefaults().Merge, ws.OwnMerge).clone()
 }
 
 type PartialMergeSettings struct {
-	OnConflict         *string `json:"on_conflict,omitempty"`
-	OnBehind           *string `json:"on_behind,omitempty"`
-	OnRedAfterApproval *string `json:"on_red_after_approval,omitempty"`
-	UpdateBehind       *string `json:"update_behind,omitempty"`
-	LandOlderFirst     *bool   `json:"land_older_first,omitempty"`
-	HoldTimeout        *string `json:"hold_timeout,omitempty"`
+	AutoTiers          *[]int    `json:"auto_tiers,omitempty"`
+	Approvers          *[]string `json:"approvers,omitempty"`
+	AutoMergeDelay     *string   `json:"auto_merge_delay,omitempty"`
+	OnConflict         *string   `json:"on_conflict,omitempty"`
+	OnBehind           *string   `json:"on_behind,omitempty"`
+	OnRedAfterApproval *string   `json:"on_red_after_approval,omitempty"`
+	UpdateBehind       *string   `json:"update_behind,omitempty"`
+	LandOlderFirst     *bool     `json:"land_older_first,omitempty"`
+	HoldTimeout        *string   `json:"hold_timeout,omitempty"`
 }
 
 func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, error) {
@@ -85,6 +100,38 @@ func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, erro
 }
 
 func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validation.Issues, path string) MergeSettings {
+	settings = settings.clone()
+	if p.AutoTiers != nil {
+		tiers := slices.Clone(*p.AutoTiers)
+		if tiers == nil {
+			tiers = []int{}
+		}
+		for i, tier := range tiers {
+			if tier < 0 || tier > 3 {
+				if issues.Add(validation.Path(validation.Path(path, "auto_tiers"), i), fail(CodeInvalid, "auto_tiers must contain tiers 0..3")) {
+					return settings
+				}
+			}
+		}
+		slices.Sort(tiers)
+		settings.AutoTiers = slices.Compact(tiers)
+	}
+	if p.Approvers != nil {
+		settings.Approvers = normalizeLogins(*p.Approvers, true, issues.Scope(validation.Path(path, "approvers"), ""), true)
+		if issues.Stopped() {
+			return settings
+		}
+	}
+	if p.AutoMergeDelay != nil {
+		duration, err := time.ParseDuration(*p.AutoMergeDelay)
+		if err != nil || duration < time.Second || duration > 168*time.Hour || duration%time.Second != 0 {
+			if issues.Add(validation.Path(path, "auto_merge_delay"), fail(CodeInvalid, "invalid auto_merge_delay: must be a whole-second duration from 1s to 168h")) {
+				return settings
+			}
+		} else {
+			settings.AutoMergeDelay = duration.String()
+		}
+	}
 	if p.OnConflict != nil {
 		settings.OnConflict = *p.OnConflict
 	}
@@ -401,6 +448,40 @@ func (d *decider) withdrawApproval(sl *Slice, headSHA string) {
 	if releasing {
 		d.fillReleaseSlot(sl.Workstream)
 	}
+}
+
+func (s MergeSettings) clone() MergeSettings {
+	s.AutoTiers = slices.Clone(s.AutoTiers)
+	s.Approvers = slices.Clone(s.Approvers)
+	return s
+}
+
+func (s MergeSettings) ApproverMatches(login string) bool {
+	return slices.Contains(s.Approvers, NormalizeBotLogin(login))
+}
+
+func (s MergeSettings) AutoTierAllowed(tier int) bool {
+	return slices.Contains(s.AutoTiers, tier)
+}
+
+// ApprovalKind evaluates evidence without granting delegation on an unconfirmed tier.
+// An empty kind is legacy, unverified evidence; allowed distinguishes it from refusal.
+func (s MergeSettings) ApprovalKind(it Item, review ReviewSettings, approvers []string, login, authorType string, canWrite bool) (kind string, allowed bool) {
+	if len(approvers) > 0 && !slices.Contains(approvers, login) {
+		return "", false
+	}
+	listed := s.ApproverMatches(login)
+	delegate := listed && it.PlanConfirmedTier && s.AutoTierAllowed(it.ConfirmedTier)
+	if review.CanApprove(login) && authorType == "User" && canWrite {
+		return "human", true
+	}
+	if delegate {
+		return "delegate", true
+	}
+	if listed || !review.CanApprove(login) {
+		return "", false
+	}
+	return "", true
 }
 
 // ClearConflictRework records a fix outside a run without asserting checks or review readiness.

@@ -299,6 +299,7 @@ type checksCompleted struct {
 }
 
 type prApproved struct {
+	Kind        string `json:"approved_kind,omitempty"`
 	SliceID     string `json:"slice_id"`
 	HeadSHA     string `json:"head_sha"`
 	By          string `json:"by"`
@@ -420,6 +421,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.ConfirmedTier, it.PredictedTier, it.Front = ItemExecuting, p.ConfirmedTier, p.ConfirmedTier, false
 		it.tierConfirmed = !it.TierDefaulted && !p.TierDefaulted
+		it.PlanConfirmedTier = false
 		it.PlanApprovedBy = ""
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		it.Slices = append(it.Slices, p.SliceID)
@@ -776,6 +778,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
 		it.PlanApprovedBy = e.Actor
+		it.PlanConfirmedTier = true
 		it.ApprovedRevision = it.ProposalRevision
 		it.ApprovalOverrides = p.Overrides
 		it.Decisions = answerDecisions(it.ProposalDecisions, p.Overrides, e.Actor, e.At)
@@ -885,6 +888,7 @@ func (s *State) apply(e Event) error {
 		it.Slices = []string{}
 		it.Status, it.HoldsPlan, it.ConfirmedTier = ItemPlanning, true, 0
 		it.tierConfirmed = false
+		it.PlanConfirmedTier = false
 		it.AutoApproval, it.PlanApprovedBy = nil, ""
 		it.ApprovedRevision, it.DecisionRevision = 0, 0
 		it.ApprovalOverrides = nil
@@ -1365,6 +1369,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
+		sl.PR.ApprovedKind = p.Kind
 		sl.PR.approvedAt = e.At
 		sl.endReworkCycle(false)
 		if sl.CommandTracking != nil {
@@ -1430,10 +1435,10 @@ func (s *State) apply(e Event) error {
 			}
 			sl.clearKeptApproval()
 			if p.Reason == ResumeChecksFailedAfterApproval && sl.PR.ApprovedSHA != "" {
-				sl.keptApproval = keptApproval{Head: sl.PR.ApprovedSHA, By: sl.PR.ApprovedBy}
+				sl.keptApproval = keptApproval{Head: sl.PR.ApprovedSHA, By: sl.PR.ApprovedBy, Kind: sl.PR.ApprovedKind}
 				sl.ReworkEvent = e.ID
 			}
-			sl.PR.ApprovedSHA, sl.PR.ApprovedBy = "", ""
+			sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
 			sl.PR.approvedAt = time.Time{}
 			sl.startReworkCycle()
 			sl.Status, sl.Rework = SliceQueued, true
