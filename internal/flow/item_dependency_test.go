@@ -558,9 +558,11 @@ func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
 	for _, scenario := range []struct {
 		name        string
 		claimedOnce bool
+		dropClaim   bool
 	}{
 		{name: "unclaimed slice can be amended"},
-		{name: "dropping a claim does not make the slice replaceable", claimedOnce: true},
+		{name: "an active claim cannot be amended", claimedOnce: true},
+		{name: "dropping a claim does not make the slice replaceable", claimedOnce: true, dropClaim: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			h := newHarness(t, nil)
@@ -579,18 +581,30 @@ func TestSliceItemDependencyCorrectionThroughApprovedAmend(t *testing.T) {
 			if view := itemDependencyView(h, "I1.2"); len(view.ItemDependencies) != 0 || len(view.WaitsOn) != 0 || h.item("I2").Status != flow.ItemReleasing {
 				t.Fatalf("fixture needs a merged sibling and only a prose dependency on an unreleased item: %+v", view)
 			}
+			var activeRun string
 			if scenario.claimedOnce {
 				claimed, ok := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "pat", "", "laptop", "", "I1.2")))
 				if !ok {
 					t.Fatal("prose must not block the claim")
 				}
-				h.ok(h.eng.ReleaseRun(ctx(), "pat", "", claimed.RunID))
+				if scenario.dropClaim {
+					h.ok(h.eng.ReleaseRun(ctx(), "pat", "", claimed.RunID))
+				} else {
+					activeRun = claimed.RunID
+					brief := api.ExecutionBrief(claimed, itemDependencyView(h, claimed.SliceID), []flow.Slice{h.slice("I1.1")}, h.item("I1"), h.history(claimed.RunID))
+					if len(brief.Slice.ItemDependencies) != 0 || len(brief.Slice.After) != 1 || brief.Slice.After[0].Status != flow.SliceMerged {
+						t.Fatalf("expected the merged sibling but no structured item dependency in the claim brief: %+v", brief.Slice)
+					}
+				}
 			}
 			decideAmend(h, "", 1, "ACME-2")
 			if scenario.claimedOnce {
 				h.eng = h.reload()
 				if h.item("I1").Amend != nil || len(itemDependencyView(h, "I1.2").ItemDependencies) != 0 {
 					t.Fatal("an answer change must not rewrite the prerequisites of a previously claimed slice")
+				}
+				if run := h.slice("I1.2").RunID; run != activeRun {
+					t.Fatalf("an answer change replaced or cleared the claim: got %q, want %q", run, activeRun)
 				}
 				return
 			}

@@ -276,11 +276,17 @@ func TestSlackDigestRechecksInboxBeforePost(t *testing.T) {
 func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 	for _, fault := range []string{"reject", "lost ack", "lost ack and read"} {
 		t.Run(fault, func(t *testing.T) {
-			f := newAskFixture(t)
+			storage, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "events.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer storage.Close()
+			f := newAskFixtureWithStore(t, storage)
 			basis := f.digest(digestTestPerson, "1h")
 			f.digestAsk("I1", "open ask", "")
 			f.st.digestFault = fault
 			f.now = f.now.Add(time.Hour)
+			before, watch := f.eng.LastSeq(), f.eng.Changed()
 			counts := f.deliver()
 			wantPending := 1
 			if fault == "lost ack" {
@@ -289,9 +295,13 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 			if counts.Posted != 1 || counts.Pending != wantPending {
 				t.Fatalf("unexpected initial round: %+v", counts)
 			}
+			if wantPending != 0 && (f.eng.LastSeq() != before || f.eng.Changed() != watch) {
+				t.Fatal("unconfirmed receipt advanced the projection")
+			}
 			var wantKey flow.SlackDigestKey
 			if fault == "reject" {
 				wantKey = f.digest(digestTestPerson, "4h")
+				before, watch = f.eng.LastSeq(), f.eng.Changed()
 				f.now = f.now.Add(4 * time.Hour)
 				if pending := f.deliver(); pending.Pending != 1 || len(f.fake.writes) != 1 {
 					t.Fatalf("posted newer basis while original receipt pending: %+v, %+v", pending, f.fake.writes)
@@ -309,6 +319,14 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 			if retried := f.deliver(); retried.Pending != 0 || len(f.fake.writes) != 1 {
 				t.Fatalf("retry reposted or failed to confirm receipt: %+v, %+v", retried, f.fake.writes)
 			}
+			if seq := f.eng.LastSeq(); seq != before+1 {
+				t.Fatalf("expected exactly one projection advance: before=%d after=%d", before, seq)
+			}
+			select {
+			case <-watch:
+			default:
+				t.Fatal("confirmed receipt did not notify watchers")
+			}
 			if fault != "reject" && len(f.st.digestAttempts) != 1 {
 				t.Fatalf("retried a committed digest: %+v", f.st.digestAttempts)
 			}
@@ -318,6 +336,10 @@ func TestSlackDigestPendingRetriesOnlyOriginalReceipt(t *testing.T) {
 				if err := json.Unmarshal(event.Data, &got); err != nil || got != want || event.ID != basis.RequestID()+"/0" {
 					t.Fatalf("changed pending receipt: %s %+v (%v)", event.ID, got, err)
 				}
+			}
+			watch = f.eng.Changed()
+			if result := f.must(f.eng.RecordSlackDigestSent(t.Context(), want)); !result.Duplicate || f.eng.Changed() != watch {
+				t.Fatal("an acknowledged receipt retry projected or notified again")
 			}
 			f.restart()
 			var receipts int

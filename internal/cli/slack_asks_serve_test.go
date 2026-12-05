@@ -202,6 +202,11 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		t.Cleanup(stop)
 		select {
 		case address := <-started:
+			probe := api.Client{BaseURL: address}
+			waitFor(t, func() bool {
+				var readiness struct{ Status string }
+				return probe.Get(serveCtx, "/readyz", &readiness) == nil && readiness.Status == "ready"
+			})
 			return address, stop
 		case <-serveCtx.Done():
 			t.Fatal(log.String())
@@ -244,6 +249,9 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 	}
 	assertSkips()
+	if err := client.Get(serveCtx, "/v1/events", &eventFeed); err != nil || strings.Count(string(eventFeed), "redacted-slack-") != 7 {
+		t.Fatalf("completed Slack round did not leave exactly the seven eligible receipts: %v", err)
+	}
 	mu.Lock()
 	initialPosts := len(messages)
 	initialText := strings.Join(messages, "\n")
@@ -252,8 +260,10 @@ func TestServeConfigSlackAsks(t *testing.T) {
 	if initialPosts != 7 || reviewPosts != 1 {
 		t.Fatalf("expected one post per eligible flag including AskReview, got %d posts and %d reviews", initialPosts, reviewPosts)
 	}
-	if strings.Contains(initialText, "ACME-4") {
-		t.Fatal("posted for a generic review wait without an ask flag")
+	for _, ref := range []string{"ACME-3", "ACME-4"} {
+		if strings.Contains(initialText, ref) {
+			t.Fatalf("unexpected Slack post for %s", ref)
+		}
 	}
 	var settingsRequests int
 	settingsHTTP := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

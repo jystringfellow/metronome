@@ -629,9 +629,10 @@ only if its `basis_seq` still matches the current schedule. Wait a full interval
 inboxes do not send or advance the basis. A digest covers open, unexpired asks from all workstreams, oldest
 first, with no more than 20 ask lines and 3,500 escaped UTF-8 bytes including an overflow count and
 `board_url` link. There are no digest edits, separate reminders or catch-up bursts. Receipts store only
-person, basis sequence, channel, timestamp, listed and
-overflow counts. No individual ask or notify-command receipt is written. After a Slack acknowledgement,
-retry recording the exact receipt under `slack-digest:<person>:<basis_seq>`, not posting another message.
+person, basis sequence, channel, timestamp, and listed and overflow counts. No individual ask or
+notify-command receipt is written. After a Slack acknowledgement, retry recording the exact receipt under
+`slack-digest:<person>:<basis_seq>`. While it is pending, do not post another digest for that person, even
+if a newer schedule is due.
 A lost Slack response or crash before a durable receipt can repeat a digest. Reconcile ambiguous receipt
 appends against the stored log before validating a new write or ticking.
 Until the receipt is proven present or absent, suppress sends and writes, including proposal posts and

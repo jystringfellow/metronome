@@ -50,8 +50,37 @@ func TestPersonalSlackSettingsAuthAndReplay(t *testing.T) {
 		Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome",
 		Mapping: oidc.Mapping{Claim: "email", Domain: "example.com", RequireEmailVerified: true},
 	}}})
-	service.Ready(eng, st)
 	const read, write = "/v1/me/settings", "/v1/me/settings/notify-slack"
+	t.Run("liveness does not imply digest readiness", func(t *testing.T) {
+		service.Bootstrap(eng, st)
+		before := eng.LastSeq()
+		for _, probe := range []struct {
+			method, path, body string
+			status             int
+		}{
+			{"GET", "/healthz", "", http.StatusOK},
+			{"GET", "/readyz", "", http.StatusServiceUnavailable},
+			{"GET", "/v1/board", "", http.StatusServiceUnavailable},
+			{"POST", "/v1/flags/F1/resolve", `{"answer":"Done"}`, http.StatusServiceUnavailable},
+			{"GET", read, "", http.StatusServiceUnavailable},
+			{"POST", write, `{"mode":"digest","every":"4h"}`, http.StatusServiceUnavailable},
+		} {
+			req := httptest.NewRequestWithContext(ctx, probe.method, probe.path, strings.NewReader(probe.body))
+			req.Header.Set("Authorization", "Bearer "+pat)
+			res := httptest.NewRecorder()
+			service.ServeHTTP(res, req)
+			if res.Code != probe.status {
+				t.Fatalf("%s %s: status %d, want %d: %s", probe.method, probe.path, res.Code, probe.status, res.Body)
+			}
+			if strings.HasPrefix(probe.path, "/v1/") && (res.Header().Get("Retry-After") != "1" || !strings.Contains(res.Body.String(), "metronome is starting")) {
+				t.Fatalf("%s %s did not return the startup response: %v %s", probe.method, probe.path, res.Header(), res.Body)
+			}
+		}
+		if eng.LastSeq() != before {
+			t.Fatal("an external request appended events during startup")
+		}
+	})
+	service.Ready(eng, st)
 	check := func(handler http.Handler, method, path, bearer, actor, key, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
