@@ -170,6 +170,8 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
           {!slice && item.status === 'planning' && !!item.proposal?.length && <Typography variant="body2">{proposalText(item)}</Typography>}
           {!slice && item.status === 'planning' && !plan && !item.proposal?.length && item.plan_resume &&
             <Typography variant="body2" color="text.secondary">{statusText(item.plan_resume)}</Typography>}
+          {!slice && item.send_back_reason_stale && (item.status === 'ready' || item.status === 'planning' && !plan && !item.proposal?.length) &&
+            <Typography variant="body2">Refreshed since send-back</Typography>}
           {!slice && item.status === 'shelved' && item.shelved_reason &&
             <Typography variant="body2" color="text.secondary">{statusText(item.shelved_reason)}</Typography>}
           {!!item.dependencies?.length && <Typography variant="body2" color="text.secondary">

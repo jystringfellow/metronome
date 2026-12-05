@@ -544,6 +544,30 @@ func TestBoardPageItemDetails(t *testing.T) {
 	page.waitFor(boardDialogSection("Details") + `?.querySelector('p')?.innerText === ` + strconv.Quote(details))
 }
 
+func TestBoardPageRefreshedSinceSendBack(t *testing.T) {
+	boardBrowserPath(t)
+	storage := store.NewMemory()
+	ctx := t.Context()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Original"}}
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "sam", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "pat"))
+	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "More detail"))
+	items[0].Intent = "Updated"
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/?workstream=default")
+	const card = `[data-key="item:I1:title"]`
+	page.waitFor(`document.querySelector(` + strconv.Quote(card) + `)?.textContent.includes('Refreshed since send-back')`)
+	page.click(card)
+	page.waitFor(boardDialogSection("Send-back") + `?.textContent.includes('More detail') && ` + boardDialogSection("Send-back") + `?.textContent.includes('Refreshed since send-back')`)
+}
+
 func TestBoardPagePlanGate(t *testing.T) {
 	boardBrowserPath(t)
 	handler, _ := observeBoardRequests(t, api.Handler(planGateFixture(t)))

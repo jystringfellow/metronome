@@ -200,9 +200,14 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Unknown | Add unclaimed items in source order when Ready has room and their item dependency refs are known. |
 | Ready | Update rank, title, intent, details, criteria, labels, PR references and `prs_complete`, `after` and `started`; apply owner changes on listed items; shelve items missing from the list or claimed elsewhere. |
 | Shelved | Apply owner changes on listed items, even if they stay shelved. Restore the same item ID when listed unclaimed, dependencies are known and Ready has room; record `item_unlisted` if a claimed shelved item disappears. |
-| Planning, executing, awaiting release, releasing | Apply owner changes on listed items without changing their runs; report a disappearance, foreign claim or changed PR references or `after`. |
+| Idle Planning | Refresh title, intent, details, criteria and labels on listed unclaimed items, including assigned or held items, without changing rank, PR references, `after`, `started` or `takeover`. Apply owner changes and report a disappearance, foreign claim or changed PR references or `after`. |
+| Planning with an open run, proposal, approved plan or open item ask; executing, awaiting release, releasing | Apply owner changes on listed items without changing their text or runs; report a disappearance, foreign claim or changed PR references or `after`. |
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
+
+Refreshing intent or criteria on a Ready, restored or idle Planning item marks any existing send-back
+reason stale (`send_back_reason_stale`). Other text changes do not. The reason stays recorded, and the
+marker stays set until a new send-back.
 
 Intake captures `takeover` on add or on the first Ready update that supplies it. Once captured, the assignee
 and state stay frozen until a restore, which replaces the snapshot or clears it if the source omits it.

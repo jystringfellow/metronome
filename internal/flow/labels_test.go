@@ -114,8 +114,8 @@ func TestIntakeUpdatesLabels(t *testing.T) {
 	}
 	h.ok(h.eng.StartPlan(ctx(), "pat", "", "", "I1"))
 	items[0].Labels = []string{"changed"}
-	wantEventTypes(t, h.intake(items...))
-	if !reflect.DeepEqual(h.item("I1").Labels, []string{"report"}) {
+	wantEventTypes(t, h.intake(items...), flow.EvItemUpdated)
+	if !reflect.DeepEqual(h.item("I1").Labels, []string{"changed"}) {
 		t.Fatal(h.item("I1"))
 	}
 }

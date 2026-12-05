@@ -378,6 +378,9 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 					d.note("%s (%s) is no longer in the source; shelved", it.Ref, it.ID)
 				}
 			case ItemPlanning, ItemExecuting, ItemAwaitingRelease, ItemReleasing:
+				if rank != 0 && bi.ClaimedBy == "" && d.s.canRefreshInPlanning(it) && (it.Title != bi.Title || it.Intent != bi.Intent || it.Details != bi.Details || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels)) {
+					d.emit(EvItemUpdated, itemUpdated{ItemID: it.ID, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Criteria: bi.Criteria, Labels: bi.Labels})
+				}
 				if rank != 0 && d.s.heldDependenciesChanged(it, bi.After, positions) {
 					d.note("%s (%s, %s): the source changed after; intake updates after only on Ready items; a person must decide", it.Ref, it.ID, it.Status)
 				}
