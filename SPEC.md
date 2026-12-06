@@ -796,7 +796,9 @@ Humans are a flag and an inbox, not a stage.
   Gaps and retry state are in memory, cleared on restart, without new flow events. Structured
   `LoopStatus.Gaps` on `GET /v1/board` is authoritative across loop states, with live-clock snapshot
   expiry even when stopped. Healthy summaries add only a bounded sanitized preview; the structured
-  list is sorted and capped at 100 without discarding suppression state.
+  list is sorted and capped at 100 without discarding suppression state. Both gap reasons and
+  summaries mask captured configured connector secrets, including short and file-supplied bearers.
+  Full secrets and token patterns are masked before short bearers, preserving existing redaction markers.
   Both legacy and staged notices include `title`, `author`, `author_is_bot`, `item_owner`, `source_owner`,
   and `head_sha`, empty or false when unknown. The title and author describe the PR; real `gh` bot logins
   such as `app/example-bot` are preserved, the bot flag also recognizes `[bot]` suffixes, and the missing-author
@@ -805,6 +807,19 @@ Humans are a flag and an inbox, not a stage.
   staged heads are validated. `stage` and `thread` remain staged-only.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
+  The notice command alone receives `METRONOME_NOTICE_STATE`, a private file containing instance-local
+  durable text (initially empty). Valid UTF-8 without NUL, at most 256 KiB, is preserved byte for byte;
+  atomic regular-file replacement is supported, and truncation clears state. Reads stay bound to the
+  original input directory if its pathname is replaced: valid unchanged original state succeeds, and
+  missing or invalid original state is refused regardless of replacement-directory contents. Changed state
+  commits with successful delivered receipts only after a successful round; valid gap/retry entries
+  do not produce receipts, and zero delivered entries commit neither receipts nor state. Invalid reports
+  retain prior state and apply no explicit delivery outcomes. Refusal preserves old state and valid receipts, reports failing
+  health without contents, and does not charge delivery retries. Known pre-commit failures discard new
+  state; pending staged receipts retry without state and are not durable until committed. Lost commit
+  acknowledgments may replay both receipts and state. Adapters must deduplicate by ID despite stale state.
+  HTTP event and record responses redact state; the local-only GET, raw store, backups and migrations retain
+  it. Never store credentials. `team_notice_state_updated` is forward-only once changed state commits.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list

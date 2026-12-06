@@ -595,7 +595,7 @@ func (a *app) serve(parent context.Context) (result error) {
 		return usagef("standby hold and drain delay must be nonnegative")
 	}
 	slackToken, slackAppToken, connectorSecrets := prepared.slackToken, prepared.slackAppToken, prepared.connectorSecrets
-	health := supervise.NewHealth(a.now, a.redact)
+	health := supervise.NewHealth(a.now, a.healthRedactor(connectorSecrets))
 	notionTokens := prepared.notionTokens
 	if len(connectorSecrets) != 0 {
 		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)

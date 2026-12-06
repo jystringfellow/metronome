@@ -27,6 +27,7 @@ var (
 	errTeamNotifyReads       = errors.New("could not read any candidate PRs")
 	errTeamNotifyEnded       = errors.New("could not record ended PRs")
 	errTeamNotifyRecord      = errors.New("could not record team notices; pending PRs can be offered again")
+	errTeamNoticeState       = errors.New("invalid team notice state; previous state retained")
 	teamDeliveryErrors       = deliveryErrors{
 		input:   errors.New("could not prepare team notice input"),
 		command: errors.New("team notify command failed"),
@@ -489,7 +490,7 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 		outcomes.summary = "no PRs to tell"
 		return nil, endErr
 	}
-	report, err := runTeamDelivery(ctx, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify, batch, issued)
+	report, state, stateErr, err := runTeamDelivery(ctx, local, local.secretFileEnv(local.inheritedEnviron()), cfg.TeamNotify, batch, issued)
 	if err != nil {
 		return carry, err
 	}
@@ -515,19 +516,37 @@ func tellTeamCandidates(ctx context.Context, local *app, cfg instance.Config, pa
 	record = filtered
 	outcomes.summary = fmt.Sprintf("told %d PR(s)", len(report.delivered))
 	if len(report.delivered) == 0 {
-		return retryCarry, endErr
+		return retryCarry, joinTeamErrors(endErr, stateErr)
 	}
 
+	if endErr == nil {
+		record.State = state
+	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := local.client.Post(commitCtx, teamNotifyPath+"/record", "", record, nil); err != nil {
 		if staged {
 			*pending = record.StageNotices
-			return retryCarry, errTeamNotifyRecord
+			return retryCarry, joinTeamErrors(errTeamNotifyRecord, stateErr, endErr)
 		}
-		return mergeTeamCarry(deliveredPRs, retryCarry), errTeamNotifyRecord
+		return mergeTeamCarry(deliveredPRs, retryCarry), joinTeamErrors(errTeamNotifyRecord, stateErr, endErr)
 	}
-	return retryCarry, endErr
+	return retryCarry, joinTeamErrors(endErr, stateErr)
+}
+
+func joinTeamErrors(errs ...error) error {
+	var result error
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if result == nil {
+			result = err
+		} else {
+			result = fmt.Errorf("%w; %w", result, err)
+		}
+	}
+	return result
 }
 
 type teamReviewReader struct {

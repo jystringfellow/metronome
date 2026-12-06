@@ -438,8 +438,11 @@ Each `gap` or `retry` value is exactly `{"reason":"…"}`. Reasons must be nonem
 valid UTF-8, 1–256 bytes, with no Unicode control characters. Duplicate or unknown fields, null,
 wrong types and malformed surrogate escapes are invalid. Trusted adapters **must supply safe-to-display
 reasons**: use a short explanation, never raw stdout/stderr, credentials, destinations, thread handles
-or changed paths. Known-token redaction and control stripping in health are defense in depth,
-not permission to include sensitive adapter data.
+or changed paths. Health masks captured configured connector bearers, including short bearers
+and values loaded from secret files, in both structured gap reasons and summaries. Full tokens
+and longer secrets are masked before short bearers; existing redaction markers remain intact. Known-token
+redaction and control stripping in health are defense in depth, not permission to include sensitive
+adapter data.
 
 A repo route gap suppresses the repo for 24 hours, using TTL only; a new PR head cannot clear it.
 A PR route gap suppresses that PR; a delivery gap suppresses only that notice ID, leaving another
@@ -476,6 +479,30 @@ is a last-round display and can be stale; use structured gaps for current expiry
 needed to consume the JSON surface.
 
 ## Rotation and replay
+
+The notice command (not the route command) receives `METRONOME_NOTICE_STATE`, a private 0600
+file in its 0700 input directory. It starts empty and holds the exact UTF-8 text from the last
+committed state update, shared across all team notice modes. State may contain tabs and newlines,
+but not NUL bytes, and is capped at 256 KiB. Replace the file atomically with a regular file in
+the same directory, or truncate it to clear the durable state. Missing files, symlinks, non-regular
+files and invalid or oversized text are refused. The runner reads the original directory even if
+its pathname has been replaced. A pathname swap alone is not a refusal: valid unchanged state in
+that original directory is accepted without a state update. Missing or invalid state there is refused,
+even if the replacement directory contains valid state; replacement-directory contents are never read.
+
+State commits alongside receipts only after a successful command and valid report, with no known
+round or record failure. In a mixed delivered/gap/retry report, only delivered entries produce
+receipts; valid gap/retry entries do not prevent that state update. Zero delivered entries skip
+`/record` entirely and cannot commit state. Invalid reports retain previous state and apply no
+explicit delivery outcomes. Unchanged state produces no state event. Refused state preserves the previous
+value, records valid receipts and marks loop health failing without exposing the state. A transient
+record failure leaves staged receipts pending in process memory; retry records receipts without state.
+Restart loses uncommitted pending receipts. State can therefore lag actual deliveries: deduplicate by
+notice ID even when state is stale. If a commit succeeded but its acknowledgment was lost, replay
+restores both committed receipts and state; an uncertain acknowledgment is not a known pre-commit failure.
+Never put credentials in state. HTTP event and record responses redact state updates, but the local-only
+state endpoint returns the value and raw events, backups and migrations retain it. The
+`team_notice_state_updated` event is forward-only, and is written only when changed state commits.
 
 The loop pages fresh eligible PRs by repo and PR number. Its cursor advances past fresh reads even
 when they fail or the PR is a draft. A count- or byte-truncated page resumes at the next entry; the

@@ -257,8 +257,8 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			outcomes.summary = "no PRs to tell" + suffix
 			return nil
 		}
-		report, err := runTeamDelivery(ctx, commandEnv, notify, batch, issued)
-		if err != nil {
+		report, state, stateErr, deliveryErr := runTeamDelivery(ctx, local, commandEnv, notify, batch, issued)
+		if deliveryErr != nil {
 			updated := map[string]bool{}
 			for _, notice := range batch.Notices {
 				retry := carry[notice.PR]
@@ -280,7 +280,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 					delete(carry, pr)
 				}
 			}
-			return err
+			return deliveryErr
 		}
 		// Explicit retries are retained by outcomes.pathCarry on the next round.
 		outcomes.delivery(report, batch, local.now().UTC())
@@ -297,13 +297,13 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		receipts = delivered
 		outcomes.summary = fmt.Sprintf("told %d team notice(s)", len(receipts)) + suffix
 		if len(receipts) == 0 {
-			return nil
+			return stateErr
 		}
-		if err := recordPathReceipts(ctx, local, receipts); err != nil {
+		if err := recordPathReceipts(ctx, local, receipts, state); err != nil {
 			pending = receipts
-			return err
+			return joinTeamErrors(err, stateErr)
 		}
-		return nil
+		return stateErr
 	}
 }
 
@@ -318,10 +318,14 @@ func compareTeamPRs(left, right string) int {
 	return cmp.Compare(leftIndex, rightIndex)
 }
 
-func recordPathReceipts(ctx context.Context, local *app, receipts []flow.TeamStageNotice) error {
+func recordPathReceipts(ctx context.Context, local *app, receipts []flow.TeamStageNotice, states ...*string) error {
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := local.client.Post(commitCtx, teamNotifyPath+"/record", "", api.TeamNotifyRecordRequest{StageNotices: receipts}, nil); err != nil {
+	record := api.TeamNotifyRecordRequest{StageNotices: receipts}
+	if len(states) != 0 {
+		record.State = states[0]
+	}
+	if err := local.client.Post(commitCtx, teamNotifyPath+"/record", "", record, nil); err != nil {
 		return errTeamNotifyRecord
 	}
 	return nil

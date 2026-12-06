@@ -7,6 +7,7 @@ import (
 	"io"
 	"unicode/utf8"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
 )
@@ -107,16 +108,21 @@ func parseTeamDeliveryReport(body []byte, issued map[string]bool, version int) (
 	return result, true
 }
 
-func runTeamDelivery(ctx context.Context, base []string, notify *instance.TeamNotify, batch teamNoticeBatch, issued map[string]bool) (teamDeliveryReport, error) {
+func runTeamDelivery(ctx context.Context, local *app, base []string, notify *instance.TeamNotify, batch teamNoticeBatch, issued map[string]bool) (teamDeliveryReport, *string, error, error) {
 	var report teamDeliveryReport
+	var response api.TeamNotifyStateResponse
+	if err := local.client.Get(ctx, teamNotifyPath+"/state", &response); err != nil {
+		return report, nil, nil, teamDeliveryErrors.input
+	}
+	state := noticeStateFile{initial: response.State, local: local}
 	version := 1
 	if notify.ThreadReports() {
 		version = 2
 	}
-	err := runReportCommand(ctx, base, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, teamDeliveryErrors, func(body []byte) bool {
+	err := runReportWithStart(ctx, base, notify.Command, "METRONOME_TEAM_NOTICES", "notices.json", batch, nil, teamDeliveryErrors, func(body []byte) bool {
 		var ok bool
 		report, ok = parseTeamDeliveryReport(body, issued, version)
 		return ok
-	})
-	return report, err
+	}, nil, &state)
+	return report, state.value, state.refusal, err
 }
