@@ -32,6 +32,23 @@ missing or null `items`, unknown fields, duplicate refs, and invalid items are r
 and exit non-zero if the source could not be read completely. Never print a partial list as a successful
 result: incomplete is never clean.
 
+Intake command stdout must be valid UTF-8 for every source, including commands run without redaction.
+Invalid byte sequences fail the round before JSON decoding, and nothing is synced; they are not replaced
+with U+FFFD.
+
+A source may additionally emit `"ignored":["AB#12"]`. Each ref must be nonempty, already trimmed,
+valid UTF-8, free of control characters, unique, and absent from `items`. This generic source contract
+is not limited to ADO refs. Matching tracked items remain in place, with their rank, metadata, status,
+Ready capacity and item-level and planned-slice dependency edges retained. Intake does not shelve,
+restore, unlist or report missing-from-source notes for ignored items. Unknown ignored refs create
+nothing; exclusions do not change source, target or workstream ownership. `items` is still required,
+even when empty. Exclusions apply to this snapshot only: a later missing ref without `ignored` follows
+normal reconciliation.
+
+For rolling upgrades, upgrade both the server and every `metronome intake` consumer before a producer
+emits nonempty `ignored`. Older versions of both strict decoders reject unknown fields. Omitting an
+empty `ignored` preserves the old JSON shape.
+
 Before a producer emits `details`, upgrade both the server and every `metronome intake` binary that
 reads its output. Older versions of both reject unknown fields.
 
@@ -318,6 +335,19 @@ metronome ado items --org https://dev.azure.com/example --project acme --wiql re
 metronome ado items --org https://dev.azure.com/example --project acme --query 12345678-1234-1234-1234-123456789abc --owner pat
 metronome intake --workstream default -- metronome ado items --org https://dev.azure.com/example --project acme --wiql ready.wiql --owner pat
 ```
+
+Item-level intake accepts whatever work item types the query returns: Features, Product Backlog Items,
+Tasks or other types use the same claim, takeover and PR-link rules. Publishing needs valid State maps
+for those types; intake does not restrict the query to a particular work item type.
+
+Every `ado items` source skips work items with an active `metronome:slice:` or retired
+`metronome:slice-retired:` tag prefix, case-insensitively, when the suffix is nonempty. Markers from any
+instance qualify, regardless of `--instance`, work item type or slice configuration. Bare prefixes do
+not qualify. Each exclusion produces a stderr note and an `AB#N` ref in the optional stdout `ignored`
+array, which is omitted when empty. Excluded children are removed before predecessor mapping, so
+offered items do not acquire dependencies on them. A query returning both Features and their mirrored
+Product Backlog Items therefore imports only the Features; previously tracked children remain undisturbed
+through the ignored-ref contract above. Unmarked work items retain their existing behavior.
 
 Supply a flat WIQL query in a file or the GUID of a saved flat query, not both. Install the Azure DevOps
 extension for `az` and sign in via `az login` or `az devops login`; credentials stay with the CLI.
@@ -623,8 +653,9 @@ Paired batches with a positive stored mirror cutover report `slice_cutover`, the
 `slice_mirror_since` and the item's source adoption sequence. Standalone batches leave it zero (omitted).
 Only slices with `slice_created_seq > slice_cutover` qualify for future paired child mirroring;
 older slices remain pre-cutover and keep routing to the parent. These are generic metadata and hooks:
-ADO `slice_type` configuration and child writes are not enabled by this slice. Changing or removing a future
-mirroring configuration does not change intake/publish targets or Ready items. Children already created under
+ADO profiles may declare allowed `slice_types`, but source `slice_type` parameters and child writes are
+not yet enabled. Changing or removing a future mirroring configuration does not change intake/publish
+targets or Ready items. Children already created under
 an old configuration remain open with their active markers; they are not automatically retired.
 
 Every publisher invocation in a round receives the same fresh `METRONOME_PUBLISH_ROUND`; the next round

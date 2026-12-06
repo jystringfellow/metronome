@@ -25,6 +25,7 @@ import (
 )
 
 type Connector struct {
+	SliceTypes      []string          `json:"slice_types,omitempty"`
 	Name            string            `json:"name"`
 	Kind            string            `json:"kind"`
 	Actor           string            `json:"actor,omitempty"`
@@ -61,7 +62,7 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 	case "github":
 		allowed = append(allowed, "instance", "assignee", "github_owner", "repos", "projects")
 	case "ado":
-		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql", "state_map")
+		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql", "state_map", "slice_types")
 	case "http":
 		allowed = append(allowed, "allowed_prefixes", "token_envs")
 	case "notion":
@@ -147,7 +148,7 @@ func ValidDBEnv(name string) bool {
 		}
 	}
 	switch name {
-	case "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
+	case "METRONOME_PUBLISH_ROUND", "METRONOME_PUBLISHER_ADOPTED_AWAY", "METRONOME_PUBLISHER_CONFIG", "METRONOME_BOARD_URL", "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
 		"METRONOME_CREDENTIALS", "METRONOME_GITHUB_API_URL", "METRONOME_INTAKE_PROVIDER", "METRONOME_ITEMS",
 		"METRONOME_ITEM_ID", "METRONOME_NOTIFY_PHASE", "METRONOME_PLAN_FILE", "METRONOME_PUBLISHER",
 		"METRONOME_PUBLISHER_REPO", "METRONOME_PUBLISHER_STATE", "METRONOME_RELEASE_FILE", "METRONOME_REPLIES_FILE",
@@ -269,6 +270,22 @@ func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *va
 	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.Publish || c.StatusMap != nil) {
 		if issues.Add("databases", fmt.Errorf("Notion settings require a Notion connector")) {
 			return
+		}
+	}
+	if c.Kind != "ado" && c.SliceTypes != nil {
+		if issues.Add("slice_types", fmt.Errorf("slice_types requires an Azure DevOps connector")) {
+			return
+		}
+	}
+	if c.Kind == "ado" {
+		var seen []string
+		for index, name := range c.SliceTypes {
+			if !ado.ValidStateMapType(name) || !p.connectorValue(name) || slices.ContainsFunc(seen, func(other string) bool { return strings.EqualFold(other, name) }) {
+				if issues.Add(validation.Path("slice_types", index), fmt.Errorf("invalid or duplicate slice type")) {
+					return
+				}
+			}
+			seen = append(seen, name)
 		}
 	}
 	if c.Kind != "ado" && !c.StateMap.IsZero() {

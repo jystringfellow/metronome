@@ -241,6 +241,28 @@ pills and slices and asks as inset bordered list cards.
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
+- ADO item intake is work-item-type agnostic. Every source excludes work items tagged with an active
+  `metronome:slice:` or retired `metronome:slice-retired:` prefix and a nonempty suffix, case-insensitively,
+  from any instance, even without slice configuration or `--instance`. Exclusions are noted on stderr,
+  reported as `ignored` refs, and removed before predecessor mapping so offered items never depend on them.
+- Intake command stdout must be valid UTF-8 for every source, including commands run without redaction.
+  Invalid byte sequences fail the round before JSON decoding, without backlog changes, rather than being
+  replaced with U+FFFD.
+- Intake optionally accepts `ignored` refs: nonempty, trimmed, valid UTF-8 strings without controls,
+  duplicates or overlap with items. These request-scoped observations preserve matching tracked items,
+  including Ready capacity and item-level and planned-slice dependency edges; they neither import unknown
+  refs nor shelve, unlist or report missing-source notes for tracked exclusions. Ordinary source and target
+  ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
+- ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
+  Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
+  mirroring only: source `slice_type` parameters and child writes remain disabled.
+- ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
+  omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
+  clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
+  exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
+  replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
+  disable writes. Parent State lookup is unchanged. These helpers do not enable child writes; live ADO
+  behavior remains Unverified.
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a

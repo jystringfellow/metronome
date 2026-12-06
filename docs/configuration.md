@@ -7,6 +7,10 @@ team_notify, publish and GitHub polling in a JSON file. Start the service with
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
 instances use `metronome serve --db-env METRONOME_DB --config instance.json` with a URL supplied securely.
 
+Database environment names cannot use reserved process/runtime variables. In particular,
+`METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
+`METRONOME_BOARD_URL` are reserved, including case variants. Custom names such as `METRONOME_DB` remain valid.
+
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
 candidate replays the log and applies the instance file and owner seeds locally while external
@@ -569,6 +573,12 @@ connector actor counts as a configured intake actor for applying source owner ch
   the flat entries if present or the process preset otherwise. Use known transitions and existing
   State names. Type keys cannot contain `:` or `=` or match a transition name or another type key
   case-insensitively. State and type names must be nonempty, trimmed and safe to display.
+  Optional `slice_types`, for example `["Product Backlog Item","Task"]`, declares allowed child types
+  for future mirroring. It is allowed only on `ado` connectors; omission or an empty list allows none.
+  Names must be nonempty, trimmed, valid UTF-8, at most 256 bytes, free of controls, safe to display,
+  and cannot start with `-`, contain `:` or `=`, match a transition name, or duplicate another name
+  case-insensitively. This declaration does not enable mirroring: source `slice_type` parameters are
+  still rejected, and no children are created.
   See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
