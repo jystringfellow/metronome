@@ -29,6 +29,15 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   from intent and criteria. Ready intake can change or clear it. For started items without PRs, Plan gives the
   runner any authored slices rather than proposing them automatically. Items with PRs go to adoption unless
   they qualify for planning with earlier PR work under the Azure Boards takeover rule in section 4.
+- Intent provenance (Decided 2026-12-04, not yet built): an item records `intent_origin` as `authored`,
+  `edited` (a person revised a generated draft) or `generated`. Source intake reports `authored` unless the
+  source command says otherwise, because the source owns the backlog. Items that Metronome's own loops file,
+  such as /learn and the flake manager, are `generated`. A `generated` item cannot satisfy this exit gate until
+  its owner has edited or confirmed the intent, which sets `edited`. Authored beats generated applies to the
+  inputs of a plan as well as to docs.
+  Intake may report `authored` or `generated` and never `edited`: only the owner's confirm action sets it,
+  and the tracker records who confirmed and when. An absent value means `authored`. The item drawer shows the
+  value, and the card shows a badge for `generated` and `edited` only.
 
 ### 2.2 Plan and refine
 
@@ -44,6 +53,13 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
   on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
   Ask and stop when there is no sensible default; otherwise include the assumption in the proposal.
+- Review-cost budget (Default, not yet built): a slice carries a predicted review cost in changed lines
+  (added plus removed, excluding lockfiles and generated files), and a workstream sets a ceiling, default 400.
+  A slice predicted above the ceiling returns to /slice before it can take an Execute slot, unless the plan
+  approver accepts it explicitly. WIP limits count items, so this bounds how much each one asks of a
+  reviewer. A PR whose measured size exceeds twice the ceiling raises an Answer ask to the item owner.
+  One ceiling covers every slice, docs included, and a workstream can override it. A separate docs ceiling
+  waits for a month of review-time data.
 
 ### 2.3 Execute
 
@@ -137,6 +153,13 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   a later attempt of the same run, then breaking ties by check key. Checks held back remain eligible in later
   rounds while their evidence is in the configured window. Filing does not trigger retries or change Ready limits.
   With a GitHub App, the manager must set `github_permissions: write` to file issues.
+- Recurring findings (Default, not yet built): when the same reviewer-contract finding category appears on
+  a second PR in the same repo within 30 days, /learn files a backlog item to add a rule, linter or check
+  rather than another fix to the output. The item is `generated` for intent provenance.
+- Outcome-first reporting (Decided 2026-12-04, not yet built): board and report summaries lead with, over
+  the trailing 30 days, hypotheses proved versus not proved, escaped defects, and rework rate (items that took
+  a backward transition as a share of items finished). Counts of PRs merged, tokens spent or agents running
+  are secondary and are never the headline.
 
 ## 3. Orchestrator and WIP limits
 
@@ -1124,6 +1147,15 @@ How a tier is set:
 - If the effective tier is higher than predicted, or a finding is blocking, a human is pulled in. Tiers never drop mid-flight.
 - Earned trust (Default): a change type moves down a tier after a run of clean releases, for example 20 with no rollback and no escaped defects. A human grants the move and it is written down.
 - Lost trust: an incident traced to an auto-advanced change moves that change type up a tier immediately and goes into the backlog as a learning item.
+- Human audit sampling (Default, not yet built): a share of changes approved without a human read is
+  routed to a person for a read after the fact, and the result is recorded. Defaults: 20% of tier 0 and 10% of
+  tier 1 automatic approvals, and 10% of plans approved by the plan gate. Tiers 2 and 3 always have a human
+  approver. A failed audit counts as a release with an escaped defect for earned trust of that change type.
+  Rates are per workstream and are never set to zero by default.
+  Selection is deterministic: hash the item or PR ID with a per-workstream secret salt and compare the
+  result with the rate, so a retry or replayed event gives the same answer and the choice can be recomputed.
+  The salt is never in runner-visible context. The first 5 changes of a new change type are always audited. A
+  failed audit doubles that change type's rate, up to 100%, until 5 consecutive audits are clean.
 
 ## 7. Review: one contract, swappable reviewers
 
@@ -1471,6 +1503,11 @@ Default (validate):
 - WIP limits 10, 3, 5, 8, 2, per workstream, and 2 PRs in review per approver. Validate by watching idle time and queue age for a month.
 - Fixer pass cap of 3. Track how often a third pass succeeds.
 - Tier downgrade after 20 clean releases. Compare with rollback and escape rates.
+- Review-cost ceiling of 400 changed lines per slice. Compare with review time and changes_needed rate.
+- Human audit sampling at 20% of tier 0, 10% of tier 1 and 10% of plan-gate approvals. Lower a rate only
+  after a month of audits with no escaped defect for that change type.
+- Recurring-finding window of 30 days and a second occurrence as the trigger. Watch how many learning items
+  produce a rule rather than a one-off fix.
 - Unclaimed work timeout of one working day. Measure how long eligible items wait today.
 - Rework outranks new pulls. Watch whether new work starves.
 - A claim reserves a Review slot. Watch for Execute capacity idling while reviews are slow.
