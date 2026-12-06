@@ -73,6 +73,42 @@ func TestTeamNotifyUnroutableReplay(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyUnroutableBoardAuth(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if _, err := fixture.eng.AdoptPR(t.Context(), "operator", "", flow.Adoption{Repo: "acme/app", HeadRepo: "acme/app", Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.eng.ObservePRRoutes(t.Context(), "operator", []flow.PRRouteObservation{{PR: "acme/app#1", Head: head, Base: base, State: "open", Routed: &flow.PRRouted{PR: "acme/app#1", Head: head, Base: base, Teams: []string{}, Unroutable: &flow.PRUnroutable{Reason: "No owner"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	service := fixture.backend.Load()
+	scope := []string{"default"}
+	service.TeamNotifyScope(time.Time{}, scope)
+	scope[0] = "excluded" // The service owns its scope rather than retaining caller storage.
+	cookie := fixture.signIn("operator", "operator-sub", time.Hour)
+	const path = "/v1/team-notify/unroutable"
+	for _, call := range []boardRequest{
+		{method: "GET", path: path, authorization: "Bearer " + fixture.token("pat", "pat-sub", time.Hour)},
+		{method: "GET", path: path, cookies: []*http.Cookie{cookie}},
+	} {
+		response := fixture.request(call)
+		var page flow.TeamUnroutablePage
+		if response.status != http.StatusOK || json.Unmarshal(response.data, &page) != nil || page.Count != 1 || page.PRs[0].Reason != "No owner" || page.PRs[0].Head != head || page.PRs[0].Base != base {
+			t.Fatalf("authenticated page: status=%d body=%s", response.status, response.data)
+		}
+	}
+	if got := fixture.request(boardRequest{method: "GET", path: path}); got.status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status=%d", got.status)
+	}
+	fixture.options.AnonymousReads = true
+	fixture.use(fixture.options, false)
+	fixture.backend.Load().TeamNotifyScope(time.Time{}, []string{"default"})
+	if got := fixture.request(boardRequest{method: "GET", path: path}); got.status != http.StatusOK || !strings.Contains(string(got.data), "No owner") {
+		t.Fatalf("anonymous page: status=%d body=%s", got.status, got.data)
+	}
+}
+
 func TestTeamNotifyRoutes(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()

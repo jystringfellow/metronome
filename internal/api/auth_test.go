@@ -611,6 +611,8 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/runs/R1/propose", "{", 400},
 		{"POST", "/v1/runs/R1/release", "{", 400},
 		{"GET", "/v1/board", "", 403},
+		{"GET", "/v1/team-notify/unroutable", "", 403},
+		{"HEAD", "/v1/team-notify/unroutable", "", 403},
 		{"GET", "/v1/events", "", 403},
 		{"GET", "/v1/whoami", "", 403},
 		{"GET", "/v1/auth/config", "", 403},

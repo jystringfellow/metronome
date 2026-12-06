@@ -769,3 +769,63 @@ func TestTeamNotifyWorkstreamScopeStaged(t *testing.T) {
 		t.Fatalf("candidates: %+v (%v)", page, err)
 	}
 }
+
+func TestTeamNotifyUnroutableByteBudget(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	reason := strings.Repeat("<", 256) // JSON escaping must count toward the record budget.
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for number := 1; number <= 180; number++ {
+		repo := fmt.Sprintf("acme/r%s%03d", strings.Repeat("x", 4000), number)
+		key := prKey(repo, number)
+		state.prRegistry[key] = RegisteredPR{Repo: repo, Number: number, FirstSeenAt: now, Workstream: "default", routed: &PRRouted{PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &PRUnroutable{Reason: reason}}}
+	}
+	var carry []string
+	for _, pr := range state.prRegistry {
+		if len(carry) == 10 {
+			break
+		}
+		carry = append(carry, prKey(pr.Repo, pr.Number))
+	}
+	engine := &Engine{state: state}
+	repos, err := engine.TeamNotifyRepos(now, "", carry, nil, 200, TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(repos)
+	if len(data) > NotifyRecordBudget || repos.Unroutable == nil || repos.Unroutable.Count != 180 || len(repos.Unroutable.PRs) == 0 || len(repos.Unroutable.PRs) >= 20 || repos.Unroutable.Next == nil || repos.Unroutable.Exhausted {
+		t.Fatalf("bounded preview: bytes=%d preview=%+v", len(data), repos.Unroutable)
+	}
+	// The continuation exposes every row, independently of the preview's envelope budget.
+	total := len(repos.Unroutable.PRs)
+	after := repos.Unroutable.Next
+	for {
+		page, err := engine.TeamNotifyUnroutable(now, nil, after, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(page)
+		if len(data) > NotifyRecordBudget || page.Count != 180 || len(page.PRs) == 0 {
+			t.Fatalf("bounded page: bytes=%d count=%d rows=%d", len(data), page.Count, len(page.PRs))
+		}
+		for _, row := range page.PRs {
+			if row.Reason != reason || row.Head != head || row.Base != base {
+				t.Fatal("partial row")
+			}
+		}
+		total += len(page.PRs)
+		if page.Exhausted {
+			if page.Next != nil {
+				t.Fatal("exhausted cursor")
+			}
+			break
+		}
+		if page.Next == nil || comparePRCursor(*page.Next, *after) <= 0 {
+			t.Fatal("page did not advance")
+		}
+		after = page.Next
+	}
+	if total != 180 {
+		t.Fatalf("paged %d rows", total)
+	}
+}

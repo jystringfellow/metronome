@@ -178,8 +178,11 @@ match a path beyond the supplied prefix.
 ```
 
 `base_ref` names the base branch; it must be nonempty and unchanged on confirmation.
-The router receives the registered workstream and linked item ID, ref, effective owner and source
-owner. A defaulted owner has an empty `source_owner`; unlinked PRs have empty item, ref and owner fields.
+The keys `workstream`, `item`, `ref`, `owner`, and `source_owner` carry the registered workstream,
+linked item ID, ref, effective owner and last source-reported owner. All six metadata keys are always
+present, including `base_ref`. A defaulted owner has an empty `source_owner`; unlinked PRs have
+empty `ref`, `owner`, and `source_owner` (and no linked `item`). Manual reassignment changes
+`owner` independently of `source_owner`.
 
 The private `METRONOME_REPOS` file includes only successfully read PRs that need routing, sorted
 by repo and PR number. The repo list also permits repo defaults for the requested repos. The
@@ -234,14 +237,22 @@ visible until successful replacement or observed close/merge. Retargeting to ano
 the same base SHA may not trigger routing because markers are keyed on the SHA pair.
 The bounded health preview shows up to 20 reasons; use web **Show more**,
 `metronome board --all-unroutable`, or `GET /v1/team-notify/unroutable` (`limit` and `after` cursor)
-to page through all active reasons, including after restart. Reasons are visible to anonymous
-board readers when anonymous reads are enabled.
+to page through all active reasons, including after restart. The endpoint accepts signed-in bearer
+identities and board sessions, rejects run tokens, and permits anonymous reads only when enabled.
+Reasons are visible on board and health surfaces, including to those anonymous readers.
 
 A CODEOWNERS router can select the rules from the PR's `base_ref` at `base_sha`, match changed
 paths against those rules, and return distinct owning teams. If `paths_truncated` is true,
 do not conclude no owner from the prefix alone. For a complete list without an owner, return
-`{"pr":"acme/app#42","unroutable":{"reason":"No owning team"}}` rather than including filenames.
-An empty `teams` list means evaluated with no eligible destination. The marker is not a receipt;
+the following complete report rather than including filenames:
+
+```json
+{"routes":[],"pr_routes":[{"pr":"acme/app#42","unroutable":{"reason":"No owning team"}}]}
+```
+
+The router must keep `routes` even when only reporting unroutable PRs. An empty `teams` list is
+valid in the durable marker, meaning evaluated with no eligible destination; it is invalid in an
+explicit router entry. The marker is not a receipt;
 it records all eligible teams, including teams whose notices have not fit in the batch. A visit
 with unchanged head and base and no reached stage owed for any marked team skips files and the
 router for that PR. Routing adds up to three file pages and one confirmation PR read to the normal

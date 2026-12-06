@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -95,6 +96,88 @@ func TestTeamNotifyPathsMetadata(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathsDefaultedOwnerInput(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	const key = "acme/app#1"
+	if _, err := fixture.engine.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example", Owner: "pat", OwnerDefaulted: true, PRs: []string{key}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.engine.AdoptPR(t.Context(), "instance", "", flow.Adoption{ItemID: "I1", Repo: "acme/app", HeadRepo: "acme/app", Number: 1, Branch: "example-1", HeadSHA: testTeamHead}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.source.prs[key] = &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Repo: "acme/app", Number: 1, HeadSHA: testTeamHead, BaseSHA: testTeamNextHead, ChangedFiles: new(1)}, BaseRef: "main"}
+	fixture.report("", pathEntry(key, pathTeam("example")))
+	lookup := fixture.round(fixture.loop(), nil, key+"|example|ready")
+	if len(lookup.PRs) != 1 {
+		t.Fatalf("router input: %+v", lookup)
+	}
+	var raw struct {
+		PRs []map[string]json.RawMessage `json:"prs"`
+	}
+	if err := json.Unmarshal(lookup.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"base_ref": "main", "workstream": "default", "item": fixture.registered(key).ItemID, "ref": "EX-1", "owner": "pat", "source_owner": ""}
+	for name, value := range want {
+		encoded, _ := json.Marshal(value)
+		if string(raw.PRs[0][name]) != string(encoded) {
+			t.Fatalf("%s = %s, want %s", name, raw.PRs[0][name], encoded)
+		}
+	}
+}
+
+func TestTeamNotifyPathsUnlinkedInput(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	const key = "acme/app#1"
+	fixture.add("acme/app", 1, github.ChecksNone)
+	// Historical registry entries can have no linked item. Exercise the router wire contract
+	// independently of the candidate projection covered by the engine tests.
+	transport := fixture.app.client.HTTP.Transport
+	fixture.app.client.HTTP.Transport = teamNotifyTransport(func(req *http.Request) (*http.Response, error) {
+		response, err := transport.RoundTrip(req)
+		if err != nil || req.URL.Path != teamNotifyPath+"/candidates" {
+			return response, err
+		}
+		defer response.Body.Close()
+		var page flow.TeamCandidates
+		if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+			t.Fatal(err)
+		}
+		for index := range page.Candidates {
+			candidate := &page.Candidates[index]
+			candidate.ItemID, candidate.Ref, candidate.ItemOwner, candidate.SourceOwner = "", "", "", ""
+		}
+		data, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body = io.NopCloser(strings.NewReader(string(data)))
+		response.ContentLength = int64(len(data))
+		return response, nil
+	})
+	fixture.report("", pathEntry(key, pathTeam("example")))
+	lookup := fixture.round(fixture.loop(), nil, key+"|example|ready")
+	var raw struct {
+		PRs []map[string]json.RawMessage `json:"prs"`
+	}
+	if err := json.Unmarshal(lookup.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.PRs) != 1 {
+		t.Fatalf("router input: %+v", raw)
+	}
+	for _, name := range []string{"item", "ref", "owner", "source_owner"} {
+		if string(raw.PRs[0][name]) != `""` {
+			t.Fatalf("%s missing or nonempty: %s", name, raw.PRs[0][name])
+		}
+	}
+	for name, want := range map[string]string{"base_ref": `"main"`, "workstream": `"default"`} {
+		if string(raw.PRs[0][name]) != want {
+			t.Fatalf("%s = %s", name, raw.PRs[0][name])
+		}
+	}
+}
+
 func TestTeamNotifyPathsCommandEnv(t *testing.T) {
 	for _, mode := range []string{"ok", "v2"} {
 		t.Run(mode, func(t *testing.T) {
@@ -178,6 +261,129 @@ func TestTeamNotifyPathsUnroutableOverflow(t *testing.T) {
 		}
 		if strings.Count(fixture.out.String(), "  unroutable: ") != 25 || !strings.Contains(fixture.out.String(), "No owner 25") {
 			t.Fatalf("board: %s", fixture.out.String())
+		}
+	}
+}
+
+func TestTeamNotifyPathsUnroutablePreviewRefill(t *testing.T) {
+	fixture := newPathFixture(t, 30)
+	if _, err := fixture.engine.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Review: new(40)}); err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	for number := 1; number <= 25; number++ {
+		fixture.add("acme/app", number, github.ChecksNone)
+		entries = append(entries, fmt.Sprintf(`{"pr":"acme/app#%d","unroutable":{"reason":"No owner"}}`, number))
+	}
+	fixture.report("", entries...)
+	loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+	round := func(count int, first string) {
+		t.Helper()
+		supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+		status := health.Snapshot().Loops[0]
+		if status.State != "healthy" || status.Unroutable == nil || status.Unroutable.Count != count || len(status.Unroutable.PRs) != 20 || status.Unroutable.Exhausted || status.Unroutable.PRs[0].PR != first {
+			t.Fatalf("preview: %+v", status)
+		}
+	}
+	round(25, "acme/app#1")
+	fixture.add("acme/app", 26, github.ChecksNone)
+	fixture.report("", `{"pr":"acme/app#26","unroutable":{"reason":"New owner gap"}}`)
+	round(26, "acme/app#1")
+	// Clear rows at the start of a full preview, leaving overflow to refill it.
+	for number := 1; number <= 5; number++ {
+		pr := fixture.source.prs[fmt.Sprintf("acme/app#%d", number)]
+		pr.State, pr.ClosedAt = github.PRClosed, fixture.now
+	}
+	fixture.report("")
+	round(21, "acme/app#6")
+	page := health.Snapshot().Loops[0].Unroutable
+	if page.Next == nil || page.Next.Number != 25 {
+		t.Fatalf("refill cursor: %+v", page)
+	}
+}
+
+func TestTeamNotifyPathsUnroutableMixedFailure(t *testing.T) {
+	for _, failure := range []string{"delivery", "receipt"} {
+		t.Run(failure, func(t *testing.T) {
+			fixture := newPathFixture(t, 5)
+			fixture.add("acme/app", 1, github.ChecksNone)
+			fixture.add("acme/app", 2, github.ChecksNone)
+			fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}`, pathEntry("acme/app#2", pathTeam("example")))
+			if failure == "delivery" {
+				fixture.mode("fail")
+			} else {
+				fixture.failRecord = true
+			}
+			loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+			round := func(state string) {
+				t.Helper()
+				supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+				status := health.Snapshot().Loops[0]
+				if status.State != state || status.Unroutable == nil || status.Unroutable.Count != 1 || status.Unroutable.PRs[0].PR != "acme/app#1" || status.Unroutable.PRs[0].Head != testTeamHead {
+					t.Fatalf("health after %s: %+v", failure, status)
+				}
+			}
+			round("failing")
+			if len(fixture.markers()) != 2 {
+				t.Fatal("markers not committed before delivery")
+			}
+			if failure == "receipt" {
+				reads, files, queries := len(fixture.source.reads), len(fixture.files), len(fixture.repoRequests)
+				for range 2 {
+					fixture.failRecord = true
+					round("failing")
+				}
+				round("healthy")
+				if len(fixture.source.reads) != reads || len(fixture.files) != files || len(fixture.repoRequests) != queries {
+					t.Fatal("pending receipts reissued routing")
+				}
+			} else {
+				fixture.mode("ok")
+				fixture.report("")
+				round("healthy")
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPathsUnroutableFailedReroute(t *testing.T) {
+	for _, failure := range []string{"command", "invalid"} {
+		for _, end := range []github.PRState{github.PRClosed, github.PRMerged} {
+			t.Run(failure+"/"+string(end), func(t *testing.T) {
+				fixture := newPathFixture(t, 5)
+				pr := fixture.add("acme/app", 1, github.ChecksNone)
+				fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}`)
+				loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+				round := func() supervise.LoopStatus {
+					supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+					return health.Snapshot().Loops[0]
+				}
+				if status := round(); status.State != "healthy" {
+					t.Fatalf("initial: %+v", status)
+				}
+				seq := fixture.engine.LastSeq()
+				pr.HeadSHA = strings.Repeat("c", 40)
+				if failure == "command" {
+					fixture.routeReport("fail")
+				} else {
+					fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":" padded "}}`)
+				}
+				status := round()
+				if status.State != "failing" || status.Unroutable == nil || status.Unroutable.PRs[0].Head != testTeamHead || status.Unroutable.PRs[0].Base != testTeamNextHead || fixture.engine.LastSeq() != seq {
+					t.Fatalf("failed reroute: %+v", status)
+				}
+				pr.State = end
+				pr.ClosedAt, pr.MergedAt = fixture.now, fixture.now
+				fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}`)
+				if status := round(); status.State != "healthy" || status.Unroutable != nil {
+					t.Fatalf("end: %+v", status)
+				}
+				for _, text := range []string{fixture.out.String(), status.LastError} {
+					if hasPrivatePathRouteData(text) {
+						t.Fatal("route details leaked")
+					}
+				}
+			})
 		}
 	}
 }
