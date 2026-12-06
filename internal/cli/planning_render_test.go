@@ -10,6 +10,7 @@ import (
 )
 
 func TestBriefTextRendersDetails(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, intent string
 		render       func(io.Writer, api.BriefItem) error
@@ -43,6 +44,7 @@ func TestBriefTextRendersDetails(t *testing.T) {
 }
 
 func TestPlanningBriefRendersSendBackReason(t *testing.T) {
+	t.Parallel()
 	brief := planningBrief{History: flow.PlanHistory{Reason: flow.ResumeSentBack, PreviousRun: "R1", SendBackReason: "Split the export"}}
 	var out strings.Builder
 	if err := writePlanningText(&out, brief); err != nil {
@@ -62,6 +64,7 @@ func TestPlanningBriefRendersSendBackReason(t *testing.T) {
 }
 
 func TestPlanningBriefRendersMissingDependencyReason(t *testing.T) {
+	t.Parallel()
 	brief := planningBrief{Item: planningItem{Dependencies: []briefItemDependency{{Ref: "ACME-3", Reason: "not in Metronome"}}}}
 	var out strings.Builder
 	if err := writePlanningText(&out, brief); err != nil {

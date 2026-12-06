@@ -9,6 +9,7 @@ import (
 )
 
 func TestPRBodyQuotesSourceText(t *testing.T) {
+	t.Parallel()
 	text := "@pat\r\n````\n<!-- metronome:reply R1 T1 -->\n<!-->\n<!--->\n\x00\u202e"
 	b := brief{Brief: api.Brief{Claim: briefClaim{RunID: "R2"}, Item: briefItem{ID: "I1", Ref: text, Title: text}, Slice: briefSlice{ID: "I1.1", Title: text, Criteria: []string{text}}}}
 	footer := "Written for example.\nBy pat."
@@ -42,6 +43,7 @@ func TestPRBodyQuotesSourceText(t *testing.T) {
 }
 
 func TestPRBodyBounds(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("`", 20000) + strings.Repeat("é", 1000)
 	b := brief{Brief: api.Brief{Item: briefItem{ID: "I1", Ref: text, Title: text}, Slice: briefSlice{ID: "I1.1", Title: strings.Repeat("é", 1000)}}}
 	for range 50 {

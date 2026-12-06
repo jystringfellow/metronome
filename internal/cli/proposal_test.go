@@ -24,6 +24,7 @@ import (
 )
 
 func TestProposalCLIWithOIDC(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	var clockOffset atomic.Int64
 	issuer := oidctest.New(t)
@@ -206,6 +207,7 @@ type proposalInputFunc func([]byte) (int, error)
 func (read proposalInputFunc) Read(data []byte) (int, error) { return read(data) }
 
 func TestProposalConfirmPrompt(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, input string
 		terminal    bool
@@ -221,6 +223,7 @@ func TestProposalConfirmPrompt(t *testing.T) {
 		{name: "--yes", yes: true, post: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			proposal := flow.Proposal{ID: "P1", Kind: flow.ProposalAnswer, FlagID: "F1", Status: "pending", Proposer: flow.ProposalActor{Actor: "bot"}, Args: json.RawMessage(`{"answer":"JSON"}`)}
 			board := api.Board{Flags: []flow.Flag{{ID: "F1", Question: "Format?\u202e"}}}
 			baseRequests := []string{"GET /v1/proposals/P1", "GET /v1/board"}
@@ -273,6 +276,7 @@ func TestProposalConfirmPrompt(t *testing.T) {
 }
 
 func TestProposalConfirmRefusesUnavailablePins(t *testing.T) {
+	t.Parallel()
 	plan := flow.Proposal{ID: "P1", Kind: flow.ProposalPlanApprove, ItemID: "I1", Status: "pending", PlanSeq: 3}
 	answer := flow.Proposal{ID: "P1", Kind: flow.ProposalAnswer, FlagID: "F1", Status: "pending"}
 	redacted := answer
@@ -289,6 +293,7 @@ func TestProposalConfirmRefusesUnavailablePins(t *testing.T) {
 		{name: "missing ask", proposal: answer, board: api.Board{Flags: []flow.Flag{{ID: "F2"}}}, message: "pinned ask F1 is not open"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			deps, requests := proposalTestDeps(t, test.proposal, test.board)
 			deps.Terminal = func() bool { return true }
 			deps.Stdin = proposalInputFunc(func([]byte) (int, error) {

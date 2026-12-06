@@ -35,6 +35,7 @@ func ownerProposedAmend(t *testing.T) (*env, string, string) {
 }
 
 func TestAmendApproval(t *testing.T) {
+	t.Parallel()
 	env, baseline, patch := ownerProposedAmend(t)
 	first := strconv.FormatInt(env.board().Items[0].Amend.Revision, 10)
 	env.ok("pat", "plan", "propose", "I1", "--approver", "sam", "--slices", patch)
@@ -61,7 +62,9 @@ func TestAmendApproval(t *testing.T) {
 }
 
 func TestAmendFencingMCP(t *testing.T) {
+	t.Parallel()
 	t.Run("tokenless owner-proposer", func(t *testing.T) {
+		t.Parallel()
 		env, _, patch := ownerProposedAmend(t)
 		before := env.board()
 		peer := startMCPWith(t, env.deps(), mcpClientOptions{
@@ -110,6 +113,7 @@ func TestAmendFencingMCP(t *testing.T) {
 	})
 	for _, tool := range []string{"approve_plan", "send_back_plan"} {
 		t.Run(tool, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			fail := func(result flow.Result, err error) flow.Result {
 				t.Helper()

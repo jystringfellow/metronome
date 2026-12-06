@@ -36,3 +36,9 @@ func SetServerStopGrace(grace time.Duration) (restore func()) {
 	serverStopGrace = grace
 	return func() { serverStopGrace = previous }
 }
+
+func SetClaimContendedHook(hook func(string)) (restore func()) {
+	previous := claimContended
+	claimContended = hook
+	return func() { claimContended = previous }
+}

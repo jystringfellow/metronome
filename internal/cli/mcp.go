@@ -55,6 +55,8 @@ type claimLock struct {
 	refs int
 }
 
+var claimContended func(string)
+
 type heldRun struct {
 	stage, itemID, token string
 	monitor              *leaseMonitor
@@ -190,6 +192,9 @@ func (s *mcpSession) lockClaim(ctx context.Context, requestID string) (func(), e
 			delete(s.claims, requestID)
 		}
 		s.mu.Unlock()
+	}
+	if claimContended != nil && len(l.sem) != 0 {
+		claimContended(requestID)
 	}
 	select {
 	case l.sem <- struct{}{}:

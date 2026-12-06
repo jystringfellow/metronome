@@ -24,6 +24,7 @@ func readPauseStatus(t *testing.T, client api.Client) flow.DispatcherStatus {
 }
 
 func TestDispatcherPausePersistsAcrossServeRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 	data := remoteRestartConfig(dir, "stored", "10ms", "true", 1, nil)
@@ -127,6 +128,7 @@ func TestDispatcherPauseReportsHealthAtCapacityAndDrains(t *testing.T) {
 }
 
 func TestDispatcherResumeClearsRemovedFilePause(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 	data := remoteRestartConfig(dir, "config", "10ms", "true", 1, nil)

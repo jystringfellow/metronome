@@ -25,9 +25,13 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+var appFixtureKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
 func appFixture(t *testing.T) *atomic.Int32 {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := appFixtureKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,6 +496,7 @@ func TestGitHubAppPoll(t *testing.T) {
 
 func TestGitHubAppEndpointFailure(t *testing.T) {
 	e := newEnv(t)
+	e.clock = newRunClock()
 	e.ok("pat", "workstream", "create", "example")
 	appFixture(t)
 	var calls atomic.Int32
@@ -506,6 +511,9 @@ func TestGitHubAppEndpointFailure(t *testing.T) {
 	output, code := e.run("pat", "intake", "--workstream", "example", "--", "sh", "-c", `printf '%s' '{"items":[]}'`)
 	if code != 1 || calls.Load() != 4 || !strings.Contains(output, "HTTP 500") || !strings.Contains(output, "nothing synced") || strings.Contains(output, "app-fixture") || strings.Contains(output, "eyJ") || e.ok("pat", "events") != before {
 		t.Fatal("failed token round was not safely rejected")
+	}
+	if want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}; !slices.Equal(e.clock.waits, want) {
+		t.Fatalf("retry waits = %v, want %v", e.clock.waits, want)
 	}
 }
 

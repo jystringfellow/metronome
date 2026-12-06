@@ -8,6 +8,7 @@ import (
 )
 
 func TestPlanningBriefQuotesStartedAndAuthoredSlices(t *testing.T) {
+	t.Parallel()
 	var brief planningBrief
 	brief.Item.Started = "Active"
 	brief.Item.Slices = []flow.SliceSpec{

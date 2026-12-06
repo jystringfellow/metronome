@@ -164,6 +164,7 @@ func startMCPWithoutTrackerRequests(t *testing.T) *mcpPeer {
 }
 
 func TestMCPProposalToolsRejectInvalidIDsBeforeRequests(t *testing.T) {
+	t.Parallel()
 	peer := startMCPWithoutTrackerRequests(t)
 	for _, tool := range []string{"get_proposal", "confirm_proposal", "decline_proposal", "withdraw_proposal"} {
 		for _, id := range []string{"", " \t", ".", ".."} {
@@ -173,8 +174,10 @@ func TestMCPProposalToolsRejectInvalidIDsBeforeRequests(t *testing.T) {
 }
 
 func TestMCPProposalAndRuleToolsRefuseTrustedLocal(t *testing.T) {
+	t.Parallel()
 	for _, actor := range []string{"", "pat"} {
 		t.Run(actor, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			deps := env.deps()
 			transport := deps.HTTP.Transport
@@ -219,6 +222,7 @@ func TestMCPProposalAndRuleToolsRefuseTrustedLocal(t *testing.T) {
 }
 
 func TestMCPProposalReadsAndCloseAuthorization(t *testing.T) {
+	t.Parallel()
 	fixture := newVerifiedMCP(t)
 	fixture.seedProposals()
 	partyID := fixture.draftAnswer("bot", "Party answer", "Party note")
@@ -307,6 +311,7 @@ func TestMCPProposalReadsAndCloseAuthorization(t *testing.T) {
 }
 
 func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, version, kind, flag string
 		tier                      *int
@@ -319,6 +324,7 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 		{name: "explicit zero", kind: "plan_approve", flag: "F2", tier: intp(0), wantArgs: `{"tier":0}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newVerifiedMCP(t)
 			fixture.seedProposals()
 			engine := fixture.engine
@@ -444,6 +450,7 @@ func TestMCPProposeActionAndConfirmResolvedTargets(t *testing.T) {
 }
 
 func TestMCPConfirmProposalRefusesUnavailablePreview(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, actor, message string
 		plan                 bool
@@ -470,6 +477,7 @@ func TestMCPConfirmProposalRefusesUnavailablePreview(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newVerifiedMCP(t)
 			fixture.seedProposals()
 			check := func(result flow.Result, err error) { mustWrite(t, result, err) }
@@ -505,6 +513,7 @@ func TestMCPConfirmProposalRefusesUnavailablePreview(t *testing.T) {
 }
 
 func TestMCPProposalConfirmationFreshReads(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, version, actor, tool string
 		args                       map[string]any
@@ -516,6 +525,7 @@ func TestMCPProposalConfirmationFreshReads(t *testing.T) {
 		{"withdrawn draft", "2025-11-25", "pat", "confirm_proposal", map[string]any{"proposal_id": "P1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newVerifiedMCP(t)
 			fixture.seedProposals()
 			engine := fixture.engine
@@ -554,8 +564,10 @@ func TestMCPProposalConfirmationFreshReads(t *testing.T) {
 }
 
 func TestMCPProposeActionSurfacesExcludedAskConflicts(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"merge", "review", "release sign-off"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			fixture := newVerifiedMCP(t)
 			engine, ctx := fixture.engine, t.Context()
 			local := &env{t: t, http: &http.Client{Transport: handlerTransport{api.Handler(engine)}}, dir: t.TempDir()}

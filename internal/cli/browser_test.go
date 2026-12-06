@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -85,21 +86,32 @@ func TestBrowserOpenerDoesNotWait(t *testing.T) {
 	dir := t.TempDir()
 	result := filepath.Join(dir, "result")
 	t.Setenv("PATH", dir)
-	writeBrowserLauncher(t, filepath.Join(dir, "xdg-open"), "/bin/sleep 2\n/bin/mv \"$SOURCE\" \"$RESULT\"\n")
+	writeBrowserLauncher(t, filepath.Join(dir, "xdg-open"), "while [ ! -f \"$SOURCE\" ]; do /bin/sleep 0.01; done\n/bin/mv \"$SOURCE\" \"$RESULT\"\n")
 	source := filepath.Join(dir, "done")
-	if err := os.WriteFile(source, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	opener := browserOpener("linux", func() []string { return []string{"DISPLAY=:0", "SOURCE=" + source, "RESULT=" + result} })
-	start := time.Now()
-	if err := opener("https://issuer.example.com/device"); err != nil {
+	done := make(chan error, 1)
+	release := sync.OnceValue(func() error { return os.WriteFile(source, nil, 0o600) })
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
+	go func() { done <- opener("https://issuer.example.com/device") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("launcher delayed polling while the gate was held")
+	}
+	if _, err := os.Stat(result); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("launcher completed before gate release: %v", err)
+	}
+	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	elapsed := time.Since(start)
 	browserResult(t, result)
-	if elapsed >= time.Second {
-		t.Fatalf("launcher delayed polling by %s", elapsed)
-	}
 }
 
 func TestBrowserOpenerSkipsLinuxWithoutDisplay(t *testing.T) {

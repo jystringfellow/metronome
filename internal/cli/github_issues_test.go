@@ -64,6 +64,7 @@ func goldenGitHubIssues() []map[string]any {
 }
 
 func TestGitHubIssuesDefaultOutputGolden(t *testing.T) {
+	t.Parallel()
 	out, stderr, code := runGitHubIssues(t, goldenGitHubIssues(), linkedJSON)
 	if code != 0 || stderr != "" {
 		t.Fatal(code, stderr)
@@ -79,6 +80,7 @@ func TestGitHubIssuesDefaultOutputGolden(t *testing.T) {
 }
 
 func TestGitHubIssuesPlan(t *testing.T) {
+	t.Parallel()
 	issues := goldenGitHubIssues()
 	out, stderr, code := runGitHubIssues(t, issues, linkedJSON, "--plan")
 	if code != 0 || stderr != "" {
@@ -120,6 +122,7 @@ func TestGitHubIssuesPlan(t *testing.T) {
 }
 
 func TestGitHubIssuesPlanTooManyCriteria(t *testing.T) {
+	t.Parallel()
 	issues := []map[string]any{
 		{"number": 1, "title": "Import"},
 		{"number": 2, "title": "Export", "body": "## Acceptance criteria\n" + strings.Repeat("- CSV\n", 51)},
@@ -149,6 +152,7 @@ func (e *env) intakeGitHubIssues(number int, body, links string, flags ...string
 }
 
 func TestGitHubIssuesPlanIntakeAndPlanningBrief(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.intakeGitHubIssues(2, planIssueBody, noLinkedIssues, "--plan")
 	args := []string{"--request-id", "planning-brief", "next", "--stage", "plan", "--runner", "laptop"}
@@ -165,6 +169,7 @@ func TestGitHubIssuesPlanIntakeAndPlanningBrief(t *testing.T) {
 }
 
 func TestGitHubIssuesPlanKeepsAuthoredSlice(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.intakeGitHubIssues(2, planIssueBody, noLinkedIssues)
 	before := e.board().Items[0]
@@ -182,6 +187,7 @@ func TestGitHubIssuesPlanKeepsAuthoredSlice(t *testing.T) {
 }
 
 func TestGitHubIssuesPrintsAfterAndDependencyNotes(t *testing.T) {
+	t.Parallel()
 	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		if args[1] == "graphql" {
 			return []byte(linkedJSON), nil
@@ -197,6 +203,7 @@ func TestGitHubIssuesPrintsAfterAndDependencyNotes(t *testing.T) {
 }
 
 func TestGitHubIssuesIntakeSkipsForeignClaim(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		if args[1] == "graphql" {
@@ -221,6 +228,7 @@ func TestGitHubIssuesIntakeSkipsForeignClaim(t *testing.T) {
 }
 
 func TestGitHubIssuesPublisherAssignee(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		flags     []string
@@ -237,6 +245,7 @@ func TestGitHubIssuesPublisherAssignee(t *testing.T) {
 		{"foreign marker", []string{"--instance", "hosted"}, nil, 0, 0, "bot"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			calls := 0
 			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 				switch args[1] {
@@ -277,6 +286,7 @@ func TestGitHubIssuesPublisherAssignee(t *testing.T) {
 }
 
 func TestGitHubIssuesPrintsABacklogForIntake(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	var calls [][]string
 	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
@@ -328,6 +338,7 @@ func TestGitHubIssuesPrintsABacklogForIntake(t *testing.T) {
 }
 
 func TestGitHubIssuesWithoutProjectAndFailures(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, data, owner, message string
 		failure                    bool
@@ -339,6 +350,7 @@ func TestGitHubIssuesWithoutProjectAndFailures(t *testing.T) {
 		{"gh fails", "", "", "gh failed", true, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			calls := 0
 			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 				calls++
@@ -380,6 +392,7 @@ func TestGitHubIssuesWithoutProjectAndFailures(t *testing.T) {
 }
 
 func TestGitHubIssuesUsage(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{}, {"--repo", "acme"}, {"--repo", "acme/app/x"}, {"--repo", "acme/app", "--project", "acme"}, {"--repo", "acme/app", "--project", "acme/0"}, {"--repo", "acme/app", "--rank-field", "Rank"}, {"--repo", "acme/app", "--label", ""}, {"--repo", "acme/app", "--label", "a,b"}, {"--repo", "acme/app", "extra"},
 	} {

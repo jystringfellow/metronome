@@ -90,7 +90,7 @@ func (transport ruleNotifyTransport) RoundTrip(req *http.Request) (*http.Respons
 	return transport(req)
 }
 
-func startRuleNotify(t *testing.T, h *notifyHarness, every string, timeout time.Duration, mode string, transport func(http.RoundTripper) http.RoundTripper) (context.Context, func()) {
+func startRuleNotify(t *testing.T, h *notifyHarness, every string, timeout time.Duration, mode string, transport func(http.RoundTripper) http.RoundTripper, waits ...func(context.Context, time.Duration) error) (context.Context, func()) {
 	t.Helper()
 	t.Setenv("METRONOME_NOTIFY_PHASE", "")
 	h.mode(mode)
@@ -103,9 +103,15 @@ func startRuleNotify(t *testing.T, h *notifyHarness, every string, timeout time.
 		Schedule: instance.Schedule{Every: every, Actor: "instance"}, Command: []string{os.Args[0], "-test.run=^TestNotifyRulesHelperProcess$"}, Rules: true,
 	}}}}
 	done := make(chan struct{})
+	options := supervise.Options{Health: h.health, Out: &h.out, Err: &h.errOut}
+	if len(waits) != 0 {
+		options.Wait = waits[0]
+		now := time.Now()
+		options.Now = func() time.Time { return now }
+	}
 	go func() {
 		defer close(done)
-		supervise.Run(ctx, local.instanceLoops(config), supervise.Options{Health: h.health, Out: &h.out, Err: &h.errOut})
+		supervise.Run(ctx, local.instanceLoops(config), options)
 	}()
 	stop := func() { cancel(); <-done }
 	t.Cleanup(stop)
@@ -161,7 +167,25 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 			h.seedItems("pat", "pat")
 			addFlagRule(h)
 			h.ask("I1", "pat")
-			started := make(chan time.Time, 16)
+			started := make(chan struct{}, 16)
+			scheduled := make(chan time.Duration, 1)
+			nextRound := make(chan struct{})
+			var firstWait sync.Once
+			wait := func(ctx context.Context, delay time.Duration) error {
+				first := false
+				firstWait.Do(func() { first = true })
+				if first {
+					scheduled <- delay
+					select {
+					case <-nextRound:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}
 			slowStarted := make(chan struct{})
 			unblock := make(chan struct{})
 			var signal sync.Once
@@ -169,7 +193,7 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 				return ruleNotifyTransport(func(req *http.Request) (*http.Response, error) {
 					if strings.HasSuffix(req.URL.Path, "/notify/batch") {
 						select {
-						case started <- time.Now():
+						case started <- struct{}{}:
 						default:
 						}
 					}
@@ -183,7 +207,7 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 					}
 					return base.RoundTrip(req)
 				})
-			})
+			}, wait)
 			t.Cleanup(func() {
 				select {
 				case <-unblock:
@@ -191,17 +215,15 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 					close(unblock)
 				}
 			})
-			nextStart := func() time.Time {
+			nextStart := func() {
 				t.Helper()
 				select {
-				case start := <-started:
-					return start
+				case <-started:
 				case <-ctx.Done():
 					t.Fatal("missing wait round")
-					return time.Time{}
 				}
 			}
-			first := nextStart()
+			nextStart()
 			waitForRuleNotify(t, ctx, "first wait record", func() bool { return waitsRecorded(h, "F1", 0) })
 			if test.slowPath != "" {
 				waitForRuleNotify(t, ctx, "slow rule request", func() bool {
@@ -220,10 +242,23 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 			}
 			seq := h.engine.LastSeq()
 			h.ask("I2", "pat")
-			if elapsed := nextStart().Sub(first); elapsed > 1250*time.Millisecond {
-				t.Fatalf("second wait round started after %s", elapsed)
+			select {
+			case delay := <-scheduled:
+				if delay != time.Second {
+					t.Fatalf("wait schedule = %s, want 1s", delay)
+				}
+			case <-ctx.Done():
+				t.Fatal("wait round did not schedule")
 			}
+			if !ruleHealth(h).Running {
+				t.Fatal("rule round completed before the second wait round")
+			}
+			close(nextRound)
+			nextStart()
 			waitForRuleNotify(t, ctx, "new wait record", func() bool { return waitsRecorded(h, "F2", seq) })
+			if !ruleHealth(h).Running {
+				t.Fatal("rule round completed before the second wait record")
+			}
 			close(unblock)
 			if test.mode == "fail" {
 				if err := os.WriteFile(filepath.Join(h.dir, "release-rule"), nil, 0600); err != nil {

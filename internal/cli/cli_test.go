@@ -30,6 +30,7 @@ type env struct {
 }
 
 func TestWorkstreamInheritCLI(t *testing.T) {
+	t.Parallel()
 	env := newEnv(t)
 	const wantText = "WORKSTREAM  READY  PLAN  EXECUTE  REVIEW  RELEASE  ADOPT LABEL  RUN AS  REVIEW TRIGGERS                                    MERGE                                                                                                                                PLAN GATE\n" +
 		"default     0/10   0/3   0/5      0/8     0/2      -            -       rc,/metronome fix,10m0s,auto,hold-ask-after:30m0s  rework,update,rerun_then_rework,approved,land_older_first=false,hold_timeout=4h0m0s,auto_tiers=[],approvers=,auto_merge_delay=10m0s  always\n"
@@ -68,6 +69,7 @@ func (ht handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestHoldAskAfterCLI(t *testing.T) {
+	t.Parallel()
 	cfg := operatedConfig()
 	cfg.WorkstreamDefaults.Review.HoldAskAfterSeconds = new(1800)
 	env := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
@@ -168,6 +170,7 @@ func as(actor string, args ...string) []string {
 }
 
 func TestGitHubMergedSendsPRIdentity(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	deps := e.deps()
 	var calls int
@@ -262,6 +265,7 @@ func seedReleaseWithApprover(e *env, approver string) {
 }
 
 func TestWorkstreamReleasePolicyNone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "none")
 	client := api.Client{BaseURL: e.serverURL(), HTTP: e.http, Actor: "owner"}
@@ -278,6 +282,7 @@ func TestWorkstreamReleasePolicyNone(t *testing.T) {
 }
 
 func TestNextReleaseBriefAndBoard(t *testing.T) {
+	t.Parallel()
 	e := newReleaseServiceEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--release-claim-tiers", "all")
 	seedRelease(e)
@@ -325,8 +330,10 @@ func TestNextReleaseBriefAndBoard(t *testing.T) {
 }
 
 func TestNextReleaseBriefReplayAfterRenewal(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"open", "closed"} {
 		t.Run(status, func(t *testing.T) {
+			t.Parallel()
 			clock := newRunClock()
 			e := newEnvWithClock(t, store.NewMemory(), clock)
 			seedRelease(e)
@@ -355,6 +362,7 @@ func TestNextReleaseBriefReplayAfterRenewal(t *testing.T) {
 }
 
 func TestWorkstreamsFromCommandLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "acme", "--execute", "0")
 	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "0/0") || !strings.Contains(out, "default") {
@@ -396,6 +404,7 @@ func TestWorkstreamsFromCommandLine(t *testing.T) {
 }
 
 func TestSliceDependenciesFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	db, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "metronome.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -520,6 +529,7 @@ func TestPlanGateFromTheCommandLine(t *testing.T) {
 }
 
 func TestBoardRefreshedSinceSendBack(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	client := api.Client{BaseURL: e.serverURL(), Actor: "pat", HTTP: e.http}
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
@@ -566,6 +576,7 @@ func TestBoardRefreshedSinceSendBack(t *testing.T) {
 }
 
 func TestIntakeAfterStallParkThroughCLI(t *testing.T) {
+	t.Parallel()
 	storage, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "metronome.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -618,6 +629,7 @@ func TestIntakeAfterStallParkThroughCLI(t *testing.T) {
 }
 
 func TestDeclineAndWithdrawPlanFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "backlog", "sync", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Export", Owner: "pat"},
@@ -646,6 +658,7 @@ func TestDeclineAndWithdrawPlanFromTheCommandLine(t *testing.T) {
 }
 
 func TestPrePlannedBacklogFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "metronome.db")
 	db, err := store.OpenSQLite(context.Background(), path)
 	if err != nil {
@@ -751,6 +764,7 @@ func newBriefEnv(t *testing.T) *env {
 }
 
 func TestAssignmentCommandsAndBoard(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 	for _, args := range [][]string{{"assign", "I1"}, {"assign", "--runner", "platform"}, {"assign", "I1", "--runner", "\xff"}, {"unassign"}} {
@@ -835,6 +849,7 @@ func TestHandoffCommands(t *testing.T) {
 }
 
 func TestHandoffResumeBriefs(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	e.ok("pat", "next", "--runner", "laptop")
 	e.ok("pat", "submit", "R1", "--branch", "feat/recorded")
@@ -873,6 +888,7 @@ func TestHandoffResumeBriefs(t *testing.T) {
 }
 
 func TestOwnerCommandAndBoard(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	for _, args := range [][]string{{"owner", "I1"}, {"owner", "I1", "sam", "lee"}, {"owner", "I1", "\xff"}} {
 		if out, code := e.run("pat", args...); code != 2 {
@@ -907,6 +923,7 @@ func newBriefEnvWithClock(t *testing.T, clock *runClock) *env {
 }
 
 func TestNextPrintsTheSliceBrief(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	out := e.ok("laptop", "next", "--runner", "laptop")
 	if !strings.HasPrefix(out, "run R1 claimed slice I1.1; lease until ") {
@@ -1100,6 +1117,7 @@ func (e *env) claimToken(actor, path, requestID string, body any) string {
 }
 
 func TestNextJSONPrintsTheBrief(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	start := time.Now()
 	out := e.ok("laptop", "next", "--runner", "laptop", "--json")
@@ -1134,6 +1152,7 @@ func TestNextJSONPrintsTheBrief(t *testing.T) {
 }
 
 func TestServedBriefMatchesReviewCommentsAndPrerequisites(t *testing.T) {
+	t.Parallel()
 	e := reviewReworkEnv(t)
 	out := e.ok("laptop", "--request-id", "review", "next", "--runner", "laptop", "--json")
 	history := decodeBrief(t, out)["history"]
@@ -1160,6 +1179,7 @@ func TestServedBriefMatchesReviewCommentsAndPrerequisites(t *testing.T) {
 }
 
 func TestReviewCommandsInTextAndServedBrief(t *testing.T) {
+	t.Parallel()
 	clock := newRunClock()
 	e := newBriefEnvWithClock(t, clock)
 	e.submittedBrief()
@@ -1210,6 +1230,7 @@ func TestReviewCommandsInTextAndServedBrief(t *testing.T) {
 }
 
 func TestWorkstreamRunAs(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 	for _, extra := range [][]string{{"--adopt-label", ""}, {"--review", "0"}} {
@@ -1237,6 +1258,7 @@ func TestWorkstreamRunAs(t *testing.T) {
 }
 
 func TestWorkstreamReviewFlags(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "/example fix", "--quiet-period", "2m", "--trust", "Pat,Sam", "--trusted-bots", "example[bot]", "--reply-footer", "Line one\nLine two")
 	out := e.ok("pat", "workstream", "list", "--json")
@@ -1260,6 +1282,7 @@ func TestWorkstreamReviewFlags(t *testing.T) {
 }
 
 func TestWorkstreamAIReviewFlags(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--required-ai-reviewers", "Acme-Reviewer[bot],acme-reviewer", "--fallback-approvers", "sam,pat")
 	checkJSON := func(wantReviewers, wantApprovers []string) {
@@ -1290,6 +1313,7 @@ func TestWorkstreamAIReviewFlags(t *testing.T) {
 }
 
 func TestWorkstreamReadyRequiresFlag(t *testing.T) {
+	t.Parallel()
 	env := newEnv(t)
 	check := func(want, source string) {
 		t.Helper()
@@ -1313,6 +1337,7 @@ func TestWorkstreamReadyRequiresFlag(t *testing.T) {
 }
 
 func TestWorkstreamPRFooterFlag(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--pr-footer", "For example")
 	if out := e.ok("pat", "workstream", "list", "--json"); !strings.Contains(out, `"pr_footer": "For example"`) {
@@ -1325,6 +1350,7 @@ func TestWorkstreamPRFooterFlag(t *testing.T) {
 }
 
 func TestWorkstreamMergeFlags(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	check := func(older bool, timeout, olderSource, timeoutSource string) {
 		t.Helper()
@@ -1373,6 +1399,7 @@ func TestWorkstreamMergeFlags(t *testing.T) {
 }
 
 func TestBoardLabels(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	items := []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Labelled item", Owner: "pat", Labels: []string{"B", " A ", "capability gap"}, Slices: []flow.SliceSpec{{Title: "Labelled slice", Repo: "acme/app"}, {Title: "Labelled docs", Repo: "acme/app"}}},
@@ -1448,6 +1475,7 @@ func newHeldSliceEnv(t *testing.T) *env {
 }
 
 func TestBoardHeldSlice(t *testing.T) {
+	t.Parallel()
 	e := newHeldSliceEnv(t)
 	hold := raiseCLIHold(e, "I1.2", "pat")
 	if out := e.ok("r1", "next", "--runner", "r1"); !strings.Contains(out, "claimed slice I1.1;") {
@@ -1492,6 +1520,7 @@ func TestBoardHeldSlice(t *testing.T) {
 }
 
 func TestBoardHeldSliceWithTwoOwners(t *testing.T) {
+	t.Parallel()
 	e := newHeldSliceEnv(t)
 	first := raiseCLIHold(e, "I1.2", "pat")
 	second := raiseCLIHold(e, "I1.2", "sam")
@@ -1501,6 +1530,7 @@ func TestBoardHeldSliceWithTwoOwners(t *testing.T) {
 }
 
 func TestNextIncludesLabels(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Labelled item", Owner: "pat", Labels: []string{"Slow", "business", "slow"}}, []flow.SliceSpec{{Title: "example", Repo: "acme/app"}})
 	args := []string{"--request-id", "claim", "next", "--runner", "laptop"}
@@ -1533,6 +1563,7 @@ func (e *env) resumedBrief(requestID string, wantText ...string) map[string]any 
 }
 
 func TestNextResumesAnsweredAsk(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	e.ok("laptop", "next", "--runner", "laptop")
 	e.ok("laptop", "ask", "--run", "R1", "--type", "answer", "--question", "CSV or JSON?")
@@ -1573,6 +1604,7 @@ func (e *env) submittedBrief() map[string]any {
 }
 
 func TestForkPlanRequiresSeparateApprover(t *testing.T) {
+	t.Parallel()
 	cfg := operatedConfig()
 	cfg.Forks = map[string]string{"acme/app": "example/app"}
 	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
@@ -1596,8 +1628,10 @@ func TestForkPlanRequiresSeparateApprover(t *testing.T) {
 }
 
 func TestForkExecutionAndReworkBriefs(t *testing.T) {
+	t.Parallel()
 	for _, pushRepo := range []string{"acme/app", "example/app"} {
 		t.Run(pushRepo, func(t *testing.T) {
+			t.Parallel()
 			cfg := operatedConfig()
 			if pushRepo != "acme/app" {
 				cfg.Forks = map[string]string{"acme/app": pushRepo}
@@ -1627,6 +1661,7 @@ func TestForkExecutionAndReworkBriefs(t *testing.T) {
 }
 
 func TestNextReworkAfterFailedChecks(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	want := e.submittedBrief()
 	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--failure")
@@ -1644,6 +1679,7 @@ func TestNextReworkAfterFailedChecks(t *testing.T) {
 }
 
 func TestNextMergeReworkBrief(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		reason, description string
 	}{
@@ -1653,6 +1689,7 @@ func TestNextMergeReworkBrief(t *testing.T) {
 		{flow.ResumeChecksFailedAfterApproval, "checks failed after approval on abc123; the approval was withdrawn: fix the failure and push"},
 	} {
 		t.Run(test.reason, func(t *testing.T) {
+			t.Parallel()
 			e := newBriefEnv(t)
 			want := e.submittedBrief()
 			if test.reason == flow.ResumeChecksFailedAfterApproval {
@@ -1675,6 +1712,7 @@ func TestNextMergeReworkBrief(t *testing.T) {
 }
 
 func TestNextReworkAfterChangeRequest(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	want := e.submittedBrief()
 	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--success")
@@ -1694,6 +1732,7 @@ func TestNextReworkAfterChangeRequest(t *testing.T) {
 }
 
 func TestNextWithoutIntent(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Add export", Owner: "pat"}, []flow.SliceSpec{{Title: "Docs", Repo: "acme/docs"}})
 	args := []string{"--request-id", "q1", "next", "--runner", "laptop"}
@@ -1707,6 +1746,7 @@ func TestNextWithoutIntent(t *testing.T) {
 }
 
 func TestNextFailsWithoutPartialBrief(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		path   string
@@ -1720,6 +1760,7 @@ func TestNextFailsWithoutPartialBrief(t *testing.T) {
 		{"history read fails", "/v1/runs/R1/history", http.StatusServiceUnavailable, "unavailable", "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := newBriefEnv(t)
 			handler := e.http.Transport.(handlerTransport).h
 			e.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1742,6 +1783,7 @@ func TestNextFailsWithoutPartialBrief(t *testing.T) {
 }
 
 func TestOneItemThroughTheFlowFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
 		{Ref: "ACME-1", Title: "Add export", Owner: "pat", PredictedTier: intp(1)},
@@ -1787,6 +1829,7 @@ func TestOneItemThroughTheFlowFromTheCommandLine(t *testing.T) {
 }
 
 func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Update docs", Owner: "pat", PredictedTier: intp(1)}}})
 	e.ok("pat", "backlog", "sync", backlog)
@@ -1807,8 +1850,10 @@ func TestLowTierItemIsDoneAtMergeFromTheCommandLine(t *testing.T) {
 }
 
 func TestInboxEscapedActor(t *testing.T) {
+	t.Parallel()
 	for _, owner := range []string{"pat/example", "pat%2Fexample", "pat?example#team", ".", ".."} {
 		t.Run(owner, func(t *testing.T) {
+			t.Parallel()
 			e := newServiceEnv(t, store.NewMemory())
 			e.ok("operator", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
 				{Ref: "ACME-1", Title: "Export", Owner: owner},
@@ -1825,6 +1870,7 @@ func TestInboxEscapedActor(t *testing.T) {
 }
 
 func TestBoardShowsReviewReadNote(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
 		[]flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
@@ -1854,6 +1900,7 @@ func TestBoardShowsReviewReadNote(t *testing.T) {
 }
 
 func TestBoardAndInboxShowMergeAsk(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
 		[]flow.SliceSpec{{Title: "Export", Repo: "acme/app"}})
@@ -1894,8 +1941,10 @@ func TestBoardAndInboxShowMergeAsk(t *testing.T) {
 }
 
 func TestLowTierNonFinalMergeFreesReviewFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	for _, tier := range []string{"0", "1"} {
 		t.Run("tier "+tier, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t)
 			backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}})
 			e.ok("pat", "backlog", "sync", backlog)
@@ -1933,6 +1982,7 @@ func TestLowTierNonFinalMergeFreesReviewFromTheCommandLine(t *testing.T) {
 }
 
 func TestRequestIDMakesARepeatedClaimSafe(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "x", Owner: "pat"}}})
 	e.ok("pat", "backlog", "sync", backlog)
@@ -1959,6 +2009,7 @@ func TestRequestIDMakesARepeatedClaimSafe(t *testing.T) {
 }
 
 func TestErrorsExitNonZeroWithTheirCode(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if out, code := e.run("laptop", "next", "--runner", "laptop"); code != 1 || !strings.Contains(out, "no_work") {
 		t.Fatalf("next with no work exited %d:\n%s", code, out)

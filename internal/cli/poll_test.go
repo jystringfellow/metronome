@@ -76,6 +76,7 @@ func submitBranchWithoutPR(e *env) {
 }
 
 func TestGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	submitBranchWithoutPR(e)
 	source := discoveringPRs{calls: make(chan string, 1)}
@@ -96,6 +97,7 @@ func TestGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
 }
 
 func TestGitHubPollMovesASliceThroughReviewFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Add export", Owner: "pat", PredictedTier: intp(1)}}})
 	e.ok("pat", "backlog", "sync", backlog)
@@ -153,6 +155,7 @@ func stalledReworkEnv(t *testing.T) *env {
 }
 
 func TestGitHubReworkFixedCommand(t *testing.T) {
+	t.Parallel()
 	e := stalledReworkEnv(t)
 	out := e.ok("github", "github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "ccc", "--by", "sam")
 	for _, want := range []string{"pr_opened", "checks_completed", "rework_fixed"} {
@@ -166,6 +169,7 @@ func TestGitHubReworkFixedCommand(t *testing.T) {
 }
 
 func TestGitHubReworkFixedOnAGreenRerun(t *testing.T) {
+	t.Parallel()
 	e := stalledReworkEnv(t)
 	args := []string{"github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa"}
 	if out, code := e.run("github", append(args, "--by", "sam")...); code == 0 || !strings.Contains(out, "nothing was pushed") {
@@ -184,12 +188,14 @@ func TestGitHubReworkFixedOnAGreenRerun(t *testing.T) {
 }
 
 func TestGitHubReworkFixedRestoresRecordedApproval(t *testing.T) {
+	t.Parallel()
 	for _, bind := range []bool{true, false} {
 		name := "current occurrence"
 		if bind {
 			name = "explicit occurrence"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			e := stalledReworkEnv(t)
 			args := []string{"github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa"}
 			e.ok("github", args...)
@@ -221,6 +227,7 @@ func TestGitHubReworkFixedRestoresRecordedApproval(t *testing.T) {
 }
 
 func TestGitHubPollRefusesANegativeInterval(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if out, code := e.poll(branchPRs{}, "--every", "-1m"); code != 2 || !strings.Contains(out, "--every") {
 		t.Fatalf("poll --every -1m exited %d:\n%s", code, out)
@@ -228,6 +235,7 @@ func TestGitHubPollRefusesANegativeInterval(t *testing.T) {
 }
 
 func TestGitHubPollReviewPageBudget(t *testing.T) {
+	t.Parallel()
 	const fallback = "required-check data unavailable"
 	e := newEnv(t)
 	submitBranchWithoutPR(e)

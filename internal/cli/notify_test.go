@@ -205,7 +205,6 @@ func newNotifyHarness(t *testing.T) *notifyHarness {
 	h.health = supervise.NewHealth(time.Now, nil)
 	t.Setenv("EXAMPLE_NOTIFY_TEST", dir)
 	t.Setenv("EXAMPLE_NOTIFY_PRIVATE", strings.Join(notifySentinels, " "))
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	for _, key := range notifyCredentialKeys {
 		t.Setenv(key, notifySentinels[2]+"-"+key)
 	}

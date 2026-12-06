@@ -36,6 +36,12 @@ func (a *app) loadGitHubApp() error {
 		}
 		if a.auth.source != nil {
 			a.auth.source.Log = a.auth.log
+			if a.now != nil {
+				a.auth.source.Now = a.now
+			}
+			if a.wait != nil {
+				a.auth.source.Wait = a.wait
+			}
 		}
 	})
 	return a.auth.err

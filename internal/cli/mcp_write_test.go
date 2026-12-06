@@ -23,6 +23,7 @@ import (
 )
 
 func TestMCPWriteToolSurface(t *testing.T) {
+	t.Parallel()
 	peer := startMCP(t, newEnv(t).deps(), mcpArgs("pat", "--write")...)
 	result, err := peer.session.ListTools(t.Context(), nil)
 	if err != nil {
@@ -148,9 +149,11 @@ func mustWrite(t *testing.T, _ flow.Result, err error) {
 }
 
 func TestMCPHandoffConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, variant := range []string{"move", "release only", "take back", "decline", "cancel", "no form", "stale"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				env, engine := newWriteEnv(t)
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
 				check(engine.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}, {Ref: "ACME-2", Title: "Import", Owner: "pat"}}))
@@ -251,6 +254,7 @@ func TestMCPHandoffConfirmation(t *testing.T) {
 }
 
 func TestMCPHandoffNoteRefusals(t *testing.T) {
+	t.Parallel()
 	env, engine := newWriteEnv(t)
 	var reads, posts atomic.Int32
 	transport := env.http.Transport
@@ -286,8 +290,10 @@ func TestMCPHandoffNoteRefusals(t *testing.T) {
 }
 
 func TestMCPHandoffAndPlanStartPostReadRaces(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"handoff", "take back", "authored suppressed", "authored now eligible"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"}
 			handoff := variant == "handoff" || variant == "take back"
@@ -568,6 +574,9 @@ func TestMCPConfirmedWrites(t *testing.T) {
 		for _, kind := range []string{"answer_ask", "notice", "approve_plan", "send_back_plan", "pending_decline", "start_plan", "drop_plan", "sign_off_release", "merge_pr"} {
 			for _, action := range []string{"accept", "decline", "cancel", "no-capability", "url-only"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", version, kind, action), func(t *testing.T) {
+					if kind != "merge_pr" {
+						t.Parallel()
+					}
 					scenario := writeFixture(t, kind)
 					var sibling string
 					if kind == "answer_ask" && action == "accept" {
@@ -727,6 +736,7 @@ func assertPendingDeclined(t *testing.T, scenario writeScenario, after int64, re
 }
 
 func TestMCPStartPlanRequiresItemBeforeRequests(t *testing.T) {
+	t.Parallel()
 	deps := cli.Deps{HTTP: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
 		return nil, fmt.Errorf("unexpected request")
@@ -738,8 +748,10 @@ func TestMCPStartPlanRequiresItemBeforeRequests(t *testing.T) {
 }
 
 func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"start claim", "drop claim", "drop proposal", "drop re-proposal", "drop closed run", "drop replaced run"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
 			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -840,9 +852,11 @@ func TestMCPPlanStartAndDropPostReadRaces(t *testing.T) {
 }
 
 func TestMCPPlanStartAndDropVariants(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, variant := range []string{"backlog", "not ready", "capacity", "zero capacity", "PR-backed", "earlier work", "drop not planning", "drop pending", "drop run"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -952,12 +966,14 @@ func TestMCPPlanStartAndDropVariants(t *testing.T) {
 }
 
 func TestMCPInboxPendingSendBackEligibility(t *testing.T) {
+	t.Parallel()
 	for _, authored := range []bool{true, false} {
 		name := "hand proposal"
 		if authored {
 			name = "authored backlog"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			entry := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(2)}
 			specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
@@ -1012,9 +1028,11 @@ func TestMCPInboxPendingSendBackEligibility(t *testing.T) {
 }
 
 func TestMCPPendingSendBackEligibility(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, variant := range []string{"outsider", "hand proposer", "claimant proposer", "backlog slices", "backlog source", "named approver"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -1102,9 +1120,11 @@ func boardResponse(t *testing.T, board api.Board) *http.Response {
 }
 
 func TestMCPPlanningConfirmationConflicts(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, variant := range []string{"start status", "authored scope", "authored removed", "authored added", "authored intake", "drop status", "drop run", "drop revision", "pending send-back revision"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				specs := []flow.SliceSpec{{Title: "Export API", Repo: "acme/app", Criteria: []string{"Keep record order"}}}
@@ -1196,8 +1216,10 @@ func TestMCPPlanningConfirmationConflicts(t *testing.T) {
 }
 
 func TestMCPPendingSendBackClosesOpenPlanningRun(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"2025-11-25", ""} {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			scenario := writeFixture(t, "pending_decline")
 			events := scenario.engine.EventsAfter(0, 0)
 			now := time.Now().UTC()
@@ -1239,9 +1261,11 @@ func TestMCPPendingSendBackClosesOpenPlanningRun(t *testing.T) {
 }
 
 func TestMCPWriteConflicts(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, test := range []string{"stale approval", "approval re-proposed", "send-back re-proposed", "owner moves at POST", "sign-off replaced"} {
 			t.Run(version+"/"+test, func(t *testing.T) {
+				t.Parallel()
 				tool := "approve_plan"
 				switch test {
 				case "send-back re-proposed":
@@ -1349,6 +1373,9 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 			{"send_back_pr", "send_back_plan", "pat", "slice I1.1 has a PR"},
 		} {
 			t.Run(version+"/"+test.tool+"/"+test.kind+"/"+test.actor, func(t *testing.T) {
+				if test.kind != "merge_pr" {
+					t.Parallel()
+				}
 				kind := test.kind
 				if kind == "closed" {
 					kind = "answer_ask"
@@ -1391,6 +1418,7 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 }
 
 func TestReplyAskInboxAndCLIAnswer(t *testing.T) {
+	t.Parallel()
 	scenario := writeFixture(t, "reply")
 	env := scenario.env
 	inbox := env.ok("pat", "inbox", "pat")
@@ -1470,6 +1498,9 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 	for _, tool := range []string{"answer_ask", "merge_pr"} {
 		for _, test := range []string{"missing", "false", "string", "unknown", "no state", "reused", "changed args"} {
 			t.Run(tool+"/"+test, func(t *testing.T) {
+				if tool != "merge_pr" {
+					t.Parallel()
+				}
 				scenario := writeFixture(t, tool)
 				peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{disableMRTR: true,
 					caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}}}, mcpArgs("pat", "--write")...)
@@ -1512,6 +1543,7 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 		}
 	}
 	t.Run("legacy handler missing confirmation", func(t *testing.T) {
+		t.Parallel()
 		scenario := writeFixture(t, "answer_ask")
 		before := scenario.engine.LastSeq()
 		peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{version: "2025-11-25",
@@ -1528,6 +1560,9 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 func TestMCPInbox(t *testing.T) {
 	for _, kind := range []string{"answer_ask", "notice", "notice_with_pr", "approve_plan", "sign_off_release", "merge_pr", "review"} {
 		t.Run(kind, func(t *testing.T) {
+			if kind != "merge_pr" {
+				t.Parallel()
+			}
 			scenario := writeFixture(t, kind)
 			_, err := scenario.engine.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Not yours", "someone-else")
 			if err != nil {
@@ -1591,6 +1626,7 @@ func TestMCPInbox(t *testing.T) {
 		})
 	}
 	t.Run("escaped actor", func(t *testing.T) {
+		t.Parallel()
 		e := newEnv(t)
 		deps := e.deps()
 		paths := make(chan string, 1)

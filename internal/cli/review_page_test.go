@@ -32,6 +32,7 @@ func requireInvalidReviewPage(t *testing.T, client *api.Client, path, message st
 }
 
 func TestStoredReviewPagesAndOverflowVisibility(t *testing.T) {
+	t.Parallel()
 	e := overflowReviewEnv(t)
 	client := api.Client{BaseURL: e.serverURL(), Actor: "laptop", HTTP: e.http}
 	claim := []string{"--request-id", "paged-brief", "next", "--runner", "laptop", "--slice", "I1.1"}
@@ -84,8 +85,10 @@ func TestStoredReviewPagesAndOverflowVisibility(t *testing.T) {
 }
 
 func TestReviewPageRejectsPlanAndRelease(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"plan", "release"} {
 		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
 			var e *env
 			run := "R1"
 			if stage == "plan" {
@@ -107,6 +110,7 @@ func TestReviewPageRejectsPlanAndRelease(t *testing.T) {
 }
 
 func TestReviewPageAndRepliesAfterPRReplacement(t *testing.T) {
+	t.Parallel()
 	e := overflowReviewEnv(t)
 	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "8", "--head", "replaced")
 	e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.1")
@@ -127,6 +131,7 @@ func TestReviewPageAndRepliesAfterPRReplacement(t *testing.T) {
 }
 
 func TestMCPReviewPageAndReplyValidation(t *testing.T) {
+	t.Parallel()
 	e := overflowReviewEnv(t)
 	peer := startMCP(t, e.deps(), "--server", e.serverURL(), "--as", "laptop", "mcp", "--runner", "laptop")
 	peer.ok("next_work", map[string]any{"slice": "I1.1"}, nil)

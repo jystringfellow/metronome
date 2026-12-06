@@ -102,7 +102,6 @@ func TestServePairedNotionSource(t *testing.T) {
 		t.Run(fmt.Sprintf("publish=%t", paired), func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("METRONOME_TEST_HELPER", "1")
-			t.Setenv("GORACE", "atexit_sleep_ms=0")
 			t.Setenv(notionBearerEnv, notionToken)
 			var lock sync.Mutex
 			var patches []string
@@ -258,7 +257,6 @@ func TestServeNotionMissingToken(t *testing.T) {
 				}
 			}
 			t.Setenv("METRONOME_TEST_HELPER", "1")
-			t.Setenv("GORACE", "atexit_sleep_ms=0")
 			var requests atomic.Int32
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)

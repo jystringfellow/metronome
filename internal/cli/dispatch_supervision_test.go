@@ -20,6 +20,7 @@ import (
 )
 
 func TestIntakeSummary(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		types []string
 		want  string
@@ -40,6 +41,7 @@ func TestIntakeSummary(t *testing.T) {
 }
 
 func TestDispatchSupervisionStopsUntilShutdown(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -82,6 +84,7 @@ func TestDispatchSupervisionStopsUntilShutdown(t *testing.T) {
 }
 
 func TestDispatchSupervisionDiagnostics(t *testing.T) {
+	t.Parallel()
 	const localBaseline = "released, command exited 3"
 	const remoteBaseline = "released, command exited 1"
 	const clean = "open config.yaml: no such file"
@@ -103,6 +106,7 @@ func TestDispatchSupervisionDiagnostics(t *testing.T) {
 		{name: "status stderr after five errors", remote: true, status: `echo 'ignored status stderr' >&2; exit 3`, detail: remoteBaseline, note: "remote task T1 status command failed 5 times: exit status 3"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			engine := diagnosticEngine(t, time.Now, false)
 			var log bytes.Buffer

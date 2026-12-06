@@ -386,7 +386,6 @@ func TestGitHubIssuesIntakeOnlyConnectorAssignee(t *testing.T) {
 	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
 	t.Setenv("EXAMPLE_FIXTURES", dir)
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-gh \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +426,6 @@ func TestServeLegacyPairedSourceUpgrade(t *testing.T) {
 	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
 	t.Setenv("EXAMPLE_FIXTURES", dir)
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" fake-gh \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +515,6 @@ func TestServePairedSources(t *testing.T) {
 	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
 	t.Setenv("EXAMPLE_FIXTURES", dir)
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	write := func(name, content string, mode os.FileMode) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
@@ -1007,7 +1004,6 @@ func TestADOConnectorPublishesAndAdvances(t *testing.T) {
 			t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
 			t.Setenv("EXAMPLE_FIXTURES", dir)
 			t.Setenv("METRONOME_TEST_HELPER", "1")
-			t.Setenv("GORACE", "atexit_sleep_ms=0")
 			write := func(name string, data []byte, mode os.FileMode) {
 				t.Helper()
 				if err := os.WriteFile(filepath.Join(dir, name), data, mode); err != nil {

@@ -20,6 +20,7 @@ import (
 )
 
 func TestBackupAndRestoreFromTheCommandLine(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	src, dest := filepath.Join(dir, "source.db"), filepath.Join(dir, "backup.db")
@@ -100,6 +101,7 @@ func TestBackupAndRestoreFromTheCommandLine(t *testing.T) {
 }
 
 func TestBackupUsage(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"backup"}, {"backup", "--to", "backup.db", "extra"}} {
 		if code := cli.Run(t.Context(), args, io.Discard, io.Discard); code != 2 {
 			t.Fatalf("%v: %d", args, code)
@@ -112,6 +114,7 @@ func TestBackupUsage(t *testing.T) {
 }
 
 func TestServeProbes(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	reader, writer := io.Pipe()
 	done := make(chan int, 1)

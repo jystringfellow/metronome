@@ -174,6 +174,7 @@ func TestRunPlanningInvalidAndEmptyFiles(t *testing.T) {
 }
 
 func TestNextPlanningBriefTextAndJSON(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Line one\r\n\tLine two\x1b\u202e", Criteria: []string{"CSV"}, Labels: []string{"export"}}, {Ref: "ACME-2", Title: "Already planned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Docs", Repo: "Acme/Docs"}}}}
 	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": items}))
@@ -206,6 +207,7 @@ func TestNextPlanningBriefTextAndJSON(t *testing.T) {
 }
 
 func TestServedPlanningBriefKeepsEmptyCollectionsAndDependencies(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}))
 	out := e.ok("planner", "--request-id", "empty", "next", "--stage", "plan", "--runner", "laptop", "--json")
@@ -231,6 +233,7 @@ func TestServedPlanningBriefKeepsEmptyCollectionsAndDependencies(t *testing.T) {
 }
 
 func TestPlanningFlagUsageAndDirectProposal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	seedPlanning(e)
 	for _, flags := range [][]string{{"--stage", "plan", "--slice", "I1.1"}, {"--item", "I1"}, {"--stage", "unknown"}} {
@@ -306,6 +309,7 @@ func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
 }
 
 func TestPlanningWorkstreamReposCLI(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "example")
 	e.ok("operator", "workstream", "set", "default", "--repos", "Acme/Web,acme/app,acme/web")

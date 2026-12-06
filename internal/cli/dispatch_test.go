@@ -27,6 +27,7 @@ func dispatchArgs(options ...string) []string {
 }
 
 func TestDispatchUsage(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, options := range []string{"--concurrency 0", "--concurrency 65", "--idle 6m", "--max-idle 0s", "--max-failures 0", "--slice I1.1", "--item I1", "--stage plan --open-pr", "--poll 2s", "--stage other"} {
 		args := append(dispatchArgs(strings.Fields(options)...), "--", "true")
@@ -45,6 +46,7 @@ func TestDispatchUsage(t *testing.T) {
 }
 
 func TestDispatchAssignmentRouting(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 	e.ok("pat", "backlog", "sync", e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{
@@ -75,6 +77,7 @@ func TestDispatchAssignmentRouting(t *testing.T) {
 }
 
 func TestDispatchBacksOffWithJitter(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	deps := e.deps()
 	deps.Random = func() float64 { return .5 }
@@ -94,6 +97,7 @@ func TestDispatchBacksOffWithJitter(t *testing.T) {
 }
 
 func TestDispatchTreatsHeldWorkAsIdle(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat"}, []flow.SliceSpec{{Title: "Held slice", Repo: "acme/app"}})
 	hold := raiseCLIHold(e, "I1.1", "pat")
@@ -115,6 +119,7 @@ func TestDispatchTreatsHeldWorkAsIdle(t *testing.T) {
 }
 
 func TestDispatchConsecutiveFailures(t *testing.T) {
+	t.Parallel()
 	for _, script := range []string{"exit 1", "exit 0", `case "$METRONOME_RUN_ID" in R3) echo example > "$METRONOME_BRANCH_FILE";; *) exit 1;; esac`} {
 		e := newBriefEnv(t)
 		out, code := e.run("pat", dispatchArgs("--idle", "1ms", "--max-failures", "3", "--", "sh", "-ec", script)...)
@@ -129,6 +134,7 @@ func TestDispatchConsecutiveFailures(t *testing.T) {
 }
 
 func TestDispatchConflictBackoffResetsOnClaim(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	deps := e.deps()
 	original := e.http.Transport
@@ -213,6 +219,7 @@ func TestDispatchCarriesItsActor(t *testing.T) {
 }
 
 func TestDispatchReservesSlotUntilCloseConfirmed(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	cmd := startRun(e, dispatchArgs("--idle", "1ms", "--max-idle", "10ms", "--max-failures", "2", "--", "sh", "-ec", `echo example > "$METRONOME_BRANCH_FILE"; echo '[{"comment":"unknown","addressed":true}]' > "$METRONOME_REPLIES_FILE"`)...)
 	waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "before reusing a slot") })
@@ -228,6 +235,7 @@ func TestDispatchReservesSlotUntilCloseConfirmed(t *testing.T) {
 }
 
 func TestDispatchTransientClaimRetriesSameRequestID(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	deps := e.deps()
 	original := e.http.Transport
@@ -331,6 +339,7 @@ func TestDispatchPlanningRemoteAndAsk(t *testing.T) {
 }
 
 func TestDispatchReleaseReportResetsFailureCount(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	seedRelease(e)
 	args := dispatchArgs("--stage", "release", "--max-failures", "2", "--idle", "5ms", "--max-idle", "10ms", "--", "sh", "-ec", `
@@ -361,6 +370,7 @@ esac`)
 }
 
 func TestDispatchBriefReadFailureDropsClaim(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	original := e.http.Transport
 	fail := true

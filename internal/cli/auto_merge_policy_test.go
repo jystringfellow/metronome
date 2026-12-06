@@ -9,6 +9,7 @@ import (
 )
 
 func TestWorkstreamAutoMergePolicyCLI(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "team")
 	e.ok("pat", "workstream", "set", "team", "--auto-tiers", "3,1,1", "--merge-approvers", " Team[bot] ,team", "--auto-merge-delay", "600s")
