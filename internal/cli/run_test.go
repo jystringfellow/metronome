@@ -50,6 +50,8 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "server-stop-helper":
+			return serverStopHelper(args[1:])
 		case "metronome":
 			return cli.Run(context.Background(), args[1:], os.Stdout, os.Stderr), nil
 		case "notion-metronome":

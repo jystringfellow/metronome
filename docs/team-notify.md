@@ -277,6 +277,9 @@ after the command exits. It contains a `notices` array, with one entry per issue
       "repo": "acme/app",
       "number": 42,
       "url": "https://github.com/acme/app/pull/42",
+      "title": "Example PR",
+      "author": "app/example-bot",
+      "author_is_bot": true,
       "team": "example",
       "channel": "#example",
       "mention": "@example",
@@ -285,20 +288,31 @@ after the command exits. It contains a `notices` array, with one entry per issue
       "item_id": "I1",
       "ref": "ACME-1",
       "item_title": "Example work",
+      "item_owner": "pat",
+      "source_owner": "team",
       "slice_id": "I1.1",
-      "slice_title": "Example change"
+      "slice_title": "Example change",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }
   ]
 }
 ```
 
 `pr` is `owner/name#number` with a lowercase repo; the legacy `id` is `t-` plus the SHA-256 hex of `pr`.
-Stage notices add `stage` and `head_sha`. Their `id` hashes `pr|team|stage|key_head` with the same
+Stage notices add `stage` and optionally `thread`. Their `id` hashes `pr|team|stage|key_head` with the same
 prefix; `key_head` is the live head for per-head `checks_green`, `in_review` and `review_ready` and empty otherwise.
 `url` is from GitHub and `observed_at` is when Metronome read that PR. The workstream, item and
 slice fields identify the work associated with the PR. Channel and mention stay local to the
 trusted command and never go into API requests, events, health or logs. Metronome strips inherited
 credentials as it does for the [wait notifier](notify.md), discards stderr, and never logs stdout.
+
+Both legacy and staged notices always include `title` (PR title), `author` (GitHub login),
+`author_is_bot` (the `gh` bot flag or a `[bot]` login suffix), `item_owner` (current tracker owner),
+`source_owner` (last source-reported owner), and `head_sha` (observed PR head). Unknown values are
+empty strings or `false`. Real `gh` bot logins such as `app/example-bot` stay verbatim; the missing-author
+export `app/` becomes an empty author with a false bot flag. Legacy heads pass through without validation;
+staged heads must be valid. Owner metadata shares the existing candidate budget, so oversized candidates
+are skipped rather than returning partial metadata.
 
 After delivery, exit successfully and write exactly one JSON object to stdout, with only the
 `delivered` field. With `report_version: 1` (the default), the array contains ID strings.

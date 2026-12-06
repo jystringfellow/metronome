@@ -413,6 +413,11 @@ func TestTeamNotifyInReviewPathsRequiredChecks(t *testing.T) {
 		t.Run(fmt.Sprint(regress), func(t *testing.T) {
 			f := newPathFixture(t, 5)
 			pr := f.add("acme/app", 1, github.ChecksSuccess)
+			pr.Title, pr.Author, pr.AuthorIsBot = "Example change", "app/example-bot", true
+			if _, err := f.engine.SetOwner(t.Context(), "pat", "", f.registered("acme/app#1").ItemID, "team"); err != nil {
+				t.Fatal(err)
+			}
+			f.cfg.TeamNotify.PerHead = true
 			f.admitInReview(pr)
 			checks := &inReviewChecks{teamPRReads: f.source, result: github.ChecksSuccess}
 			f.app.prs = checks
@@ -432,6 +437,18 @@ func TestTeamNotifyInReviewPathsRequiredChecks(t *testing.T) {
 				f.round(loop, nil)
 			} else {
 				f.round(loop, nil, "acme/app#1|example|in_review", "acme/app#1|second|in_review")
+				data, err := os.ReadFile(filepath.Join(f.dir, "attempt"))
+				var attempt teamNotifyAttempt
+				if err != nil || json.Unmarshal(data, &attempt) != nil {
+					t.Fatalf("attempt: %v", err)
+				}
+				assertTeamMetadataKeys(t, f.dir)
+				for _, got := range attempt.Notices {
+					if got.Title != pr.Title || got.Author != pr.Author || !got.AuthorIsBot || got.ItemOwner != "team" || got.SourceOwner != "pat" || got.HeadSHA != pr.HeadSHA ||
+						got.ID != flow.TeamNoticeID("acme/app#1|"+got.Team+"|in_review|"+pr.HeadSHA) {
+						t.Fatalf("path in_review metadata or ID = %+v", got)
+					}
+				}
 			}
 			if checks.calls != 2 {
 				t.Fatalf("required reads=%d, want one per initial/confirmation snapshot", checks.calls)
@@ -526,6 +543,10 @@ func TestTeamNotifyInReviewThreadFollowups(t *testing.T) {
 				const thread = "example-private-thread"
 				f.thread(thread)
 				pr := f.add("acme/app", 1, false, github.ChecksPending)
+				pr.Title, pr.Author, pr.AuthorIsBot = "Example change", "app/example-bot", true
+				if _, err := f.engine.SetOwner(t.Context(), "pat", "", f.registered("acme/app#1").ItemID, "team"); err != nil {
+					t.Fatal(err)
+				}
 				wantThread := ""
 				if origin == "ready" {
 					if got := f.stage(f.loop(), "acme/app#1", "ready"); got.Thread != "" {
@@ -535,8 +556,13 @@ func TestTeamNotifyInReviewThreadFollowups(t *testing.T) {
 				}
 				pr.HeadChecks = github.ChecksSuccess
 				f.admitInReview(pr)
-				if got := f.stage(f.loop(), "acme/app#1", "in_review"); got.Thread != wantThread {
-					t.Fatalf("first in_review thread = %q, want %q", got.Thread, wantThread)
+				got := f.stage(f.loop(), "acme/app#1", "in_review")
+				if got.Thread != wantThread || got.ID != flow.TeamNoticeID("acme/app#1|example|in_review|"+pr.HeadSHA) {
+					t.Fatalf("first in_review notice = %+v, want thread %q and head-scoped ID", got, wantThread)
+				}
+				assertTeamMetadataKeys(t, f.dir)
+				if got.Title != pr.Title || got.Author != pr.Author || !got.AuthorIsBot || got.ItemOwner != "team" || got.SourceOwner != "pat" || got.HeadSHA != pr.HeadSHA {
+					t.Fatalf("in_review metadata = %+v", got)
 				}
 				id := f.registered("acme/app#1").SliceID
 				// Replay the receipt before following up: an in_review-originated

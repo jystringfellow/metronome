@@ -195,6 +195,17 @@ func TestServePostgresSecretFile(t *testing.T) {
 	}
 }
 
+func TestServeStandbySQLiteUsage(t *testing.T) {
+	t.Setenv("METRONOME_TEST_DB", filepath.Join(t.TempDir(), "x.db"))
+	for _, args := range [][]string{{"--standby", "--db", filepath.Join(t.TempDir(), "x.db")}, {"--standby", "--db-env", "METRONOME_TEST_DB"}, {"--standby"}, {"--standby-hold", "-1s"}, {"--drain-delay", "-1s"}} {
+		var out, errOut bytes.Buffer
+		code := cli.Run(t.Context(), append([]string{"serve"}, args...), &out, &errOut)
+		if code != 2 {
+			t.Fatalf("%v: code=%d: %s", args, code, errOut.String())
+		}
+	}
+}
+
 func TestServePostgresAndMigrate(t *testing.T) {
 	dsn := pgtest.URL(t)
 	path := filepath.Join(t.TempDir(), "example.db")

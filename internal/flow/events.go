@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -356,6 +357,13 @@ func (s *State) Apply(e Event) error {
 		s.lastSeq = e.Seq
 	}
 	return nil
+}
+
+var errUnknownEventType = errors.New("unknown event type")
+
+// KnownEventType reports whether replay recognizes the type, independent of payload validity.
+func KnownEventType(eventType string) bool {
+	return !errors.Is(NewState().apply(Event{Type: eventType}), errUnknownEventType)
 }
 
 func (s *State) apply(e Event) error {
@@ -1653,7 +1661,7 @@ func (s *State) apply(e Event) error {
 	case EvPRRouted:
 		return s.applyPRRouted(e)
 	default:
-		return fmt.Errorf("unknown event type %q", e.Type)
+		return fmt.Errorf("%w %q", errUnknownEventType, e.Type)
 	}
 	s.matchRules(e)
 	return nil
