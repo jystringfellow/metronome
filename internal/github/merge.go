@@ -341,12 +341,25 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 	sl = current
 	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
 	prefix := fmt.Sprintf("github:%s:%s#%d:", sl.ID, snap.Repo, snap.Number)
+	intentRecorded := false
+	readCurrent := func() (flow.Slice, bool) {
+		current, _, err := p.freshSlice(ctx, res, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return sl, intentRecorded && res.round.stale
+		}
+		if !sameRecordedPR(sl, current) || sl.Status != current.Status {
+			res.Notes = append(res.Notes, sl.ID+": slice changed before action; deferred")
+			return current, false
+		}
+		return current, true
+	}
 	rework := func(reason, detail string, permission bool) {
-		current, ok := p.preflight(ctx, sl, res)
+		current, ok := readCurrent()
 		if !ok {
 			return
 		}
-		if reason == flow.ResumeBranchUpdateFailed && step.Attempt > 0 && (current.BranchUpdate == nil || current.BranchUpdate.Seq != step.Attempt || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base)) {
+		if !res.round.stale && reason == flow.ResumeBranchUpdateFailed && step.Attempt > 0 && (current.BranchUpdate == nil || current.BranchUpdate.Seq != step.Attempt || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base)) {
 			return
 		}
 
@@ -399,25 +412,12 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 		return
 	}
 	res.Recorded = append(res.Recorded, action)
-	// The intent is recorded now, so a failed read must not strand an action
-	// that later rounds will wait on instead of retrying. Only a successful
-	// read proving a change suppresses the effect; retain read errors and keep
-	// the cache stale. This preserves the existing read-to-action window.
-	var board api.Board
-	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
-		res.Errors = append(res.Errors, err.Error())
-		res.round.stale = true
-	} else {
-		res.round = roundBoard{board: board}
-		current, _, err := boardSlice(board, sl.ID)
-		if err != nil {
-			res.Errors = append(res.Errors, err.Error())
-			return
-		}
-		if !sameRecordedPR(sl, current) || sl.Status != current.Status {
-			res.Notes = append(res.Notes, sl.ID+": slice changed before action; deferred")
-			return
-		}
+	intentRecorded = true
+	current, ok = readCurrent()
+	if !ok {
+		return
+	}
+	if !res.round.stale {
 		if kind == "update" {
 			if current.BranchUpdate == nil || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base) || current.BranchUpdate.Seq != step.Attempt || current.BranchUpdate.Resolved || current.BranchUpdate.Refused {
 				return

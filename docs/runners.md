@@ -436,9 +436,9 @@ reading a known base or observing a new PR head permits a fresh attempt. Otherwi
 permissions and wait for the base to move, update the branch manually, or use `--on-behind rework`.
 
 A failed board read before recording an update or rerun intent prevents the action. Once the intent is
-acknowledged, a failed board read is reported but the GitHub action proceeds; a successful read proving
-changed state still prevents it. Fail-safe merge-ask withdrawals need no further board read: the tracker
-conditions them on the recorded PR head and ask ID. These checks preserve a read-to-action window;
+acknowledged, a failed board read is reported but the GitHub action and any resulting rework proceed;
+a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals need no
+further board read: the tracker conditions them on the recorded PR head and ask ID. These checks preserve a read-to-action window;
 they do not make the action atomic with tracker changes.
 
 If recording an attempt fails, the poller does not call GitHub. It retries an unrecorded attempt with the same

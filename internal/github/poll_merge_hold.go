@@ -306,7 +306,5 @@ func (p Poller) withdrawMergeAsk(ctx context.Context, sl flow.Slice, reason stri
 	if action == nil {
 		return
 	}
-	// Fail-safe withdrawals must reach the tracker even during board outages.
-	// The request conditions the write on the recorded PR head and ask ID.
 	p.recordActions(ctx, []Action{*action}, res)
 }

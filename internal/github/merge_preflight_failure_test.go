@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -159,6 +160,188 @@ func TestMergeEffectsBoardReadFailure(t *testing.T) {
 					if merges.calls != 1 || posts != 1 || len(next.Notes) != 1 || !strings.Contains(next.Notes[0], "waiting for") {
 						t.Fatalf("attempt repeated: %d %d %+v", merges.calls, posts, next)
 					}
+				}
+			})
+		}
+	}
+}
+
+type outcomeMerges struct {
+	preflightMerges
+	outcome UpdateOutcome
+	err     error
+}
+
+func (m *outcomeMerges) UpdateBranch(ctx context.Context, repo string, number int, head string) (UpdateOutcome, error) {
+	_, _ = m.preflightMerges.UpdateBranch(ctx, repo, number, head)
+	return m.outcome, m.err
+}
+
+func (m *outcomeMerges) RerunFailedChecks(ctx context.Context, repo, head string, scope RerunScope) error {
+	_ = m.preflightMerges.RerunFailedChecks(ctx, repo, head, scope)
+	return m.err
+}
+
+func TestMergeEffectsReworkAfterIntent(t *testing.T) {
+	for _, outcome := range []string{"record rerun", "update refused", "update forbidden", "update error", "rerun error"} {
+		for _, mode := range []string{"http", "transport", "decode", "working", "before intent", "new head", "new generation", "changed status", "missing slice", "superseded attempt"} {
+			t.Run(outcome+"/"+mode, func(t *testing.T) {
+				eng, view, now := preflightEngine(t)
+				isUpdate := strings.HasPrefix(outcome, "update")
+				if !isUpdate {
+					if _, err := eng.ChecksCompleted(t.Context(), "github", "failed-checks", "I1.1", "head", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sl := view()
+				snap := &Snapshot{Repo: "acme/app", Number: 1, HeadSHA: "head", State: PROpen, HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "BEHIND", FailedAt: now}
+				kind, intent, reason := "update", "branch-update", flow.ResumeBranchUpdateFailed
+				if !isUpdate {
+					kind, intent, reason = "rerun", "checks-rerun", flow.ResumeChecksFailedAfterApproval
+					snap.HeadChecks, snap.MergeState = ChecksFailure, "UNSTABLE"
+				}
+				merges := &outcomeMerges{preflightMerges: preflightMerges{t: t, kind: kind}}
+				wantDetail := "specific GitHub failure"
+				switch outcome {
+				case "record rerun":
+					snap.Unrerunnable = []string{"external-check"}
+					wantDetail = "re-run not possible: external-check are not GitHub Actions runs"
+				case "update refused":
+					merges.outcome = UpdateOutcome{Status: "refused", Message: "cannot update (HTTP 422)"}
+					wantDetail = "GitHub refused the branch update: cannot update (HTTP 422)"
+				case "update forbidden":
+					merges.outcome = UpdateOutcome{Status: "forbidden", Message: "permission denied (HTTP 403)"}
+					wantDetail = "GitHub returned 403 for the branch update. Updating a branch is documented to need Contents: write. GitHub: permission denied (HTTP 403)"
+				default:
+					merges.err = errors.New(wantDetail)
+				}
+				tracker := api.Handler(eng)
+				poller, res := roundFixture(t, sl, view, func(string) {})
+				poller.Client.Actor = "github"
+				var posts []string
+				var request api.GitHubRequest
+				var recorded flow.Result
+				var requestID string
+				readsAfterIntent, failures := 0, 0
+				poller.Client.HTTP.Transport = roundTransport(func(r *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					if r.Method == http.MethodGet {
+						if len(posts) > 0 {
+							readsAfterIntent++
+						}
+						if mode == "before intent" || (len(posts) > 0 && (mode == "http" || mode == "transport" || mode == "decode")) {
+							failures++
+							if err := boardReadFailure(mode, rec); err != nil {
+								return nil, err
+							}
+						} else if readsAfterIntent == 2 && mode != "working" {
+							current := copyRoundSlice(view())
+							switch mode {
+							case "new head":
+								current.PR.HeadSHA = "new"
+							case "new generation":
+								current.PR.HeadSeenAt = now.Add(time.Second)
+							case "changed status":
+								current.Status = flow.SliceQueued
+							case "superseded attempt":
+								if isUpdate {
+									attempt := *current.BranchUpdate
+									attempt.Seq++
+									current.BranchUpdate = &attempt
+								} else {
+									current.PR.HeadSeenAt = now.Add(time.Second)
+								}
+							}
+							board := api.Board{Slices: []flow.Slice{current}}
+							if mode == "missing slice" {
+								board.Slices = nil
+							}
+							_ = json.NewEncoder(rec).Encode(board)
+						} else {
+							tracker.ServeHTTP(rec, r)
+						}
+					} else {
+						posts = append(posts, strings.TrimPrefix(r.URL.Path, "/v1/github/"))
+						if r.URL.Path == "/v1/github/pr-rework" {
+							body, err := io.ReadAll(r.Body)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if err := json.Unmarshal(body, &request); err != nil {
+								t.Fatal(err)
+							}
+							r.Body = io.NopCloser(bytes.NewReader(body))
+							requestID = r.Header.Get(api.HeaderRequestID)
+						}
+						tracker.ServeHTTP(rec, r)
+						if r.URL.Path == "/v1/github/pr-rework" {
+							if err := json.Unmarshal(rec.Body.Bytes(), &recorded); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					return rec.Result(), nil
+				})
+				poller.Merges, poller.Now = merges, func() time.Time { return now }
+				poller.mergeEffects(t.Context(), sl, snap, flow.DefaultMergeSettings(), res)
+				wantPosts := []string{intent}
+				wantRework := mode == "working" || mode == "http" || mode == "transport" || mode == "decode"
+				if wantRework {
+					wantPosts = append(wantPosts, "pr-rework")
+				}
+				wantCalls := 1
+				if outcome == "record rerun" || mode == "before intent" {
+					wantCalls = 0
+				}
+				if mode == "before intent" {
+					wantPosts = nil
+				}
+				if !reflect.DeepEqual(posts, wantPosts) || merges.calls != wantCalls {
+					t.Fatalf("posts=%v want=%v calls=%d want=%d errors=%v", posts, wantPosts, merges.calls, wantCalls, res.Errors)
+				}
+				if len(res.Errors) != failures && mode != "missing slice" {
+					t.Fatalf("read failures=%d errors=%v", failures, res.Errors)
+				}
+				if !wantRework {
+					if view().Rework {
+						t.Fatal("stale rework accepted")
+					}
+					return
+				}
+				if request.Reason != reason || request.Detail != wantDetail || request.HeadSHA != "head" || request.Permission != (outcome == "update forbidden") || request.TimedOut {
+					t.Fatalf("wrong outcome: %+v", request)
+				}
+				wantID := "github:I1.1:acme/app#1:rework:" + reason + ":head"
+				if !isUpdate {
+					wantID += fmt.Sprintf(":v%d", sl.Version)
+				}
+				if isUpdate {
+					wantID += ":base:1"
+					if request.BaseSHA != "base" || request.Attempt != 1 {
+						t.Fatalf("unbound update: %+v", request)
+					}
+				}
+				if requestID != wantID || len(res.Recorded) != 2 || res.Recorded[1].Event != "pr-rework" {
+					t.Fatalf("outcome accounting: %s %+v", requestID, res.Recorded)
+				}
+				if current := view(); current.Status != flow.SliceQueued || !current.Rework || current.ReworkReason != reason {
+					t.Fatalf("tracker still waiting: %+v", current)
+				}
+				found := false
+				for _, event := range recorded.Events {
+					if event.Type == flow.EvPRReworkRequested {
+						var fact api.GitHubRequest
+						if err := json.Unmarshal(event.Data, &fact); err != nil {
+							t.Fatal(err)
+						}
+						if fact.Detail != wantDetail || fact.Reason != reason {
+							t.Fatalf("lost specific reason: %+v", fact)
+						}
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("tracker did not record rework")
 				}
 			})
 		}
