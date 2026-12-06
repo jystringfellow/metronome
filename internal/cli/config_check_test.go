@@ -643,3 +643,31 @@ func TestConfigCheckAutoMergePolicyOffline(t *testing.T) {
 		t.Fatal(out, errOut)
 	}
 }
+
+func TestConfigCheckSliceTypesAndPublisherDBEnv(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	const profile = `"connectors":[{"name":"boards","kind":"ado","instance":"team","assignee":"team@example.com","org":"https://dev.azure.com/example","projects":["Team"],"slice_types":`
+	for _, test := range []struct {
+		types string
+		valid bool
+	}{{`["Product Backlog Item","Task"]`, true}, {`[]`, true}, {`["Task","task"]`, false}, {`["-Task"]`, false}, {`["claimed"]`, false}} {
+		path := writeCheckFile(t, checkFixture(profile+test.types+`}]`))
+		code, out, diagnostic := checkRun(t, path)
+		if (code == 0) != test.valid {
+			t.Fatalf("%s: %d %s %s", test.types, code, out, diagnostic)
+		}
+		if !test.valid && !strings.Contains(out+diagnostic, "slice_types") {
+			t.Fatal(out, diagnostic)
+		}
+	}
+	path := writeCheckFile(t, checkBase)
+	for _, name := range []string{"METRONOME_PUBLISH_ROUND", "METRONOME_PUBLISHER_ADOPTED_AWAY", "METRONOME_PUBLISHER_CONFIG", "METRONOME_BOARD_URL"} {
+		for _, variant := range []string{name, strings.ToLower(name)} {
+			code, out, diagnostic := checkRun(t, path, "--db-env", variant)
+			if code == 0 || !strings.Contains(out+diagnostic, "reserved --db-env") {
+				t.Fatalf("%s: %d %s %s", variant, code, out, diagnostic)
+			}
+		}
+	}
+}

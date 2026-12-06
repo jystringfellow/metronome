@@ -441,10 +441,81 @@ func validTeamRepo(repo string) bool {
 }
 
 type TeamRepos struct {
-	Repos     []string `json:"repos"`
-	Next      *string  `json:"next,omitempty"`
-	Exhausted bool     `json:"exhausted"`
-	Carry     []string `json:"carry,omitempty"`
+	Repos      []string            `json:"repos"`
+	Next       *string             `json:"next,omitempty"`
+	Exhausted  bool                `json:"exhausted"`
+	Carry      []string            `json:"carry,omitempty"`
+	Unroutable *TeamUnroutablePage `json:"unroutable,omitempty"`
+}
+
+const TeamNotifyUnroutablePreviewLimit = 20
+
+type UnroutablePR struct {
+	PR     string `json:"pr"`
+	Head   string `json:"head"`
+	Base   string `json:"base"`
+	Reason string `json:"reason"`
+}
+
+type TeamUnroutablePage struct {
+	Count     int            `json:"count"`
+	PRs       []UnroutablePR `json:"prs"`
+	Next      *PRCursor      `json:"next,omitempty"`
+	Exhausted bool           `json:"exhausted"`
+}
+
+func (e *Engine) TeamNotifyUnroutable(since time.Time, workstreams []string, after *PRCursor, limit int) (TeamUnroutablePage, error) {
+	if limit < 1 || limit > 100 || after != nil && (!validTeamRepo(after.Repo) || after.Number < 1) {
+		return TeamUnroutablePage{}, fail(CodeInvalid, "invalid unroutable page query")
+	}
+	scope, err := teamScope(workstreams)
+	if err != nil {
+		return TeamUnroutablePage{}, err
+	}
+	var result TeamUnroutablePage
+	e.View(func(s *State) { result = s.teamNotifyUnroutable(since, scope, after, limit, NotifyRecordBudget) })
+	return result, nil
+}
+
+func (s *State) teamNotifyUnroutable(since time.Time, scope map[string]bool, after *PRCursor, limit, budget int) TeamUnroutablePage {
+	type entry struct {
+		cursor PRCursor
+		value  UnroutablePR
+	}
+	result := TeamUnroutablePage{PRs: []UnroutablePR{}, Exhausted: true}
+	var entries []entry
+	for key, pr := range s.prRegistry {
+		if pr.routed == nil || pr.routed.Unroutable == nil || pr.withStagedEnd().EndState != "" || pr.FirstSeenAt.Before(since) || !inTeamScope(pr, scope) {
+			continue
+		}
+		result.Count++
+		cursor := PRCursor{Repo: pr.Repo, Number: pr.Number}
+		if after != nil && comparePRCursor(cursor, *after) <= 0 {
+			continue
+		}
+		entries = append(entries, entry{cursor, UnroutablePR{PR: key, Head: pr.routed.Head, Base: pr.routed.Base, Reason: pr.routed.Unroutable.Reason}})
+	}
+	slices.SortFunc(entries, func(left, right entry) int { return comparePRCursor(left.cursor, right.cursor) })
+	for _, row := range entries {
+		if len(result.PRs) == limit {
+			result.Exhausted = false
+			break
+		}
+		trial := result
+		trial.PRs = append(trial.PRs, row.value)
+		trial.Next = &row.cursor
+		trial.Exhausted = false
+		encoded, _ := json.Marshal(trial)
+		if len(encoded) > budget {
+			result.Exhausted = false
+			break
+		}
+		result.PRs, result.Next = trial.PRs, trial.Next
+	}
+	if result.Exhausted {
+		result.Next = nil
+	}
+	return result
 }
 
 func teamScope(workstreams []string) (map[string]bool, error) {
@@ -504,6 +575,11 @@ func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, s
 			seenCarry[key] = true
 			result.Carry = append(result.Carry, key)
 		}
+	}
+	if policy.RoutePaths {
+		encoded, _ := json.Marshal(result)
+		preview := s.teamNotifyUnroutable(since, scope, nil, TeamNotifyUnroutablePreviewLimit, NotifyRecordBudget-len(encoded)-len(`,"unroutable":`))
+		result.Unroutable = &preview
 	}
 	return result
 }
@@ -589,6 +665,9 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 				if pr.routed != nil {
 					marker := *pr.routed
 					marker.Teams = slices.Clone(marker.Teams)
+					if marker.Unroutable != nil {
+						marker.Unroutable = new(*marker.Unroutable)
+					}
 					candidate.Routed = &marker
 				}
 				candidate.LegacyTeam = pr.LegacyTeam

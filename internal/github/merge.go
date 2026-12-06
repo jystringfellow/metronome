@@ -324,9 +324,45 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 		res.Notes = append(res.Notes, sl.ID+": "+step.Detail)
 		return
 	}
+	current, ok := p.preflight(ctx, sl, res)
+	if !ok {
+		return
+	}
+	for _, ws := range res.round.board.Workstreams {
+		if ws.Name == current.Workstream {
+			settings = ws.Merge.Normalized()
+			break
+		}
+	}
+	next := MergeStep(current, snap, settings, now, func() string { return p.observedBase(ctx, current, snap, res) })
+	if step != next {
+		return
+	}
+	sl = current
 	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
 	prefix := fmt.Sprintf("github:%s:%s#%d:", sl.ID, snap.Repo, snap.Number)
+	intentRecorded := false
+	readCurrent := func() (flow.Slice, bool) {
+		current, _, err := p.freshSlice(ctx, res, sl.ID)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return sl, intentRecorded && res.round.stale
+		}
+		if !sameRecordedPR(sl, current) || sl.Status != current.Status {
+			res.Notes = append(res.Notes, sl.ID+": slice changed before action; deferred")
+			return current, false
+		}
+		return current, true
+	}
 	rework := func(reason, detail string, permission bool) {
+		current, ok := readCurrent()
+		if !ok {
+			return
+		}
+		if !res.round.stale && reason == flow.ResumeBranchUpdateFailed && step.Attempt > 0 && (current.BranchUpdate == nil || current.BranchUpdate.Seq != step.Attempt || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base)) {
+			return
+		}
+
 		req := base
 		req.Reason, req.Detail = reason, mergeDetail(detail)
 		fact := reworkFact(sl, reason, snap.HeadSHA)
@@ -376,6 +412,20 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 		return
 	}
 	res.Recorded = append(res.Recorded, action)
+	intentRecorded = true
+	current, ok = readCurrent()
+	if !ok {
+		return
+	}
+	if !res.round.stale {
+		if kind == "update" {
+			if current.BranchUpdate == nil || !current.BranchUpdate.MatchesUpdate(snap.HeadSHA, step.Base) || current.BranchUpdate.Seq != step.Attempt || current.BranchUpdate.Resolved || current.BranchUpdate.Refused {
+				return
+			}
+		} else if current.ChecksRerun == nil || current.ChecksRerun.HeadSHA != snap.HeadSHA || !current.ChecksRerun.FailedAt.Equal(base.FailedAt) {
+			return
+		}
+	}
 	var err error
 	switch {
 	case step.RecordRerun:
@@ -406,7 +456,7 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 }
 
 func (p Poller) postMergeAction(ctx context.Context, action Action, out *flow.Result, res *PollResult) bool {
-	if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, out); err != nil {
+	if err := p.trackerPost(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, out, res); err != nil {
 		var refusal *flow.Error
 		var status *api.StatusError
 		if !(errors.As(err, &refusal) && refusal.Code == flow.CodeConflict) && !(errors.As(err, &status) && status.Code == http.StatusConflict) {

@@ -145,13 +145,23 @@ func (p Poller) reportCoverage(ctx context.Context, observed flow.Slice, snap *S
 	if len(parts) == 0 {
 		return
 	}
-	sl, board, err := p.currentSliceBoard(ctx, sliceID)
-	if err != nil {
-		res.Errors = append(res.Errors, fmt.Sprintf("%s: review-read: %s", sliceID, err))
+	if res.round.board.ReviewReads == nil {
 		return
 	}
 	matches := func(pr *flow.PR) bool {
 		return pr != nil && pr.Repo == snap.Repo && pr.Number == snap.Number && pr.HeadSHA == snap.HeadSHA
+	}
+	if matches(observed.PR) {
+		if !coverageChanged(parts, res.round.board.ReviewReads[sliceID], snap) {
+			return
+		}
+	} else if !slices.ContainsFunc(parts, func(part api.ReviewReadPart) bool { return !part.Complete }) {
+		return
+	}
+	sl, board, err := p.freshSlice(ctx, res, sliceID)
+	if err != nil {
+		res.Errors = append(res.Errors, fmt.Sprintf("%s: review-read: %s", sliceID, err))
+		return
 	}
 	if board.ReviewReads == nil || sl.Status == flow.SliceMerged || !matches(sl.PR) ||
 		(matches(observed.PR) && !observed.PR.HeadSeenAt.Equal(sl.PR.HeadSeenAt)) {
@@ -160,6 +170,9 @@ func (p Poller) reportCoverage(ctx context.Context, observed flow.Slice, snap *S
 	if slices.ContainsFunc(board.Items, func(item flow.Item) bool {
 		return item.ID == sl.ItemID && item.Status == flow.ItemDone
 	}) {
+		return
+	}
+	if !coverageChanged(parts, board.ReviewReads[sliceID], snap) {
 		return
 	}
 	req := api.ReviewReadRequest{SliceID: sliceID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, HeadSeenAt: sl.PR.HeadSeenAt, Parts: parts}
@@ -212,4 +225,27 @@ func (p Poller) completeReviews(ctx context.Context, snap *Snapshot, read *Activ
 		gap.Reason = (GH{}).reviewError(err)
 		coverage.snapshot = []Gap{gap}
 	}
+}
+
+func coverageChanged(parts []api.ReviewReadPart, note api.BoardReviewRead, snap *Snapshot) bool {
+	if note.Repo != snap.Repo || note.Number != snap.Number || note.HeadSHA != snap.HeadSHA {
+		note.Parts = nil
+	}
+	for _, part := range parts {
+		index := slices.IndexFunc(note.Parts, func(old api.ReviewReadPart) bool { return old.Part == part.Part })
+		if part.Complete {
+			if index >= 0 {
+				return true
+			}
+			continue
+		}
+		if index < 0 {
+			return true
+		}
+		old := note.Parts[index]
+		if old.Read != part.Read || old.Total != part.Total || old.Threads != part.Threads || old.Reason != part.Reason {
+			return true
+		}
+	}
+	return false
 }

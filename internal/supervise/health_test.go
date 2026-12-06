@@ -2,9 +2,43 @@ package supervise
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestLoopHealthUnroutable(t *testing.T) {
+	health := NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "private", "[redacted]") })
+	if got := health.Sanitize("private\u2028a\u2029b mrt_R1_" + strings.Repeat("a", 43)); got != "[redacted] a b [redacted]" {
+		t.Fatal(got)
+	}
+	loop := Loop{Name: "team notify", Kind: "team_notify"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop), ctx: t.Context(), now: health.now}
+	page := TeamNotifyUnroutable{Count: 22, Exhausted: true}
+	for number := 1; number <= 22; number++ {
+		page.PRs = append(page.PRs, UnroutablePR{PR: fmt.Sprintf("acme/private#%d", number), Head: "private", Base: "private", Reason: strings.Repeat("x", 256)})
+	}
+	reporter.TeamNotifyUnroutable(&page)
+	reporter.Succeeded("healthy")
+	got := health.Snapshot().Loops[0].Unroutable
+	if got == nil || got.Count != 22 || len(got.PRs) != 20 || got.Exhausted || got.Next == nil || *got.Next != (flow.PRCursor{Repo: "acme/private", Number: 20}) || got.PRs[0].PR != "acme/[redacted]#1" || got.PRs[0].Head != "[redacted]" || got.PRs[0].Base != "[redacted]" || len(got.PRs[0].Reason) != 256 || len(got.PRs[1].Reason) != 256 {
+		t.Fatalf("preview: %+v", got)
+	}
+	got.PRs[0].Reason = "changed"
+	got.Next.Number = 99
+	reporter.Failed(errors.New("failed"))
+	got = health.Snapshot().Loops[0].Unroutable
+	if len(got.PRs[0].Reason) != 256 || got.Next.Number != 20 {
+		t.Fatal("snapshot aliases mutable data")
+	}
+	reporter.TeamNotifyUnroutable(&TeamNotifyUnroutable{})
+	if health.Snapshot().Loops[0].Unroutable != nil {
+		t.Fatal("preview not cleared")
+	}
+}
 
 func TestReporterMergeHoldCounts(t *testing.T) {
 	health := NewHealth(nil, nil)

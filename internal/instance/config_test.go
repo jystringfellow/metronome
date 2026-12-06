@@ -547,7 +547,7 @@ func TestParsePathRouteReport(t *testing.T) {
 	good := entry(`"acme/app#1"`, `[`+team+`,`+other+`]`)
 	for _, suffix := range []string{"", `,"pr_routes":[]`, `,"pr_routes":[` + good + `]`} {
 		routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`]`+suffix+`}`), repos, prs)
-		if err != nil || len(routes) != 1 || strings.Contains(suffix, good) && (len(byPR["acme/app#1"]) != 2 || byPR["acme/app#1"][1].Since.IsZero()) {
+		if err != nil || len(routes) != 1 || strings.Contains(suffix, good) && (len(byPR["acme/app#1"].Teams) != 2 || byPR["acme/app#1"].Teams[1].Since.IsZero()) {
 			t.Fatalf("%s: %v %v %v", suffix, routes, byPR, err)
 		}
 	}
@@ -558,7 +558,7 @@ func TestParsePathRouteReport(t *testing.T) {
 	}
 	teamList := func(count int) string { return `[` + strings.Join(teams[:count], ",") + `]` }
 	_, byPR, err := ParsePathRouteReport([]byte(`{"routes":[],"pr_routes":[`+second(teamList(10))+`]}`), repos, prs)
-	if err != nil || len(byPR["acme/app#2"]) != 10 {
+	if err != nil || len(byPR["acme/app#2"].Teams) != 10 {
 		t.Fatalf("ten distinct teams: %v (%v)", byPR, err)
 	}
 	for _, list := range []string{
@@ -578,6 +578,49 @@ func TestParsePathRouteReport(t *testing.T) {
 	} {
 		if routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`],"pr_routes":`+list+`}`), repos, prs); err == nil || routes != nil || byPR != nil {
 			t.Fatalf("accepted %s: %v %v %v", list, routes, byPR, err)
+		}
+	}
+}
+
+func TestParsePathRouteUnroutable(t *testing.T) {
+	prs := map[string]bool{"acme/app#1": true, "acme/app#2": true}
+	report := func(entry string) []byte {
+		return []byte(`{"routes":[],"pr_routes":[{"pr":"acme/app#1",` + entry + `}]}`)
+	}
+	_, routes, err := ParsePathRouteReport(report(`"unroutable":{"reason":"No owner"}`), nil, prs)
+	if err != nil || routes["acme/app#1"].Unroutable == nil || routes["acme/app#1"].Unroutable.Reason != "No owner" || len(routes) != 1 {
+		t.Fatalf("explicit unroutable: %v (%v)", routes, err)
+	}
+	for _, entry := range []string{
+		`"unroutable":{"reason":""}`, `"unroutable":{"reason":" padded"}`,
+		`"unroutable":{"reason":"line\n break"}`, `"unroutable":{"reason":"line\u2028break"}`,
+		`"unroutable":{"reason":"line\u2029break"}`, `"unroutable":{"reason":"one","reason":"two"}`,
+		`"unroutable":{"reason":"No owner","extra":true}`, `"unroutable":null`,
+		`"unroutable":{"reason":"No owner"},"teams":[]`,
+		`"unroutable":{"reason":"\ud800"}`, `"unroutable":{"reason":"\udc00"}`,
+		`"unroutable":{"reason":"trailing "}`, `"unroutable":{"reason":null}`, `"unroutable":{"reason":123}`,
+		`"unroutable":{"reason":"` + "\xff" + `"}`,
+		`"unroutable":{"reason":"mrt_example_` + strings.Repeat("a", 43) + `"}`,
+		`"unroutable":{"reason":"No owner"},"teams":[{"team":"example","channel":"room","mention":"team"}]`,
+		`"unknown":true`,
+		`"unroutable":{"reason":"` + strings.Repeat("x", 257) + `"}`,
+	} {
+		if _, _, err := ParsePathRouteReport(report(entry), nil, prs); err == nil || err.Error() != "invalid team route report" {
+			t.Fatalf("accepted invalid entry: %s", entry)
+		}
+	}
+	for _, raw := range []string{
+		`{"pr_routes":[{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}]}`,
+		`{"routes":[],"pr_routes":[{"pr":"acme/app#1"}]}`,
+		`{"routes":[],"pr_routes":[{"pr":"acme/app#1","unroutable":{"reason":"No owner"}},{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}]}`,
+	} {
+		if _, _, err := ParsePathRouteReport([]byte(raw), nil, prs); err == nil || err.Error() != "invalid team route report" {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	for _, reason := range []string{strings.Repeat("x", 256), strings.Repeat("é", 128)} {
+		if _, _, err := ParsePathRouteReport(report(`"unroutable":{"reason":"`+reason+`"}`), nil, prs); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

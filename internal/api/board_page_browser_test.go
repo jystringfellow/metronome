@@ -962,6 +962,57 @@ func TestBoardPageReviewHold(t *testing.T) {
 	page.waitFor(`(` + nextStep + `)?.textContent.includes('Waiting on replies to 1 review thread(s).')`)
 }
 
+func TestBoardPageUnroutable(t *testing.T) {
+	boardBrowserPath(t)
+	for _, failing := range []bool{false, true} {
+		t.Run(fmt.Sprint(failing), func(t *testing.T) {
+			eng, storage := boardEngine(t)
+			now := time.Now().UTC()
+			boardRequireResult(t)(eng.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Review: new(40)}))
+			head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+			first := "<b>literal</b>" + strings.Repeat("x", 242)
+			second := strings.Repeat("y", 256)
+			var observations []flow.PRRouteObservation
+			for number := 1; number <= 21; number++ {
+				key := fmt.Sprintf("acme/routing#%d", number)
+				boardRequireResult(t)(eng.AdoptPR(t.Context(), "instance", "", flow.Adoption{Workstream: "default", Repo: "acme/routing", HeadRepo: "acme/routing", Number: number, Branch: fmt.Sprintf("example-%d", number), HeadSHA: head, Author: "pat", Title: "Example"}))
+				reason := fmt.Sprintf("no owner %d", number)
+				if number == 1 {
+					reason = first
+				}
+				if number == 2 {
+					reason = second
+				}
+				observations = append(observations, flow.PRRouteObservation{PR: key, Head: head, Base: base, State: "open", Routed: &flow.PRRouted{PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &flow.PRUnroutable{Reason: reason}}})
+			}
+			boardRequireResult(t)(eng.ObservePRRoutes(t.Context(), "instance", observations))
+			preview, err := eng.TeamNotifyUnroutable(time.Time{}, nil, nil, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			health := supervise.NewHealth(nil, nil)
+			loop := supervise.Loop{Name: "team notify", Kind: "team_notify", Every: time.Hour, Round: func(ctx context.Context) error {
+				supervise.ReporterFrom(ctx).TeamNotifyUnroutable(&preview)
+				if failing {
+					return errors.New("route failed")
+				}
+				return nil
+			}}
+			supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+			svc := api.NewService()
+			svc.Health(health)
+			svc.TeamNotifyScope(now.Add(-time.Hour), nil)
+			svc.Ready(eng, storage)
+			page := openBoardBrowser(t, svc)
+			page.open("/?workstream=default")
+			page.waitFor(fmt.Sprintf(`document.querySelector('.loop-health')?.textContent.includes(%q) && document.querySelector('.loop-health')?.textContent.includes(%q)`, "acme/routing#1 (aaaaaaa..bbbbbbb): "+first, "acme/routing#2 (aaaaaaa..bbbbbbb): "+second))
+			page.check(`!document.querySelector('.loop-health b') && !document.querySelector('.loop-health').textContent.includes('no owner 21')`)
+			page.eval(`Array.from(document.querySelectorAll('.loop-health button')).find(button => button.textContent === 'Show more').click()`)
+			page.waitFor(`document.querySelector('.loop-health')?.textContent.includes('acme/routing#21 (aaaaaaa..bbbbbbb): no owner 21')`)
+		})
+	}
+}
+
 func TestBoardPageLoopHealthHeld(t *testing.T) {
 	boardBrowserPath(t)
 	eng, _ := boardEngine(t)

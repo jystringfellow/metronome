@@ -233,3 +233,55 @@ func TestADOItemsRunsAZFromPath(t *testing.T) {
 		t.Fatal(code, out.String(), stderr.String())
 	}
 }
+
+func TestADOItemsIgnoredJSON(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			switch args[7] {
+			case "queries":
+				return []byte(adoSavedQuery), nil
+			case "wiql":
+				return []byte(`{"queryResultType":"workItem","workItems":[{"id":1},{"id":2}]}`), nil
+			default:
+				tags := ""
+				if marked {
+					tags = "metronome:slice-retired:other:I2.1"
+				}
+				return []byte(`{"count":2,"value":[{"id":1,"fields":{"System.Title":"Parent","System.State":"New","System.WorkItemType":"Feature"}},{"id":2,"fields":{"System.Title":"Child","System.State":"New","System.WorkItemType":"Product Backlog Item","System.Tags":"` + tags + `"}}]}`), nil
+			}
+		}}
+		var out, notes bytes.Buffer
+		if code := cli.RunWithDeps(t.Context(), adoArgs(), &out, &notes, cli.Deps{Boards: az}); code != 0 {
+			t.Fatal(code, notes.String())
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(out.Bytes(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		_, present := fields["ignored"]
+		if present != marked {
+			t.Fatal(out.String())
+		}
+		var req api.IntakeRequest
+		if err := json.Unmarshal(out.Bytes(), &req); err != nil {
+			t.Fatal(err)
+		}
+		count := 2
+		if marked {
+			count = 1
+			if !slices.Equal(req.Ignored, []string{"AB#2"}) || !strings.Contains(notes.String(), "AB#2 carries a slice marker") {
+				t.Fatal(out.String(), notes.String())
+			}
+		}
+		if req.Items == nil || len(*req.Items) != count {
+			t.Fatal(out.String())
+		}
+		// The exact producer output is accepted by the command and API consumers.
+		e := newEnv(t)
+		source := e.file("ado-source.json", req)
+		e.ok("pat", "intake", "--workstream", "default", "--", "cat", source)
+		if len(e.board().Items) != count {
+			t.Fatal(e.board().Items)
+		}
+	}
+}

@@ -371,7 +371,7 @@ func TestStaleDecisions(t *testing.T) {
 					t.Fatalf("%s replay differs from legacy state: %s", name, encode(state))
 				}
 				for id, want := range expected.Items {
-					if got := state.Items[id]; !reflect.DeepEqual(got, want) {
+					if got := state.Items[id]; !bytes.Equal(encode(got), encode(want)) {
 						t.Fatalf("%s replay item %s:\n got %+v\nwant %+v", name, id, got, want)
 					}
 				}

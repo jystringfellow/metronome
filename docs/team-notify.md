@@ -165,11 +165,24 @@ match a path beyond the supplied prefix.
     "number": 42,
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base_ref": "main",
+    "workstream": "default",
+    "item": "I42",
+    "ref": "acme/app#12",
+    "owner": "team",
+    "source_owner": "pat",
     "paths": ["services/catalog.go", "ui/catalog.ts"],
     "paths_truncated": false
   }]
 }
 ```
+
+`base_ref` names the base branch; it must be nonempty and unchanged on confirmation.
+The keys `workstream`, `item`, `ref`, `owner`, and `source_owner` carry the registered workstream,
+linked item ID, ref, effective owner and last source-reported owner. All six metadata keys are always
+present, including `base_ref`. A defaulted owner has an empty `source_owner`; unlinked PRs have
+empty `ref`, `owner`, and `source_owner` (and no linked `item`). Manual reassignment changes
+`owner` independently of `source_owner`.
 
 The private `METRONOME_REPOS` file includes only successfully read PRs that need routing, sorted
 by repo and PR number. The repo list also permits repo defaults for the requested repos. The
@@ -189,7 +202,12 @@ router returns one complete report, for example:
 ```
 
 `routes` remains required. `pr_routes` may be omitted or empty, but not null. Each canonical PR in
-the input's `prs` list can appear once, with 1–10 unique team names. A route for a PR whose read
+the input's `prs` list can appear once, with either 1–10 unique team names or an explicit
+`"unroutable": {"reason": "No owner"}` entry instead of `teams`. An explicit unroutable entry
+suppresses both repo and file fallback. Reasons must be 1–256 UTF-8 bytes without surrounding
+whitespace, control characters, Unicode line separators or run tokens. The reason is stored verbatim
+in `pr_routed`, readable through `/v1/events` without board redaction; never include secrets,
+filenames or private destinations. A route for a PR whose read
 failed confirmation invalidates the whole report, even if the PR's repo is in `repos`.
 Each team entry uses the repo route's destination,
 name and optional cutoff rules, without a `repo` field. Neither stages nor workstreams belong in
@@ -211,8 +229,30 @@ GitHub's `changedFiles` on either read skips that PR without carry or fallback. 
 read must agree on both head and base, including when the list is empty or capped; its state and
 checks drive the notice. Metronome does not log or persist paths, route stdout or destinations.
 
-The loop stores a `pr_routed` marker with just `{pr,head,base,teams:[names]}` after a valid lookup.
-An empty `teams` list means evaluated with no eligible destination. The marker is not a receipt;
+The loop stores a `pr_routed` marker with `{pr,head,base,teams:[names]}` after a valid lookup,
+adding `unroutable:{reason:...}` only for explicit unroutable outcomes with zero teams.
+The board shows active unroutable PRs and the head/base SHAs of their last successful routing.
+If a newer revision fails routing, the loop fails and the previous marker and its provenance stay
+visible until successful replacement or observed close/merge. Retargeting to another branch at
+the same base SHA may not trigger routing because markers are keyed on the SHA pair.
+The bounded health preview shows up to 20 reasons; use web **Show more**,
+`metronome board --all-unroutable`, or `GET /v1/team-notify/unroutable` (`limit` and `after` cursor)
+to page through all active reasons, including after restart. The endpoint accepts signed-in bearer
+identities and board sessions, rejects run tokens, and permits anonymous reads only when enabled.
+Reasons are visible on board and health surfaces, including to those anonymous readers.
+
+A CODEOWNERS router can select the rules from the PR's `base_ref` at `base_sha`, match changed
+paths against those rules, and return distinct owning teams. If `paths_truncated` is true,
+do not conclude no owner from the prefix alone. For a complete list without an owner, return
+the following complete report rather than including filenames:
+
+```json
+{"routes":[],"pr_routes":[{"pr":"acme/app#42","unroutable":{"reason":"No owning team"}}]}
+```
+
+The router must keep `routes` even when only reporting unroutable PRs. An empty `teams` list is
+valid in the durable marker, meaning evaluated with no eligible destination; it is invalid in an
+explicit router entry. The marker is not a receipt;
 it records all eligible teams, including teams whose notices have not fit in the batch. A visit
 with unchanged head and base and no reached stage owed for any marked team skips files and the
 router for that PR. Routing adds up to three file pages and one confirmation PR read to the normal
