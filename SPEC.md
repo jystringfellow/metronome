@@ -778,6 +778,17 @@ Humans are a flag and an inbox, not a stage.
   staged heads are validated. `stage` and `thread` remain staged-only.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
+  The notice command alone receives `METRONOME_NOTICE_STATE`, a private file containing instance-local
+  durable text (initially empty). Valid UTF-8 without NUL, at most 256 KiB, is preserved byte for byte;
+  atomic regular-file replacement is supported, and truncation clears state. Reads stay bound to the
+  original input directory if its pathname is replaced: valid unchanged original state succeeds, and
+  missing or invalid original state is refused regardless of replacement-directory contents. Changed state
+  commits with receipts only after a successful round. Refusal preserves old state and valid receipts, reports failing
+  health without contents, and does not charge delivery retries. Known pre-commit failures discard new
+  state; pending staged receipts retry without state and are not durable until committed. Lost commit
+  acknowledgments may replay both receipts and state. Adapters must deduplicate by ID despite stale state.
+  HTTP event and record responses redact state; the local-only GET, raw store, backups and migrations retain
+  it. Never store credentials. `team_notice_state_updated` is forward-only once changed state commits.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
