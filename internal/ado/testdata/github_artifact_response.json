@@ -1,0 +1,70 @@
+{
+  "dataProviderSharedData": {},
+  "dataProviders": {
+    "ms.vss-web.component-data": {},
+    "ms.vss-web.shared-data": null,
+    "ms.vss-work-web.github-link-data-provider": {
+      "resolvedLinkItems": [
+        {
+          "providerKey": null,
+          "connectionAuthenticationType": null,
+          "repoNameWithOwner": "example-org/example-service",
+          "author": {
+            "displayName": "Example Person",
+            "avatarUrl": null
+          },
+          "state": null,
+          "title": "AB#101: example commit subject",
+          "date": "/Date(1700000000000)/",
+          "url": "https://github.com/example-org/example-service/commit/0123456789abcdef0123456789abcdef01234567",
+          "errorMessage": null,
+          "itemType": 2,
+          "repoInternalId": "11111111-2222-4333-8444-555555555555",
+          "numberOrSHA": "0123456789abcdef0123456789abcdef01234567"
+        },
+        {
+          "mergedAt": null,
+          "createdAt": "/Date(1700000036000)/",
+          "closedAt": null,
+          "isDraft": false,
+          "target": "main",
+          "reviewDecision": "ReviewRequired",
+          "checkResults": [
+            {
+              "name": "build / test",
+              "workflowName": "CI",
+              "startedAt": "/Date(1700000100000)/",
+              "completedAt": "/Date(1700000400000)/",
+              "status": "COMPLETED",
+              "conclusion": "SUCCESS"
+            },
+            {
+              "name": "external-status",
+              "workflowName": null,
+              "startedAt": "/Date(1700000100000)/",
+              "completedAt": "/Date(1700000100000)/",
+              "status": "COMPLETED",
+              "conclusion": "SKIPPED"
+            }
+          ],
+          "commitStatuses": [],
+          "providerKey": "github.com",
+          "connectionAuthenticationType": "InstallationToken",
+          "repoNameWithOwner": "example-org/example-service",
+          "author": {
+            "displayName": "example-user",
+            "avatarUrl": "https://avatars.example.invalid/u/1"
+          },
+          "state": "Open",
+          "title": "AB#101: example pull request title",
+          "date": "/Date(1700011917000)/",
+          "url": "https://github.com/example-org/example-service/pull/42",
+          "errorMessage": null,
+          "itemType": 1,
+          "repoInternalId": "11111111-2222-4333-8444-555555555555",
+          "numberOrSHA": "42"
+        }
+      ]
+    }
+  }
+}

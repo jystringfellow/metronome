@@ -40,6 +40,7 @@ type Relation struct {
 }
 
 type WorkItem struct {
+	ArtifactPRs                                               *ArtifactResolution
 	Parent                                                    int
 	Children                                                  []int
 	Relations                                                 []Relation

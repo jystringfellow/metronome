@@ -374,16 +374,17 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
 | `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. |
-| `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks on taken items. |
+| `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks and resolved Development-panel GitHub PR ArtifactLinks on taken items. |
 | `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
 | `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
 | `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless the item is taken or this instance's tag is present. PR holds can still apply. |
 
-PR lines are excluded from intent and criteria. If an Azure DevOps artifact link names a pull request but
-does not identify its repository, intake reports it; resolving that connection is unverified. Without a
-usable PR reference, the item carries `claimed_by: "linked pull request"` if otherwise unclaimed, keeping
-it out of planning until a person supplies a `PR:` line or, for taken items, a PR Hyperlink. The existing Ready
-and foreign-claim rules still apply. For both sources, invalid PR lines fail intake, and `github poll`
+PR lines are excluded from intent and criteria. On taken items, intake attempts to resolve GitHub PR
+Development-panel ArtifactLinks as documented below. PR ArtifactLinks on untaken items, non-GitHub PR
+ArtifactLinks, and unresolved or failed lookups are still reported. Without another usable PR reference,
+the item carries `claimed_by: "linked pull request"` if otherwise unclaimed, keeping it out of planning
+until a person supplies a `PR:` line or, for taken items, a PR Hyperlink. The existing Ready and foreign-claim
+rules still apply. For both sources, invalid PR lines fail intake, and `github poll`
 adopts the selected open PR rather than planning fresh work. Source
 items keep their owner; the PR author is recorded on the adopted slice.
 
@@ -411,16 +412,49 @@ stderr reports `take_assigned matches no Assigned To in the query result`. Finis
 and do not count as matches.
 
 Only for taken items, GitHub pull request Hyperlinks (including `/files`, `/commits` and `/checks` URLs)
-join the `PR:` refs. Links whose comment starts with `Metronome slice ` are ignored. If the combined list
-exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes the overflow, and holds the item
-without failing the round. To clear the hold, remove `PR:` lines or GitHub pull request Hyperlinks that
-do not have a `Metronome slice ` comment prefix until at most 10 distinct PRs remain.
-A Development-panel ArtifactLink alone cannot supply a PR ref: intake holds
-the item until a person adds a `PR:` line or a Hyperlink to the GitHub pull request.
+join the `PR:` refs, along with resolved Development-panel GitHub PR ArtifactLinks. Links whose comment
+starts with `Metronome slice ` are ignored. The combined list is normalized and deduplicated across all
+three sources. If it exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes the overflow,
+and holds the item without failing the round. Remove excess `PR:` lines, non-publisher PR Hyperlinks
+or Development-panel PR links until at most 10 distinct PRs remain.
+
+For Development-panel links, intake uses the lookup recorded in the owner-supplied live evidence
+([fixtures and method](../internal/ado/testdata/github_artifact_README.md)). After resolving the selected
+project name to its ID with `az devops project show`, it sends a read-only lookup via `az rest`:
+
+```text
+POST https://dev.azure.com/{org}/_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1
+resource: 499b84ac-1321-427f-aa17-267ca6975798
+```
+
+```json
+{"contributionIds":["ms.vss-work-web.github-link-data-provider"],"dataProviderContext":{"properties":{"identifiers":[{"itemType":1,"repoInternalId":"11111111-2222-4333-8444-555555555555","numberOrSHA":"42"}],"urls":[],"workItemId":101}}}
+```
+
+The GUID in `vstfs:///GitHub/PullRequest/GUID%2f42` identifies a repository inside the GitHub connection.
+Results are matched by item type, repository ID and number, independently of response order. Only a
+matching result with a non-null, nonempty state and valid `repoNameWithOwner#numberOrSHA` supplies a ref.
+Commits, missing results, null-state constructed URLs and conflicting duplicate results supply none.
+GitHub polling still reads the PR itself and applies all normal adoption and review gates; the preview
+response's state and checks are not gate evidence.
+
+This internal web-UI contribution uses a preview API and can change. Optional project and contribution
+calls time out after 10 seconds each. Any lookup error, denied access, missing provider, malformed response
+or unresolved identifier retains unresolved coverage without failing the intake round. An artifact-only
+item stays held as `linked pull request`, with guidance to add a `PR: OWNER/NAME#N` line or a canonical
+GitHub PR Hyperlink. Existing usable refs remain available for adoption of an open sibling. Untaken items,
+finished items, slice-marked items and items without PR ArtifactLinks make no optional lookup calls.
+
+`az rest` requires Azure CLI sign-in for the Azure DevOps resource audience above; a PAT accepted by
+`az devops` alone does not guarantee this route works. The caller needs access to the selected project,
+work item and organisation's GitHub-linked data. Minimum preview-specific scopes have not been verified;
+no write or administrator permission is required by this reader. Unavailable access safely retains the
+hold. GitHub polling credentials and permissions apply separately.
 
 The reader sets `prs_complete` only for a currently taken item with at least one PR ref, no overflow,
-no PR ArtifactLink, and no unreadable PR-shaped Hyperlink. An ArtifactLink means the set is incomplete
-even if a `PR:` line or usable Hyperlink is also present; the item is not offered for planning with earlier PRs.
+complete resolution of every PR ArtifactLink, and no unreadable PR-shaped Hyperlink. An unresolved
+artifact keeps the list incomplete even when another usable ref exists, preventing a planning offer
+based solely on closed or merged siblings.
 Publisher links and unrelated Hyperlinks do not count. For an unreadable link, intake reports:
 “AB#N has a Hyperlink that looks like a pull request but Metronome cannot read it; add a PR: OWNER/NAME#N
 line or a canonical GitHub pull request URL”. Unparseable URLs and unsupported URLs with a `pull` or
@@ -452,8 +486,9 @@ predecessor link.
 Failed reads, link queries, missing or duplicate IDs, invalid fields, missing owners, conflicting tier
 or repo markers fail without printing backlog JSON. A complete empty flat result prints `{"items":[]}`.
 The source is read-only and does not contact the Metronome service; use `ado publish` to publish claims.
-Failures report the operation and exit status without including az output. The az invoke
-resource names and response shapes have been tested against fixtures, not a live Azure DevOps organisation.
+Failures report the operation and exit status without including az output. The required az invoke
+resource names and response shapes remain fixture-tested; the optional Development-panel lookup is based
+on the owner-supplied live recording cited above.
 
 ## Built in: Notion
 

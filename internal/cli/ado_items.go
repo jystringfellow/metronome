@@ -102,6 +102,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	items = ado.EnrichArtifactPRs(ctx, a.boards, target, items, taken)
 	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee), taken...)
 	if err != nil {
 		return err

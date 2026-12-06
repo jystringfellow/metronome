@@ -390,8 +390,16 @@ pills and slices and asks as inset bordered list cards.
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
 - Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
-  owner. Taken items can adopt GitHub PRs from Hyperlinks. If intake marks the PR list complete, a Ready
-  item is offered for planning once the poller records every PR as merged or closed. A linked PR that
+  owner. Taken items can adopt GitHub PRs from Hyperlinks and resolved Development-panel ArtifactLinks.
+  Taken-only resolution uses the owner-recorded `ms.vss-work-web.github-link-data-provider` contribution,
+  POST `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`, through `az rest`
+  with the Azure DevOps resource audience and work-item context. Identifiers match by type, internal
+  repository ID and PR number; only non-null-state results with valid repository/number refs are added.
+  Optional lookups are bounded and non-fatal: failures or unresolved identifiers retain coverage holds,
+  never remove an item or its authored refs. PR refs from all three sources share normalization and the
+  10-distinct-ref limit. Completeness requires every PR artifact resolved and no unreadable PR-shaped
+  Hyperlink or overflow. Preview data is not gate evidence; GitHub remains authoritative.
+  If intake marks the PR list complete, a Ready item is offered for planning once the poller records every PR as merged or closed. A linked PR that
   GitHub cannot resolve blocks the offer and is named in a note, but does not prevent adoption of a
   single open sibling under the usual rules. The brief includes
   `earlier_prs` and any authored slices as quoted input, not an automatic proposal. A reopen observed while

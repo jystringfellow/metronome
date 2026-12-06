@@ -257,7 +257,12 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		} else if taken {
 			merged := slices.Clone(backlog.PRs)
-			complete := work.LinkedPRs == 0
+			unresolved := artifactCount(work)
+			if work.ArtifactPRs != nil {
+				merged = append(merged, work.ArtifactPRs.Refs...)
+				unresolved = work.ArtifactPRs.Unresolved
+			}
+			complete := unresolved == 0
 			for _, link := range work.Hyperlinks {
 				if strings.HasPrefix(link.Comment, "Metronome slice ") {
 					continue
@@ -276,20 +281,31 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				if backlog.ClaimedBy == "" {
 					backlog.ClaimedBy = "too many linked pull requests"
 				}
-				result.Notes = append(result.Notes, fmt.Sprintf("%s has more than 10 linked pull requests; only PR: lines are kept and the item is held; remove PR: lines or pull request Hyperlinks until at most 10 remain", id))
+				note := fmt.Sprintf("%s has more than 10 linked pull requests; only PR: lines are kept and the item is held; remove PR: lines or pull request Hyperlinks until at most 10 remain", id)
+				if artifactCount(work) > 0 {
+					note += "; Development-panel PR links also count and can be removed"
+				}
+				result.Notes = append(result.Notes, note)
 			}
 		}
 		if repo == "" && len(backlog.PRs) > 0 {
 			repo, _, _ = github.ParsePRRef(backlog.PRs[0])
 		}
-		for count := 0; count < work.LinkedPRs; count++ {
+		unresolved := work.LinkedPRs
+		if taken {
+			unresolved = artifactCount(work)
+			if work.ArtifactPRs != nil {
+				unresolved = work.ArtifactPRs.Unresolved
+			}
+		}
+		for count := 0; count < unresolved; count++ {
 			note := fmt.Sprintf("%s has a linked pull request that Metronome cannot resolve to a repository; add a PR: OWNER/NAME#N line", id)
 			if taken {
 				note += " or a Hyperlink to the GitHub pull request URL"
 			}
 			result.Notes = append(result.Notes, note)
 		}
-		if work.LinkedPRs > 0 && len(backlog.PRs) == 0 && backlog.ClaimedBy == "" {
+		if unresolved > 0 && len(backlog.PRs) == 0 && backlog.ClaimedBy == "" {
 			backlog.ClaimedBy = "linked pull request"
 		}
 		if taken && !isReady && len(backlog.PRs) == 0 && backlog.ClaimedBy == "" {
