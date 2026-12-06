@@ -401,10 +401,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			}
 			var batch flow.PublishBatch
 			var err error
+			lifecycle := r.URL.Query().Get("slice_lifecycle")
+			if lifecycle != "" && lifecycle != "1" {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid slice_lifecycle"})
+				return
+			}
+			options := flow.BatchOptions{SliceLifecycle: lifecycle == "1"}
 			if paired {
-				batch, err = eng.SourcePublisherBatch(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit)
+				batch, err = eng.SourcePublisherBatchWithOptions(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit, options)
 			} else {
-				batch, err = eng.PublisherBatch(r.PathValue("name"), r.PathValue("publisher"), limit)
+				batch, err = eng.PublisherBatchWithOptions(r.PathValue("name"), r.PathValue("publisher"), limit, options)
 			}
 			if err != nil {
 				writeError(w, err)
