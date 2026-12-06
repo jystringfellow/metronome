@@ -155,9 +155,12 @@ for chart checks and image upgrades.
   without falling back to the file or moving the cursors. Optional `route_paths` (default false)
   requires `route_command` when true, permits multiple teams per PR based on changed paths, and
   opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
-  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `in_review`, `review_ready`, `approved`,
   `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
-  (default false) for repeated `checks_green` and `review_ready` notices on new heads.
+  (default false) for repeated `checks_green`, `in_review` and `review_ready` notices on new heads.
+  `in_review` requires recorded poller admission after the ready-for-review hold and live green required
+  checks, not required AI reviewers. Its reach time is the admission event; repeats require a new head
+  to pass the hold again. See [team notice stages](team-notify.md) for qualification and replay rules.
   Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
   opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or

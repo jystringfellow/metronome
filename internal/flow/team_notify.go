@@ -44,6 +44,7 @@ type RegisteredPR struct {
 const (
 	TeamStageReady       = "ready"
 	TeamStageChecksGreen = "checks_green"
+	TeamStageInReview    = "in_review"
 	TeamStageReviewReady = "review_ready"
 	TeamStageApproved    = "approved"
 	TeamStageMergeReady  = "merge_ready"
@@ -57,12 +58,14 @@ func TeamStageRank(stage string) int {
 		return 1
 	case TeamStageChecksGreen:
 		return 2
-	case TeamStageReviewReady:
+	case TeamStageInReview:
 		return 3
-	case TeamStageApproved:
+	case TeamStageReviewReady:
 		return 4
-	case TeamStageMergeReady:
+	case TeamStageApproved:
 		return 5
+	case TeamStageMergeReady:
+		return 6
 	case TeamStageMerged, TeamStageClosed:
 		return 0
 	default:
@@ -71,7 +74,7 @@ func TeamStageRank(stage string) int {
 }
 
 func TeamStagePerHead(stage string) bool {
-	return stage == TeamStageChecksGreen || stage == TeamStageReviewReady
+	return stage == TeamStageChecksGreen || stage == TeamStageInReview || stage == TeamStageReviewReady
 }
 
 func ValidTeamStages(stages []string) bool {
@@ -237,6 +240,8 @@ type TeamCandidate struct {
 	SliceTitle    string                    `json:"slice_title"`
 	ApprovedSHA   string                    `json:"approved_sha,omitempty"`
 	ApprovedAt    time.Time                 `json:"approved_at,omitzero"`
+	InReviewSHA   string                    `json:"in_review_sha,omitempty"`
+	InReviewAt    time.Time                 `json:"in_review_at,omitzero"`
 	MergeAsk      *TeamMergeAsk             `json:"merge_ask,omitempty"`
 	Current       bool                      `json:"current,omitempty"`
 	SliceMerged   bool                      `json:"slice_merged,omitempty"`
@@ -285,6 +290,9 @@ func (s *State) teamStageEvidence(pr RegisteredPR) TeamCandidate {
 		evidence.Current = sl.PR != nil && prKey(sl.PR.Repo, sl.PR.Number) == prKey(pr.Repo, pr.Number)
 		if evidence.Current && sl.Status == SliceApproved {
 			evidence.ApprovedSHA, evidence.ApprovedAt = sl.PR.ApprovedSHA, sl.PR.approvedAt
+		}
+		if evidence.Current && sl.Status != SliceMerged && sl.Status != SlicePROpen && sl.PR.inReviewSHA != "" && sl.PR.inReviewSHA == sl.PR.HeadSHA {
+			evidence.InReviewSHA, evidence.InReviewAt = sl.PR.inReviewSHA, sl.PR.inReviewAt
 		}
 	}
 	if item := s.Items[pr.ItemID]; item != nil {
@@ -342,6 +350,9 @@ func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesP
 		known := stage == TeamStageReady || !reach.IsZero() || (stage == pr.EndState && pr.endRead)
 		if stage == TeamStageApproved && !evidence.ApprovedAt.IsZero() {
 			reach, known = evidence.ApprovedAt, true
+		}
+		if stage == TeamStageInReview && !evidence.InReviewAt.IsZero() {
+			reach, known = evidence.InReviewAt, true
 		}
 		if known && TeamStagePassed(pr.FirstSeenAt, reach, policy.StagesSince) {
 			continue

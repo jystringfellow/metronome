@@ -411,6 +411,7 @@ type teamReviewReader struct {
 type teamReviewEvidence struct {
 	activity *github.ActivityRead
 	ready    *github.HumanReviewEvaluation
+	required *github.Snapshot
 }
 
 func newTeamReviewReader(ctx context.Context, local *app) teamReviewReader {
@@ -454,14 +455,21 @@ func (reader teamReviewReader) reviewContext(candidate flow.TeamCandidate, pr *g
 }
 
 func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot, stages []string, perHead bool, since time.Time) string {
+	if reader.evidence == nil {
+		reader = reader.forSnapshot()
+	}
 	stage, reach := teamStageReach(candidate, pr, stages)
+	if pr.State == github.PROpen && !pr.Draft && candidate.Current && flow.ValidTeamNoticeHead(pr.HeadSHA) &&
+		candidate.InReviewSHA != "" && candidate.InReviewSHA == pr.HeadSHA && slices.Contains(stages, flow.TeamStageInReview) &&
+		flow.TeamStageRank(stage) < flow.TeamStageRank(flow.TeamStageInReview) && teamStageOwed(candidate, pr, flow.TeamStageInReview, perHead) {
+		if reader.requiredChecks(ctx, pr).HeadChecks == github.ChecksSuccess {
+			stage, reach = flow.TeamStageInReview, candidate.InReviewAt
+		}
+	}
 	if pr.State == github.PROpen && !pr.Draft && pr.HeadChecks == github.ChecksSuccess && candidate.Current &&
 		flow.ValidTeamNoticeHead(pr.HeadSHA) && slices.Contains(stages, flow.TeamStageReviewReady) && reader.app.reviews != nil &&
 		flow.TeamStageRank(stage) < flow.TeamStageRank(flow.TeamStageReviewReady) &&
 		teamStageOwed(candidate, pr, flow.TeamStageReviewReady, perHead) {
-		if reader.evidence == nil {
-			reader = reader.forSnapshot()
-		}
 		decision := reader.reviewReady(ctx, candidate, pr)
 		if decision.Readiness == github.ReadinessReady {
 			stage, reach = flow.TeamStageReviewReady, decision.ReachAt
@@ -472,6 +480,26 @@ func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.T
 		return ""
 	}
 	return stage
+}
+
+func (reader teamReviewReader) requiredChecks(ctx context.Context, pr github.Snapshot) github.Snapshot {
+	if reader.evidence != nil && reader.evidence.required != nil {
+		return *reader.evidence.required
+	}
+	observed := pr
+	checks, ok := reader.app.prs.(github.RequiredCheckReader)
+	if !ok {
+		checks, ok = reader.app.pullRequests.(github.RequiredCheckReader)
+	}
+	if ok {
+		if err := checks.RequiredChecks(ctx, &observed); err != nil {
+			observed = pr
+		}
+	}
+	if reader.evidence != nil {
+		reader.evidence.required = &observed
+	}
+	return observed
 }
 
 func (reader teamReviewReader) reviewReady(ctx context.Context, candidate flow.TeamCandidate, pr github.Snapshot) github.HumanReviewEvaluation {

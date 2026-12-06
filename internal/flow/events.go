@@ -284,6 +284,11 @@ type sliceRef struct {
 	SliceID string `json:"slice_id"`
 }
 
+type prReadyForReview struct {
+	SliceID   string `json:"slice_id"`
+	AfterHold bool   `json:"after_hold,omitempty"`
+}
+
 type prOpened struct {
 	SliceID      string    `json:"slice_id"`
 	Repo         string    `json:"repo"`
@@ -1357,9 +1362,20 @@ func (s *State) apply(e Event) error {
 		sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		sl.Version++
 	case EvPRReadyForReview:
+		var p prReadyForReview
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
 		sl, err := s.sliceFor(e.Data)
 		if err != nil {
 			return err
+		}
+		if sl.PR != nil {
+			if p.AfterHold {
+				sl.PR.inReviewSHA, sl.PR.inReviewAt = sl.PR.HeadSHA, e.At
+			} else {
+				sl.PR.inReviewSHA, sl.PR.inReviewAt = "", time.Time{}
+			}
 		}
 		s.startReviewWait(sl, e)
 		sl.resetReworkMarks()

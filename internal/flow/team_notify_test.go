@@ -259,6 +259,31 @@ func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyInReviewEvidence(t *testing.T) {
+	const key, head = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	state := NewState()
+	now := time.Now().UTC()
+	applyNotifyEvent(t, state, EvPRAdopted, now, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+	evidence := func(want string) {
+		t.Helper()
+		got := state.teamStageEvidence(state.prRegistry[key])
+		if got.InReviewSHA != want || (want != "" && !got.InReviewAt.Equal(now)) {
+			t.Fatalf("unexpected admission evidence: %+v", got)
+		}
+	}
+	applyNotifyEvent(t, state, EvPRReadyForReview, now, sliceRef{SliceID: "I1.1"})
+	evidence("")
+	applyNotifyEvent(t, state, EvPRReadyForReview, now, prReadyForReview{SliceID: "I1.1", AfterHold: true})
+	evidence(head)
+	applyNotifyEvent(t, state, EvPRApproved, now.Add(time.Minute), prApproved{SliceID: "I1.1", HeadSHA: head})
+	evidence(head)
+	applyNotifyEvent(t, state, EvPROpened, now.Add(time.Minute), prOpened{SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: strings.Repeat("b", 40)})
+	evidence("")
+	if !TeamStagePerHead(TeamStageInReview) {
+		t.Fatal("in_review must be per-head eligible")
+	}
+}
+
 func TestTeamNotifyStageCandidacy(t *testing.T) {
 	state := NewState()
 	const key = "acme/app#1"

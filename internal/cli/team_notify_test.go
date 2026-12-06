@@ -522,6 +522,42 @@ func (fixture *teamNotifyFixture) reviewReady() (*github.PullRequest, *teamRevie
 	return pr, reviews, id
 }
 
+func TestTeamNotifyInReviewPollAdmission(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 5)
+	fixture.cfg.TeamNotify.Stages = []string{"in_review"}
+	const key = "acme/app#1"
+	pr := fixture.add("acme/app", 1, false, github.ChecksPending)
+	reviews := &teamReviewSource{activity: github.Activity{Viewer: "viewer", HeadSHA: pr.HeadSHA, Visibility: "PUBLIC"}}
+	fixture.app.reviews = reviews
+	client := *fixture.app.client
+	client.Actor = "github"
+	poll := github.Poller{Client: &client, Adopt: fixture.source, Reviews: reviews, Now: fixture.app.now}
+	loop := fixture.loop()
+	round := func(want ...string) {
+		t.Helper()
+		if _, err := poll.Once(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		activityReads, boardReads := reviews.reads, fixture.boardReads
+		fixture.round(loop, nil, want...)
+		if reviews.reads != activityReads || fixture.boardReads != boardReads {
+			t.Fatal("notifier read activity or board")
+		}
+	}
+	round()
+	pr.HeadChecks = github.ChecksSuccess
+	reviews.activity.Truncated = true
+	round()
+	reviews.activity.Truncated = false
+	round(key)
+	if !slices.Contains(fixture.githubPosts, "/v1/github/ready-for-review") {
+		t.Fatal("poller did not record review admission")
+	}
+	fixture.round(loop, nil)
+	fixture.restart()
+	fixture.round(fixture.loop(), nil)
+}
+
 func TestTeamNotifyReviewReadyPollParity(t *testing.T) {
 	const key = "acme/app#1"
 	for _, test := range []struct {
