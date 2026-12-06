@@ -103,6 +103,7 @@ func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
 	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, current))
 	trusted := []string{"review-bot"}
 	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{TrustedBots: &trusted}))
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest(sl.ID, 0, "claim criteria")))
 	run := h.claim("example")
 	history := h.history(run.RunID)
 	scope, ok := history.ReviewScope()
@@ -131,7 +132,15 @@ func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest(sl.ID, 1, "later criteria")))
+	laterBots := []string{"different-bot"}
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{TrustedBots: &laterBots}))
 	h.eng = h.reload()
+	h.eng.View(func(state *flow.State) {
+		if state.Runs[run.RunID].CriteriaRevision != 1 || state.Slices[sl.ID].CriteriaRevision != 2 {
+			t.Fatal("criteria claim snapshot changed on replay")
+		}
+	})
 	replayed, _ := h.history(run.RunID).ReviewScope()
 	replayedLegacy := h.history(prior.RunID)
 	replayedJSON, err := json.Marshal(replayedLegacy)

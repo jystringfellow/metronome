@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -310,17 +311,18 @@ type mcpEvent struct {
 }
 
 type mcpChange struct {
-	RunID      string     `json:"run_id"`
-	Events     []mcpEvent `json:"events"`
-	Notes      []string   `json:"notes"`
-	Duplicate  bool       `json:"duplicate"`
-	LeaseUntil *time.Time `json:"lease_until,omitempty"`
-	AskID      string     `json:"ask_id,omitempty"`
-	Status     string     `json:"status,omitempty"`
+	CriteriaRevision *int64     `json:"criteria_revision,omitempty"`
+	RunID            string     `json:"run_id"`
+	Events           []mcpEvent `json:"events"`
+	Notes            []string   `json:"notes"`
+	Duplicate        bool       `json:"duplicate"`
+	LeaseUntil       *time.Time `json:"lease_until,omitempty"`
+	AskID            string     `json:"ask_id,omitempty"`
+	Status           string     `json:"status,omitempty"`
 }
 
 func newChange(id string, res flow.Result) mcpChange {
-	change := mcpChange{RunID: id, Events: []mcpEvent{}, Notes: append([]string{}, res.Notes...), Duplicate: res.Duplicate}
+	change := mcpChange{CriteriaRevision: res.CriteriaRevision, RunID: id, Events: []mcpEvent{}, Notes: append([]string{}, res.Notes...), Duplicate: res.Duplicate}
 	for _, ev := range res.Events {
 		change.Events = append(change.Events, mcpEvent{Seq: ev.Seq, Type: ev.Type})
 	}
@@ -493,23 +495,26 @@ type itemInput struct {
 }
 
 type itemDetail struct {
-	ID                string                `json:"id"`
-	Ref               string                `json:"ref"`
-	Title             string                `json:"title"`
-	Status            flow.ItemStatus       `json:"status"`
-	Owner             string                `json:"owner"`
-	Workstream        string                `json:"workstream"`
-	Labels            []string              `json:"labels"`
-	PredictedTier     int                   `json:"predicted_tier"`
-	ConfirmedTier     int                   `json:"confirmed_tier"`
-	Assignment        *flow.Assignment      `json:"assignment"`
-	HandoffID         string                `json:"handoff_id"`
-	ProposalRevision  int64                 `json:"proposal_revision"`
-	DecisionRevision  int64                 `json:"decision_revision,omitempty"`
-	Amend             *flow.PlanAmend       `json:"amend,omitempty"`
-	ProposalDecisions []flow.PlanDecision   `json:"proposal_decisions,omitempty"`
-	Decisions         []flow.DecisionAnswer `json:"decisions,omitempty"`
-	ReleaseWait       *flow.ReleaseWait     `json:"release_wait"`
+	Criteria []string `json:"criteria"`
+	flow.CriteriaMetadata
+	RetiredCriteria   map[string]flow.RetiredCriteria `json:"retired_criteria,omitempty"`
+	ID                string                          `json:"id"`
+	Ref               string                          `json:"ref"`
+	Title             string                          `json:"title"`
+	Status            flow.ItemStatus                 `json:"status"`
+	Owner             string                          `json:"owner"`
+	Workstream        string                          `json:"workstream"`
+	Labels            []string                        `json:"labels"`
+	PredictedTier     int                             `json:"predicted_tier"`
+	ConfirmedTier     int                             `json:"confirmed_tier"`
+	Assignment        *flow.Assignment                `json:"assignment"`
+	HandoffID         string                          `json:"handoff_id"`
+	ProposalRevision  int64                           `json:"proposal_revision"`
+	DecisionRevision  int64                           `json:"decision_revision,omitempty"`
+	Amend             *flow.PlanAmend                 `json:"amend,omitempty"`
+	ProposalDecisions []flow.PlanDecision             `json:"proposal_decisions,omitempty"`
+	Decisions         []flow.DecisionAnswer           `json:"decisions,omitempty"`
+	ReleaseWait       *flow.ReleaseWait               `json:"release_wait"`
 }
 
 type itemView struct {
@@ -526,10 +531,19 @@ func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in ite
 	}
 	view := itemView{Notice: api.ItemNotice, Slices: []flow.Slice{}, Asks: []askWork{}, Item: itemDetail{
 		ID: item.ID, Ref: item.Ref, Title: item.Title, Status: item.Status, Owner: item.Owner, Workstream: item.Workstream,
+		Criteria: slices.Clone(item.Criteria), CriteriaMetadata: item.CriteriaMetadata.Clone(),
 		Labels: append([]string{}, item.Labels...), PredictedTier: item.PredictedTier, ConfirmedTier: item.ConfirmedTier,
 		Assignment: item.Assignment, HandoffID: item.HandoffID, ProposalRevision: item.ProposalRevision, ReleaseWait: item.ReleaseWait,
 		ProposalDecisions: item.ProposalDecisions, Decisions: item.Decisions, DecisionRevision: item.DecisionRevision, Amend: item.Amend,
 	}}
+	if item.RetiredCriteria != nil {
+		view.Item.RetiredCriteria = make(map[string]flow.RetiredCriteria, len(item.RetiredCriteria))
+		for id, retired := range item.RetiredCriteria {
+			retired.Criteria = slices.Clone(retired.Criteria)
+			retired.CriteriaMetadata = retired.CriteriaMetadata.Clone()
+			view.Item.RetiredCriteria[id] = retired
+		}
+	}
 	sliceIDs := make(map[string]bool)
 	for _, slice := range board.Slices {
 		if slice.ItemID == item.ID {

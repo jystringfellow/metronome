@@ -66,3 +66,27 @@ func (g GH) CreatePR(ctx context.Context, repo string, pr NewPR) (int, string, e
 	}
 	return created.Number, created.URL, nil
 }
+
+// PRBodyEditor is optional: polling can read and update a recorded PR's body.
+type PRBodyEditor interface {
+	PRBody(context.Context, string, int) (string, error)
+	UpdatePRBody(context.Context, string, int, string) error
+}
+
+func (g GH) PRBody(ctx context.Context, repo string, number int) (string, error) {
+	data, err := g.call(ctx, repo, "api", fmt.Sprintf("repos/%s/pulls/%d", repo, number))
+	if err != nil {
+		return "", err
+	}
+	var pr struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(data, &pr); err != nil {
+		return "", err
+	}
+	return pr.Body, nil
+}
+func (g GH) UpdatePRBody(ctx context.Context, repo string, number int, body string) error {
+	_, err := g.call(ctx, repo, "api", "-X", "PATCH", fmt.Sprintf("repos/%s/pulls/%d", repo, number), "-f", "body="+body)
+	return err
+}

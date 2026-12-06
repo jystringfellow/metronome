@@ -713,6 +713,10 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 	}
 	resolvePath := "/v1/flags/" + hold.ID + "/resolve"
 	request(s, "POST", resolvePath, execution.RunToken, `{"answer":"go ahead"}`, "", "", 403)
+	for _, path := range []string{"/v1/criteria/revise", "/v1/github/criteria-synced"} {
+		request(s, "POST", path, execution.RunToken, `{}`, "", "", 403)
+		request(s, "POST", path, userToken, `{}`, "other-person", "", 403)
+	}
 	eng.View(func(state *flow.State) {
 		if flag := state.Flags[hold.ID]; flag == nil || flag.Closed {
 			t.Fatalf("run bearer resolved hold: %+v", flag)

@@ -78,6 +78,9 @@ Looking:
   board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
         [--all-unroutable]  list all active unroutable PRs
   inbox OWNER                     open asks for one person, oldest first
+  status ITEM|SLICE [--json]      current criteria, revision history and pending PR sync
+  criteria revise ITEM|SLICE --revision N --reason TEXT [--criterion TEXT | --file FILE]
+                                owner-only acceptance criteria revision
   events [--after SEQ]            the event log
 
 Workstreams:
@@ -483,6 +486,10 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.backup(ctx, args)
 	case "migrate-store":
 		return a.migrateStore(ctx, args)
+	case "criteria":
+		return a.criteria(ctx, args)
+	case "status":
+		return a.status(ctx, args)
 	case "board":
 		return a.board(ctx, args)
 	case "merge-hold":
@@ -1627,6 +1634,7 @@ func (b brief) writeText(w io.Writer) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "run %s claimed slice %s; lease until %s\n", b.Claim.RunID, b.Claim.SliceID, b.Claim.LeaseUntil.Local().Format(time.Kitchen))
 	fmt.Fprintf(&text, "workstream: %s\n", b.Claim.Workstream)
+	writeCriteriaMetadata(&text, b.Slice.CriteriaMetadata)
 	if b.Claim.RunAs != "" {
 		fmt.Fprintf(&text, "run as:    %s\n", b.Claim.RunAs)
 	}
@@ -2000,7 +2008,7 @@ func withReviewBudget[T any](source T, budget int) T {
 
 func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
 	source := withReviewBudget(a.prs, budget)
-	return github.Poller{Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	return github.Poller{BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
 }
 

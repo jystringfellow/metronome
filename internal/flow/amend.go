@@ -55,6 +55,12 @@ func (it *Item) ActionPlanRevision() int64 {
 
 func (s *State) FlagView(flag *Flag) Flag {
 	view := *flag
+	if flag.Ask == AskMerge || flag.Ask == AskVerify {
+		if _, _, meta, err := s.criteriaTarget(flag.Subject); err == nil {
+			view.CurrentCriteriaRevision = meta.CriteriaRevision
+		}
+	}
+	view.CriteriaOutOfDate = view.CurrentCriteriaRevision != view.CriteriaRevision
 	if flag.Subject.Kind == SubjectItem {
 		it := s.Items[flag.Subject.ID]
 		if it != nil && it.AmendPending() && it.AutoApproval != nil && it.AutoApproval.NoticeID == flag.ID {
@@ -384,7 +390,7 @@ func (s *State) applyAmend(e Event) error {
 		it.Amend.Phase, it.Amend.Revision, it.Amend.Patch = "proposed", e.Seq, payload.Slices
 		it.Amend.ProposedBy, it.Amend.Source, it.Amend.Approver, it.Amend.RunID = e.Actor, payload.Source, payload.Approver, payload.RunID
 	case EvAmendApproved:
-		s.applyAmendPatch(it, e.Seq)
+		s.applyAmendPatch(it, e)
 		it.Amend, it.HoldsPlan = nil, false
 	case EvAmendCancelled:
 		it.withdrawnDecisions = it.Decisions
@@ -407,7 +413,7 @@ func (s *State) applyAmend(e Event) error {
 	return nil
 }
 
-func (s *State) applyAmendPatch(it *Item, seq int64) {
+func (s *State) applyAmendPatch(it *Item, e Event) {
 	firstAppend := len(it.Slices) + 1
 	for _, spec := range it.Amend.Patch {
 		if spec.Replaces == 0 {
@@ -424,10 +430,14 @@ func (s *State) applyAmendPatch(it *Item, seq int64) {
 		id := it.Slices[position-1]
 		slice := s.Slices[id]
 		if slice == nil {
-			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued, planGen: it.planGen, createdSeq: seq}
+			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued, Criteria: slices.Clone(spec.Criteria), planGen: it.planGen, createdSeq: e.Seq}
+			s.restoreCriteriaGeneration(it, slice, e)
 			s.Slices[id] = slice
 		}
 		slice.Title, slice.Repo, slice.Notes = spec.Title, spec.Repo, spec.Notes
+		if spec.Replaces != 0 && !slices.Equal(slice.Criteria, spec.Criteria) {
+			slice.CriteriaMetadata.record(CriteriaChange{Target: Subject{Kind: SubjectSlice, ID: id}, PreviousCriteria: slices.Clone(slice.Criteria), Criteria: slices.Clone(spec.Criteria), PreviousRevision: slice.CriteriaRevision, Revision: slice.CriteriaRevision + 1, Origin: EvAmendApproved, Actor: e.Actor, EventID: e.ID, At: e.At})
+		}
 		slice.Criteria, slice.Approvers, slice.AfterItems = spec.Criteria, spec.Approvers, spec.AfterItems
 		slice.AmendHold, slice.After, slice.WaitsOn = false, nil, nil
 		for _, after := range spec.After {

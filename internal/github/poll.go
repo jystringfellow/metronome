@@ -19,6 +19,7 @@ import (
 )
 
 type Poller struct {
+	BodyEditor PRBodyEditor
 	MergeFiles MergeChangedFilesSource
 	Merges     MergeSource
 	Reviews    ReviewSource
@@ -397,6 +398,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if len(target.AskIDs) > 0 {
 		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
+	sl = p.syncCriteria(ctx, sl, snap, &read, res)
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
 	open := snap != nil && snap.State == PROpen

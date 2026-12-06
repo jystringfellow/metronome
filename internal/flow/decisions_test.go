@@ -340,6 +340,12 @@ func TestStaleDecisions(t *testing.T) {
 				item.OwnerFromSource = true
 			}
 			delete(expectedState, "items")
+			for _, raw := range expectedState["flags"].(map[string]any) {
+				f := raw.(map[string]any)
+				f["criteria_revision"] = float64(0)
+				f["current_criteria_revision"] = float64(0)
+			}
+			expected.Items["I1"].RetiredCriteria = map[string]flow.RetiredCriteria{"I1.1": {Criteria: nil}}
 
 			prefix := legacy.Events[:seq]
 			if prefix[seq-1].Type != lastType {

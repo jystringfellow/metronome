@@ -222,12 +222,13 @@ type planApproved struct {
 }
 
 type flagRaised struct {
-	FlagID    string    `json:"flag_id"`
-	Subject   Subject   `json:"subject"`
-	Ask       AskType   `json:"ask"`
-	Question  string    `json:"question"`
-	Owner     string    `json:"owner"`
-	TimeoutAt time.Time `json:"timeout_at"`
+	CriteriaRevision int64     `json:"criteria_revision,omitempty"`
+	FlagID           string    `json:"flag_id"`
+	Subject          Subject   `json:"subject"`
+	Ask              AskType   `json:"ask"`
+	Question         string    `json:"question"`
+	Owner            string    `json:"owner"`
+	TimeoutAt        time.Time `json:"timeout_at"`
 }
 
 type flagResolution string
@@ -365,6 +366,8 @@ func KnownEventType(eventType string) bool {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvCriteriaRevised, EvCriteriaPRSynced:
+		return s.applyCriteria(e)
 	case EvReviewHoldRecorded, EvReviewHoldCleared:
 		return s.applyReviewHold(e)
 	case EvTickRequestBound:
@@ -675,12 +678,14 @@ func (s *State) apply(e Event) error {
 		if it.Status != want && !planningRefresh {
 			return fail(CodeConflict, "item %s is %s, not %s", it.ID, it.Status, want)
 		}
-		if it.SendBackReason != "" && (it.Intent != p.Intent || !slices.Equal(it.Criteria, p.Criteria)) {
+		if it.SendBackReason != "" && (it.Intent != p.Intent || it.CriteriaRevision == 0 && !slices.Equal(it.Criteria, p.Criteria)) {
 			it.SendBackReasonStale = true
 		}
 		it.Title, it.Intent = p.Title, p.Intent
 		it.Details = p.Details
-		it.Criteria = slices.Clone(p.Criteria)
+		if it.CriteriaRevision == 0 {
+			it.Criteria = slices.Clone(p.Criteria)
+		}
 		it.Labels = append([]string{}, p.Labels...)
 		if planningRefresh {
 			break
@@ -828,6 +833,7 @@ func (s *State) apply(e Event) error {
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,
 				After: after, WaitsOn: slices.Clone(after), AfterItems: slices.Clone(spec.AfterItems),
 			}
+			s.restoreCriteriaGeneration(it, s.Slices[id], e)
 			it.Slices = append(it.Slices, id)
 		}
 		it.Proposal = nil
@@ -902,6 +908,14 @@ func (s *State) apply(e Event) error {
 			flag.withdrawn = true
 		}
 		for _, id := range p.SliceIDs {
+			if it.RetiredCriteria == nil {
+				it.RetiredCriteria = map[string]RetiredCriteria{}
+			}
+			sl := s.Slices[id]
+			if sl == nil {
+				continue
+			}
+			it.RetiredCriteria[id] = RetiredCriteria{Criteria: slices.Clone(sl.Criteria), CriteriaMetadata: sl.CriteriaMetadata.Clone()}
 			delete(s.Slices, id)
 		}
 		it.Slices = []string{}
@@ -923,6 +937,9 @@ func (s *State) apply(e Event) error {
 		it, err := s.itemFor(e.Data)
 		if err != nil {
 			return err
+		}
+		for _, sl := range s.itemSlices(it.ID) {
+			sl.PendingCriteriaSync = nil
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
 		it.ProposalDecisions = nil
@@ -960,7 +977,7 @@ func (s *State) apply(e Event) error {
 		}
 		s.Flags[p.FlagID] = &Flag{
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
-			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt,
+			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt, CriteriaRevision: p.CriteriaRevision,
 		}
 		s.slackAskOwners[p.FlagID] = []slackAskOwner{{person: p.Owner, seq: e.Seq}}
 		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {
@@ -1059,6 +1076,7 @@ func (s *State) apply(e Event) error {
 		s.Runs[p.RunID] = r
 		if e.Type == EvReleaseClaimed {
 			r.Stage = "release"
+			r.CriteriaRevision = it.CriteriaRevision
 			it.ReleaseRunID = r.ID
 			it.ReleaseAttempts++
 			break
@@ -1080,7 +1098,7 @@ func (s *State) apply(e Event) error {
 		} else if sl.PushRepo == "" {
 			sl.PushRepo = sl.Repo
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true
@@ -1296,7 +1314,14 @@ func (s *State) apply(e Event) error {
 				sl.ReviewComments = slices.DeleteFunc(slices.Clone(sl.ReviewComments), func(entry ReviewComment) bool { return oldEntries[entry.ID] })
 			}
 		}
+		newCriteriaPR := sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number
 		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom}
+		if newCriteriaPR {
+			sl.PendingCriteriaSync = nil
+			sl.CriteriaPRBodySyncedRev = 0
+			sl.CriteriaSyncComments = nil
+			sl.queueCriteriaForFirstPR()
+		}
 		s.registerPR(sl, e.At)
 		for index := range sl.PendingReplies {
 			if sl.PendingReplies[index].Head == "" && sl.PendingReplies[index].Repo == p.Repo && sl.PendingReplies[index].Number == p.Number {
@@ -1597,6 +1622,7 @@ func (s *State) apply(e Event) error {
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
 		}
+		sl.PendingCriteriaSync = nil
 		sl.Status = SliceMerged
 		sl.endReworkCycle(false)
 		if sl.PR != nil {
