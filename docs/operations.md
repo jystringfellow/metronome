@@ -293,6 +293,16 @@ the server version as `unknown`.
 
 ## SQLite backup
 
+Team notice adapters may persist `METRONOME_NOTICE_STATE`: private UTF-8 text up to 256 KiB with no NUL,
+supporting atomic regular-file replacement and truncate-to-clear. State commits only on successful rounds;
+refused writes retain old state and valid receipts while loop health fails. State can lag deliveries after
+refusal or transient record failure (pending receipts retry without state), so adapters must deduplicate by ID.
+A lost commit acknowledgment may still replay committed state and receipts. HTTP event/record responses redact
+state, but the local-only state endpoint, raw event store, backups and migrations retain it. Do not store
+credentials. Once an adapter writes changed state and `team_notice_state_updated` commits, older binaries
+cannot replay the forward-only event; rollback requires restoring a compatible pre-event backup, losing
+subsequent events. See [team notices](team-notify.md).
+
 Run the backup command where the database is mounted, even while `serve` runs:
 
 ```sh

@@ -89,6 +89,7 @@ const (
 	EvPREnded                 = "pr_ended"
 	EvPRNoticesRecorded       = "pr_notices_recorded"
 	EvPRStageNoticesRecorded  = "pr_stage_notices_recorded"
+	EvTeamNoticeStateUpdated  = "team_notice_state_updated"
 	EvPRReopened              = "pr_reopened"
 	EvPRRouted                = "pr_routed"
 	EvItemAwaitsRelease       = "item_awaits_release"
@@ -1641,6 +1642,8 @@ func (s *State) apply(e Event) error {
 		return s.applyPRNoticesRecorded(e)
 	case EvPRStageNoticesRecorded:
 		return s.applyPRStageNoticesRecorded(e)
+	case EvTeamNoticeStateUpdated:
+		return s.applyTeamNoticeStateUpdated(e)
 	case EvPRReopened:
 		return s.applyPRReopened(e)
 	case EvPRRouted:

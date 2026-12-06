@@ -23,6 +23,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -56,6 +57,9 @@ func TestTeamRouteHelperProcess(t *testing.T) {
 	dir := os.Getenv("EXAMPLE_TEAM_NOTIFY_TEST")
 	if dir == "" {
 		return
+	}
+	if _, ok := os.LookupEnv("METRONOME_NOTICE_STATE"); ok {
+		t.Fatal("route command received notice state")
 	}
 	check := func(err error) {
 		if err != nil {
@@ -140,6 +144,39 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 	check(os.WriteFile(filepath.Join(dir, "attempt"), encoded, 0600))
 	mode, err := os.ReadFile(filepath.Join(dir, "mode"))
 	check(err)
+	statePath := os.Getenv("METRONOME_NOTICE_STATE")
+	stateInfo, err := os.Stat(statePath)
+	check(err)
+	if stateInfo.Mode().Perm() != 0600 || filepath.Dir(statePath) != filepath.Dir(file) {
+		os.Exit(2)
+	}
+	stateData, err := os.ReadFile(statePath)
+	check(err)
+	check(os.WriteFile(filepath.Join(dir, "state-input"), stateData, 0600))
+	if next, err := os.ReadFile(filepath.Join(dir, "state-output")); err == nil {
+		if len(next) == 0 {
+			check(os.Truncate(statePath, 0))
+		} else {
+			check(os.WriteFile(statePath+".new", next, 0600))
+			check(os.Rename(statePath+".new", statePath))
+		}
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
+	if operation, err := os.ReadFile(filepath.Join(dir, "state-operation")); err == nil {
+		check(os.Remove(statePath))
+		switch string(operation) {
+		case "missing":
+		case "directory":
+			check(os.Mkdir(statePath, 0700))
+		case "fifo":
+			check(unix.Mkfifo(statePath, 0600))
+		default:
+			os.Exit(2)
+		}
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
 	fmt.Fprintln(os.Stderr, testTeamChannel, testTeamMention)
 	ids := make([]string, 0, len(attempt.Notices))
 	var legacy struct {
@@ -246,6 +283,7 @@ type teamNotifyFixture struct {
 	boardReads   int
 	githubPosts  []string
 	failRecord   bool
+	failEndPath  string
 	onRecord     func(*http.Request)
 	loopContext  context.Context
 	out          bytes.Buffer
@@ -296,7 +334,7 @@ func (fixture *teamNotifyFixture) restart() {
 		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/v1/github/") {
 			fixture.githubPosts = append(fixture.githubPosts, req.URL.Path)
 		}
-		if strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") {
+		if strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") && req.GetBody != nil {
 			body, err := req.GetBody()
 			if err != nil {
 				fixture.t.Fatal(err)
@@ -324,6 +362,13 @@ func (fixture *teamNotifyFixture) restart() {
 				fixture.requests = append(fixture.requests, candidates)
 			case teamNotifyPath + "/ended":
 				fixture.endedCalls++
+				if fixture.failEndPath == req.URL.Path {
+					return nil, errors.New("injected end failure")
+				}
+			case teamNotifyPath + "/reopened":
+				if fixture.failEndPath == req.URL.Path {
+					return nil, errors.New("injected reopen failure")
+				}
 			case teamNotifyPath + "/record":
 				fixture.recordCalls++
 				if fixture.onRecord != nil {
@@ -1092,6 +1137,351 @@ func TestTeamNotifyReconfiguredReplaySkipsCandidate(t *testing.T) {
 				t.Fatalf("replay changed the registered PR: before %+v, after %+v", before, after)
 			}
 		})
+	}
+}
+
+func TestTeamNotifyDurableState(t *testing.T) {
+	for _, mode := range []string{"legacy", "staged", "v2", "repo-route", "path-route"} {
+		t.Run(mode, func(t *testing.T) {
+			var fixture *teamNotifyFixture
+			var paths *pathFixture
+			if mode == "path-route" {
+				paths = newPathFixture(t, 5)
+				fixture = paths.teamNotifyFixture
+			} else {
+				fixture = newTeamNotifyFixture(t, 1)
+			}
+			if mode == "staged" || mode == "v2" {
+				fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			}
+			if mode == "v2" {
+				fixture.cfg.TeamNotify.ReportVersion = 2
+				fixture.mode("v2")
+				fixture.thread("example-thread")
+			}
+			if mode == "repo-route" {
+				fixture.configureRoute()
+				fixture.destinations["acme/app"] = fixture.cfg.Teams[0]
+				fixture.routeReport("ok")
+			}
+			t.Setenv("METRONOME_NOTICE_STATE", "inherited-value")
+			previous := ""
+			for index, next := range []string{"line\n\t界", "line\n\t界", "", ""} {
+				key := fmt.Sprintf("acme/app#%d", index+1)
+				if paths != nil {
+					paths.add("acme/app", index+1, github.ChecksNone)
+					paths.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+				} else {
+					fixture.add("acme/app", index+1, false, github.ChecksNone)
+				}
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(next), 0600); err != nil {
+					t.Fatal(err)
+				}
+				before := fixture.engine.LastSeq()
+				wireBefore := len(fixture.wire)
+				if paths != nil {
+					paths.round(paths.loop(), nil, key+"|example|ready")
+				} else {
+					fixture.round(fixture.loop(), nil, key)
+				}
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "state-input"))
+				if err != nil || string(data) != previous || fixture.engine.TeamNoticeState() != next {
+					t.Fatalf("state round %d did not preserve contents: %v", index, err)
+				}
+				events, err := fixture.storage.Load(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var receipts, updates int
+				for _, event := range events {
+					if event.Seq <= before {
+						continue
+					}
+					switch event.Type {
+					case flow.EvPRNoticesRecorded, flow.EvPRStageNoticesRecorded:
+						receipts++
+					case flow.EvTeamNoticeStateUpdated:
+						updates++
+					}
+				}
+				if receipts != 1 || (updates == 1) != (previous != next) || updates > 1 {
+					t.Fatal("unexpected receipt or state events")
+				}
+				for _, entry := range fixture.wire[wireBefore:] {
+					if strings.HasPrefix(entry, "/record ") && strings.Contains(entry, `"state":`) != (previous != next) {
+						t.Fatal("unexpected state on record wire")
+					}
+				}
+				if paths != nil {
+					paths.restart()
+				} else {
+					fixture.restart()
+				}
+				if fixture.engine.TeamNoticeState() != next {
+					t.Fatal("state lost on replay")
+				}
+				previous = next
+			}
+		})
+	}
+}
+
+func TestTeamNoticeStateRegularFile(t *testing.T) {
+	for _, kind := range []string{"regular", "missing", "invalid", "oversized", "nul", "symlink", "directory", "fifo"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "state")
+			fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(fd)
+			switch kind {
+			case "regular":
+				err = os.WriteFile(path, []byte("new"), 0600)
+			case "invalid":
+				err = os.WriteFile(path, []byte{0xff}, 0600)
+			case "oversized":
+				err = os.WriteFile(path, []byte(strings.Repeat("x", flow.MaxTeamNoticeState+1)), 0600)
+			case "nul":
+				err = os.WriteFile(path, []byte{0}, 0600)
+			case "symlink":
+				err = os.Symlink(filepath.Join(dir, "other"), path)
+			case "directory":
+				err = os.Mkdir(path, 0700)
+			case "fifo":
+				err = unix.Mkfifo(path, 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := noticeStateFile{initial: "previous", local: &app{}}
+			state.read(fd)
+			if kind == "regular" {
+				if state.refusal != nil || state.value == nil || *state.value != "new" {
+					t.Fatal("valid regular file refused")
+				}
+			} else if !errors.Is(state.refusal, errTeamNoticeState) || state.value != nil {
+				t.Fatal("invalid file accepted")
+			}
+		})
+	}
+}
+
+func TestTeamNotifyStateReceiptFailures(t *testing.T) {
+	for _, pathMode := range []bool{false, true} {
+		for _, test := range []struct {
+			name       string
+			output     string
+			failRecord bool
+			wantErr    error
+		}{
+			{"refusal", "\x00", false, errTeamNoticeState},
+			{"oversized", strings.Repeat("x", flow.MaxTeamNoticeState+1), false, errTeamNoticeState},
+			{"invalid UTF-8", "\xff", false, errTeamNoticeState},
+			{"missing", "", false, errTeamNoticeState},
+			{"directory", "", false, errTeamNoticeState},
+			{"fifo", "", false, errTeamNoticeState},
+			{"refusal and record", "\xff", true, joinTeamErrors(errTeamNotifyRecord, errTeamNoticeState)},
+			{"record only", "uncommitted", true, errTeamNotifyRecord},
+		} {
+			t.Run(fmt.Sprintf("paths=%t/%s", pathMode, test.name), func(t *testing.T) {
+				var fixture *teamNotifyFixture
+				var paths *pathFixture
+				if pathMode {
+					paths = newPathFixture(t, 5)
+					fixture = paths.teamNotifyFixture
+					paths.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+				} else {
+					fixture = newTeamNotifyFixture(t, 5)
+					fixture.cfg.TeamNotify.Stages = []string{"ready"}
+				}
+				fixture.cfg.TeamNotify.ReportVersion = 2
+				fixture.mode("v2")
+				fixture.thread("example-thread")
+				const previous = "previous-state"
+				writeState := func(value string) {
+					t.Helper()
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(value), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				add := func(number int) {
+					if paths != nil {
+						paths.add("acme/app", number, github.ChecksNone)
+					} else {
+						fixture.add("acme/app", number, false, github.ChecksNone)
+					}
+				}
+				round := func(loop supervise.Loop, wantErr error, want ...string) {
+					t.Helper()
+					if paths != nil {
+						for index := range want {
+							want[index] += "|example|ready"
+						}
+						paths.round(loop, wantErr, want...)
+					} else {
+						fixture.round(loop, wantErr, want...)
+					}
+				}
+				add(1)
+				writeState(previous)
+				round(fixture.loop(), nil, "acme/app#1")
+				add(2)
+				writeState(test.output)
+				if slices.Contains([]string{"missing", "directory", "fifo"}, test.name) {
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-operation"), []byte(test.name), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fixture.failRecord = test.failRecord
+				loop := fixture.loop()
+				health := supervise.NewHealth(time.Now, nil)
+				supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{
+					Health: health, Out: &fixture.out, Err: &fixture.out,
+					Wait: func(context.Context, time.Duration) error { return errors.New("test complete") },
+				})
+				status := health.Snapshot().Loops[0]
+				if status.State != "failing" || status.LastError != test.wantErr.Error() || strings.ContainsAny(status.LastError, "\r\n") || strings.Contains(fixture.out.String(), previous) {
+					t.Fatalf("unexpected loop health: %+v", status)
+				}
+				if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() != test.failRecord {
+					t.Fatal("failed round stored unexpected state or receipts")
+				}
+				var attempt teamNotifyAttempt
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+				if err != nil || json.Unmarshal(data, &attempt) != nil || len(attempt.Notices) != 1 || attempt.Notices[0].PR != "acme/app#2" {
+					t.Fatal("missing delivery attempt")
+				}
+				if strings.Contains(status.LastError, filepath.Dir(attempt.File)) || strings.Contains(fixture.out.String(), filepath.Dir(attempt.File)) {
+					t.Fatal("temp directory exposed in diagnostics")
+				}
+				before := fixture.recordCalls
+				wireBefore := len(fixture.wire)
+				round(loop, nil)
+				if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+					t.Fatal("receipt retry did not preserve previous state")
+				}
+				if test.failRecord {
+					var retry string
+					for _, entry := range fixture.wire[wireBefore:] {
+						if strings.HasPrefix(entry, "/record ") {
+							retry = entry
+						}
+					}
+					if fixture.recordCalls != before+1 || strings.Contains(retry, `"state":`) || !strings.Contains(retry, `"pr":"acme/app#2"`) || !strings.Contains(retry, `"thread":"example-thread"`) {
+						t.Fatal("pending receipt retry stored state")
+					}
+				} else if fixture.recordCalls != before {
+					t.Fatal("accepted receipts were reissued")
+				}
+				events, err := fixture.storage.Load(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := 0
+				for _, event := range events {
+					if event.Type != flow.EvPRStageNoticesRecorded {
+						continue
+					}
+					var payload struct {
+						Notices []flow.TeamStageNotice `json:"notices"`
+					}
+					if err := json.Unmarshal(event.Data, &payload); err != nil {
+						t.Fatal(err)
+					}
+					for _, notice := range payload.Notices {
+						if notice.PR == "acme/app#2" {
+							if notice.Thread != "example-thread" {
+								t.Fatal("thread missing from durable receipt")
+							}
+							found++
+						}
+					}
+				}
+				if found != 1 {
+					t.Fatalf("got %d durable receipts", found)
+				}
+				if test.failRecord {
+					add(3)
+					fixture.failRecord = true
+					writeState("\x00")
+					round(fixture.loop(), joinTeamErrors(errTeamNotifyRecord, errTeamNoticeState), "acme/app#3")
+					if paths != nil {
+						paths.restart()
+					} else {
+						fixture.restart()
+					}
+					if !fixture.registered("acme/app#3").NoticedAt.IsZero() || fixture.engine.TeamNoticeState() != previous {
+						t.Fatal("uncommitted state or receipt survived restart")
+					}
+					round(fixture.loop(), errTeamNoticeState, "acme/app#3")
+				}
+			})
+		}
+	}
+}
+
+func TestTeamNoticeStateCommandFailures(t *testing.T) {
+	for _, mode := range []string{"fail", "duplicate", "oversized"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			const key = "acme/app#1"
+			fixture.add("acme/app", 1, false, github.ChecksNone)
+			if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte("new-state"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fixture.mode(mode)
+			loop := fixture.loop()
+			wantErr := teamDeliveryErrors.report
+			if mode == "fail" {
+				wantErr = teamDeliveryErrors.command
+			}
+			first := fixture.round(loop, wantErr, key)[0]
+			if fixture.recordCalls != 0 || fixture.engine.TeamNoticeState() != "" || !fixture.registered(key).NoticedAt.IsZero() {
+				t.Fatal("failed command committed state or receipt")
+			}
+			fixture.mode("ok")
+			retry := fixture.round(loop, nil, key)[0]
+			if retry.ID != first.ID || fixture.engine.TeamNoticeState() != "new-state" || !slices.Contains(fixture.requests[len(fixture.requests)-1].Carry, key) {
+				t.Fatal("retry did not preserve delivery identity and state")
+			}
+		})
+	}
+}
+
+func TestTeamNoticeStateEndFailures(t *testing.T) {
+	for _, endpoint := range []string{"/ended", "/reopened"} {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/refused=%t", endpoint, refused), func(t *testing.T) {
+				fixture := newTeamNotifyFixture(t, 5)
+				fixture.cfg.TeamNotify.Stages = []string{"ready", "closed"}
+				other := fixture.add("acme/app", 1, false, github.ChecksNone)
+				if endpoint == "/ended" {
+					other.State = github.PRClosed
+				} else {
+					if _, err := fixture.engine.RecordPREnded(t.Context(), "instance", "acme/app#1", "closed", true, false, fixture.now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fixture.add("acme/app", 2, false, github.ChecksNone)
+				fixture.failEndPath = teamNotifyPath + endpoint
+				output := "new-state"
+				wantErr := errTeamNotifyEnded
+				if refused {
+					output = "\x00"
+					wantErr = joinTeamErrors(errTeamNotifyEnded, errTeamNoticeState)
+				}
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(output), 0600); err != nil {
+					t.Fatal(err)
+				}
+				fixture.round(fixture.loop(), wantErr, "acme/app#2")
+				if fixture.engine.TeamNoticeState() != "" || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+					t.Fatal("end failure did not preserve state and receipt")
+				}
+			})
+		}
 	}
 }
 

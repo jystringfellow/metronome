@@ -340,6 +340,25 @@ still tell the team about a just-closed PR.
 
 ## Rotation and replay
 
+The notice command (not the route command) receives `METRONOME_NOTICE_STATE`, a private 0600
+file in its 0700 input directory. It starts empty and holds the exact UTF-8 text from the last
+committed state update, shared across all team notice modes. State may contain tabs and newlines,
+but not NUL bytes, and is capped at 256 KiB. Replace the file atomically with a regular file in
+the same directory, or truncate it to clear the durable state. Missing files, symlinks, non-regular
+files and invalid or oversized text are refused. The runner reads the original directory even if
+its pathname has been replaced.
+
+State commits alongside receipts only after a successful command and valid report, with no known
+round or record failure. Unchanged state produces no state event. Refused state preserves the previous
+value, records valid receipts and marks loop health failing without exposing the state. A transient
+record failure leaves staged receipts pending in process memory; retry records receipts without state.
+Restart loses uncommitted pending receipts. State can therefore lag actual deliveries: deduplicate by
+notice ID even when state is stale. If a commit succeeded but its acknowledgment was lost, replay
+restores both committed receipts and state; an uncertain acknowledgment is not a known pre-commit failure.
+Never put credentials in state. HTTP event and record responses redact state updates, but the local-only
+state endpoint returns the value and raw events, backups and migrations retain it. The
+`team_notice_state_updated` event is forward-only, and is written only when changed state commits.
+
 The loop pages fresh eligible PRs by repo and PR number. Its cursor advances past fresh reads even
 when they fail or the PR is a draft. A count- or byte-truncated page resumes at the next entry; the
 cursor wraps only at exhaustion. Failed deliveries are carried first and re-read with the same IDs;

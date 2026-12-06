@@ -199,6 +199,98 @@ func TestTeamNotifyPathEvidencePaging(t *testing.T) {
 	}
 }
 
+func TestTeamNoticeState(t *testing.T) {
+	ctx := t.Context()
+	storage := &holdTestStore{}
+	eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, key, head = "acme/app", "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := eng.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	notices := []TeamNotice{{PR: key, Team: "example"}}
+	stages := []TeamStageNotice{{TeamNotice: notices[0], TeamStageAck: TeamStageAck{Stage: "ready", Head: head}}}
+	before := eng.LastSeq()
+	count := len(storage.events)
+	for _, invalid := range []string{strings.Repeat("a", MaxTeamNoticeState+1), "\x00", "\xff"} {
+		if _, err := eng.RecordTeamNotices(ctx, "instance", notices, &invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("expected invalid state error: %v", err)
+		}
+		if _, err := eng.RecordStageNotices(ctx, "instance", stages, &invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("expected invalid staged state error: %v", err)
+		}
+		if eng.LastSeq() != before || len(storage.events) != count {
+			t.Fatal("invalid state appended events")
+		}
+	}
+	for _, step := range []struct {
+		state  string
+		events []string
+	}{
+		{"", []string{EvPRNoticesRecorded}},
+		{"line\n\t界", []string{EvTeamNoticeStateUpdated}},
+		{"line\n\t界", nil},
+		{"", []string{EvTeamNoticeStateUpdated}},
+	} {
+		result, err := eng.RecordTeamNotices(ctx, "instance", notices, &step.state)
+		var types []string
+		for _, event := range result.Events {
+			types = append(types, event.Type)
+		}
+		if err != nil || !slices.Equal(types, step.events) || eng.TeamNoticeState() != step.state {
+			t.Fatalf("state update: events %v, error %v", types, err)
+		}
+		eng, err = NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil || eng.TeamNoticeState() != step.state {
+			t.Fatalf("replay did not restore state: %v", err)
+		}
+	}
+	for _, raw := range []string{`null`, `"\ud800"`, `"\udc00"`, `"\u0000"`} {
+		if _, ok := DecodeTeamNoticeState(json.RawMessage(raw)); ok {
+			t.Errorf("accepted invalid state: %s", raw)
+		}
+	}
+	for _, step := range []struct {
+		state  string
+		events []string
+	}{
+		{"", []string{EvPRStageNoticesRecorded}},
+		{strings.Repeat("a", MaxTeamNoticeState), []string{EvTeamNoticeStateUpdated}},
+		{strings.Repeat("a", MaxTeamNoticeState), nil},
+		{"", []string{EvTeamNoticeStateUpdated}},
+	} {
+		result, err := eng.RecordStageNotices(ctx, "instance", stages, &step.state)
+		var types []string
+		for _, event := range result.Events {
+			types = append(types, event.Type)
+		}
+		if err != nil || !slices.Equal(types, step.events) || eng.TeamNoticeState() != step.state {
+			t.Fatalf("staged update: %v (%v)", types, err)
+		}
+		eng, err = NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil || eng.TeamNoticeState() != step.state {
+			t.Fatalf("staged replay: %v", err)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"state":null}`, `{"state":"ok","unknown":true}`, `{"state":"\ud800"}`, `{"state":"\u0000"}`, `{"state":"` + strings.Repeat("a", MaxTeamNoticeState+1) + `"}`} {
+		if err := eng.state.applyTeamNoticeStateUpdated(Event{Data: json.RawMessage(raw)}); err == nil {
+			t.Fatal("invalid event accepted")
+		}
+	}
+	for raw, want := range map[string]string{`"�"`: "�", `"\ufffd"`: "�", `"\ud83d\ude00"`: "😀"} {
+		if got, ok := DecodeTeamNoticeState(json.RawMessage(raw)); !ok || got != want {
+			t.Fatalf("valid state rejected: %s", raw)
+		}
+	}
+	eng.state.teamNoticeState = "example-private-state"
+	encoded, err := json.Marshal(eng.state)
+	if err != nil || strings.Contains(string(encoded), "example-private-state") {
+		t.Fatal("state exposed in generic JSON")
+	}
+}
+
 func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	ctx := t.Context()
 	first := time.Now().UTC()
@@ -216,14 +308,14 @@ func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	}
 	record := func(notices ...TeamStageNotice) []TeamStageNotice {
 		t.Helper()
-		result, err := eng.RecordStageNotices(ctx, "instance", notices)
+		result, err := eng.RecordStageNotices(ctx, "instance", notices, nil)
 		var event prStageNoticesRecorded
 		if err != nil || len(result.Events) != 1 || json.Unmarshal(result.Events[0].Data, &event) != nil {
 			t.Fatalf("bad stage record: %+v (%v)", result, err)
 		}
 		return event.Notices
 	}
-	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}); CodeOf(err) != CodeInvalid {
+	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}, nil); CodeOf(err) != CodeInvalid {
 		t.Fatalf("invalid thread returned %v", err)
 	}
 	if got := record(notice("example", "ready", "first")); got[0].Thread != "first" {

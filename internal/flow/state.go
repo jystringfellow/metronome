@@ -429,24 +429,25 @@ type State struct {
 	Handoffs    map[string]*Handoff        `json:"handoffs"`
 	Proposals   map[string]*Proposal       `json:"-"`
 
-	personSettings map[string]PersonSettings
-	slackDigests   map[string]slackDigestBasis
-	slackAskOwners map[string][]slackAskOwner
-	proposalEvents map[string]string
-	inReviewSeq    map[string]int64
-	inReviewAt     map[string]time.Time
-	waitWorkstream map[string]string
-	notified       map[string]time.Time
-	rules          map[string]*Rule
-	liveRules      map[ruleIndex][]string
-	rulePending    map[string]RuleMatch
-	ruleReleased   map[string]string
-	nextRule       int
-	prRegistry     map[string]RegisteredPR
-	seen           map[string]struct{}
-	lastSeq        int64
-	lastEvent      Event
-	counter        int
+	personSettings  map[string]PersonSettings
+	slackDigests    map[string]slackDigestBasis
+	slackAskOwners  map[string][]slackAskOwner
+	proposalEvents  map[string]string
+	inReviewSeq     map[string]int64
+	inReviewAt      map[string]time.Time
+	waitWorkstream  map[string]string
+	notified        map[string]time.Time
+	rules           map[string]*Rule
+	liveRules       map[ruleIndex][]string
+	rulePending     map[string]RuleMatch
+	ruleReleased    map[string]string
+	nextRule        int
+	prRegistry      map[string]RegisteredPR
+	teamNoticeState string
+	seen            map[string]struct{}
+	lastSeq         int64
+	lastEvent       Event
+	counter         int
 }
 
 func NewState() *State {

@@ -92,12 +92,14 @@ type TeamNotifyEndedRequest struct {
 }
 
 type TeamNotifyRecordRequest struct {
+	State        *string                `json:"state,omitempty"`
 	Notices      []flow.TeamNotice      `json:"notices,omitempty"`
 	StageNotices []flow.TeamStageNotice `json:"stage_notices,omitempty"`
 }
 
 func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		State        json.RawMessage `json:"state"`
 		Notices      json.RawMessage `json:"notices"`
 		StageNotices json.RawMessage `json:"stage_notices"`
 	}
@@ -109,6 +111,14 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 	if (wire.Notices == nil) == (wire.StageNotices == nil) {
 		return fmt.Errorf("record requires exactly one of notices or stage_notices")
 	}
+	req.State = nil
+	if wire.State != nil {
+		state, ok := flow.DecodeTeamNoticeState(wire.State)
+		if !ok {
+			return fmt.Errorf("invalid team notice state")
+		}
+		req.State = &state
+	}
 	payload, target := wire.Notices, any(&req.Notices)
 	if wire.StageNotices != nil {
 		payload, target = wire.StageNotices, &req.StageNotices
@@ -116,6 +126,10 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 	decoder = json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)
+}
+
+type TeamNotifyStateResponse struct {
+	State string `json:"state"`
 }
 
 type TeamNotifyReopenedRequest struct {
@@ -129,6 +143,14 @@ type TeamNotifyObserveRequest struct {
 func redactTeamThreads(events []flow.Event) []flow.Event {
 	cloned := false
 	for index, event := range events {
+		if event.Type == flow.EvTeamNoticeStateUpdated {
+			if !cloned {
+				events = slices.Clone(events)
+				cloned = true
+			}
+			events[index].Data = json.RawMessage(`{"redacted":true}`)
+			continue
+		}
 		if event.Type != flow.EvPRStageNoticesRecorded {
 			continue
 		}
@@ -167,7 +189,11 @@ func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) 
 		var body []byte
 		var err error
 		if r.Body != nil {
-			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			limit := int64(1 << 20)
+			if _, ok := any(defaults).(TeamNotifyRecordRequest); ok {
+				limit += 6*flow.MaxTeamNoticeState + (1 << 10)
+			}
+			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		}
 		body = bytes.TrimLeft(body, " \t\r\n")
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -187,6 +213,13 @@ func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) 
 }
 
 func registerNotify(mux *routeMux, eng *flow.Engine) {
+	mux.HandleFunc("GET /v1/team-notify/state", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(localRequest{}) != true {
+			writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "notify requires an in-process loop"})
+			return
+		}
+		writeJSON(w, http.StatusOK, TeamNotifyStateResponse{State: eng.TeamNoticeState()})
+	})
 	mux.HandleFunc("POST /v1/workstreams/{name}/notify/rules/batch", localNotify(RuleBatchRequest{Limit: 100}, func(r *http.Request, req RuleBatchRequest) (any, error) {
 		ws := r.PathValue("name")
 		matches, err := eng.RuleBatch(ws, req.Carry, req.Limit)
@@ -253,8 +286,8 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "record requires exactly one of notices or stage_notices"}
 		}
 		if req.StageNotices != nil {
-			return eng.RecordStageNotices(r.Context(), actor, req.StageNotices)
+			return eng.RecordStageNotices(r.Context(), actor, req.StageNotices, req.State)
 		}
-		return eng.RecordTeamNotices(r.Context(), actor, req.Notices)
+		return eng.RecordTeamNotices(r.Context(), actor, req.Notices, req.State)
 	}))
 }

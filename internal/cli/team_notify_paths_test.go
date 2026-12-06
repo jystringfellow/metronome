@@ -1169,7 +1169,7 @@ func TestTeamNotifyPathsPreservesUnvisitedCarryTail(t *testing.T) {
 			Thread:       strings.Repeat("<", 512),
 		})
 	}
-	if _, err := fixture.engine.RecordStageNotices(t.Context(), "instance", evidence); err != nil {
+	if _, err := fixture.engine.RecordStageNotices(t.Context(), "instance", evidence, nil); err != nil {
 		t.Fatal(err)
 	}
 	httpClient := fixture.app.client.HTTP

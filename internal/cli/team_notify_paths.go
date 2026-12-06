@@ -179,7 +179,8 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
 			return nil
 		}
-		if err := deliverTeamNotices(ctx, commandEnv, notify, batch, issued, receipts); err != nil {
+		state, stateErr, deliveryErr := deliverTeamNotices(ctx, local, commandEnv, notify, batch, issued, receipts)
+		if deliveryErr != nil {
 			updated := map[string]bool{}
 			for _, notice := range batch.Notices {
 				retry := carry[notice.PR]
@@ -201,14 +202,14 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 					delete(carry, pr)
 				}
 			}
-			return err
+			return deliveryErr
 		}
-		if err := recordPathReceipts(ctx, local, receipts); err != nil {
+		if err := recordPathReceipts(ctx, local, receipts, state); err != nil {
 			pending = receipts
-			return err
+			return joinTeamErrors(err, stateErr)
 		}
 		supervise.ReporterFrom(ctx).Summarize(fmt.Sprintf("told %d team notice(s)", len(receipts)))
-		return nil
+		return stateErr
 	}
 }
 
@@ -223,10 +224,14 @@ func compareTeamPRs(left, right string) int {
 	return cmp.Compare(leftIndex, rightIndex)
 }
 
-func recordPathReceipts(ctx context.Context, local *app, receipts []flow.TeamStageNotice) error {
+func recordPathReceipts(ctx context.Context, local *app, receipts []flow.TeamStageNotice, states ...*string) error {
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := local.client.Post(commitCtx, teamNotifyPath+"/record", "", api.TeamNotifyRecordRequest{StageNotices: receipts}, nil); err != nil {
+	record := api.TeamNotifyRecordRequest{StageNotices: receipts}
+	if len(states) != 0 {
+		record.State = states[0]
+	}
+	if err := local.client.Post(commitCtx, teamNotifyPath+"/record", "", record, nil); err != nil {
 		return errTeamNotifyRecord
 	}
 	return nil

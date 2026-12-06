@@ -18,6 +18,12 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+func TestNoticeStateReservedDBEnv(t *testing.T) {
+	if ValidDBEnv("METRONOME_NOTICE_STATE") || ValidDBEnv("metronome_notice_state") {
+		t.Fatal("notice state environment is not reserved")
+	}
+}
+
 func TestForksConfig(t *testing.T) {
 	for _, example := range []struct {
 		body  string

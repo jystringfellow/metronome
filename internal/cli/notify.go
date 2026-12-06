@@ -21,6 +21,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
+	"golang.org/x/sys/unix"
 )
 
 const maxNotifyReport = 1 << 20
@@ -187,12 +188,29 @@ func runReportCommand(ctx context.Context, base, args []string, envName, fileNam
 	return runReportWithStart(ctx, base, args, envName, fileName, payload, extraEnv, errs, accept, nil)
 }
 
-func runReportWithStart(ctx context.Context, base, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool, start func(context.Context, *exec.Cmd) error) error {
+func runReportWithStart(ctx context.Context, base, args []string, envName, fileName string, payload any, extraEnv []string, errs deliveryErrors, accept func([]byte) bool, start func(context.Context, *exec.Cmd) error, noticeState ...*noticeStateFile) error {
 	dir, err := os.MkdirTemp("", "metronome-notify-*")
 	if err != nil {
 		return errs.input
 	}
 	defer os.RemoveAll(dir)
+	if len(noticeState) != 0 {
+		fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return errs.input
+		}
+		defer unix.Close(fd)
+		statePath := filepath.Join(dir, "state")
+		if os.WriteFile(statePath, []byte(noticeState[0].initial), 0600) != nil {
+			return errs.input
+		}
+		extraEnv = append(extraEnv, "METRONOME_NOTICE_STATE="+statePath)
+		defer func() {
+			if noticeState[0].delivered {
+				noticeState[0].read(fd)
+			}
+		}()
+	}
 	file := filepath.Join(dir, fileName)
 	data, err := json.Marshal(payload)
 	if err != nil || os.WriteFile(file, data, 0600) != nil {
@@ -201,7 +219,7 @@ func runReportWithStart(ctx context.Context, base, args []string, envName, fileN
 	cmd := loopCommand(ctx, args, "notify")
 	env := githubapp.WithoutCredentials(withoutMetronomeCredentials(base))
 	env = slices.DeleteFunc(env, func(entry string) bool {
-		return strings.HasPrefix(entry, "METRONOME_CREDENTIALS=")
+		return strings.HasPrefix(entry, "METRONOME_CREDENTIALS=") || strings.HasPrefix(entry, "METRONOME_NOTICE_STATE=")
 	})
 	cmd.Env = append(append(env, extraEnv...), envName+"="+file)
 	cmd.WaitDelay = 5 * time.Second
@@ -227,7 +245,41 @@ func runReportWithStart(ctx context.Context, base, args []string, envName, fileN
 	if !accept(report.buf.Bytes()) {
 		return errs.report
 	}
+	if len(noticeState) != 0 {
+		noticeState[0].delivered = true
+	}
 	return nil
+}
+
+type noticeStateFile struct {
+	initial   string
+	delivered bool
+	value     *string
+	local     *app
+	refusal   error
+}
+
+func (state *noticeStateFile) read(dir int) {
+	state.refusal = errTeamNoticeState
+	fd, err := unix.Openat(dir, "state", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	file := os.NewFile(uintptr(fd), "state")
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(file, flow.MaxTeamNoticeState+1))
+	if err != nil || !flow.ValidTeamNoticeState(string(data)) || state.local.holds(data) {
+		return
+	}
+	value := string(data)
+	if value != state.initial {
+		state.value = &value
+	}
+	state.refusal = nil
 }
 
 type notifyReport struct {
@@ -274,16 +326,6 @@ func validDeliveredReport(body []byte, issued map[string]bool) bool {
 	}
 	_, err := dec.Token()
 	return err == io.EOF
-}
-
-func runThreadDeliveryCommand(ctx context.Context, base, args []string, envName, fileName string, payload any, issued map[string]bool, errs deliveryErrors) (map[string]string, error) {
-	var threads map[string]string
-	err := runReportCommand(ctx, base, args, envName, fileName, payload, nil, errs, func(body []byte) bool {
-		var ok bool
-		threads, ok = parseThreadReport(body, issued)
-		return ok
-	})
-	return threads, err
 }
 
 func parseThreadReport(body []byte, issued map[string]bool) (map[string]string, bool) {
