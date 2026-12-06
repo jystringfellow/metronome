@@ -17,6 +17,8 @@ import (
 
 type Issue struct {
 	Number            int
+	Comments          int
+	CommentClaims     []CommentClaim
 	Title, Body       string
 	Assignees, Labels []string
 	CreatedAt         time.Time
@@ -37,6 +39,7 @@ func ParseProject(value string) (Project, error) {
 }
 
 type IssueSource interface {
+	CommentClaims(ctx context.Context, repo string, number int) ([]CommentClaim, error)
 	LinkedPRs(ctx context.Context, repo, label string) (map[int][]string, error)
 	Login(ctx context.Context, repoOwner string) (string, error)
 	OpenIssues(ctx context.Context, repo, label string) ([]Issue, error)
@@ -183,6 +186,7 @@ func ParseIssues(data []byte) ([]Issue, error) {
 	for page := 0; ; page++ {
 		var entries []struct {
 			Number      int
+			Comments    int
 			Title, Body string
 			CreatedAt   time.Time `json:"created_at"`
 			Assignees   []struct{ Login string }
@@ -203,7 +207,7 @@ func ParseIssues(data []byte) ([]Issue, error) {
 			if entry.PullRequest != nil {
 				continue
 			}
-			issue := Issue{Number: entry.Number, Title: entry.Title, Body: entry.Body, CreatedAt: entry.CreatedAt}
+			issue := Issue{Number: entry.Number, Comments: entry.Comments, Title: entry.Title, Body: entry.Body, CreatedAt: entry.CreatedAt}
 			for _, assignee := range entry.Assignees {
 				issue.Assignees = append(issue.Assignees, assignee.Login)
 			}

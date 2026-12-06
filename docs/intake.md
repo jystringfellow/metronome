@@ -148,8 +148,10 @@ metronome source add example feed --command example-feed --param url=https://exa
 
 GitHub needs `repo`; `label` defaults to `metronome`. Choosing a `project` enables publishing and
 allows `rank_field` (defaults to `Rank`) and `status_field` (defaults to `Status`). Without a project,
-it is intake only. Set the connector's `assignee` when using a GitHub App so intake can read its
-own claimed issues without looking up a signed-in user, even without a project. Azure requires
+it is intake only unless the operator authorizes `comment_claims=write`, which pairs a comment-only
+publisher; see [claim comments](#github-claim-comments). Set the connector's `assignee` when using a
+GitHub App so intake can read its own claimed issues without looking up a signed-in user, even without
+a project. Azure requires
 `project` and exactly one `query` GUID or profile `wiql` name; it
 also accepts `ready_states` and `take_assigned` (the comma-separated `--take-assigned` list, passed to both
 intake and publish). Both accept a fallback `owner`.
@@ -209,6 +211,67 @@ claim. Intake treats every such label except its own as a foreign claim (without
 foreign). Assignees alone do not indicate a claim. The publisher removes its label on done or dropped,
 and removes the assignee only if it added that assignment itself. This works for several local instances,
 or local and hosted instances sharing one source; it does not eliminate the race before a marker appears.
+
+### GitHub claim comments
+
+Comment claims are opt-in. Add `--claim-comments` to `github issues` and use
+`github publish --claim=comment --instance NAME` to coordinate without upstream issue write access.
+Without the intake flag no comments are requested and label claims behave as before. Stored GitHub
+sources select `comment_claims=read` to read comments with their existing publisher choice, or
+`comment_claims=write` to pair intake with a comment-only publisher. Write mode requires the
+operator's connector profile to set `publish: true`; workstream owners cannot grant that capability.
+A project is optional. With a project, intake still reads its rank field; publishing never changes Status.
+
+Post an exact command as the first nonblank line of an issue comment:
+
+```text
+/metronome claim laptop-pat
+/metronome unclaim laptop-pat
+```
+
+These are two separate commands/comments. Keywords are case-insensitive; the instance must match
+`[a-z0-9][a-z0-9._-]{0,31}`. Extra tokens, quoted commands and commands following prose are ignored.
+The latest command in creation order wins separately for each author and instance. Editing an old
+comment does not move it after newer comments. Another author's unclaim cannot clear a held claim.
+Intake reads only issues with a nonzero comment count and pages past 100 comments. Failed or
+incomplete comment reads fail the round rather than importing an uncertain claim snapshot.
+
+An own claim requires both the same instance and the same author (GitHub logins compare without case).
+Identity is `--claim-login`, then `--assignee`, then the signed-in `gh api user` login; intake resolves
+that last fallback only when necessary. With a person's GitHub token, `assignee` may name that person.
+With a GitHub App installation token, comments are authored by the App's `SLUG[bot]` account, not the
+assignee. Set the operator-bound GitHub profile `claim_login` to that exact bot login; App-backed
+`comment_claims=read` and `write` sources refuse to run without it. The profile passes it as
+`--claim-login` to comment intake and publishing, so neither uses `api user` for claim identity.
+For standalone commands using App credentials, give the same bot login with `--claim-login` on both
+commands. Keep the App profile's required `assignee` for legacy label/assignment behavior.
+A foreign instance is reported as `claimed_by: a`; another author's same-instance claim is
+`a@AUTHOR`. These merge with label claims into a sorted, de-duplicated list. Comment claims do not
+assign issues, and an existing human assignee remains the owner.
+
+Any GitHub account able to comment can advertise a claim. This cooperative convention grants no
+permission or approval and can be abused to suppress intake. To clear a held claim, the original author
+posts `/metronome unclaim INSTANCE`. A maintainer can remove an offending held claim comment;
+re-run intake to observe the resulting history. Removing only an unclaim can expose an older claim.
+A person's unclaim cannot release an App's claim: run the publisher with that App's credentials and bot
+claim login, or have a maintainer remove the held command.
+
+Comment publishing reads live comments on every invocation, posts no duplicate held claim, and
+releases only its own author's claim on `done`, `dropped` or paired `claim_released`. It makes no
+label, assignment, project Status or close calls, and preserves distinct PR-link comments. Failed
+reads or writes leave the transition pending. If a comment was posted before a later failure, the
+retry reads live history and does not post that held claim again. Direct `OWNER/NAME#N` refs work
+without a project. Stored pairs also resolve legacy `Metronome: REF` lines across all repository
+issues, including closed issues for release. Missing or ambiguous refs
+fail the round; standalone opaque refs require a project or a repository-scoped stored pair.
+Directly adopted PR refs without a backing issue are skipped with a note and do not block the cursor.
+
+An explicit `metronome drop RUN` produces `claim_released` only for the stored pair and only when
+no sibling slice still holds the item. The next round posts an unclaim; resuming posts a new claim.
+Legacy publishers receive `stalled` on drop and do not release; lease expiry also keeps the claim.
+Source removal or retargeting needs explicit external-claim cleanup before stopping the old publisher.
+The snapshot race between instances is unchanged: both can take an issue before either comment is
+visible. If duplicate PRs appear, the second opener drops its run and explains on the issue.
 
 ## Mirror rules
 

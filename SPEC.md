@@ -341,6 +341,36 @@ pills and slices and asks as inset bordered list cards.
 - Stored source listing resolves the current effective `state_map` and optional `type_state_maps` for valid
   paired Azure Boards, Notion and GitHub sources after taking the source snapshot. Map-only configuration
   changes do not change source identity; sources without a pair or with changed targets omit both maps.
+- GitHub external claims may opt into issue comments: `github issues --claim-comments` reads the
+  first nonblank command line, `/metronome claim INSTANCE` or `/metronome unclaim INSTANCE`.
+  Keywords ignore case; instance names retain their validation. Latest creation-order command per
+  author and instance wins. Only that author can release the claim. Own means the same instance
+  and login (`--claim-login`, then `--assignee`, then signed-in login); foreign claims report the
+  instance, or `INSTANCE@AUTHOR` for another author's same-instance claim, merged with label claims.
+  Comment-only ownership never hides a human assignee. Reads paginate and fail closed on incomplete
+  snapshots. Anyone able to comment can advertise a claim; this grants no permission and can suppress
+  intake abusively. Original authors unclaim, or maintainers remove offending held commands and re-intake.
+- `github publish --claim=comment` permits no project and writes only claim/unclaim and PR-link
+  comments, never labels, assignments, Status or issue closure. Live comments govern repeat safety
+  across invocations, including resumed claims. Failed reads or writes do not acknowledge the failed
+  transition; retries consult live history, including comments posted before a later failure.
+  Direct refs resolve in the configured repository; paired sources also resolve unique legacy body
+  refs across open and closed repository issues.
+  Missing, ambiguous or cross-repository actionable refs fail the round. A supplied project is read-only
+  ref context, without Status option validation. Standalone legacy refs need project or repository context.
+  Directly adopted PR refs without a backing issue are skipped with a note and advance the cursor.
+- GitHub connector `comment_claims=read|write` enables reading; `write` pairs a comment publisher
+  even without a project and requires operator-bound `publish: true`. App profiles capable of publishing
+  require `assignee`, including projectless comment writers. App-backed read and write comment modes
+  additionally require operator-bound `claim_login` matching the App's actual `SLUG[bot]` author,
+  forwarded as `--claim-login` to both comment children; the assignee is not the App comment author.
+  Without an explicit `github_owner`, paired comment publishers mint the repository owner's token,
+  including when intake selects a project owned elsewhere; label-mode inference remains unchanged.
+  Source parameters cannot grant write capability or change identity/credentials. With a project, intake
+  ranking remains and the sole publisher is comment-only with an empty effective Status map. Its target adds ` claims=comment`; defaults
+  and intake targets remain unchanged. Paired explicit last-holder drops deliver `claim_released`;
+  legacy drops and lease expiry remain `stalled`. Removing sources needs external cleanup. The
+  snapshot race between instances remains unchanged. See [claim comments](docs/intake.md#github-claim-comments).
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored

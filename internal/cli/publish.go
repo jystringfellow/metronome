@@ -317,6 +317,12 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if permissions == "" && a.builtinPublisher(args, options) {
 		kind = githubapp.Full
 	}
+	// Comment publishers scoped by the stored pair call only its repository API,
+	// even when intake ranks work using a project owned by someone else.
+	if options.provider == "github" && owner == "" && options.repo != "" &&
+		(len(commandOwners(args)) == 0 || slices.Contains(args, "--claim=comment")) {
+		owner, _, _ = strings.Cut(options.repo, "/")
+	}
 	cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)

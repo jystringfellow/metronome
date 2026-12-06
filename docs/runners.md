@@ -826,6 +826,9 @@ slots without an answer. Other ask types stay open past their timeout. A timeout
 
 ### Drop
 
+See [GitHub claim comments](intake.md#github-claim-comments) for external claim release, sibling
+suppression and the distinction between paired `claim_released` and legacy `stalled` publishing.
+
 ```sh
 metronome drop R1
 ```

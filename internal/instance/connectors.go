@@ -31,6 +31,7 @@ type Connector struct {
 	Actor           string            `json:"actor,omitempty"`
 	Instance        string            `json:"instance,omitempty"`
 	Assignee        string            `json:"assignee,omitempty"`
+	ClaimLogin      string            `json:"claim_login,omitempty"`
 	Org             string            `json:"org,omitempty"`
 	Process         string            `json:"process,omitempty"`
 	GitHubOwner     string            `json:"github_owner,omitempty"`
@@ -60,7 +61,7 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 	allowed := []string{"name", "kind", "actor"}
 	switch c.Kind {
 	case "github":
-		allowed = append(allowed, "instance", "assignee", "github_owner", "repos", "projects")
+		allowed = append(allowed, "instance", "assignee", "github_owner", "repos", "projects", "publish", "claim_login")
 	case "ado":
 		allowed = append(allowed, "instance", "assignee", "org", "projects", "process", "wiql", "state_map", "slice_types")
 	case "http":
@@ -250,7 +251,7 @@ func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *va
 			return
 		}
 	}
-	for _, field := range []struct{ name, value string }{{"assignee", c.Assignee}, {"org", c.Org}, {"github_owner", c.GitHubOwner}} {
+	for _, field := range []struct{ name, value string }{{"claim_login", c.ClaimLogin}, {"assignee", c.Assignee}, {"org", c.Org}, {"github_owner", c.GitHubOwner}} {
 		if !p.connectorValue(field.value) || strings.TrimSpace(field.value) != field.value {
 			if issues.Add(field.name, fmt.Errorf("invalid operator-bound field")) {
 				return
@@ -267,8 +268,18 @@ func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *va
 			return
 		}
 	}
-	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.Publish || c.StatusMap != nil) {
+	if c.Kind != "notion" && (c.Databases != nil || c.TokenEnv != "" || c.StatusMap != nil) {
 		if issues.Add("databases", fmt.Errorf("Notion settings require a Notion connector")) {
+			return
+		}
+	}
+	if c.Publish && c.Kind != "github" && c.Kind != "notion" {
+		if issues.Add("publish", fmt.Errorf("publish requires a GitHub or Notion connector")) {
+			return
+		}
+	}
+	if c.Kind != "github" && c.ClaimLogin != "" {
+		if issues.Add("claim_login", fmt.Errorf("claim_login requires a GitHub connector")) {
 			return
 		}
 	}
@@ -303,7 +314,7 @@ func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *va
 			{"org", c.Org != "", "not allowed for GitHub"}, {"process", c.Process != "", "not allowed for GitHub"},
 			{"wiql", c.WIQL != nil, "not allowed for GitHub"}, {"repos", len(c.Repos) == 0, "at least one repository is required"},
 			{"github_owner", c.GitHubOwner != "" && !githubapp.ValidOwner(c.GitHubOwner), "invalid GitHub owner"},
-			{"assignee", status == AppActive && len(c.Projects) > 0 && c.Assignee == "", "GitHub App publishing requires assignee"},
+			{"assignee", status == AppActive && (len(c.Projects) > 0 || c.Publish) && c.Assignee == "", "GitHub App publishing requires assignee"},
 		} {
 			if field.invalid && issues.Add(field.name, fmt.Errorf("invalid GitHub profile (GitHub App publishing requires assignee)"), field.reason) {
 				return
@@ -462,7 +473,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 	var allowed []string
 	switch c.Kind {
 	case "github":
-		allowed = []string{"repo", "label", "project", "rank_field", "status_field", "owner"}
+		allowed = []string{"repo", "label", "project", "rank_field", "status_field", "owner", "comment_claims"}
 	case "ado":
 		allowed = []string{"project", "query", "wiql", "ready_states", "owner", "take_assigned"}
 	case "http":
@@ -497,6 +508,16 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		if strings.Contains(label, ",") || (project == "" && (params["rank_field"] != "" || params["status_field"] != "")) {
 			return ResolvedSource{}, fmt.Errorf("use one label and supply a project for field settings")
 		}
+		mode := params["comment_claims"]
+		if mode != "" && mode != "read" && mode != "write" {
+			return ResolvedSource{}, fmt.Errorf("comment_claims must be read or write")
+		}
+		if mode == "write" && !c.Publish {
+			return ResolvedSource{}, fmt.Errorf("comment_claims=write requires operator-authorized publish capability")
+		}
+		if mode != "" && p.githubApp && c.ClaimLogin == "" {
+			return ResolvedSource{}, fmt.Errorf("GitHub App comment claims require operator-bound claim_login matching the App's bot login")
+		}
 		intake = []string{"github", "issues", "--repo=" + repo, "--label=" + label, "--instance=" + c.Instance}
 		intake = optionalFlag(intake, "assignee", c.Assignee)
 		resolved.Target = "github " + strings.ToLower(repo) + " instance=" + c.Instance
@@ -510,6 +531,22 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
 			resolved.PublishRepo = repo
 			resolved.StateMap = github.DefaultMapping()
+		}
+		if mode != "" {
+			intake = append(intake, "--claim-comments")
+			intake = optionalFlag(intake, "claim-login", c.ClaimLogin)
+		}
+		if mode == "write" {
+			if resolved.PublishTarget == "" {
+				resolved.PublishTarget = resolved.Target
+			}
+			resolved.PublishTarget += " claims=comment"
+			resolved.Publish = []string{"github", "publish", "--claim=comment", "--instance=" + c.Instance}
+			resolved.Publish = optionalFlag(resolved.Publish, "project", project)
+			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
+			resolved.Publish = optionalFlag(resolved.Publish, "claim-login", c.ClaimLogin)
+			resolved.PublishRepo = repo
+			resolved.StateMap = map[string]string{}
 		}
 	case "ado":
 		query, wiql := params["query"], params["wiql"]

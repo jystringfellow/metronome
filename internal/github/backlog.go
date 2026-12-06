@@ -17,10 +17,11 @@ var InstanceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 const claimPrefix = "metronome:claimed:"
 
 type IssueOptions struct {
-	Instance string
-	Assignee string
-	Linked   map[int][]string
-	Plan     bool
+	Instance   string
+	ClaimLogin string
+	Assignee   string
+	Linked     map[int][]string
+	Plan       bool
 }
 
 func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, error) {
@@ -35,6 +36,9 @@ func (issue Issue) HasClaim(instance string) bool {
 }
 
 func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, options IssueOptions) ([]flow.BacklogItem, []string, error) {
+	if options.ClaimLogin == "" {
+		options.ClaimLogin = options.Assignee
+	}
 	issues = slices.Clone(issues)
 	slices.SortStableFunc(issues, func(left, right Issue) int {
 		leftRank, leftRanked := ranks[left.Number]
@@ -113,7 +117,17 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 				}
 			}
 		}
+		for _, claim := range issue.CommentClaims {
+			if claim.Instance != options.Instance {
+				claims = append(claims, claim.Instance)
+			} else if !strings.EqualFold(claim.Author, options.ClaimLogin) {
+				claims = append(claims, claim.Instance+"@"+claim.Author)
+			}
+		}
 		slices.Sort(claims)
+		if len(issue.CommentClaims) > 0 {
+			claims = slices.Compact(claims)
+		}
 		prs, err := bodyPRs(body)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))

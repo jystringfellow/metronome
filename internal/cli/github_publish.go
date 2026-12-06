@@ -2,14 +2,18 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/github"
 )
 
 func (a *app) githubPublish(ctx context.Context, args []string) error {
 	fs := newFlags("github publish")
+	claim := fs.String("claim", "label", "")
+	claimLogin := fs.String("claim-login", "", "")
 	project := fs.String("project", "", "")
 	instance := fs.String("instance", "", "")
 	field := fs.String("status-field", "Status", "")
@@ -26,9 +30,27 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	selected, err := github.ParseProject(*project)
-	if err != nil {
-		return usagef("%v", err)
+	if *claim != "label" && *claim != "comment" {
+		return usagef("--claim must be label or comment")
+	}
+	var invalid string
+	var projectSet bool
+	fs.Visit(func(f *flag.Flag) {
+		projectSet = projectSet || f.Name == "project"
+		if (f.Name == "claim-login" || *claim == "comment" && f.Name == "assignee") && (strings.TrimSpace(f.Value.String()) == "" || strings.ContainsFunc(f.Value.String(), unicode.IsControl)) {
+			invalid = f.Name
+		}
+	})
+	if invalid != "" {
+		return usagef("--%s must be nonempty and contain no control characters", invalid)
+	}
+	var selected github.Project
+	if projectSet || *claim != "comment" {
+		var err error
+		selected, err = github.ParseProject(*project)
+		if err != nil {
+			return usagef("%v", err)
+		}
 	}
 	if !github.InstanceName.MatchString(*instance) {
 		return usagef("--instance must be a lowercase instance name of 1 to 32 characters")
@@ -36,5 +58,5 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*field) == "" {
 		return usagef("--status-field cannot be empty")
 	}
-	return a.projects.Publish(ctx, github.PublishOptions{Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
+	return a.projects.Publish(ctx, github.PublishOptions{Claim: *claim, ClaimLogin: strings.TrimSpace(*claimLogin), Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
 }
