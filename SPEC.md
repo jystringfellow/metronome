@@ -276,6 +276,14 @@ pills and slices and asks as inset bordered list cards.
   across a return to the same source. Notion uses the page identity and departure sequence to retire an
   older pending status write before other records run. Adoption does not cancel in-flight writes or
   filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
+- Stored source replay records `slice_mirror_since` at the source event enabling a nonempty `slice_type`
+  or changing that type or either target. Unrelated edits retain the sequence; removing the type clears it.
+- Publisher batches may opt into slice lifecycle records with `slice_lifecycle=1` (standalone CLI:
+  `--slice-lifecycle`). The original feed and pagination remain the default. Slice identity consists
+  of a plan generation and creation sequence; amendments preserve identity of replacements. See
+  [the publisher contract](docs/intake.md) for lifecycle ordering and cutover annotations.
+- Publisher health may request empty-input housekeeping once per idle round with no cursor advance.
+  Persisted health issues remain visible until cleared; see [the publisher contract](docs/intake.md).
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;

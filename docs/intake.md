@@ -596,6 +596,23 @@ pair's intake target, restricted to departures after the pair's cursor. The chil
 a JSON file at `METRONOME_PUBLISHER_ADOPTED_AWAY` (empty when absent). Before processing the batch, use the
 map to retire only matching obsolete pending targets whose recorded sequences precede the departure. Use the
 same entity identity as normal transition handling and persist cleanup even if a later transition fails.
+Stored source metadata records `slice_mirror_since` when a nonempty `slice_type` is first recorded or
+when that type or either target changes. Unrelated edits preserve it; removing the type clears it.
+Publishers can opt into slice lifecycle records with `--slice-lifecycle` or `?slice_lifecycle=1`
+on either publisher batch route. Approval and adoption emit `slice_created` before execution;
+amendment emits appended creations before changed titles or dependencies (`slice_updated`), and
+plan withdrawal emits `slice_superseded` before the item status. Slice records carry `plan_gen`
+and `slice_created_seq`; creations and updates also describe the title and predecessor IDs and
+creation sequences. `superseded` marks a missing slice or older generation. Paired batches with
+a configured cutover report `slice_cutover`, the later of the mirror and adoption sequences.
+Without opt-in the original records and pagination are preserved.
+Every publisher invocation in a round receives the same `METRONOME_PUBLISH_ROUND`. Config-aware
+loops also provide `METRONOME_PUBLISHER_CONFIG`. The optional `metronome_health` state object
+contains `has_pending`, `config`, `tracked_refs` (ref to sequence), `issues` (key, code and summary),
+and `issues_overflow`. An empty first page permits one empty-input housekeeping invocation if
+pending work exists, a checked nonempty config differs, or a tracked ref has departed at a later
+sequence. Housekeeping can save state but never advances the cursor. Persisted issues appear in
+the loop summary until cleared, with redacted and bounded text.
 Custom publishers using a GitHub App get read-only tokens by default; publishers that write must set
 `github_permissions: write` or pass `--github-permissions write`.
 

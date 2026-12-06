@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,7 +10,153 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestSliceMirrorSinceEngineReplay(t *testing.T) {
+	storage := store.NewMemory()
+	for index, test := range []struct {
+		kind, data string
+		want       int64
+	}{
+		{flow.EvSourceSet, `{"workstream":"default","name":"example","params":{"slice_type":"Task"},"paired":true,"target":"github acme/app project=acme/3"}`, 1},
+		{flow.EvSourceSet, `{"workstream":"default","name":"example","params":{"slice_type":"Task","area":"changed"},"paired":true,"target":"github acme/app","publish_target":"github acme/app project=acme/3"}`, 1},
+		{flow.EvSourceRemoved, `{"workstream":"default","name":"example"}`, 0},
+		{flow.EvSourceSet, `{"workstream":"default","name":"example","params":{"slice_type":"Task"},"paired":true,"target":"github acme/app project=acme/3"}`, 4},
+	} {
+		_, err := storage.Append(ctx(), []flow.Event{{ID: fmt.Sprintf("source-%d", index), Type: test.kind, Data: json.RawMessage(test.data)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, err := flow.NewEngine(ctx(), flow.DefaultConfig(), storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine.View(func(state *flow.State) {
+			source := state.Workstreams["default"].Sources["example"]
+			if test.want == 0 {
+				if source != nil {
+					t.Fatal(source)
+				}
+				return
+			}
+			if source == nil || source.SliceMirrorSince != test.want {
+				t.Fatal(source, test.want)
+			}
+		})
+	}
+}
+
+func TestSliceLifecycleAdoptionReplay(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		h := newHarness(t, nil)
+		req := adoption()
+		if existing {
+			h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "sam", PRs: []string{"acme/app#12"}}}))
+			req.ItemID = "I1"
+		}
+		result := h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+		options := flow.BatchOptions{SliceLifecycle: true}
+		batch, err := h.eng.PublisherBatchWithOptions("default", "example", 1, options)
+		if err != nil || len(batch.Transitions) != 3 || batch.More {
+			t.Fatalf("adoption batch: %+v, %v", batch, err)
+		}
+		for index, kind := range []string{flow.TransitionSliceCreated, "adopted", "executing"} {
+			record := batch.Transitions[index]
+			if record.Transition != kind || index < 2 && (record.From != "" || record.PlanGen != 1 || record.SliceCreatedSeq != result.Events[0].Seq) {
+				t.Fatal(record)
+			}
+		}
+		replayed, err := h.reload().PublisherBatchWithOptions("default", "example", 1, options)
+		if err != nil || !reflect.DeepEqual(replayed, batch) {
+			t.Fatalf("replay: %+v, %v", replayed, err)
+		}
+	}
+}
+
+func TestSliceLifecycleAmendReplay(t *testing.T) {
+	h := amendHarness(t, false, true)
+	claim, _ := claimAmend(h, "pat", "", "I1")
+	patch := amendPatch()
+	h.ok(h.eng.ProposePlanForRun(ctx(), "pat", "", claim.RunID, "I1", patch))
+	h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I1", patch, "sam"))
+	revision := h.item("I1").Amend.Revision
+	result := h.ok(h.eng.ApprovePlanAtRevision(ctx(), "sam", "", "I1", nil, &revision))
+	var amendSeq int64
+	for _, event := range result.Events {
+		if event.Type == flow.EvAmendApproved {
+			amendSeq = event.Seq
+		}
+	}
+	options := flow.BatchOptions{SliceLifecycle: true}
+	batch, err := h.eng.PublisherBatchWithOptions("default", "example", 100, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []flow.Transition
+	for _, record := range batch.Transitions {
+		if record.Seq == amendSeq {
+			records = append(records, record)
+		}
+	}
+	if len(records) != 2 || records[0].Transition != flow.TransitionSliceCreated || records[1].Transition != flow.TransitionSliceUpdated || records[0].SliceCreatedSeq != amendSeq || records[1].SliceCreatedSeq >= records[0].SliceCreatedSeq || records[0].PlanGen != 1 || records[1].PlanGen != 1 {
+		t.Fatalf("amend: %+v", records)
+	}
+	replayed, err := h.reload().PublisherBatchWithOptions("default", "example", 100, options)
+	if err != nil || !reflect.DeepEqual(batch, replayed) {
+		t.Fatalf("replay: %+v, %v", replayed, err)
+	}
+}
+
+func TestSliceLifecycleSendBackReplay(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 2)
+	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "More detail"))
+	options := flow.BatchOptions{SliceLifecycle: true}
+	withdrawn, err := h.eng.PublisherBatchWithOptions("default", "example", 100, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []flow.Transition
+	for _, record := range withdrawn.Transitions {
+		if record.Transition == flow.TransitionSliceSuperseded {
+			records = append(records, record)
+		}
+	}
+	if len(records) != 2 || records[0].SliceID != "I1.1" || records[1].SliceID != "I1.2" || records[0].PlanGen != 1 || records[0].SliceCreatedSeq == 0 || !records[0].Superseded {
+		t.Fatal(records)
+	}
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "Revised", Repo: "acme/app"}}, ""))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", nil))
+	h.claim("team")
+	batch, err := h.eng.PublisherBatchWithOptions("default", "example", 100, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current int
+	for _, record := range batch.Transitions {
+		if record.SliceID == "" {
+			continue
+		}
+		if record.PlanGen == 1 && !record.Superseded {
+			t.Fatal(record)
+		}
+		if record.PlanGen == 2 {
+			if record.Superseded || record.SliceCreatedSeq <= records[0].SliceCreatedSeq {
+				t.Fatal(record)
+			}
+			current++
+		}
+	}
+	if current < 2 {
+		t.Fatal(batch)
+	}
+	replay, err := h.reload().PublisherBatchWithOptions("default", "example", 100, options)
+	if err != nil || !reflect.DeepEqual(batch, replay) {
+		t.Fatal(replay, err)
+	}
+}
 
 func TestSourcePublisherReleasesClaimOnlyOnLastExplicitRunDrop(t *testing.T) {
 	policy, err := (instance.Config{Connectors: []instance.Connector{{

@@ -118,7 +118,7 @@ Backlog and plan:
   intake --workstream NAME [--github-owner OWNER] [--github-permissions read|write] [--every D] -- CMD [ARGS...]  mirror Ready from a source command; see docs/intake.md
                          a predecessor that disappears from the source still blocks while held in Plan, Execute or Release, including for successors that enter later
   manage --workstream NAME [--github-owner OWNER] [--github-permissions read|write] [--force] -- CMD [ARGS...]  run a backlog manager once; see docs/manager.md
-  publish --workstream NAME [--github-owner OWNER] [--github-permissions read|write] --name PUBLISHER [--every D] [--batch N] -- CMD [ARGS...]
+  publish --workstream NAME [--github-owner OWNER] [--github-permissions read|write] --name PUBLISHER [--every D] [--batch N] [--slice-lifecycle] -- CMD [ARGS...]
                          mirror transitions to a publisher command; see docs/intake.md
   plan start [--workstream NAME] [ITEM]  pull the top ready item with capacity
                          an item with backlog slices is proposed and its owner asked to approve
