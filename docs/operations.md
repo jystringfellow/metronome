@@ -175,6 +175,13 @@ v1 or repairs incompatible tables. The checks retain relation locks through setu
 ungated changes committed before the final check; arbitrary concurrent SQL outside the protocol
 after validation is outside the guarantee.
 
+Complete type scans are intentional: an unchanged max(seq) cannot prove that old rows still contain
+known types, including after ungated edits or table replacement. Each attempt holds the shared gate
+during its full scan, blocking cooperating appends that need the exclusive gate. Attempts retry after
+100ms plus check time, so scan cost grows with the log and can delay incumbent writes throughout a
+long standby wait. The 2,000-event rehearsal provides evidence at that scale, not a general throughput
+bound; account for this cost when sizing a rollout.
+
 The main key is FNV-1a(`metronome:<schema>`), the shared session marker is
 FNV-1a(`metronome-handoff-v1:<schema>`), and the gate key is described above. The marker is taken
 before main on initial connection and reconnect when drain is positive. Gate snapshots begin only
