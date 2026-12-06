@@ -50,6 +50,8 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "server-stop-helper":
+			return serverStopHelper(args[1:])
 		case "metronome":
 			return cli.Run(context.Background(), args[1:], os.Stdout, os.Stderr), nil
 		case "notion-metronome":
@@ -1578,4 +1580,60 @@ func TestRunCloseUsesRenewedLease(t *testing.T) {
 		t.Fatal("service recovered earlier than expected")
 	}
 	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
+}
+
+func TestRunRefusedReworkSubmitDoesNotReportClosed(t *testing.T) {
+	for _, fork := range []string{"", "example/app"} {
+		for _, readFails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("fork=%s/readFails=%t", fork, readFails), func(t *testing.T) {
+				cfg := operatedConfig()
+				if fork != "" {
+					cfg.Forks = map[string]string{"acme/app": fork}
+				}
+				e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+				e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+				e.submittedBrief()
+				client := api.Client{BaseURL: e.serverURL(), Actor: "github", HTTP: e.http}
+				if err := client.Post(t.Context(), "/v1/github/pr-rework", "", api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc123", Reason: flow.ResumeConflictsWithBase}, nil); err != nil {
+					t.Fatal(err)
+				}
+				original := e.http.Transport
+				reads := 0
+				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R2" {
+						reads++
+						if readFails {
+							return nil, errors.New("run state unavailable")
+						}
+					}
+					return original.RoundTrip(req)
+				})
+				prs := &recordingPR{}
+				deps := e.deps()
+				deps.GitHub, deps.PROpener = prs, prs
+				var out bytes.Buffer
+				args := as("laptop", "run", "--runner", "laptop", "--slice", "I1.1", "--open-pr", "--")
+				code := cli.RunWithDeps(t.Context(), append(args, helper(t, "branch", "new-branch")...), &out, &out, deps)
+				if code != 1 || !strings.Contains(out.String(), "rework must be submitted on the recorded PR branch") || strings.Contains(out.String(), "already closed") || strings.Contains(out.String(), "submitted R2 on") || reads != 1 {
+					t.Fatalf("rejected submit reported success: exit=%d, reads=%d: %s", code, reads, out.String())
+				}
+				if !readFails && (!strings.Contains(out.String(), "run R2 remains open") || !strings.Contains(out.String(), "renewal has stopped") || !strings.Contains(out.String(), "metronome drop R2")) {
+					t.Fatalf("missing active-claim recovery: %s", out.String())
+				}
+				if prs.reads != 0 || prs.defaults != 0 || prs.creates != 0 {
+					t.Fatalf("PR opening followed a rejected submit: %+v", prs)
+				}
+				board := e.board()
+				if len(board.Runs) != 1 || board.Runs[0].ID != "R2" || board.Runs[0].Closed || board.Slices[0].Status != flow.SliceRunning || board.Slices[0].Branch != "metronome/I1.1" {
+					t.Fatalf("refusal altered active claim: %+v", board)
+				}
+				// The original claim can still submit correctly; it was never closed by the refusal.
+				e.http.Transport = original
+				e.ok("laptop", "submit", "R2", "--branch", "metronome/I1.1")
+				if sl := e.board().Slices[0]; sl.Status != flow.SliceSubmitted || sl.Branch != "metronome/I1.1" || len(e.board().Runs) != 0 {
+					t.Fatalf("could not recover rejected submission: %+v", sl)
+				}
+			})
+		}
+	}
 }

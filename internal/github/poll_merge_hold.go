@@ -129,6 +129,9 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 		}
 		if p.Adopt != nil {
 			pr, err := p.Adopt.PR(ctx, key.repo, key.number)
+			if err == nil && pr != nil && sl.PushRepo != "" && !strings.EqualFold(sl.PushRepo, sl.Repo) {
+				err = checkRecordedForkHead(sl, pr, key.repo, key.number)
+			}
 			if err != nil {
 				res.repoError(key.repo, sl.ID, err)
 			}

@@ -68,6 +68,7 @@ func NewBriefClaim(c flow.Claim) BriefClaim {
 }
 
 type BriefSlice struct {
+	PushRepo         string                `json:"push_repo"`
 	After            []flow.Dependency     `json:"after"`
 	Notes            string                `json:"notes"`
 	ItemDependencies []BriefItemDependency `json:"item_dependencies"`
@@ -198,6 +199,9 @@ func slicePrerequisites(sl flow.Slice, all []flow.Slice) []flow.Dependency {
 // ExecutionBrief projects an execution claim, its slice and item as /v1/board serves them, and the run's
 // claim-time history. slices needs to contain at least the slice's prerequisites.
 func ExecutionBrief(c flow.Claim, sl flow.Slice, slices []flow.Slice, it flow.Item, history flow.SliceHistory) Brief {
+	if sl.PushRepo == "" {
+		sl.PushRepo = sl.Repo
+	}
 	decisions := make([]BriefDecision, 0, len(history.Decisions))
 	for _, decision := range history.Decisions {
 		decisions = append(decisions, BriefDecision{Question: decision.Question, Answer: decision.Answer,
@@ -205,7 +209,7 @@ func ExecutionBrief(c flow.Claim, sl flow.Slice, slices []flow.Slice, it flow.It
 	}
 	return Brief{
 		Claim: NewBriefClaim(c),
-		Slice: BriefSlice{After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
+		Slice: BriefSlice{PushRepo: sl.PushRepo, After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
 			Criteria: append([]string{}, sl.Criteria...), Approvers: append([]string{}, sl.Approvers...)},
 		Item:      makeBriefItem(it),
 		History:   newBriefHistory(history),

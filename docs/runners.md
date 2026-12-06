@@ -102,6 +102,7 @@ metronome next --runner laptop --json
   "slice": {
     "id": "I1.1",
     "repo": "acme/app",
+    "push_repo": "acme/app",
     "title": "Export records",
     "criteria": ["Records can be saved as a file"],
     "approvers": [],
@@ -149,6 +150,7 @@ metronome next --runner laptop --json
   assigned runner and assigner, and are empty for unassigned work. Changes do not affect an existing claim
   or a retry of that claim.
 - `slice`: the work to deliver, its repository, title, acceptance criteria and named approvers.
+  `push_repo` is the pinned branch destination; `repo` remains upstream.
   `adopted` is `null` for fresh work, or an object with `repo`, `number`, `branch` and `author` for an adopted PR.
   `item_dependencies` lists the item-level and slice-specific prerequisites with `ref`, `item_id`, `status`
   and optional `reason` when a prerequisite is no longer waited on. A successful claim has no waiting
@@ -265,7 +267,7 @@ are unassigned or assigned to the source runner. It skips unassigned items with 
 runner. Use `--workstream NAME` to limit the batch. Release-stage and closed items are not moved.
 
 A handoff changes assignments, not leases. `--release-running` also drops your open claims on the
-source runner for the affected items; **it does not kill local processes** or release someone else's
+source runner for the affected items; **the handoff itself sends no local signal** and does not release someone else's
 claims. Released slices stall and retain their branch and slots; if not reclaimed, they park after the
 stall timeout (two hours by default), freeing their slots but keeping the branch. If you already moved
 the assignments, you can repeat the command with `--release-running` and no note to drop the remaining
@@ -852,7 +854,10 @@ holding its slots. Another claim can resume it. Do not keep working under the ol
 metronome submit R2 --branch metronome/I1.1
 ```
 
-Use the current run ID. `--branch` is required. The work must arrive on that branch in the slice's repository.
+Use the current run ID. `--branch` is required. The work must arrive on that branch in `slice.push_repo`.
+`slice.repo` remains the upstream repository; `slice.push_repo` is pinned on the first claim or adoption
+and stays the same for rework. An older brief without this field means `slice.repo`. Text briefs show
+`push to:` only when the repositories differ.
 `metronome/<slice id>` is a naming convention, not a requirement. Submit closes the run as submitted. It does
 not push the branch, open the PR, approve it or merge it.
 
@@ -870,10 +875,13 @@ The poller also adopts PRs named by Ready source items without this flag.
 
 Without `--every`, the poller runs once. It follows the PR on the submitted branch and records the PR opening,
 checks on its head, review and merge. If the run recorded no PR, for example because it submitted without
-`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in the slice's repository.
+`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in `slice.push_repo`
+(`slice.repo` for older briefs), with the PR targeting upstream. Configured forks are matched by full repository
+name, so another fork's PR on the same branch is ignored.
 It links an open PR or, if there is none, records the most recently merged one when it merged after the slice
-was submitted and GitHub names who merged it. The poller reports earlier merges and any PRs it finds on the
-branch only under a different repository name, such as after a rename or transfer, for a person to look at.
+was submitted and GitHub names who merged it. The poller reports earlier merges for a person to look at.
+For same-repository slices, it also reports PRs found on that branch only under a different repository name,
+such as after a rename or transfer.
 Otherwise, the slice stays in Review and the poller keeps looking. A change request that sends the slice back
 to Execute makes it available for another claim as rework. The new brief identifies who requested changes in
 `history.changes_requested_by`.
@@ -904,6 +912,10 @@ An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
+The instance can adopt open PRs from upstream or its explicitly configured fork. The fork setting is not
+proof of push permission: runners must actually have permission to push to the recorded head repository.
+Adoption refuses missing or invalid head repository metadata. The adopted head is pinned in `slice.push_repo`
+and survives configuration changes; the slice stays bound to that PR and branch.
 An adopted slice follows a PR someone else opened, and others may keep pushing to its branch. On a rework
 claim, read `slice.adopted` and fetch the latest commits on its recorded branch before changing code.
 Bring your checkout up to date with those commits without losing anyone's work or force-pushing. If you
@@ -948,8 +960,28 @@ The environment contract is additive only. Both files live in a private temporar
 `run` returns. Copy anything you need to keep. The URL and actor let the child call Metronome as the same
 actor against the same service.
 
-The wrapper renews every `--every` interval. A conflict stops renewal but does not kill the command. Other
-renewal errors are reported and retried. The agent must stop work if it learns its run has closed.
+The wrapper renews every `--every` interval. A conflict stops renewal. For a local command, a conflict
+identifying this run as `superseded`, `released` or `lease_expired` also triggers a one-shot stop: SIGTERM,
+then SIGKILL after a 30-second cleanup grace period if the target is still running. There is no grace-period
+flag. Command-initiated closures (`submitted`, `flagged`, `proposed`, `reported`) and unknown or malformed
+close reasons stop renewal without signalling the command. Other renewal errors are reported and retried.
+Remote submit commands keep running to collect their platform task reference; remote polling is unchanged.
+
+Standalone `run` preserves the shared process group described below and signals only the child PID on
+server closure. Its orphaned descendants can survive. A standalone `sh` runner may defer its TERM trap
+until its foreground command exits: PID-only TERM can therefore reach the SIGKILL deadline without
+running the cleanup trap. Under `dispatch`, the child has its own process group, including its foreground
+command. Metronome signals that group and escalates against remaining members after the same deadline, even if the
+leader exited during cleanup or descendants redirected their output. Local output-pipe draining is bounded
+to five seconds after command/group teardown, so an orphan or escaped descendant retaining inherited
+stdout/stderr cannot hold a dispatcher slot indefinitely. For an unstopped command, forced draining emits
+a warning and may truncate late output, but does not change its exit code or successful submission. Genuine
+output read/write and flush errors still fail. Output copying finishes before buffers are flushed. A child
+exit observed before signalling, including an exited but unreaped child, retains its actual exit status
+rather than becoming a server-stopped completion.
+A server-stopped command causes no later submit, drop, plan proposal, release report or PR creation, even if
+it wrote its artifact before stopping. A later renewal can observe `released` after a handoff and apply this
+same stop behavior. Agents must also stop work when they independently learn that their run has closed.
 
 When the command exits, renewal stops before the wrapper closes the run:
 
@@ -963,7 +995,9 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Command exits 0 without a branch | Drops the run. | 0 |
 | Command exits non-zero | Drops the run, even if a branch was written. | Command's code |
 | Command is killed by a signal | Drops the run. | 128 + signal number |
-| Run already closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Server closure stops a local command | Leaves the closed run alone; no further report or PR. | Command's code (128 + signal number when signalled) |
+| Run confirmed closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Submit refused while the run is open, or closure cannot be confirmed | Reports the refusal; no PR is opened. A confirmed open run remains claimed, with renewal stopped. | 1 if the command succeeded, otherwise the command's code |
 | Service unreachable until after the lease expired | Reports lease expiry and the branch to resubmit, if any. | 1 if the command succeeded, otherwise the command's code |
 | Submit refused because the lease expired | Reports lease expiry and the branch to resubmit. | 1 |
 | Drop refused because the lease expired | Reports lease expiry; the slice is already stalled or parked. | Command's code |
@@ -986,6 +1020,13 @@ renewed lease deadline (allowing for clock skew), 30 minutes after the first att
 received while closing. A signal still buffered from the command's exit does not prevent closing the run.
 Caller cancellation does not stop closing. Each attempt uses the same per-run request ID, so a lost
 response to a successful close can be retried safely. Pre-start drops remain single attempts.
+
+A conflict alone does not prove closure: the wrapper reads the run before reporting it as already closed.
+If a submit is refused while the run remains open (for example, conflict rework reported a different branch),
+correct the request and submit under that same run before its reported lease deadline, or explicitly drop it
+with `metronome drop RUN_ID`. The refusal does not close or release the claim, and the exited wrapper no longer
+renews it. If the run-state read fails, the wrapper reports an unconfirmed outcome and exits nonzero; check
+the run before retrying.
 
 If the lease expired before the submit could be confirmed, `run` reports the expired lease, slice and branch
 on stderr. Claim the slice again and submit the branch under the new run, for example:
@@ -1026,6 +1067,25 @@ credentials; it does not give the child an App token for PR creation. No PR is o
 expired lease, or planning run. A remote status command can write the same branch and summary files.
 
 An open PR for the branch is reused without edits, including if another opener wins the creation race.
+For a fork slice, push to `slice.push_repo`; the host opens the PR against `slice.repo` with an owner-qualified
+head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
+The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
+When GitHub returns a PR URL, its repository and PR number must also match the lookup. An inconsistent
+URL is a poll error: it cannot record a merge or establish that a merge-order blocker has closed.
+For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
+When merge ordering is enabled or a hold or hold recheck is active, replacement requires confirmed closure.
+A missing or still-open recorded PR keeps its identity and age, including after rework changes branch.
+Later polls follow the replacement number. Fork PRs obey the same merge-order holds: missing or invalid
+recorded blocker metadata cannot clear a hold, and replacement PRs must earn readiness on their own head.
+An older merge found during discovery is not the slice's merge;
+a merge of its recorded PR remains authoritative, including during queued, stalled or running rework
+and after submission on a new branch. That recorded number must still match upstream and the pinned fork,
+with complete head metadata, even when its original branch differs from the submitted branch.
+A rework submission on a different branch discovers the PR on that new branch in the pinned fork.
+Without upstream write access, automatic branch updates or check
+reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
+resolve the thread: the poller reports the error, leaves the posted reply and keeps acknowledgement pending.
+Retries reuse the reply marker without duplicates; an authorised person can resolve the thread upstream.
 If the branch has only closed or merged PRs, no new one is created. A new PR targets the repository's
 default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
 flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
@@ -1117,7 +1177,7 @@ specific item before managing its plan:
 | `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |
 | `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses before confirmation at Plan capacity (including 0/0) or for a PR-backed item without earlier work. Rechecks eligibility, PR references and backlog scope before writing. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. Re-reads these before writing and sends the confirmed status, revision and run to the tracker. |
-| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. Released runs' local processes keep running; a release-only result has no new handoff ID. |
+| `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. The handoff sends no local signal; a later renewal observing released closure stops a local wrapper's command. A release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
@@ -1251,6 +1311,16 @@ confirmed, its slot remains reserved until the tracker confirms closure. Only a 
 whose tracker run was submitted, proposed, flagged (asked), or closed with a valid release report resets the
 failure count. Both `released` and `failed` release reports count as success for dispatch. Drops, including
 exit zero without a branch for execute work or without a valid report for release work, count as failures.
+A local run stopped by a confirmed `superseded` heartbeat is neutral: dispatch logs
+`run RN closed by the server (superseded); stopped its command`, frees the slot after bounded teardown,
+and does not read the run record before reusing the slot. It neither increments nor resets consecutive
+failures, adds no failure backoff and does not turn a clean drain into a failure. A local command that exits
+zero before stop delivery can also be neutral when a rejected close is independently confirmed superseded
+(including a planning or release run-token 401). Its log omits `; stopped its command`. That exception requires
+a zero child exit without dispatch cancellation and no unrelated artifact, output, flush, wrapper or run-read
+error. An ordinary refusal of wrapper credentials remains a failure, even if a later read confirms superseded
+closure. A nonzero exit that precedes stop delivery remains a failure; a nonzero cleanup-trap exit after delivery remains neutral.
+Server-stopped `released` and `lease_expired` runs and all remote runs retain failure accounting.
 After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
 that dispatcher stays stopped until service restart; other loops continue.
@@ -1263,7 +1333,9 @@ Command stderr does not reach the event log.
 SIGINT or SIGTERM stops new claims and drains children, including an in-flight claim. Signal again to send
 SIGTERM to the child process groups and stop remote polling (cancel the remote task separately); a third
 signal stops close retries. Service shutdown skips draining and requests child termination immediately.
-It leaves recorded resumable remote execute, planning, and release runs open for the next service to adopt.
+When these paths request child termination, they send SIGTERM and wait without SIGKILL escalation. The
+bounded server-closed stop described above is separate; a qualifying heartbeat conflict still starts it.
+Service shutdown leaves recorded resumable remote execute, planning, and release runs open for the next service to adopt.
 A clean drain exits 0; a failed drain or fatal claim error exits 1; invalid options exit 2.
 
 Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --command REGISTRY_NAME
@@ -1274,7 +1346,8 @@ assignment, concurrency, lease interval, remote polling, backoff and PR flags as
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
 registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
 As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
-commands to exit; it does not force-kill them.
+commands to exit; the configuration change itself does not force-kill them. A later heartbeat observing
+the stored revision's released run can independently trigger the server-closed SIGKILL deadline.
 The tracker releases recorded runs of the replaced or removed stored revision in the same command,
 with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
 restarts it; an unchanged set does not.

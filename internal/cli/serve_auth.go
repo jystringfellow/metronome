@@ -67,8 +67,16 @@ func (a *app) serviceAuth(ctx context.Context, cfg *instance.Auth) api.AuthOptio
 	} else {
 		fmt.Fprintf(a.errOut, "auth: OIDC issuer %s, audience %s, actor claim %s\n", cfg.Issuer, cfg.Audience, cfg.ActorClaim)
 	}
+	mapping := oidc.Mapping{Claim: cfg.ActorClaim, Domain: cfg.ActorDomain, RequireEmailVerified: cfg.RequireEmailVerified}
+	var board *oidc.IDTokenVerifier
+	if cfg.BoardClientID != "" {
+		board = &oidc.IDTokenVerifier{Keys: keys, ClientID: cfg.BoardClientID, Mapping: mapping}
+	}
 	return api.AuthOptions{
-		Authenticator:      oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, Mapping: oidc.Mapping{Claim: cfg.ActorClaim, Domain: cfg.ActorDomain, RequireEmailVerified: cfg.RequireEmailVerified}}},
+		Authenticator:      oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, ExcludeAudience: cfg.BoardClientID, Mapping: mapping}},
+		BoardClientID:      cfg.BoardClientID,
+		BoardAutoSignIn:    cfg.BoardAutoSignIn,
+		BoardIDVerifier:    board,
 		Config:             api.AuthConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
 		AnonymousReads:     cfg.AnonymousReads,
 		BoardOrigin:        cfg.BoardOrigin,

@@ -16,6 +16,9 @@ flag and an inbox, and deterministic rules owned by each repository decide appro
 
 Metronome is a design and an early proof of concept.
 
+Contributors can configure a fork as their branch push repository while keeping PRs, checks and review
+against the upstream repository. See [instance configuration](docs/configuration.md) and [runner briefs](docs/runners.md).
+
 - [SPEC.md](SPEC.md): the full design.
 - [DECISIONS.md](DECISIONS.md): a frozen history of earlier decisions and design-review findings. New decisions
   go into SPEC.md, the docs and PR descriptions.
@@ -127,14 +130,15 @@ recommended default for hosted instances. Choose a file path or PostgreSQL URL w
 value from an environment variable with `--db-env NAME`. Run one writer per instance; PostgreSQL enforces
 this with an advisory lock. See [operations](docs/operations.md) for migration, backups and restore.
 
-Adopt an existing same-repository PR with `metronome github adopt acme/app#12 --workstream default`, or
+Adopt an existing PR from upstream or your [configured fork](docs/configuration.md#file-contract) with
+`metronome github adopt acme/app#12 --workstream default`, or
 configure `metronome workstream set default --adopt-label metronome:adopt` and run
 `metronome github poll --adopt-repo acme/app`. A Ready source item naming a PR via a `PR:` line or linked
 GitHub PR normally goes to adoption. A taken Azure Boards item with a complete PR list is offered for
 planning instead once all those PRs are merged or closed; the brief lists them as `earlier_prs`.
 Reopening a PR blocks the offer once observed while Ready, not after planning starts. Adoption reserves
-Review capacity, follows the PR's own branch, and is idempotent. Forks are refused. Rework runners update
-the shared branch first; see [adopted PRs](docs/runners.md#adopted-prs).
+Review capacity, follows the PR's own branch, and is idempotent. Other forks are refused. Rework runners
+update the shared branch in the pinned push repository first; see [adopted PRs](docs/runners.md#adopted-prs).
 
 Each item belongs to one workstream, with independent Ready, Plan, Execute, Review and Release limits.
 The approver cap remains global per person. Existing logs and backlog syncs without a workstream use
@@ -376,7 +380,11 @@ The command receives the claim and service details in `METRONOME_*` environment 
 [docs/runners.md](docs/runners.md)). The brief file contains the same JSON as `next --json`. By default the wrapper
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
-its run is left alone. Metronome prints its own messages to stderr.
+its run is left alone. A local command whose renewal reports server closure as `superseded`, `released`
+or `lease_expired` receives SIGTERM, then SIGKILL after 30 seconds if needed; the wrapper records no further
+result or PR. Standalone run targets the child PID; dispatch tears down the owned child process group.
+See [runner stop behavior](docs/runners.md#wrap-an-agent-with-metronome-run) for output bounds and failure accounting.
+Metronome prints its own messages to stderr.
 A branch file containing a credential drops the run with exit 1 without submitting or printing the branch.
 
 Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent` to keep two execute

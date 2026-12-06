@@ -163,6 +163,10 @@ func (s *State) SliceView(id string) Slice {
 		copy := *f
 		sl.AutoMergeHoldAsk = &copy
 	}
+	if sl.PR != nil {
+		pr := *sl.PR
+		sl.PR = &pr
+	}
 	if sl.ReviewHold != nil {
 		hold := *sl.ReviewHold
 		hold.Threads = slices.Clone(hold.Threads)

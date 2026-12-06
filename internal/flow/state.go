@@ -210,6 +210,7 @@ type Slice struct {
 	ItemDependencies    []ItemDependency `json:"item_dependencies,omitempty"`
 	BranchUpdate        *HeadAttempt     `json:"branch_update,omitempty"`
 	ChecksRerun         *HeadAttempt     `json:"checks_rerun,omitempty"`
+	PushRepo            string           `json:"push_repo,omitempty"`
 
 	BranchUpdates         int      `json:"branch_updates,omitempty"`
 	PermissionReworkBases []string `json:"permission_rework_bases,omitempty"`

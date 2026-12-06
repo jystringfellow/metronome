@@ -18,6 +18,61 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+func TestForksConfig(t *testing.T) {
+	for _, example := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{}`, true},
+		{`null`, true},
+		{`{"Acme/App":"Example/APP"}`, true},
+		{`{"acme/app":"acme/APP"}`, false},
+		{`{"acme/app":"example/app","Acme/App":"example/other"}`, false},
+		{`{"acme":"example/app"}`, false},
+		{`{"acme/app":"invalid"}`, false},
+		{`{"acme/app":null}`, false},
+	} {
+		cfg, err := ParseWith([]byte(`{"version":1,"actor":"example","forks":` + example.body + `}`))
+		if (err == nil) != example.valid {
+			t.Fatalf("%s: %v", example.body, err)
+		}
+		if example.valid && len(cfg.Forks) > 0 && cfg.Forks["acme/app"] != "example/app" {
+			t.Fatal(cfg.Forks)
+		}
+	}
+	for _, count := range []int{50, 51} {
+		forks := map[string]string{}
+		for index := range count {
+			forks[fmt.Sprintf("acme/app%d", index)] = "example/app"
+		}
+		body, err := json.Marshal(Config{Version: 1, Actor: "example", Forks: forks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ParseWith(body)
+		if (err == nil) != (count == 50) {
+			t.Fatalf("%d entries: %v", count, err)
+		}
+	}
+}
+
+func TestDecodeForksRejectsDuplicateKeys(t *testing.T) {
+	for _, forks := range []string{
+		`{"acme/app":"example/app","acme/app":"other/app"}`,
+		`{"acme/app":"example/app","acme/app":"example/app"}`,
+		`{"acme/app":"invalid","acme/app":"example/app"}`,
+		`{"acme/app":"acme/app","acme/app":"example/app"}`,
+		`{"acme/app":"example/app","Acme/App":"other/app"}`,
+	} {
+		t.Run(forks, func(t *testing.T) {
+			_, err := Decode([]byte(`{"version":1,"actor":"example","forks":` + forks + `}`))
+			if err == nil || !strings.Contains(err.Error(), "duplicate configuration field") {
+				t.Fatalf("accepted duplicate fork mappings: %s: %v", forks, err)
+			}
+		})
+	}
+}
+
 func TestReviewSemanticChecksFollowDecode(t *testing.T) {
 	body := []byte(`{"version":1,"workstreams":[{"name":"example","review":{"quiet_period":"bad","trust":[],"fix_command":"bad"}}]}`)
 	cfg, err := Decode(body)
@@ -1604,5 +1659,38 @@ func TestGitHubPermissions(t *testing.T) {
 		if _, err := Parse(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "github_permissions") {
 			t.Errorf("%s: %v", input, err)
 		}
+	}
+}
+
+func TestBoardClientIDConfig(t *testing.T) {
+	for _, test := range []struct {
+		name, fields, invalid string
+	}{
+		{name: "redirect with client_id", fields: `"client_id":"cli","board_client_id":"board-web","board_origin":"https://board.example.com"`},
+		{name: "redirect without client_id", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com"`},
+		{name: "auto sign-in", fields: `"board_client_id":"board-web","board_auto_sign_in":true,"board_origin":"https://board.example.com"`},
+		{name: "default scopes include openid", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com","scopes":null`},
+		{name: "explicit openid", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com","scopes":["email","openid"]`},
+		{name: "device mode without client_id", fields: `"board_origin":"https://board.example.com"`, invalid: "auth board_origin requires client_id"},
+		{name: "no board_origin", fields: `"client_id":"cli","board_client_id":"board-web"`, invalid: "auth board_client_id requires board_origin"},
+		{name: "no openid", fields: `"board_client_id":"board-web","board_origin":"https://board.example.com","scopes":["email"]`, invalid: "auth board_client_id requires the openid scope"},
+		{name: "equal to audience", fields: `"board_client_id":"metronome","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must differ from audience"},
+		{name: "equal to client_id", fields: `"client_id":"board-web","board_client_id":"board-web","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must differ from client_id"},
+		{name: "blank", fields: `"client_id":"cli","board_client_id":" ","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must not contain spaces"},
+		{name: "control", fields: `"client_id":"cli","board_client_id":"board\u0007","board_origin":"https://board.example.com"`, invalid: "auth board_client_id must not contain spaces"},
+		{name: "auto without board_client_id", fields: `"client_id":"cli","board_auto_sign_in":true,"board_origin":"https://board.example.com"`, invalid: "auth board_auto_sign_in requires board_client_id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := Parse(strings.NewReader(`{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email",` + test.fields + `}}`))
+			if test.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), test.invalid) {
+					t.Fatalf("got %v, want %q", err, test.invalid)
+				}
+				return
+			}
+			if err != nil || cfg.Auth.BoardClientID != "board-web" || !slices.Contains(cfg.Auth.Scopes, "openid") {
+				t.Fatalf("unexpected auth config: %+v, %v", cfg.Auth, err)
+			}
+		})
 	}
 }

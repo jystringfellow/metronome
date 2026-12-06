@@ -97,6 +97,36 @@ func TestAutoMergeHoldLifecycleAndReplay(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+func TestAutoMergeVetoPreservesHoldSnapshot(t *testing.T) {
+	h, id := autoHoldHarness(t)
+	readyHold(h, id)
+	before := projected(h, id)
+	want, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "Please revise"))
+	got, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatal("veto mutated the earlier approved PR, hold or ask snapshot")
+	}
+	current := projected(h, id)
+	if current.PR.ApprovedSHA != "" || current.AutoMergeHold != nil || current.AutoMergeHoldAsk != nil || current.AutoMergeVeto == nil {
+		t.Fatal("fresh view does not reflect the veto", current)
+	}
+	// A board reader must not be able to change the persistent veto or PR.
+	current.AutoMergeVeto.Reason = "changed by reader"
+	current.PR.HeadSHA = "changed by reader"
+	fresh := projected(h, id)
+	if fresh.AutoMergeVeto.Reason != "Please revise" || fresh.PR.HeadSHA != before.PR.HeadSHA {
+		t.Fatal("slice view shares veto or PR state with the tracker", fresh)
+	}
+	identicalReplay(h, id)
+}
+
 func TestAutoMergeHoldEligibility(t *testing.T) {
 	for _, test := range []string{"human", "no verifier", "unverified kind", "non auto tier", "unconfirmed", "adopted", "manual head", "veto", "sibling unverified", "multiple repos", "merged foreign sibling", "delegate removed"} {
 		t.Run(test, func(t *testing.T) {

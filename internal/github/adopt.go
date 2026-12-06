@@ -155,7 +155,10 @@ func AdoptionFor(pr *PullRequest) (api.AdoptRequest, error) {
 	if pr.State != PROpen {
 		return req, fmt.Errorf("%s is %s; only open PRs can be adopted", ref, strings.ToLower(string(pr.State)))
 	}
-	if pr.CrossRepository || !strings.EqualFold(pr.Repo, pr.HeadRepo) {
+	if !ValidRepo(pr.HeadRepo) {
+		return req, fmt.Errorf("%s has missing or invalid head repository for fork adoption", ref)
+	}
+	if pr.CrossRepository && strings.EqualFold(pr.Repo, pr.HeadRepo) {
 		return req, fmt.Errorf("%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, pr.HeadRepo)
 	}
 	if pr.Author == "" {

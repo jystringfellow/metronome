@@ -80,8 +80,8 @@ reports, keep each run's checkout separate, and never put a credential in a bran
 
 ## 5. Pull requests and review
 
-- **Branches live in this repository.** Metronome opens PRs from branches in `jystringfellow/metronome` and does not
-  adopt PRs from forks yet, so contributing through Metronome currently needs write access.
+- **Branches live upstream or in a configured fork.** Metronome can open and adopt PRs from an instance's
+  configured fork; claiming issues without upstream write access is a separate limitation.
   [#248](https://github.com/jystringfellow/metronome/issues/248) tracks working from a fork.
 - **PR descriptions:** record the PR's decisions under a Decisions heading and its open questions under an Open
   questions heading, as [AGENTS.md](AGENTS.md) asks. If behaviour changes, update SPEC.md and the docs in the same PR.
@@ -95,7 +95,7 @@ reports, keep each run's checkout separate, and never put a credential in a bran
 
 Changes written by hand are welcome too. Open an issue first. Then push a branch to this repository, open the PR
 and link it to the issue with a closing reference (`Fixes #N`) or a `PR:` line in the issue. Metronome adopts the
-PR and tracks it through review like any other slice. PRs from forks are reviewed by hand until #248 lands.
+PR and tracks it through review like any other slice. A contributor's instance can adopt PRs from its configured fork.
 
 ## 6. Release
 
