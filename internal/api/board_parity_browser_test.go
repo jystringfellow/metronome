@@ -63,9 +63,25 @@ func (requests *boardRequests) apiPosts() []browserPost {
 }
 
 var (
-	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
+	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|slices/[^/]+/auto-merge/veto|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
 	boardProposalPath = regexp.MustCompile(`^/v1/proposals/P[1-9][0-9]*$`)
 )
+
+func TestBoardActionPathAutoMergeVeto(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want bool
+	}{
+		{"/v1/slices/I1.1/auto-merge/veto", true},
+		{"/v1/slices/I1.1/auto-merge/veto/clear", false},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			if got := boardActionPath.MatchString(test.path); got != test.want {
+				t.Fatalf("boardActionPath.MatchString(%q) = %t, want %t", test.path, got, test.want)
+			}
+		})
+	}
+}
 
 func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ...bool) (http.Handler, *boardRequests) {
 	t.Helper()

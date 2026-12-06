@@ -213,6 +213,8 @@ func boardAction(r *http.Request) bool {
 	switch group {
 	case "items":
 		return action == "plan/approve" || action == "plan/send-back" || action == "assign" || action == "unassign"
+	case "slices":
+		return action == "auto-merge/veto"
 	case "flags":
 		return action == "resolve"
 	case "proposals":

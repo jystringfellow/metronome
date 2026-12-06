@@ -4,7 +4,7 @@ import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
-import { mergeHoldText, proposalText } from './nextStep';
+import { autoMergeHoldText, mergeHoldText, proposalText } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
 import type { Selection } from './route';
@@ -79,10 +79,13 @@ export function threadLocation(thread: HeldThread) {
 }
 
 export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; lookup: Lookup; claimed?: boolean; dialog?: boolean }) {
+  const now = useNow();
   const reviewRead = lookup.reviewReads.get(slice.id);
   const hold = slice.review_hold;
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   return <>
+    {slice.auto_merge_hold && <Typography data-auto-merge-hold variant="body2">{autoMergeHoldText(slice.auto_merge_hold, now)}</Typography>}
+    {slice.auto_merge_veto && <Typography data-auto-merge-veto variant="body2">Auto-merge vetoed by {slice.auto_merge_veto.by}: {slice.auto_merge_veto.reason}</Typography>}
     {(!claimed || slots.length > 0) && <Typography variant="body2" color="text.secondary">
       {claimed ? `Holds ${slots.join(' + ')}` : `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`}
     </Typography>}

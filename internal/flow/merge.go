@@ -195,6 +195,7 @@ func (e *Engine) SetMergeSettings(ctx context.Context, actor, requestID, workstr
 		}
 		if own, changed := settingsUpdate(mergeFields, ws.OwnMerge, partial, before, settings); changed {
 			d.emit(EvWorkstreamMergeSet, mergeSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			d.cancelIneligibleAutoHolds(workstream, settings)
 			if before.LandOlderFirst && !settings.LandOlderFirst {
 				d.liftWorkstreamMergeHolds(workstream)
 			}
@@ -349,6 +350,11 @@ func (e *Engine) WithdrawMergeAsk(ctx context.Context, actor, requestID, sliceID
 }
 
 func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason, askID string) (Result, error) {
+	var fence string
+	var evidence []ApprovalEvidence
+	if ready && !e.Seen(requestID) {
+		fence, evidence = e.liveApprovals(ctx, sliceID, "")
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
@@ -356,19 +362,27 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		}
 		it := d.s.Items[sl.ItemID]
 		open := d.s.lastAsk(sl.ID, AskMerge)
+		if askID != "" {
+			if holdAsk := d.s.lastAsk(sl.ID, AskAutoMergeHold); holdAsk != nil && holdAsk.ID == askID {
+				open = holdAsk
+			}
+		}
 		if askID != "" && (sl.PR == nil || sl.PR.HeadSHA != headSHA || open == nil || open.Closed || open.ID != askID) {
 			return nil
 		}
 		sub := Subject{Kind: SubjectSlice, ID: sl.ID}
-		if sl.Status == SliceMerged || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
+		if sl.Status == SliceMerged || it.Status == ItemDropped || it.Status == ItemDone || (sl.Status == SliceQueued && sl.Front) {
 			switch {
 			case sl.Status == SliceMerged:
 				reason = "PR merged"
 			case it.Status == ItemDropped:
 				reason = "item dropped"
+			case it.Status == ItemDone:
+				reason = "item done"
 			default:
 				reason = "slice parked"
 			}
+			d.cancelAutoMergeHold(sl, reason)
 			d.closeOpenFlags(sub, AskMerge, reason)
 			return nil
 		}
@@ -378,6 +392,14 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		if ready {
 			reason = d.mergeReadinessBlocker(sl, it, headSHA)
 			if reason == "" {
+				if fence != "" && fence != string(approvalSnapshotJSON(d.s, sliceID)) {
+					return fail(CodeConflict, "approval evidence changed during verification")
+				}
+				if d.autoMergeEligible(sl, it, evidence) {
+					d.startAutoMergeHold(sl, evidence)
+					return nil
+				}
+				d.cancelAutoMergeHold(sl, "auto-merge eligibility lost")
 				if open == nil || open.Closed {
 					owner := it.Approver
 					if owner == "" {
@@ -395,6 +417,7 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		if reason == "" {
 			reason = "no longer ready to merge"
 		}
+		d.cancelAutoMergeHold(sl, reason)
 		d.closeOpenFlags(sub, AskMerge, reason)
 		return nil
 	})
@@ -437,6 +460,7 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 
 func (d *decider) closeItemMergeAsks(it *Item, answer string) {
 	for _, id := range it.Slices {
+		d.cancelAutoMergeHold(d.s.Slices[id], answer)
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, AskMerge, answer)
 	}
 }

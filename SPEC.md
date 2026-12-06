@@ -983,8 +983,47 @@ and preserves today's manual approval and merge asks. Old approval events replay
 skips the merge click once automated execution is available. All existing gates remain: green checks,
 complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
-that count in GitHub rules. Interim implementation: policy and eligibility are available, but veto hold
-lifecycle and automated merge execution arrive in later slices; a person still merges every PR.
+that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
+Structural eligibility for the entire unmerged sibling set is checked before any GitHub read.
+The tracker re-reads the latest current-head GitHub approval for every eligible sibling, including its
+actual author, account type from `__typename`, APPROVED state, head SHA and repository permission.
+Caller-supplied approval fields alone cannot start a hold. Unverified kinds, adoption, a standing veto,
+and missing current-head required AI reviews block a hold even when the approving identity is human.
+Manual fallback on this head and items with unmerged PRs in multiple repositories stay manual. The hold releases Execute and Review capacity, has no ask timeout, and expires after
+`auto_merge_delay`. Cancellation and expiry restore the slice's pre-hold Review reservation,
+never Execute. Releasing items and siblings without a pre-hold Review reservation do not reclaim Review.
+Replay preserves this reservation, including for earlier hold events.
+If another slice claimed the freed capacity, Review usage can exceed its limit; existing holders stay
+held and further allocations wait for capacity. Cancelled holds advance a generation so the same head
+can enter a fresh hold.
+Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
+merge and review or eligibility-changing merge settings cancel unattempted holds.
+On opted-in confirmed tiers, ready polling reconsiders an existing manual merge ask against fresh
+live approval evidence after structural rejection checks. It can become a hold when missing sibling
+reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
+merge by expiry or human veto override remains manual.
+
+Same-head green recovery re-evaluates a kept approval against current policy. A kept human approval
+requires a fresh matching current-head APPROVED GitHub review by a User with current write access;
+missing, incomplete or denied evidence leaves the slice in review without restoring approval.
+Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
+Uncarried review commands retain precedence over restoring approval.
+
+The item owner, named item/slice approver, workstream owner or operator can veto with a required reason
+through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues
+rework on the recorded PR branch with the reason in the execution brief. The veto survives new heads.
+Only the same authorized roles using `/auto-merge/veto/clear`, or a live verified write-access human
+GitHub approval, clear it. Explicit clear does not restore approval. Human override requires manual
+merge on that head, even if the auto tier policy is still enabled. Unsettled review threads do not prevent
+a verified human from clearing the veto through approval; they still block merge readiness. Delegates
+are skipped while vetoed.
+
+The signed-in board shows the countdown, approval provenance and a Veto reason action; hold asks cannot
+be answered, including by proposals or MCP. Anonymous board views remain read-only. Slack hold notices
+point to the board and CLI veto command. Interim semantics: the poller posts a due hold to
+`POST /v1/github/auto-merge-hold-expire`, closing the hold into a manual `AskMerge` and recording
+`AutoMergeManualHead`. No GitHub merge write occurs until Slice 3. Manual fallback survives observations
+of the same PR/head and resets only on a real PR identity or head change.
 Runner credentials must not approve PRs; GitHub also blocks PR author self-approval.
 
 The human-confirmed MCP `merge_pr` uses complete live review evidence rather than recorded approval kind.

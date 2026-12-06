@@ -180,7 +180,7 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 	for index, sl := range ordered {
 		obs, followed := res.mergeObservations[sl.ID]
 		if !followed || (sl.Status != flow.SlicePROpen && sl.Status != flow.SliceInReview && sl.Status != flow.SliceApproved &&
-			sl.MergeHold == nil && !sl.MergeHoldRecheck && sl.MergeAsk == nil) {
+			sl.MergeHold == nil && !sl.MergeHoldRecheck && sl.MergeAsk == nil && sl.AutoMergeHold == nil) {
 			continue
 		}
 		if obs.err != nil || !obs.reconciled || !matchesMergeHead(sl, obs.snap) || obs.snap.State != PROpen || obs.snap.unknown() {
@@ -249,7 +249,7 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 		if !ok {
 			review = flow.DefaultReviewSettings()
 		}
-		if sl.MergeAsk != nil || (!obs.read.Truncated && obs.snap.readyToMerge(sl.Approvers)) {
+		if sl.MergeAsk != nil || sl.AutoMergeHold != nil || (!obs.read.Truncated && obs.snap.readyToMerge(sl.Approvers)) {
 			p.recordMergeReadiness(ctx, sl.ID, obs.snap, review, &obs.read, res)
 		}
 	}
@@ -274,10 +274,14 @@ func (p Poller) recordMergeHold(ctx context.Context, sl flow.Slice, blocker *flo
 }
 
 func (p Poller) withdrawMergeAsk(ctx context.Context, sl flow.Slice, reason string, res *PollResult) {
-	if sl.MergeAsk == nil || sl.PR == nil {
+	ask := sl.MergeAsk
+	if ask == nil {
+		ask = sl.AutoMergeHoldAsk
+	}
+	if ask == nil || sl.PR == nil {
 		return
 	}
-	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, AfterAskID: sl.MergeAsk.ID, Reason: reason}
-	id := fmt.Sprintf("github:%s:%s#%d:merge-unready:%s", sl.ID, sl.PR.Repo, sl.PR.Number, sl.MergeAsk.ID)
+	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, AfterAskID: ask.ID, Reason: reason}
+	id := fmt.Sprintf("github:%s:%s#%d:merge-unready:%s", sl.ID, sl.PR.Repo, sl.PR.Number, ask.ID)
 	p.recordActions(ctx, []Action{{Event: "merge-ready", RequestID: id, Request: req}}, res)
 }

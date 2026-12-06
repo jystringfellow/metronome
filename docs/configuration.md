@@ -396,8 +396,25 @@ for chart checks and image upgrades.
   With empty `merge.approvers`, `merge.auto_tiers` still requires a write-access human approval and only
   skips the merge click once automated execution arrives. Unset settings preserve current manual
   `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
-  Interim: this slice stores policy and approval evidence; hold lifecycle and automated execution come
-  in later slices, so all merges still require a person's action. Existing checks and review gates remain.
+  Eligible items now enter `auto_merge_hold` for `auto_merge_delay` after all readiness gates and live
+  GitHub approval verification for every unmerged sibling pass. Adopted, unverified and multi-repository
+  items stay manual. Required AI reviews must pass for human-approved holds as well as delegate holds.
+  Only unmerged PRs count for the single-repository gate; already merged PRs in
+  another repository do not block a hold. Holds release Execute/Review slots; they have no ask timeout
+  and cannot be answered. Cancellation or expiry restores the slice's pre-hold Review reservation,
+  never Execute. Releasing items and siblings without a pre-hold reservation do not reclaim Review.
+  Usage can exceed the Review limit when another claim used the freed capacity; further allocations wait for capacity without revoking existing holders.
+  Structural eligibility for all unmerged siblings is checked before live GitHub reads. Same-head
+  green recovery re-evaluates kept approvals under current policy and requires fresh review and
+  write-access evidence before restoring a kept human approval.
+  Review settings changes cancel holds; losing effective auto-tier/delegate eligibility cancels them too,
+  including through inheritance. A cancelled hold can restart on the same head with a fresh delay.
+  Ready polls reconsider existing manual asks on opted-in confirmed tiers when live sibling reviews or
+  repository scope improve. This never extends an active hold or removes a head's manual-expiry fallback.
+  The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
+  rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
+  approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual
+  merge ask. No GitHub merge write occurs until Slice 3. Existing checks and review gates remain.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
@@ -427,8 +444,10 @@ for chart checks and image upgrades.
   With `github_permissions` unset, a recognized built-in GitHub publisher gets the full grant; explicit `read` overrides it.
 - `github_poll`: optional, with required positive `every`, optional `actor` and optional `adopt_repos`
   (an array of repositories in `OWNER/NAME` form, default empty). Optional `review_page_budget` defaults
-  to 50 and must be at least 1. It caps GraphQL calls per PR activity read and separately per bounded
-  snapshot review read, including each read's first page. The per-round required-check read does not count
+  to 50 and must be at least 1. The engine approval verifier and service live-review reader use this
+  same budget, defaulting to 50 when `github_poll` is absent. Incomplete verification cannot start
+  a hold or restore a kept human approval. It caps GraphQL calls per PR activity read and separately
+  per bounded snapshot review read, including each read's first page. The per-round required-check read does not count
   against this budget. PR opening, checks and conflict or behind rework do not wait for follow-up pages.
   On tracked PRs, first-page commands precede those events and later-page commands follow them. Review
   entry waits for complete, settled activity; incomplete review data holds review verdicts and is reported

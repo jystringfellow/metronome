@@ -172,3 +172,16 @@ Metronome ACKs envelopes before checking identity or committing. An ACK is not p
 a crash or busy reply, click again if the proposal is still pending, or use the board. Slack redelivery cannot
 apply the same decision twice; Metronome only reports an earlier result for the same verified Slack decision.
 Other refused clicks get a generic best-effort reply. Health reports `busy` and `ephemeral_failed` counts.
+
+### Auto-merge hold notices
+
+`auto_merge_hold` asks are delivered with the PR, hold deadline and board link. Holds require
+current-head required AI reviews, whether approved by a human or delegate. Notices include
+`metronome merge veto I1.1 --reason TEXT` instead of an answer hint; these system asks cannot be
+answered. Authorized signed-in board users can enter a Veto reason in the item dialog. The veto
+persists across new heads and sends its reason to the rework runner. Clearing it requires an
+explicit authorized clear or a live verified write-access human approval. There are no new Slack
+write controls. A verified human override clears the veto but keeps that head manual, even if auto
+tiers remain enabled. Settled activity still gates merge readiness.
+Interim expiry closes the hold into a manual merge ask; no GitHub merge write
+occurs until Slice 3.

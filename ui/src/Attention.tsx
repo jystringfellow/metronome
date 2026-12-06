@@ -4,6 +4,7 @@ import type { Board, Item } from './api';
 import { leaseState, subjectItem, type Lookup } from './derive';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
+import { autoMergeHoldText } from './nextStep';
 
 export type AttentionKind = 'ask' | 'lease' | 'slice' | 'reviewer';
 export type AttentionRow = { item?: Item; key: string; kind: AttentionKind; text: string };
@@ -17,6 +18,10 @@ export function attentionRows(board: Board, lookup: Lookup, now: number): Attent
     const slice = lookup.slices.get(ask.subject.id);
     if (ask.ask === 'merge' && slice?.merge_hold) continue;
     const item = subjectItem(ask.subject, lookup);
+    if (ask.ask === 'auto_merge_hold' && slice?.auto_merge_hold) {
+      add(item, `flag:${ask.id}`, 'ask', `${slice.id} · ${autoMergeHoldText(slice.auto_merge_hold, now)} · Veto available`);
+      continue;
+    }
     const pr = (ask.ask === 'merge' || ask.ask === 'review' || ask.ask === 'reply') && slice?.pr;
     const readiness = ask.ask === 'merge' ? 'ready to merge' : ask.ask === 'review' ? 'ready for human review' : 'has unanswered review threads on';
     const action = item?.release_signoff === ask.id ? 'sign-off' : ask.ask === 'approve' ? 'approval' : 'an answer';
@@ -28,8 +33,8 @@ export function attentionRows(board: Board, lookup: Lookup, now: number): Attent
       `${run.id} · ${state === 'lease-expired' ? 'stale lease' : 'lease expiring soon'}`);
   }
   for (const slice of board.slices.filter(slice => slice.status !== 'merged')) {
-    if (slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
-      add(lookup.items.get(slice.item_id), `slice:${slice.id}`, 'slice', `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
+    if (slice.auto_merge_veto || slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
+      add(lookup.items.get(slice.item_id), `slice:${slice.id}`, 'slice', `${slice.id} · ${slice.auto_merge_veto ? `Auto-merge vetoed: ${slice.auto_merge_veto.reason}` : slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
     }
   }
   for (const [name, used] of Object.entries(board.usage?.per_approver ?? {})) {

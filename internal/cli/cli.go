@@ -28,6 +28,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
@@ -180,6 +181,7 @@ People:
   release-done ITEM               finish a release by hand
 
 GitHub:
+  merge veto [--clear] SLICE [--reason TEXT]  veto auto-merge or clear a standing veto
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
@@ -484,6 +486,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.migrateStore(ctx, args)
 	case "board":
 		return a.board(ctx, args)
+	case "merge":
+		return a.mergeVeto(ctx, args)
 	case "merge-hold":
 		if len(args) != 2 || args[0] != "release" || args[1] == "" {
 			return usagef("usage: merge-hold release SLICE_ID")
@@ -648,7 +652,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	svc.Health(health)
 	svc.Brand(branding)
 	if a.reviews != nil {
-		svc.Reviews(github.LiveReviews{Source: a.reviews})
+		svc.Reviews(a.liveReviews(cfg))
 	}
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
@@ -783,6 +787,9 @@ func (a *app) serve(parent context.Context) (result error) {
 			}
 		}
 		a = &local
+	}
+	if a.reviews != nil {
+		engineConfig.ApprovalVerifier = a.liveReviews(cfg)
 	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
@@ -1938,6 +1945,14 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 		case <-t.C:
 		}
 	}
+}
+
+func (a *app) liveReviews(cfg instance.Config) github.LiveReviews {
+	budget := github.DefaultReviewPageBudget
+	if cfg.GitHubPoll != nil {
+		budget = cfg.GitHubPoll.Budget()
+	}
+	return github.LiveReviews{Source: withReviewBudget(a.reviews, budget)}
 }
 
 func withReviewBudget[T any](source T, budget int) T {

@@ -414,7 +414,7 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 		if len(policies) > 0 {
 			policy := policies[0]
 			if r.AuthorPerson && policy.canWrite != nil && policy.review.CanApprove(r.Author) &&
-				((policy.item.PlanConfirmedTier && policy.merge.AutoTierAllowed(policy.item.ConfirmedTier)) || policy.merge.ApproverMatches(r.Author)) {
+				((policy.item.PlanConfirmedTier && policy.merge.AutoTierAllowed(policy.item.ConfirmedTier)) || policy.merge.ApproverMatches(r.Author) || sl.AutoMergeVeto != nil) {
 				value, err := policy.canWrite(r.Author)
 				canWrite = value && err == nil
 			}
@@ -423,6 +423,9 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 				note("delegate approval by %s is waiting for required AI review readiness", r.Author)
 				continue
 			}
+		}
+		if sl.AutoMergeVeto != nil && kind != "human" {
+			continue
 		}
 		if !allowed {
 			note("approval by %s does not count: identity is not eligible under the current review and merge policy", r.Author)

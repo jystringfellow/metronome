@@ -47,14 +47,18 @@ type boardSessionBrowser struct {
 	complete bool
 }
 
-func newBoardSessionBrowser(t *testing.T, anonymous, complete bool) *boardSessionBrowser {
+func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, tweaks ...func(*flow.Config)) *boardSessionBrowser {
 	t.Helper()
 	fixture := &boardSessionBrowser{t: t, issuer: oidctest.New(t), complete: complete}
 	ctx := t.Context()
 	now := func() time.Time { return time.Now().Add(time.Duration(fixture.offset.Load())) }
 	storage := store.NewMemory()
 	var err error
-	fixture.eng, err = flow.NewEngine(ctx, operatedConfig(), storage, now)
+	cfg := operatedConfig()
+	for _, tweak := range tweaks {
+		tweak(&cfg)
+	}
+	fixture.eng, err = flow.NewEngine(ctx, cfg, storage, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,5 +905,30 @@ func TestBoardPageSessionActions(t *testing.T) {
 		page.waitFor(requiredUI + `?.textContent.includes('no longer authorized')`)
 		page.check(`!document.querySelector('[data-action]')`)
 		fixture.noEventsSince(before)
+	})
+}
+
+func TestBoardPageAutoMergeHoldCountdownAndVeto(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.ApprovalVerifier = boardApprovalVerifier{} })
+	seedAutoMergeHold(t, fixture.eng, true)
+	page := fixture.page
+	page.open("/?workstream=default")
+	page.waitFor(`document.querySelector('[data-auto-merge-hold]')?.textContent.includes('left')`)
+	page.check(`!document.querySelector('[data-action="veto"]')`)
+	fixture.signIn()
+	fixture.item("I1", "veto")
+	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]')?.textContent.includes('pat (human)')`)
+	before := page.eval(`document.querySelector('[role="dialog"] [data-auto-merge-hold]').textContent`)
+	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]').textContent !== ` + string(before))
+	page.check(`!Array.from(document.querySelectorAll('[role="dialog"] button')).some(button => button.textContent === 'Answer ask')`)
+	fillBoardAction(page, "reason", "Please revise this change")
+	page.click(actionSelector("veto"))
+	page.waitFor(`document.querySelector('[data-auto-merge-veto]')?.textContent.includes('Please revise this change') && !document.querySelector('[data-action="veto"]')`)
+	fixture.eng.View(func(s *flow.State) {
+		sl := s.Slices["I1.1"]
+		if sl.AutoMergeHold != nil || sl.AutoMergeVeto == nil || sl.Status != flow.SliceQueued {
+			t.Fatal(sl)
+		}
 	})
 }

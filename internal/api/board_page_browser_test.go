@@ -1549,3 +1549,60 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 		document.querySelectorAll('[data-key="health:toggle"]').length === 1 &&
 		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.getElementById('workstream-health-list')`)
 }
+
+func TestBoardPageAutoMergeEventFixtures(t *testing.T) {
+	boardBrowserPath(t)
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = boardApprovalVerifier{}
+	eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAutoMergeHold(t, eng, false)
+	// Future attempt/merge events are display fixtures only. This slice has no
+	// automatic merge executor and must never send a GitHub merge write.
+	events := eng.EventsAfter(0, 0)
+	for _, fixture := range []struct {
+		kind string
+		data string
+	}{
+		{flow.EvAutoMergeHoldCancelled, `{"slice_id":"I1.1","reason":"checks changed"}`},
+		{flow.EvAutoMergeHoldExpired, `{"slice_id":"I1.1","head_sha":"head"}`},
+		{flow.EvAutoMergeVetoed, `{"slice_id":"I1.1","veto":{"reason":"Please revise"}}`},
+		{flow.EvAutoMergeVetoCleared, `{"slice_id":"I1.1"}`},
+		{"auto_merge_attempted", `{"slice_id":"I1.1","approved_by":"pat","approved_kind":"human"}`},
+		{"auto_merge_completed", `{"slice_id":"I1.1","approved_by":"pat","approved_kind":"human"}`},
+	} {
+		events = append(events, flow.Event{ID: fmt.Sprintf("fixture-%d", len(events)), Seq: int64(len(events) + 1), Type: fixture.kind, Actor: "pat", At: eng.Now(), Data: json.RawMessage(fixture.data)})
+	}
+	handler := api.Handler(eng)
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			t.Error("read-only fixture attempted a write")
+			w.WriteHeader(403)
+			return
+		}
+		if r.URL.Path != "/v1/events" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		out := []flow.Event{}
+		for _, event := range events {
+			if event.Seq > after {
+				out = append(out, event)
+				if limit > 0 && len(out) >= limit {
+					break
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	page.open("/items/I1?workstream=default")
+	for _, sentence := range []string{"started an auto-merge hold", "cancelled its auto-merge hold", "hold expired; merge manually", "vetoed auto-merge", "cleared the auto-merge veto", "attempted auto-merge", "merged automatically", "approved by pat (human)"} {
+		page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes(` + strconv.Quote(sentence) + `)`)
+	}
+	page.check(`!document.querySelector('[data-action="veto"]') && !document.querySelector('[data-action^="answer:"]')`)
+}

@@ -1607,3 +1607,50 @@ func TestMCPInbox(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPAutoMergeHoldIsInformational(t *testing.T) {
+	scenario := writeFixture(t, "review")
+	scenario.engine.View(func(s *flow.State) { s.Flags[scenario.target].Ask = flow.AskAutoMergeHold })
+	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: acceptMCP}, mcpArgs("pat", "--write")...)
+	var output struct {
+		Asks []struct {
+			ID   string
+			Tool string
+		}
+	}
+	peer.ok("my_inbox", nil, &output)
+	if len(output.Asks) != 1 || output.Asks[0].Tool != "" {
+		t.Fatal(output)
+	}
+	before := scenario.engine.LastSeq()
+	peer.fails("answer_ask", map[string]any{"ask_id": scenario.target, "answer": "yes"}, "merge veto")
+	if before != scenario.engine.LastSeq() {
+		t.Fatal("answering a hold changed state")
+	}
+	if code := peer.close(); code != 0 {
+		t.Fatal(code, peer.stderr.String())
+	}
+}
+
+func TestMCPDropPlanListsAutoMergeHold(t *testing.T) {
+	scenario := writeFixture(t, "review")
+	scenario.engine.View(func(s *flow.State) {
+		s.Flags[scenario.target].Ask = flow.AskAutoMergeHold
+		s.Items["I1"].Status = flow.ItemPlanning
+	})
+	seen := false
+	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		seen = true
+		if !strings.Contains(req.Params.Message, "Ask to close: "+scenario.target+" (auto_merge_hold, slice/I1.1") {
+			t.Error(req.Params.Message)
+		}
+		return &mcp.ElicitResult{Action: "cancel"}, nil
+	}}, mcpArgs("pat", "--write")...)
+	peer.ok("drop_plan", map[string]any{"item_id": "I1"}, nil)
+	if !seen {
+		t.Fatal("missing confirmation")
+	}
+	if code := peer.close(); code != 0 {
+		t.Fatal(code, peer.stderr.String())
+	}
+}
