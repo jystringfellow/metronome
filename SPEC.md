@@ -923,7 +923,7 @@ hop encountered during the walk or a chain with no untrusted IP falls back to th
 headers are untrusted everywhere else, including for identity, authorization and origin checks.
 Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 
-Board redirect sign-in (backend only until the board UI uses it). Setting the instance-file-only
+Board redirect sign-in. Setting the instance-file-only
 `auth.board_client_id` alongside `board_origin` switches board sign-in from the device flow to an
 authorization code flow with PKCE (S256) for that public client. `board_client_id` requires `board_origin`
 and `openid` in the effective `scopes`, and must differ from `audience` and from a non-empty `client_id`;
@@ -966,8 +966,9 @@ bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method o
 client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
 in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
 and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
-are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
-`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP that allows only
+same-origin images, `no-store`, `no-referrer`) with an escaped link back to `/` and the board's `/favicon.svg` as
+its icon, so browsers make no default `/favicon.ico` request. Trusted-local callbacks, callbacks outside redirect
 mode and every other route keep the JSON `503` while starting.
 
 Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
@@ -998,6 +999,35 @@ escaped link back to it. Refusals leave existing sessions intact.
 
 Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
 one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
+
+Board UI in redirect mode. The board reads `/v1/auth/config` and treats the sign-in mode as unknown until
+a read returns `200`; concurrent reads share one request, a failed read is retried by the next caller
+whether or not polling is paused, and sign-out, expiry and revocation each start a read. While the mode is
+unknown, Sign in stays enabled but never posts `/v1/session/start` or shows a device code: a click waits
+for the config read (retrying it if the last one failed) and shows a retryable error, without posting, if
+the mode is still unknown. In redirect mode Sign in posts `{"return_to": location.pathname +
+location.search}`, accepts only an absolute `http(s)` `authorization_url`, calls `location.assign` in
+the same tab and keeps the button disabled as "Signing in…" while the browser leaves; a `user_code`
+response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
+navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
+
+Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+`{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
+auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
+(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
+revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
+never tries again, including across reloads; a new tab starts without it. A storage error, on read or
+write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
+so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
+it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
+browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
+which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
+invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
+off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
+a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
+sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
+devices.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry

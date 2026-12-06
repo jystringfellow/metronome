@@ -236,15 +236,18 @@ for chart checks and image upgrades.
   list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
   peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
   supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
-  only, with no serve flags. `board_client_id` (instance-file only, backend only until the board UI uses
-  it) switches board sign-in to an authorization code flow with PKCE for that public client. It requires
+  only, with no serve flags. `board_client_id` (instance-file only) switches board
+  sign-in to a same-tab authorization code flow with PKCE for that public client. It requires
   `board_origin` and `openid` in the effective `scopes`, must differ from `audience` and from a non-empty
   `client_id`, and lets `board_origin` work without `client_id`. It also makes API bearers whose `aud`
-  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) allows silent
-  `prompt=none` starts and requires `board_client_id`. Redirect flows and sessions live on one replica,
+  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) requires
+  `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
+  out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
+  leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live on one replica,
   so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
-  [redirect sign-in](authentication.md#redirect-sign-in-backend-only). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).

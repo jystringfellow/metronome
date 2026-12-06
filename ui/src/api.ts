@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { boardChanges, type Stage } from './derive';
 import { emptyEvents, readEvents, type EventState } from './events';
+import { autoSignInSuppressed, boardPost, requestID, suppressAutoSignIn, verificationLink } from './session';
 
 export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
@@ -86,8 +87,11 @@ export type PendingAction = {
   target?: { question: string; slices?: { title: string; repo: string; criteria?: string[]; notes?: string; approvers?: string[]; after?: number[]; after_items?: string[] }[]; decisions?: PlanDecision[] };
 };
 type SignInReason = 'expired' | 'revoked' | 'signed-out';
-type Auth = { state: 'none' } | { state: 'anonymous'; browserSessions: boolean } |
-  { state: 'sign-in-required'; browserSessions: boolean; reason?: SignInReason } |
+// BoardSignIn is how the Sign in button works; undefined means /v1/auth/config has not been read yet.
+export type BoardSignIn = 'device' | 'redirect';
+type SignInMode = { browserSessions: boolean; boardSignIn?: BoardSignIn; boardAutoSignIn: boolean };
+type Auth = { state: 'none' } | ({ state: 'anonymous' } & SignInMode) |
+  ({ state: 'sign-in-required'; reason?: SignInReason } & SignInMode) |
   { state: 'signed-in'; actor: string } | { state: 'session'; actor: string; expires: string };
 type Snapshot = { board: Board; updated: Date; now: number; events: EventState; changes: Set<string>; previous?: Date };
 type Controls = {
@@ -95,6 +99,7 @@ type Controls = {
   resume: (next: Session | 'signed-out') => void;
   requireSignIn: (reason?: SignInReason) => void;
   checkSession: () => Promise<void>;
+  ensureConfig: () => Promise<BoardSignIn | undefined>;
 };
 
 export function useBoard() {
@@ -114,20 +119,39 @@ export function useBoard() {
     let first = true;
     let signedOut = false;
     let configRead = false;
+    let configFlight: Promise<BoardSignIn | undefined> | undefined;
     let browserSessions = false;
+    let boardSignIn: BoardSignIn | undefined;
+    let boardAutoSignIn = false;
     let session: Session | undefined;
     let expiry: number | undefined;
     let skew = 0;
     const get = (path: string) => fetch(path, {
       cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]),
     });
-    async function readConfig() {
-      if (browserSessions || configRead) return;
-      configRead = true;
-      try {
-        const config = await get('/v1/auth/config');
-        if (config.ok) browserSessions = (await config.json()).browser_sessions === true;
-      } catch {}
+    const mode = () => ({ browserSessions, boardSignIn, boardAutoSignIn });
+    // readConfig reads /v1/auth/config once it succeeds. Concurrent callers share one request, and a failed
+    // read leaves the mode unknown so the next caller retries. It runs whether or not polling is paused.
+    function readConfig(): Promise<BoardSignIn | undefined> {
+      if (configRead) return Promise.resolve(boardSignIn);
+      configFlight ??= (async () => {
+        try {
+          const config = await get('/v1/auth/config');
+          if (config.status !== 200) return undefined;
+          const body = await config.json();
+          browserSessions = body?.browser_sessions === true;
+          boardSignIn = body?.board_sign_in === 'redirect' ? 'redirect' : browserSessions ? 'device' : undefined;
+          boardAutoSignIn = boardSignIn === 'redirect' && body?.board_auto_sign_in === true;
+          configRead = true;
+          if (!stop.signal.aborted) setAuth(prev => prev.state === 'anonymous' || prev.state === 'sign-in-required' ? { ...prev, ...mode() } : prev);
+          return boardSignIn;
+        } catch {
+          return undefined;
+        } finally {
+          configFlight = undefined;
+        }
+      })();
+      return configFlight;
     }
     function requireSignIn(reason?: SignInReason) {
       if (stop.signal.aborted) return;
@@ -135,7 +159,33 @@ export function useBoard() {
       paused = true;
       session = undefined;
       window.clearTimeout(expiry);
-      setAuth({ state: 'sign-in-required', browserSessions, reason });
+      // Only the end of a session suppresses silent sign-in for the tab. A plain signed-out landing that reaches
+      // the sign-in-required view (reason undefined) leaves the flag alone, so a later load can still try. If the
+      // write does not stick, a later load's own write cannot stick either, and signInSilently then never posts.
+      if (reason) suppressAutoSignIn();
+      setAuth({ state: 'sign-in-required', ...mode(), reason });
+      void readConfig();
+    }
+    // signInSilently tries prompt=none sign-in once per page load. It writes the tab flag before posting and posts
+    // only when the flag reads back as set, so whatever happens next this tab never tries again and a tab that
+    // cannot store the flag never tries at all. It returns true only when the page is navigating away.
+    async function signInSilently(stale: () => boolean) {
+      if (!browserSessions || boardSignIn !== 'redirect' || !boardAutoSignIn || signedOut || autoSignInSuppressed()) return false;
+      if (!suppressAutoSignIn()) return false;
+      try {
+        const response = await boardPost('/v1/session/start',
+          JSON.stringify({ return_to: location.pathname + location.search, silent: true }), requestID(), stop.signal);
+        if (response.status !== 200 || stale()) return false;
+        const body = await response.json();
+        const target = verificationLink(typeof body?.authorization_url === 'string' ? body.authorization_url : undefined);
+        if (!target || stale()) return false;
+        generation++;
+        paused = true;
+        window.location.replace(target);
+        return true;
+      } catch {
+        return false;
+      }
     }
     function scheduleExpiry() {
       window.clearTimeout(expiry);
@@ -164,7 +214,9 @@ export function useBoard() {
       if (next === 'signed-out') {
         session = undefined;
         window.clearTimeout(expiry);
-        setAuth({ state: 'sign-in-required', browserSessions, reason: 'signed-out' });
+        suppressAutoSignIn();
+        setAuth({ state: 'sign-in-required', ...mode(), reason: 'signed-out' });
+        void readConfig();
       } else enterSession(next);
       void refresh(true);
     }
@@ -219,6 +271,7 @@ export function useBoard() {
               await readConfig();
               if (stale()) return;
               if (session) return requireSignIn('expired');
+              if (await signInSilently(stale) || stale()) return;
             } else if (response.status === 403) {
               if (session) return requireSignIn('revoked');
               const retry = await get('/v1/whoami');
@@ -246,7 +299,7 @@ export function useBoard() {
         board.slices ??= [];
         board.items ??= [];
         board.workstreams ??= [];
-        if (whoamiUnauthorized) setAuth({ state: 'anonymous', browserSessions });
+        if (whoamiUnauthorized) setAuth({ state: 'anonymous', ...mode() });
         const nextEvents = await readEvents(board, current?.events ?? emptyEvents(), async (after, limit) => {
           if (stale()) throw new Error('Board refresh superseded.');
           const feed = await get(`/v1/events?after=${after}&limit=${limit}`);
@@ -274,7 +327,7 @@ export function useBoard() {
       setHidden(document.hidden);
       void refresh();
     }
-    controls.current = { refresh, resume, requireSignIn, checkSession };
+    controls.current = { refresh, resume, requireSignIn, checkSession, ensureConfig: readConfig };
     const interval = window.setInterval(() => void refresh(), 5000);
     document.addEventListener('visibilitychange', onVisibility);
     void refresh();
