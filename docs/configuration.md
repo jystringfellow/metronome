@@ -681,3 +681,33 @@ pruning multiple items through AdoptedAway before replay. Removing slice type is
 hatch that discards mirroring for the blocked page, leaves remote children open and does not solve the
 single-sequence 240 KiB ceiling. Live POST/WIQL behavior and the crash-plus-WIQL-lag residual are
 **Unverified**. See [slice children](intake.md#opt-in-slice-children) for routing, retries and recovery details.
+
+Child-create preflight lazily reads project/type and required-field metadata once per invocation,
+before an eligible POST. Missing types and discoverable required caller fields without defaults report
+`create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. System-populated
+fields need no invented caller values. Metadata cannot prove all process rules; live POST, WIQL and
+metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
+Titles preserve whole Unicode runes and fit both 255 runes and a conservative 255 UTF-16 units.
+
+Definite create HTTP 4xx other than 403/429/408, marker conflicts (`marker_elsewhere`,
+`ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
+They remain in health and stderr notes, leave Pending/Ambiguous, and do not request idle retries.
+A later explicit transition can safely look up a repaired marker. Incomplete reads remain retryable;
+invisible uncertain POSTs remain lookup-only and never authorize another POST.
+Children require a matching per-type State map; without one only titles and links are updated.
+
+Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), in creation-sequence
+then natural numeric slice order. A 403/429 hold lasts through the round's later pages; held ordinary
+creates defer before WIQL/batch reads. Supersession cancellation still runs on every page.
+Item done/dropped finishes known children's mapped terminal State and coalesced title/PR effects before
+pruning. It creates no new children and leaves active markers intact. Transient final updates remain
+bounded pending finalization work until successful or terminal; parent release proceeds once that retry work fits.
+Completion checkpoints children in deterministic order one at a time before acknowledging the item or
+releasing its parent; saturation preserves unfinished bindings and leaves the completion unacknowledged.
+Idle children with no mapped terminal State or staged effects need no reads. Pending retirements retain
+their dropped-State and retired-marker behavior during item completion.
+Omitted health issues retain at most 256 compact generation identities, then at most 20 additional
+ref/adoption/code scopes. Individual resolution and retirement remove attributed identities; departure
+or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
+byte space to durable work. Unattributed counts (including legacy aggregate-only overflow) remain
+conservative until their tracking envelope is cleaned up.

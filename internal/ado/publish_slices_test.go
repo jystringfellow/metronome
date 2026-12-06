@@ -79,7 +79,7 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 		m.queryCandidates = nil
 		literals := queriedTagLiteral.FindAllStringSubmatch(body["query"], -1)
 		for id, item := range m.items {
-			if id < 100 || m.hidden {
+			if id < 100 || (m.hidden && id == 101) {
 				continue
 			}
 			tags, _ := item["fields"].(map[string]any)["System.Tags"].(string)
@@ -108,12 +108,28 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 			items = append(items, m.items[id])
 		}
 		return encode(map[string]any{"count": len(items), "value": items})
+	case "workitemtypefields":
+		return []byte(`{"value":[]}`), nil
 	case "workitemtypes":
 		if m.rejectBackward {
 			return []byte(`{"states":[{"name":"New"},{"name":"Doing"},{"name":"Done"}],"transitions":{"Done":[{"to":"Done"}]}}`), nil
 		}
 		return []byte(`{"states":[{"name":"New"},{"name":"Doing"},{"name":"Done"}]}`), nil
 	case "workitems":
+		if method == "GET" {
+			for _, a := range args {
+				if strings.HasPrefix(a, "id=") {
+					id, _ := strconv.Atoi(strings.TrimPrefix(a, "id="))
+					if m.failChildFetch {
+						return nil, errors.New("child fetch unavailable")
+					}
+					if m.items[id] == nil {
+						return nil, newAZExit(1, 404)
+					}
+					return encode(m.items[id])
+				}
+			}
+		}
 		var ops []patchOp
 		if err := json.Unmarshal(data, &ops); err != nil {
 			m.t.Fatal(err)
@@ -340,7 +356,7 @@ func TestMirrorAmbiguousSupersession(t *testing.T) {
 	if !strings.Contains(tags, "slice-retired:") || !strings.Contains(tags, ":g1") {
 		t.Fatal(tags)
 	}
-	if !strings.Contains(m.items[102]["fields"].(map[string]any)["System.Tags"].(string), ":g2") {
+	if m.items[102]["fields"].(map[string]any)["System.Tags"] != "metronome:slice:laptop-a:I3.1:g2" {
 		t.Fatal(m.items[102])
 	}
 }
@@ -583,7 +599,7 @@ func TestMirrorMarkerConflictsAndActiveReplay(t *testing.T) {
 				t.Fatal(m.posts)
 			}
 			if mode == "wrong parent" || mode == "wrong type" || mode == "wrong project" || mode == "duplicate" {
-				if len(s.MetronomeHealth.Issues) != 1 || len(s.Slices) != 0 || len(m.patches) != 0 {
+				if len(s.MetronomeHealth.Issues) != 1 || len(s.Slices) != 0 || len(s.Pending)+len(s.Ambiguous) != 0 || len(m.patches) != 0 {
 					t.Fatal(s, m.patches)
 				}
 			}
@@ -623,14 +639,17 @@ func TestMirrorDefiniteFailureAndRetirementRetry(t *testing.T) {
 	m.hold = 400
 	a := mirrorRecord(1, 1, "slice_created")
 	s := runMirror(t, m, o, a)
-	if len(s.Pending) != 1 || s.MetronomeHealth.Issues[0].Code != "create_failed" {
+	if len(s.Pending) != 0 || s.MetronomeHealth.Issues[0].Code != "create_failed" {
 		t.Fatal(s)
 	}
 	m.hold = 0
 	s = runMirror(t, m, o)
-	if len(s.Pending) != 0 || len(s.MetronomeHealth.Issues) != 0 {
+	if len(s.Pending) != 0 || len(s.MetronomeHealth.Issues) != 1 || m.posts != 1 {
 		t.Fatal(s)
 	}
+	a.Seq = 2
+	runMirror(t, m, o, a)
+	s = mirrorState(t, o)
 	w := s.Slices[workFor(a).key()]
 	// Fail one retirement PATCH; it must remain durable even without another lifecycle event.
 	real := m.az()
@@ -642,7 +661,7 @@ func TestMirrorDefiniteFailureAndRetirementRetry(t *testing.T) {
 		}
 		return real.Run(ctx, args...)
 	}}
-	_, _, err := publishRound(t, az, o, mirrorInput(mirrorRecord(2, 1, "slice_superseded")))
+	_, _, err := publishRound(t, az, o, mirrorInput(mirrorRecord(3, 1, "slice_superseded")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +785,7 @@ func TestMirrorResolvedMarkerIssueClears(t *testing.T) {
 		t.Fatal(s)
 	}
 	m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Task"
-	s = runMirror(t, m, o)
+	s = runMirror(t, m, o, mirrorRecord(2, 1, "slice_updated"))
 	if len(s.Slices) != 1 || len(s.Pending) != 0 || len(s.MetronomeHealth.Issues) != 0 || m.posts != 1 {
 		t.Fatal(s, m.posts)
 	}

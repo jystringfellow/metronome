@@ -49,12 +49,12 @@ func TestChildTargetStateAndIdentityHelpers(t *testing.T) {
 		typed                  map[string]map[string]string
 		kind, transition, want string
 	}{
-		{map[string]string{"done": "Closed"}, nil, "Task", "merged", "Closed"},
+		{map[string]string{"done": "Closed"}, nil, "Task", "merged", ""},
 		{map[string]string{"merged": "", "done": "Closed"}, nil, "Task", "merged", ""},
 		{map[string]string{"done": "Closed"}, map[string]map[string]string{"Task": {}}, "task", "merged", ""},
 		{map[string]string{"done": "Closed"}, map[string]map[string]string{"Task": {"done": "Done"}}, "TASK", "merged", "Done"},
 		{map[string]string{"done": "Closed"}, map[string]map[string]string{"Task": {"merged": "", "done": "Done"}}, "Task", "merged", ""},
-		{map[string]string{"done": "Closed"}, map[string]map[string]string{"Task": {"merged": "Merged"}}, "Other", "merged", "Closed"},
+		{map[string]string{"done": "Closed"}, map[string]map[string]string{"Task": {"merged": "Merged"}}, "Other", "merged", ""},
 		{map[string]string{"done": "Closed"}, nil, "", "claimed", ""},
 	} {
 		options := PublishOptions{Mapping: test.mapping, TypeMapping: test.typed}

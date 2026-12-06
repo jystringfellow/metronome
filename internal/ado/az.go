@@ -87,7 +87,7 @@ var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:er
 
 func classifyAZStatus(data []byte) int { return classifyHTTPStatus(data, azHTTPStatus) }
 
-// Only creation needs definite rejection codes beyond the legacy 403/429 classification.
+// Child reads and metadata need definite absence; create needs rejection codes.
 func classifyAZInvocationStatus(data []byte, args []string) int {
 	resource, method := "", ""
 	for i := 0; i+1 < len(args); i++ {
@@ -98,7 +98,13 @@ func classifyAZInvocationStatus(data []byte, args []string) int {
 			method = args[i+1]
 		}
 	}
-	if resource == "workitems" && method == "POST" {
+	if resource == "workitems" && method == "PATCH" {
+		if classifyHTTPStatus(data, azCreateHTTPStatus) == 404 {
+			return 404
+		}
+		return classifyAZStatus(data)
+	}
+	if resource == "workitems" || resource == "workitemtypes" || resource == "workitemtypefields" {
 		return classifyHTTPStatus(data, azCreateHTTPStatus)
 	}
 	return classifyAZStatus(data)

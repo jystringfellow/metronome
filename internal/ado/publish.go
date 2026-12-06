@@ -58,7 +58,7 @@ func (options PublishOptions) targetState(itemType, transition string) string {
 
 // childTargetState uses the selected map as a full replacement, including empty maps.
 func (options PublishOptions) childTargetState(childType, transition string) string {
-	mapping := options.Mapping
+	var mapping map[string]string
 	for name, typed := range options.TypeMapping {
 		if strings.EqualFold(name, childType) {
 			mapping = typed
@@ -77,8 +77,18 @@ var sliceIDPattern = regexp.MustCompile(`^I[1-9][0-9]*\.[1-9][0-9]*$`)
 func validSliceID(id string) bool { return sliceIDPattern.MatchString(id) }
 
 func childTitle(title string) string {
-	runes := []rune(title)
-	return string(runes[:min(len(runes), 255)])
+	units := 0
+	for i, r := range title {
+		n := 1
+		if r > 0xffff {
+			n = 2
+		}
+		if units+n > 255 {
+			return title[:i]
+		}
+		units += n
+	}
+	return title
 }
 
 type workItemTypeKey struct{ project, name string }

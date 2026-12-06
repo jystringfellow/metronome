@@ -3,6 +3,7 @@ package ado
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -85,4 +86,89 @@ func (az AZ) findSlice(ctx context.Context, o PublishOptions, work sliceWork) (W
 
 func parentURL(o PublishOptions, ref string) string {
 	return strings.TrimRight(o.Org, "/") + "/" + url.PathEscape(o.Project) + "/_apis/wit/workItems/" + strconv.Itoa(workItemID(ref))
+}
+
+// childItems uses an individual GET so a confirmed 404 is distinct from an
+// incomplete batch, which must remain retryable.
+func (az AZ) childItems(ctx context.Context, o PublishOptions, id int) ([]WorkItem, error) {
+	data, err := az.invoke(ctx, o.Org, o.Project, "workitems", []string{"id=" + strconv.Itoa(id)}, []string{"$expand=relations"}, "GET", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var raw rawWorkItem
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	item, err := raw.workItem()
+	if err != nil {
+		return nil, err
+	}
+	if item.ID != id || item.Rev <= 0 || item.Project == "" || item.Type == "" {
+		return nil, fmt.Errorf("incomplete child response")
+	}
+	return []WorkItem{item}, nil
+}
+func missingChild(err error) bool {
+	var exit *azExitError
+	return errors.As(err, &exit) && exit.StatusCode == 404
+}
+
+// Metadata is only a preflight: process rules can still reject a valid payload.
+func (p *slicePublisher) createPreflight() string {
+	if p.preflightDone {
+		return p.preflightCode
+	}
+	p.preflightDone = true
+	info, err := p.az.workItemType(p.ctx, p.o.Org, p.o.Project, p.o.SliceType)
+	if err != nil {
+		p.preflightCode = "preflight_failed"
+		if rejectedMetadata(err) {
+			p.preflightCode = "create_config"
+		}
+		return p.preflightCode
+	}
+	p.types[workItemTypeKey{p.o.Project, p.o.SliceType}] = info
+	data, err := p.az.invoke(p.ctx, p.o.Org, p.o.Project, "workitemtypefields", []string{"type=" + p.o.SliceType}, []string{"$expand=all"}, "GET", "", nil)
+	if err != nil {
+		p.preflightCode = "preflight_failed"
+		if rejectedMetadata(err) {
+			p.preflightCode = "create_config"
+		}
+		return p.preflightCode
+	}
+	var fields struct {
+		Value []struct {
+			ReferenceName  string
+			AlwaysRequired bool
+			DefaultValue   any
+		}
+	}
+	if json.Unmarshal(data, &fields) != nil || fields.Value == nil {
+		p.preflightCode = "preflight_failed"
+		return p.preflightCode
+	}
+	for _, f := range fields.Value {
+		if f.ReferenceName == "" {
+			p.preflightCode = "preflight_failed"
+			break
+		}
+		defaulted := f.DefaultValue != nil
+		if value, ok := f.DefaultValue.(string); ok {
+			defaulted = strings.TrimSpace(value) != ""
+		}
+		if !f.AlwaysRequired || defaulted {
+			continue
+		}
+		switch f.ReferenceName {
+		case "System.Title", "System.Tags", "System.Id", "System.Rev", "System.TeamProject", "System.WorkItemType", "System.State", "System.Reason", "System.CreatedBy", "System.CreatedDate", "System.ChangedBy", "System.ChangedDate", "System.AreaId", "System.AreaPath", "System.IterationId", "System.IterationPath", "System.NodeName", "System.Watermark", "System.AuthorizedAs", "System.AuthorizedDate":
+		default:
+			p.preflightCode = "create_config"
+		}
+	}
+	return p.preflightCode
+}
+
+func rejectedMetadata(err error) bool {
+	var exit *azExitError
+	return errors.As(err, &exit) && exit.StatusCode >= 400 && exit.StatusCode < 500 && exit.StatusCode != 403 && exit.StatusCode != 429 && exit.StatusCode != 408
 }

@@ -1,11 +1,13 @@
 package ado
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -27,6 +29,7 @@ type sliceWork struct {
 	Links      []string `json:"links,omitempty"`
 	Retire     bool     `json:"retire,omitempty"`
 	Attempted  bool     `json:"attempted,omitempty"`
+	Finalize   bool     `json:"finalize,omitempty"`
 	LookupOnly bool     `json:"lookup_only,omitempty"`
 }
 
@@ -43,7 +46,18 @@ type mirrorIssue struct {
 	Ref     string `json:"ref,omitempty"`
 	Adopted int64  `json:"adopted,omitempty"`
 }
+type omittedIssue struct {
+	Count   int    `json:"count,omitempty"`
+	Ref     string `json:"ref"`
+	Adopted int64  `json:"adopted,omitempty"`
+	Code    string `json:"code"`
+}
+
+func issueDigest(key string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))[:16] }
+
 type mirrorHealth struct {
+	Omitted map[string]omittedIssue `json:"omitted,omitempty"`
+
 	HasPending     bool             `json:"has_pending,omitempty"`
 	Config         string           `json:"config,omitempty"`
 	TrackedRefs    map[string]int64 `json:"tracked_refs,omitempty"`
@@ -51,8 +65,10 @@ type mirrorHealth struct {
 	IssuesOverflow int              `json:"issues_overflow,omitempty"`
 }
 type sliceRound struct {
-	ID     string         `json:"id"`
-	Counts map[string]int `json:"counts,omitempty"`
+	ID      string         `json:"id"`
+	Drained bool           `json:"drained,omitempty"`
+	Hold    bool           `json:"hold,omitempty"`
+	Counts  map[string]int `json:"counts,omitempty"`
 }
 
 func (s *publishState) resetMirror() {
@@ -119,6 +135,12 @@ func (s *publishState) health() {
 			}
 		}
 	}
+	for _, issue := range h.Omitted {
+		seq, exists := h.TrackedRefs[issue.Ref]
+		if issue.Ref != "" && (!exists || issue.Adopted < seq) {
+			h.TrackedRefs[issue.Ref] = issue.Adopted
+		}
+	}
 	for _, issue := range h.Issues {
 		seq, exists := h.TrackedRefs[issue.Ref]
 		if issue.Ref != "" && (!exists || issue.Adopted < seq) {
@@ -130,7 +152,7 @@ func (s *publishState) health() {
 		// Keep its counter without requesting another idle housekeeping invocation.
 		round := s.Round
 		s.resetMirror()
-		if round != nil && round.ID != "" && len(round.Counts) > 0 {
+		if round != nil && round.ID != "" && (len(round.Counts) > 0 || round.Drained || round.Hold) {
 			s.Round = round
 		}
 	}
@@ -145,6 +167,12 @@ func (s *publishState) prune(ref string, departure int64) {
 	}
 	if s.MetronomeHealth != nil {
 		s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Ref == ref && (departure == 0 || i.Adopted < departure) })
+		for key, i := range s.MetronomeHealth.Omitted {
+			if i.Ref == ref && (departure == 0 || i.Adopted < departure) {
+				delete(s.MetronomeHealth.Omitted, key)
+				s.MetronomeHealth.IssuesOverflow -= max(i.Count, 1)
+			}
+		}
 	}
 	if entry, ok := s.Items[ref]; ok && (departure == 0 || entry.AdoptedSeq < departure) {
 		delete(s.Items, ref)
@@ -169,6 +197,12 @@ func (s *publishState) clearIssue(key, code string) {
 		return
 	}
 	s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return (key == "" || i.Key == key) && (code == "" || i.Code == code) })
+	for digest, i := range s.MetronomeHealth.Omitted {
+		if (key == "" || strings.HasPrefix(digest, issueDigest(key)+"/")) && (code == "" || i.Code == code) {
+			delete(s.MetronomeHealth.Omitted, digest)
+			s.MetronomeHealth.IssuesOverflow -= max(i.Count, 1)
+		}
+	}
 }
 
 // Retired markers resolve retries but cannot erase a rejected retirement State.
@@ -176,9 +210,9 @@ func (s *publishState) clearRetiredIssues(key string) {
 	if s.MetronomeHealth == nil {
 		return
 	}
-	s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool {
-		return i.Key == key && i.Code != "invalid_state"
-	})
+	for _, code := range []string{"create_failed", "create_ambiguous", "child_missing", "lookup_failed", "marker_elsewhere", "ambiguous_marker", "retire_failed", "child_update_failed", "preflight_failed", "create_config", "create_forbidden", "create_rate_limited"} {
+		s.clearIssue(key, code)
+	}
 }
 func (s *publishState) issue(w sliceWork, code string, notes io.Writer) {
 	if notes != nil {
@@ -193,16 +227,19 @@ func (s *publishState) issue(w sliceWork, code string, notes io.Writer) {
 		}
 	}
 	h := s.MetronomeHealth
+	if _, ok := h.Omitted[issueDigest(w.key())+"/"+code]; ok {
+		return
+	}
 	i := mirrorIssue{Key: w.key(), Code: code, Summary: "slice " + w.SliceID + ": " + code, Ref: w.Ref, Adopted: w.Adopted}
 	if len(h.Issues) >= mirrorIssueCap || len(s.Pending)+len(s.Ambiguous)+len(h.Issues) >= mirrorOperationCap {
-		h.IssuesOverflow++
+		s.omit(i)
 		return
 	}
 	h.Issues = append(h.Issues, i)
 	data, _ := json.Marshal(s)
 	if len(data) > mirrorStateBudget-2048 {
 		h.Issues = h.Issues[:len(h.Issues)-1]
-		h.IssuesOverflow++
+		s.omit(i)
 	}
 }
 func (s *publishState) complete(r flow.Transition) {
@@ -222,10 +259,25 @@ func (s *publishState) check() string {
 			if len(s.Pending)+len(s.Ambiguous)+len(h.Issues) <= mirrorOperationCap && len(data) <= mirrorStateBudget {
 				break
 			}
+			i := h.Issues[len(h.Issues)-1]
 			h.Issues = h.Issues[:len(h.Issues)-1]
-			h.IssuesOverflow++
+			s.omit(i)
 		}
 	}
+	// Compact omitted identities are informational too; discard their attribution
+	// before allowing it to deny admission to durable work.
+	if s.MetronomeHealth != nil {
+		h := s.MetronomeHealth
+		for key := range h.Omitted {
+			data, _ := json.Marshal(s)
+			if len(data) <= mirrorStateBudget {
+				break
+			}
+			delete(h.Omitted, key)
+			s.health()
+		}
+	}
+	s.health()
 	if len(s.Pending)+len(s.Ambiguous) > mirrorOperationCap {
 		return "queue_full"
 	}
@@ -234,4 +286,71 @@ func (s *publishState) check() string {
 		return "state_budget"
 	}
 	return ""
+}
+
+// Omitted identities are compact and bounded. Older aggregate-only overflow is
+// retained conservatively until the entire tracking envelope is cleaned up.
+func (s *publishState) omit(i mirrorIssue) {
+	h := s.MetronomeHealth
+	digest := issueDigest(i.Key) + "/" + i.Code
+	if _, ok := h.Omitted[digest]; ok {
+		return
+	}
+	h.IssuesOverflow++
+	if h.Omitted == nil {
+		h.Omitted = map[string]omittedIssue{}
+	}
+	entry := omittedIssue{Ref: i.Ref, Adopted: i.Adopted, Code: i.Code}
+	identities, scopes := 0, 0
+	for key := range h.Omitted {
+		if strings.HasPrefix(key, "scope:") {
+			scopes++
+		} else {
+			identities++
+		}
+	}
+	prior, exists := h.Omitted[digest]
+	if identities >= 256 {
+		// Beyond individual attribution, retain bounded ref/adoption/code scopes.
+		// These aggregates clear on departure or whole-code resolution.
+		digest = "scope:" + issueDigest(i.Ref+"/"+strconv.FormatInt(i.Adopted, 10)) + "/" + i.Code
+		prior, exists = h.Omitted[digest]
+		if !exists && scopes >= 20 {
+			return
+		}
+		entry.Count = prior.Count + 1
+	}
+	h.Omitted[digest] = entry
+	data, _ := json.Marshal(s)
+	if len(data) > mirrorStateBudget-2048 {
+		if exists {
+			h.Omitted[digest] = prior
+		} else {
+			delete(h.Omitted, digest)
+		}
+	}
+}
+
+// clearReservation also accounts for an issue whose compact attribution yielded
+// to the byte budget. It is used only for a reservation made in this invocation.
+func (s *publishState) clearReservation(w sliceWork) {
+	key := w.key()
+	h := s.MetronomeHealth
+	if h == nil {
+		return
+	}
+	_, attributed := h.Omitted[issueDigest(key)+"/create_ambiguous"]
+	if !attributed && !hasMirrorIssue(*s, key, "create_ambiguous") && h.IssuesOverflow > 0 {
+		h.IssuesOverflow--
+		scope := "scope:" + issueDigest(w.Ref+"/"+strconv.FormatInt(w.Adopted, 10)) + "/create_ambiguous"
+		if i, ok := h.Omitted[scope]; ok {
+			if i.Count <= 1 {
+				delete(h.Omitted, scope)
+			} else {
+				i.Count--
+				h.Omitted[scope] = i
+			}
+		}
+	}
+	s.clearIssue(key, "create_ambiguous")
 }

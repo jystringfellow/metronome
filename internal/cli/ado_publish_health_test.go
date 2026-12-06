@@ -37,6 +37,14 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 			return []byte(`{"queryResultType":"workItem","workItems":[]}`), nil
 		case "workitemsbatch":
 			return []byte(`{"count":1,"value":[{"id":12,"rev":1,"fields":{"System.TeamProject":"acme","System.WorkItemType":"Feature","System.State":"New"}}]}`), nil
+		case "workitemtypefields":
+			if mode == "create_config" {
+				return nil, &exec.ExitError{Stderr: []byte("HTTP 404")}
+			}
+			if mode == "preflight_failed" {
+				return nil, errors.New("metadata unavailable")
+			}
+			return []byte(`{"value":[]}`), nil
 		case "workitemtypes":
 			return []byte(`{"states":[{"name":"New"}]}`), nil
 		case "workitems":
@@ -45,6 +53,9 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 			}
 			if mode == "create_failed" {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
+			}
+			if mode == "create_rate_limited" {
+				return nil, &exec.ExitError{Stderr: []byte("HTTP 429")}
 			}
 			if mode == "create_forbidden" {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 403")}
@@ -64,7 +75,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 	os.Exit(0)
 }
 func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
-	for _, code := range []string{"create_failed", "create_forbidden", "invalid_state"} {
+	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed"} {
 		t.Run(code, func(t *testing.T) {
 			var state json.RawMessage
 			var cursor int64

@@ -198,12 +198,13 @@ func TestMirrorBoundIdentityAndRetirementReadFailures(t *testing.T) {
 		t.Fatal(s, m.patches[id])
 	}
 	m.items[id]["fields"].(map[string]any)["System.TeamProject"] = "acme"
-	s = runMirror(t, m, o)
+	title.Seq = 3
+	s = runMirror(t, m, o, title)
 	if hasMirrorIssue(s, workFor(r).key(), "marker_elsewhere") || m.items[id]["fields"].(map[string]any)["System.Title"] != "Changed" {
 		t.Fatal(s)
 	}
 	m.failChildFetch = true
-	s = runMirror(t, m, o, mirrorRecord(3, 1, "slice_superseded"))
+	s = runMirror(t, m, o, mirrorRecord(4, 1, "slice_superseded"))
 	if !hasMirrorIssue(s, workFor(r).key(), "retire_failed") || len(s.Pending) != 1 {
 		t.Fatal(s)
 	}

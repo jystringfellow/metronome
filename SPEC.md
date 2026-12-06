@@ -260,7 +260,7 @@ pills and slices and asks as inset bordered list cards.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
   clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
-  exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
+  exposing stdout, stderr or credentials in errors. Child-only State lookup requires a typed map and uses it as a full
   replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
   disable writes. Parent State lookup is unchanged; live ADO behavior remains Unverified.
 - Standalone ADO child publishing: `--slice-type TYPE` requires persisted state, a `--slice-lifecycle`
@@ -310,6 +310,36 @@ pills and slices and asks as inset bordered list cards.
   remains 240 KiB. Predecessor links and stored source wiring are follow-ups. Live POST/WIQL and the narrow
   acceptance/crash/checkpoint plus WIQL-indexing-lag residual remain **Unverified**; fixtures are not live
   evidence. See [slice children](docs/intake.md#opt-in-slice-children).
+  Child-create preflight lazily reads project/type and required-field metadata once per invocation,
+  before an eligible POST. Missing types and discoverable required caller fields without defaults report
+  `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. System-populated
+  fields need no invented caller values. Metadata cannot prove all process rules; live POST, WIQL and
+  metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
+  Titles preserve whole Unicode runes and fit both 255 runes and a conservative 255 UTF-16 units.
+
+  Definite create HTTP 4xx other than 403/429/408, marker conflicts (`marker_elsewhere`,
+  `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
+  They remain in health and stderr notes, leave Pending/Ambiguous, and do not request idle retries.
+  A later explicit transition can safely look up a repaired marker. Incomplete reads remain retryable;
+  invisible uncertain POSTs remain lookup-only and never authorize another POST.
+  Children require a matching per-type State map; without one only titles and links are updated.
+
+  Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), in creation-sequence
+  then natural numeric slice order. A 403/429 hold lasts through the round's later pages; held ordinary
+  creates defer before WIQL/batch reads. Supersession cancellation still runs on every page.
+  Item done/dropped finishes known children's mapped terminal State and coalesced title/PR effects before
+  pruning. It creates no new children and leaves active markers intact. Transient final updates remain
+  bounded pending finalization work until successful or terminal; parent release proceeds once that retry work fits.
+  Completion checkpoints children in deterministic order one at a time before acknowledging the item or
+  releasing its parent; saturation preserves unfinished bindings and leaves the completion unacknowledged.
+  Idle children with no mapped terminal State or staged effects need no reads. Pending retirements retain
+  their dropped-State and retired-marker behavior during item completion.
+  Omitted health issues retain at most 256 compact generation identities, then at most 20 additional
+  ref/adoption/code scopes. Individual resolution and retirement remove attributed identities; departure
+  or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
+  byte space to durable work. Unattributed counts (including legacy aggregate-only overflow) remain
+  conservative until their tracking envelope is cleaned up.
+
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
