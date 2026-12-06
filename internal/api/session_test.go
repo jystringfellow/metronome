@@ -57,6 +57,7 @@ type boardFixture struct {
 	expires    atomic.Int64
 	tokens     atomic.Int64
 	issuerHook atomic.Pointer[func(*http.Request)]
+	code       atomic.Pointer[func(url.Values) map[string]any]
 }
 
 func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
@@ -135,6 +136,9 @@ func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
 		}
 	}
 	f.issuer.Token = func(form url.Values) map[string]any {
+		if code := f.code.Load(); code != nil && form.Get("grant_type") == "authorization_code" {
+			return (*code)(form)
+		}
 		if form.Get("device_code") != "example-device" {
 			t.Error("wrong device code sent to issuer")
 		}
@@ -1534,16 +1538,29 @@ func checkLegacyEventReplay(t *testing.T, original *flow.Engine, cfg flow.Config
 }
 
 func TestBoardSessionCriteriaRevision(t *testing.T) {
-	for _, front := range []string{"direct", "hosted"} {
+	for _, front := range []string{"direct", "hosted", "redirect direct", "redirect hosted"} {
 		t.Run(front, func(t *testing.T) {
-			f := newBoardFixture(t, front == "hosted")
+			var f *boardFixture
+			redirect := strings.HasPrefix(front, "redirect")
+			if redirect {
+				f = newRedirectFixture(t, redirectOptions{hosted: strings.HasSuffix(front, "hosted")})
+			} else {
+				f = newBoardFixture(t, front == "hosted")
+			}
+			signIn := func(actor string) *http.Cookie {
+				if redirect {
+					cookie, _ := f.redirectSignIn(actor)
+					return cookie
+				}
+				return f.signIn(actor, actor+"-sub", time.Minute)
+			}
 			ok := boardRequireResult(t)
 			ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
 			ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "alex"))
 			ok(f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Export", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Slice", Repo: "acme/app"}}}}))
 			ok(f.eng.StartPlan(t.Context(), "pat", "", "", "I1"))
 			ok(f.eng.ApprovePlan(t.Context(), "pat", "", "I1", nil))
-			signed := f.signIn("pat", "pat-sub", time.Minute)
+			signed := signIn("pat")
 			request := f.marked("/v1/criteria/revise", signed)
 			request.actor = "pat"
 			request.body = `{"target":{"kind":"slice","id":"I1.1"},"revision":0,"criteria":["new"],"reason":"correction"}`
@@ -1554,14 +1571,15 @@ func TestBoardSessionCriteriaRevision(t *testing.T) {
 				status int
 			}{
 				{"mismatched actor", func(r *boardRequest) { r.actor = "other" }, 403},
+				{"missing origin", func(r *boardRequest) { r.origin = "" }, 403},
 				{"wrong origin", func(r *boardRequest) { r.origin = "https://wrong.example.com" }, 403},
 				{"missing marker", func(r *boardRequest) { r.marked = false }, 401},
 				{"non-owner", func(r *boardRequest) {
-					r.cookies = []*http.Cookie{f.signIn("alex", "alex-sub", time.Minute)}
+					r.cookies = []*http.Cookie{signIn("alex")}
 					r.actor = "alex"
 				}, 403},
 				{"operator", func(r *boardRequest) {
-					r.cookies = []*http.Cookie{f.signIn("operator", "operator-sub", time.Minute)}
+					r.cookies = []*http.Cookie{signIn("operator")}
 					r.actor = "operator"
 				}, 403},
 			} {

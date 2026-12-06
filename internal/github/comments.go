@@ -114,7 +114,7 @@ func (g GH) CanWrite(ctx context.Context, repo, login string) (bool, error) {
 		if strings.Contains(err.Error(), "HTTP 404") {
 			return false, nil
 		}
-		return false, err
+		return false, fmt.Errorf("%w; check review.trust (fork instances can use logins)", err)
 	}
 	var permission struct {
 		Permission string

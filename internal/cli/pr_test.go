@@ -3,11 +3,14 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type recordingPR struct {
@@ -24,6 +28,87 @@ type recordingPR struct {
 	state                    github.PRState
 	createErr                error
 	reads, defaults, creates int
+}
+
+func TestRunForkPR(t *testing.T) {
+	for _, fork := range []string{"acme/app-fork", "example/app"} {
+		for _, mode := range []string{"create", "open", "closed", "merged", "race", "failure", "lookup failure"} {
+			t.Run(fork+"/"+mode, func(t *testing.T) {
+				cfg := operatedConfig()
+				owner, name, _ := strings.Cut(fork, "/")
+				cfg.Forks = map[string]string{"acme/app": fork}
+				e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+				e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+				creates, reads := 0, 0
+				gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+					switch {
+					case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/pulls?head=" + owner + "%3Atopic&per_page=100&state=all"}):
+						reads++
+						if mode == "lookup failure" {
+							return nil, errors.New("lookup unavailable")
+						}
+						other := `{"number":3,"state":"open","head":{"ref":"topic","repo":{"full_name":"acme/other"}}}`
+						if mode == "create" || mode == "failure" || (mode == "race" && reads == 1) {
+							return []byte("[" + other + "]"), nil
+						}
+						state := "open"
+						if mode == "closed" || mode == "merged" {
+							state = "closed"
+						}
+						return []byte(fmt.Sprintf(`[%s,{"number":4,"state":%q,"head":{"ref":"topic","repo":{"full_name":%q}}}]`, other, state, fork)), nil
+					case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "4", "--repo", "acme/app", "--json"}):
+						state := "OPEN"
+						if mode == "closed" || mode == "merged" {
+							state = strings.ToUpper(mode)
+						}
+						return []byte(fmt.Sprintf(`{"number":4,"state":%q,"headRefName":"topic","headRepository":{"name":%q},"headRepositoryOwner":{"login":%q},"isCrossRepository":true}`, state, name, owner)), nil
+					case len(args) > 3 && slices.Equal(args[:4], []string{"api", "-X", "POST", "repos/acme/app/pulls"}):
+						creates++
+						if !slices.Contains(args, "head="+owner+":topic") || !slices.Contains(args, "head_repo="+fork) {
+							t.Fatal(args)
+						}
+						if mode == "race" {
+							return nil, errors.New("HTTP 422")
+						}
+						if mode == "failure" {
+							return nil, errors.New("unavailable")
+						}
+						return []byte(`{"number":4,"html_url":"https://example.com/4"}`), nil
+					default:
+						t.Fatalf("unexpected GitHub call: %v", args)
+						return nil, nil
+					}
+				}}
+				deps := e.deps()
+				deps.GitHub, deps.PROpener = gh, gh
+				var output bytes.Buffer
+				code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--pr-base", "trunk", "--", "sh", "-ec", `echo topic > "$METRONOME_BRANCH_FILE"`), &output, &output, deps)
+				wantCode, wantCreates, wantReads := 0, 1, 1
+				if mode == "closed" || mode == "merged" || mode == "failure" || mode == "lookup failure" {
+					wantCode = 1
+				}
+				if mode == "open" || mode == "closed" || mode == "merged" || mode == "lookup failure" {
+					wantCreates = 0
+				}
+				if mode == "race" {
+					wantReads = 2
+				}
+				if code != wantCode || creates != wantCreates || reads != wantReads || (code != 0 && !strings.Contains(output.String(), owner+":topic")) {
+					t.Fatal(code, creates, reads, output.String())
+				}
+			})
+		}
+	}
+
+}
+
+type recordingForkPR struct{ *recordingPR }
+
+func (source recordingForkPR) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool) (*github.PullRequest, error) {
+	if repo != "acme/app" || !strings.EqualFold(pushRepo, "example/app") || branch != "example" || !includeClosed {
+		return nil, fmt.Errorf("unexpected fork lookup: %s %s %s %t", repo, pushRepo, branch, includeClosed)
+	}
+	return nil, nil
 }
 
 func (source *recordingPR) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
@@ -193,12 +278,23 @@ func TestRemotePRUsesStatusSummary(t *testing.T) {
 }
 
 func TestRunPRUsesFreshCriteriaWithoutChangingIssuedBrief(t *testing.T) {
-	for _, failBrief := range []bool{false, true} {
-		t.Run(fmt.Sprint(failBrief), func(t *testing.T) {
-			e := newBriefEnv(t)
+	for _, mode := range []string{"upstream", "fork", "failed live brief", "failed fork live brief", "fork mismatched push repo", "fork omitted push repo", "fork case push repo", "upstream omitted push repo"} {
+		t.Run(mode, func(t *testing.T) {
+			failBrief := strings.Contains(mode, "failed")
+			fork := strings.Contains(mode, "fork")
+			identityMismatch := mode == "fork mismatched push repo" || mode == "fork omitted push repo"
+			cfg := operatedConfig()
+			if fork {
+				cfg.Forks = map[string]string{"acme/app": "example/app"}
+			}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Criteria: []string{"GET /export returns CSV"}}})
 			source := new(recordingPR)
 			deps := e.deps()
 			deps.PROpener, deps.GitHub = source, source
+			if fork {
+				deps.GitHub = recordingForkPR{source}
+			}
 			briefLocation := filepath.Join(t.TempDir(), "brief-location")
 			var issuedPath string
 			var issuedBytes []byte
@@ -234,7 +330,31 @@ func TestRunPRUsesFreshCriteriaWithoutChangingIssuedBrief(t *testing.T) {
 						return nil, errors.New("brief unavailable")
 					}
 				}
-				return transport.RoundTrip(req)
+				response, err := transport.RoundTrip(req)
+				if err != nil || req.Method != http.MethodGet || req.URL.Path != "/v1/runs/R1/brief" || !strings.Contains(mode, "push repo") {
+					return response, err
+				}
+				defer response.Body.Close()
+				var live map[string]any
+				if err := json.NewDecoder(response.Body).Decode(&live); err != nil {
+					return nil, err
+				}
+				slice := live["slice"].(map[string]any)
+				switch mode {
+				case "fork mismatched push repo":
+					slice["push_repo"] = "other/app"
+				case "fork omitted push repo", "upstream omitted push repo":
+					delete(slice, "push_repo")
+				case "fork case push repo":
+					slice["push_repo"] = "Example/App"
+				}
+				data, err := json.Marshal(live)
+				if err != nil {
+					return nil, err
+				}
+				response.Body = io.NopCloser(bytes.NewReader(data))
+				response.ContentLength = int64(len(data))
+				return response, nil
 			})}
 			snapshot := filepath.Join(t.TempDir(), "issued.json")
 			script := `printf %s "$METRONOME_BRIEF" > "` + briefLocation + `"; cp "$METRONOME_BRIEF" '` + snapshot + `'; printf example > "$METRONOME_BRANCH_FILE"`
@@ -243,18 +363,30 @@ func TestRunPRUsesFreshCriteriaWithoutChangingIssuedBrief(t *testing.T) {
 			if freshReads != 1 {
 				t.Fatal(freshReads, output.String())
 			}
-			if failBrief {
+			if failBrief || identityMismatch {
 				if code == 0 || source.creates != 0 {
 					t.Fatal(code, source, output.String())
 				}
+				if identityMismatch && (!strings.Contains(output.String(), "live brief identity changed") || source.reads != 0 || source.defaults != 0) {
+					t.Fatal("changed identity reached GitHub", source, output.String())
+				}
 			} else if code != 0 || source.creates != 1 || !strings.Contains(source.pr.Body, "current requirement") || !strings.Contains(source.pr.Body, "revision 1") {
 				t.Fatal(code, source, output.String())
+			}
+			if !failBrief && !identityMismatch {
+				wantHead, wantHeadRepo := "example", ""
+				if fork {
+					wantHead, wantHeadRepo = "example:example", "example/app"
+				}
+				if source.repo != "acme/app" || !strings.EqualFold(source.pr.Head, wantHead) || !strings.EqualFold(source.pr.HeadRepo, wantHeadRepo) {
+					t.Fatal(source.repo, source.pr)
+				}
 			}
 			data, err := os.ReadFile(snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(data), "current requirement") || !strings.Contains(string(data), "GET /export returns CSV") || !strings.Contains(output.String(), "criteria changed since claim") {
+			if !bytes.Equal(data, issuedBytes) || strings.Contains(string(data), "current requirement") || !strings.Contains(string(data), "GET /export returns CSV") || !strings.Contains(output.String(), "criteria changed since claim") {
 				t.Fatal(string(data), output.String())
 			}
 		})

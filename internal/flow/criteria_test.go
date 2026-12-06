@@ -161,7 +161,7 @@ func TestCriteriaRevisionStatesAndValidation(t *testing.T) {
 func TestCriteriaDriftOnRenewAndImmediateReports(t *testing.T) {
 	for _, action := range []string{"heartbeat", "submit", "ask"} {
 		t.Run(action, func(t *testing.T) {
-			h := newHarness(t, nil)
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
 			h.backlog(1)
 			h.approvedItem("I1", 1)
 			claimResult := h.ok(h.eng.Claim(ctx(), "runner", "claim", "runner", "", "I1.1"))
@@ -187,7 +187,7 @@ func TestCriteriaDriftOnRenewAndImmediateReports(t *testing.T) {
 				t.Fatal(res)
 			}
 			h.eng.View(func(s *flow.State) {
-				if s.Runs[claim.RunID].CriteriaRevision != 0 {
+				if s.Runs[claim.RunID].CriteriaRevision != 0 || s.SliceView("I1.1").PushRepo != "example/app" {
 					t.Fatal("claim snapshot changed")
 				}
 			})
@@ -530,5 +530,31 @@ func TestCriteriaReplacementPRResetsSync(t *testing.T) {
 	}
 	if sl = h.slice("I1.1"); len(sl.PendingCriteriaSync) != 0 || sl.CriteriaPRBodySyncedRev != 2 {
 		t.Fatal(sl)
+	}
+}
+
+func TestCriteriaSliceViewOwnsPRAndSyncHistory(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	h.claim("runner")
+	h.ok(h.eng.Submit(ctx(), "runner", "", "R1", "topic"))
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 7, "abc"))
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.1", 0, "first")))
+	h.ok(h.eng.CriteriaPRSynced(ctx(), "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 1, CommentID: "Q1", BodySynced: true}))
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.1", 1, "second")))
+	before := h.slice("I1.1")
+	h.eng.View(func(s *flow.State) {
+		view := s.SliceView("I1.1")
+		view.PR.Repo, view.PR.Number = "other/app", 99
+		view.Criteria[0] = "changed"
+		view.CriteriaHistory[1].Criteria[0] = "changed"
+		view.CriteriaHistory[1].PreviousCriteria[0] = "changed"
+		view.PendingCriteriaSync[0].Criteria[0] = "changed"
+		view.PendingCriteriaSync[0].PreviousCriteria[0] = "changed"
+		view.CriteriaSyncComments[0] = "changed"
+	})
+	if got := h.slice("I1.1"); !reflect.DeepEqual(got, before) {
+		t.Fatal("slice view aliases engine state", got, before)
 	}
 }

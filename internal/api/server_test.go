@@ -44,6 +44,27 @@ func testServer(t *testing.T, storage flow.Store) *httptest.Server {
 	return server
 }
 
+func TestBoardForks(t *testing.T) {
+	for _, forks := range []map[string]string{nil, {"acme/app": "example/app"}} {
+		cfg := operatedConfig()
+		cfg.Forks = forks
+		eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(api.Handler(eng))
+		resp, body := request(t, server, "GET", "/v1/board")
+		server.Close()
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["forks"]; resp.StatusCode != 200 || ok != (len(forks) > 0) {
+			t.Fatal(string(body))
+		}
+	}
+}
+
 func request(t *testing.T, server *httptest.Server, method, path string) (*http.Response, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(method, server.URL+path, nil)

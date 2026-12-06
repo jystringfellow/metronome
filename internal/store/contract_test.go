@@ -420,7 +420,9 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 	storage, reopen := factory(t)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	open := func() *flow.Engine {
-		e, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, func() time.Time { return now })
+		cfg := flow.DefaultConfig()
+		cfg.Forks = map[string]string{"acme/app": "example/app"}
+		e, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return now })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -537,6 +539,11 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 	must(eng.ApprovePlanAtRevision(ctx, "pat", "", "I1", nil, &revision))
 	checkpoint()
 	must(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+	eng.View(func(s *flow.State) {
+		if s.SliceView("I1.1").PushRepo != "example/app" || s.Runs["R2"].CriteriaRevision != 3 {
+			t.Fatal("fork claim lost criteria snapshot", s.SliceView("I1.1"), s.Runs["R2"])
+		}
+	})
 	revise("I1.1", 3, "in flight")
 	heartbeat := must(eng.Heartbeat(ctx, "runner", "", "R2", "progress"))
 	if heartbeat.CriteriaRevision == nil || *heartbeat.CriteriaRevision != 4 {

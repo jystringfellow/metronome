@@ -140,6 +140,54 @@ Roll out to staging first. To roll back, remove `auth.board_origin`, `auth.board
 `auth.trusted_proxies`, restart, and verify `/v1/session/*` returns `404` and the board and CLI still
 use the configured read mode, with no browser sign-in or actions.
 
+### Redirect sign-in (backend only)
+
+`auth.board_client_id` and `auth.board_auto_sign_in` add a same-tab browser sign-in: an authorization code
+flow with PKCE (S256) for a public client. They are backend only until the board UI uses them, so
+setting them today switches the sign-in API without a board button that drives it. Both are
+instance-file only, with no serve flags.
+
+Register a separate public client at the issuer for the board, with PKCE S256, no client secret, the
+redirect URI `<board_origin>/v1/session/callback` exactly, and the `openid` scope. Set its ID as
+`board_client_id`; it must differ from `audience` and from `client_id`, needs `board_origin` and needs
+`openid` in the effective `scopes` (the default scopes include it). `client_id` stays optional with
+`board_client_id`, but the CLI still needs it. `board_auto_sign_in: true` (requires `board_client_id`)
+allows silent starts with `prompt=none`.
+
+With `board_client_id` set, `/v1/auth/config` reports `"board_sign_in": "redirect"` (and
+`"board_auto_sign_in": true` when enabled); without it, browser sessions report `"board_sign_in": "device"`.
+`POST /v1/session/start` takes an optional JSON body `{"return_to": "/items/I1", "silent": false}` and
+returns `authorization_url` and `expires_in`; send the browser to that URL in the same tab. The issuer
+redirects back to `GET /v1/session/callback`, which signs the browser in and redirects `303` to
+`return_to`. `POST /v1/session/poll` returns `404` in this mode. Each start sets its own
+`SameSite=Lax` pending cookie named `metronome-redirect-<suffix>` (with `__Host-` on HTTPS) that lives as
+long as the flow: `auth.board_sign_in_timeout` for an interactive flow, 60 seconds for a silent one. The
+callback expires it once matched. Starting an interactive sign-in again replaces the interactive flows
+whose cookies the browser presents. Redirect flows count against the same 64 and 4-per-client caps.
+
+The callback answers a failed interactive sign-in with a short HTML page linking back to `return_to`, and
+a failed silent sign-in with a quiet `303` to `return_to`, so the board stays read-only. It never shows the
+issuer's error description, code or tokens. A callback that matches no live flow and cookie redirects to
+`/` and changes nothing. More than 20 callbacks per client per minute, a callback carrying
+`Authorization`, a non-GET callback and a callback during startup get an HTML `429`, `400`, `405` or
+`503`. The callback limit uses the same client key as the start caps, including `trusted_proxies`, so
+clients behind one NAT share it.
+
+With `cli_token: id_token` the board identity comes from the ID token. With `access_token` it comes from
+the access token, checked as an API bearer, which must share the ID token's `iss` and `sub`; the session
+ends at the earlier expiry. Setting `board_client_id` also makes the API refuse any bearer whose `aud`
+names the board client, so a board ID token can never be used against the API; check that the issuer's
+API access tokens do not include the board client in `aud` before enabling it.
+
+Pending flows and sessions live in one replica's memory: run one replica, or route `/v1/session/start`
+and `/v1/session/callback` for a browser to the same replica. Forward `Cookie` unchanged on the
+callback and keep its query string intact.
+
+To roll back to device sign-in, remove `auth.board_auto_sign_in` and `auth.board_client_id`, keep or add
+`auth.client_id`, restart, and check that `/v1/auth/config` reports `"board_sign_in": "device"` and that
+`POST /v1/session/start` returns a device `user_code`. Without a `client_id`, remove `auth.board_origin`
+as well and verify `/v1/session/*` returns `404`.
+
 ## Workstream management
 
 Only owners and configured operators can change owners, runtime members, stored intake sources or stored dispatchers.

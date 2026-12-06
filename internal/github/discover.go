@@ -17,6 +17,65 @@ type BranchPRFinder interface {
 	BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error)
 }
 
+type ForkPRFinder interface {
+	ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool) (*PullRequest, error)
+}
+
+func (g GH) ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool) (*PullRequest, error) {
+	owner, _, _ := strings.Cut(pushRepo, "/")
+	query := url.Values{"head": {owner + ":" + branch}, "state": {"all"}, "per_page": {"100"}}
+	data, err := g.call(ctx, repo, "api", "--paginate", "repos/"+repo+"/pulls?"+query.Encode())
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := ParseBranchPRCandidates(data)
+	if err != nil {
+		return nil, err
+	}
+	number, ok := ChooseBranchPR(pushRepo, branch, candidates)
+	if includeClosed {
+		var best BranchPRCandidate
+		for _, candidate := range candidates {
+			if candidate.HeadRef != branch || !strings.EqualFold(candidate.HeadRepo, pushRepo) || (candidate.State != "open" && candidate.State != "closed") {
+				continue
+			}
+			if best.Number == 0 || (candidate.State == "open" && best.State != "open") || (candidate.State == best.State && (candidate.UpdatedAt.After(best.UpdatedAt) || (candidate.UpdatedAt.Equal(best.UpdatedAt) && candidate.Number > best.Number))) {
+				best = candidate
+			}
+		}
+		number, ok = best.Number, best.Number != 0
+	}
+	if !ok {
+		return nil, nil
+	}
+	pr, err := g.PR(ctx, repo, number)
+	if err != nil || pr == nil {
+		return nil, err
+	}
+	if err := CheckForkHead(pr, repo, pushRepo, branch); err != nil {
+		return nil, err
+	}
+	if !includeClosed && pr.State == PRClosed {
+		return nil, nil
+	}
+	return pr, nil
+}
+
+func CheckForkHead(pr *PullRequest, repo, pushRepo, branch string) error {
+	// Repo is supplied by the lookup; a returned URL must independently agree with it.
+	if pr.URL != "" {
+		link, err := url.Parse(pr.URL)
+		path := fmt.Sprintf("/%s/pull/%d", repo, pr.Number)
+		if err != nil || link.Host == "" || (link.Scheme != "https" && link.Scheme != "http") || !strings.EqualFold(link.Path, path) {
+			return fmt.Errorf("%s URL %q does not match its upstream repository and number", FormatPRRef(repo, pr.Number), pr.URL)
+		}
+	}
+	if !strings.EqualFold(pr.Repo, repo) || !strings.EqualFold(pr.HeadRepo, pushRepo) || pr.HeadRef != branch {
+		return fmt.Errorf("%s head does not match %s:%s", FormatPRRef(repo, pr.Number), pushRepo, branch)
+	}
+	return nil
+}
+
 type BranchRepoMismatchError struct {
 	Repo, Branch string
 	Found        []string

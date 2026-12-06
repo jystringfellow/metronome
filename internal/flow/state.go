@@ -197,6 +197,7 @@ type keptApproval struct {
 }
 
 type Slice struct {
+	PushRepo string `json:"push_repo,omitempty"`
 	CriteriaMetadata
 	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
 	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`

@@ -289,3 +289,63 @@ func TestCriteriaSectionRewriteIgnoresQuotedSections(t *testing.T) {
 		})
 	}
 }
+
+func TestCriteriaForkPRSync(t *testing.T) {
+	for _, mode := range []string{"normal", "replacement", "wrong upstream", "wrong number", "wrong head", "wrong branch"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := flow.DefaultConfig()
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Slice", Repo: "acme/app", Criteria: []string{"old"}})
+			result, err := eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc")
+			must(t, result, err)
+			revision := int64(0)
+			result, err = eng.ReviseCriteria(t.Context(), "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &revision, Criteria: []string{"current"}, Reason: "correct"})
+			must(t, result, err)
+			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksPending}, HeadRepo: "example/app", HeadRef: "metronome/I1.1", CrossRepository: true}
+			switch mode {
+			case "wrong upstream":
+				pr.Repo = "other/app"
+			case "wrong number":
+				pr.Number = 8
+			case "wrong head":
+				pr.HeadRepo = "other/app"
+			case "wrong branch":
+				pr.HeadRef = "other"
+			}
+			number, posts, syncedRevision := 7, 1, int64(1)
+			if mode == "replacement" {
+				result, err = eng.CriteriaPRSynced(t.Context(), "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 1, CommentID: "old", BodySynced: true})
+				must(t, result, err)
+				revision = 1
+				result, err = eng.ReviseCriteria(t.Context(), "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &revision, Criteria: []string{"newest"}, Reason: "second edit"})
+				must(t, result, err)
+				result, err = eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 8, "abc")
+				must(t, result, err)
+				number, posts, syncedRevision, pr.Number = 8, 2, 2, 8
+				if sl := slice(t, eng); len(sl.PendingCriteriaSync) != 2 || sl.CriteriaPRBodySyncedRev != 0 || len(sl.CriteriaSyncComments) != 0 {
+					t.Fatal("replacement inherited old sync", sl)
+				}
+			}
+			source := &forkDiscoverySource{adoptionSource: adoptionSource{prs: map[int]*github.PullRequest{number: pr}, reads: map[int]int{}}}
+			reviews := settledReviews(&pr.Snapshot)
+			editor := &criteriaEditor{body: "Slice I1.1 of item I1, delivered by run R1.\n\nItem (quoted from the backlog source):\n```\nItem\n```\n\nSlice (quoted from the backlog source):\n```\nSlice\n```\n\n" + github.CriteriaSection([]string{"old"}, 0) + "Branch:\n```\nmetronome/I1.1\n```\n"}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Adopt: source, Reviews: reviews, BodyEditor: editor}
+			seq := eng.LastSeq()
+			res, err := poller.Once(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sl := slice(t, eng)
+			if mode == "normal" || mode == "replacement" {
+				if len(res.Errors) != 0 || editor.repo != "acme/app" || editor.number != number || editor.writes != 1 || reviews.conversationPosts != posts || len(sl.PendingCriteriaSync) != 0 || sl.CriteriaPRBodySyncedRev != syncedRevision {
+					t.Fatal(res, editor, sl)
+				}
+			} else if len(res.Errors) != 1 || editor.writes != 0 || reviews.conversationPosts != 0 || eng.LastSeq() != seq || len(sl.PendingCriteriaSync) != 1 {
+				t.Fatal(res, editor, sl)
+			}
+			if len(source.legacy) != 0 || len(source.forkReads) != 0 || source.reads[number] != 1 {
+				t.Fatal("did not pin lookup to recorded upstream PR", source)
+			}
+		})
+	}
+}

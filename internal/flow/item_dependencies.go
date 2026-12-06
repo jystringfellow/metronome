@@ -156,6 +156,10 @@ func (s *State) SliceView(id string) Slice {
 	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
 	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)
 	sl.CriteriaSyncComments = slices.Clone(sl.CriteriaSyncComments)
+	if sl.PR != nil {
+		pr := *sl.PR
+		sl.PR = &pr
+	}
 	if sl.ReviewHold != nil {
 		hold := *sl.ReviewHold
 		hold.Threads = slices.Clone(hold.Threads)

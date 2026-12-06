@@ -160,6 +160,7 @@ Optionally add `METRONOME_GITHUB_APP_INSTALLATION_ID` to `extraEnv` to limit the
 
 Owner-only `criteria revise` records criteria and pending PR work in Metronome; the API never calls GitHub.
 `metronome github poll` syncs pending revisions asynchronously against the recorded repository and PR number.
+Configured-fork PRs must first match the recorded upstream repository, PR number and pinned fork head.
 It waits for complete activity and a known viewer before modifying anything. An intact Metronome-generated
 criteria block is rewritten; adopted PRs and hand-edited bodies remain untouched. Each revision receives
 one viewer-marker-idempotent comment with its criteria, actor and reason. Source marker text is escaped,

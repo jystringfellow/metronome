@@ -42,9 +42,13 @@ type pendingFlow struct {
 	poke     chan struct{}
 	done     bool
 	session  boardSession
+	redirect *redirectFlow
 }
 
 func (p *pendingFlow) due() time.Time {
+	if p.redirect != nil {
+		return p.hard
+	}
 	due := p.lastSeen.Add(max(time.Minute, 3*p.interval))
 	if p.hard.Before(due) {
 		due = p.hard
@@ -145,9 +149,10 @@ func (s *Service) signInClient(r *http.Request) netip.Addr {
 }
 
 type boardSessions struct {
-	mu       sync.Mutex
-	pending  map[[sha256.Size]byte]*pendingFlow
-	sessions map[[sha256.Size]byte]boardSession
+	mu        sync.Mutex
+	pending   map[[sha256.Size]byte]*pendingFlow
+	sessions  map[[sha256.Size]byte]boardSession
+	callbacks map[netip.Addr]callbackWindow
 }
 
 func newBoardID() string {
@@ -301,6 +306,10 @@ func (s *Service) sessionRoute(w http.ResponseWriter, r *http.Request, eng *flow
 		writeStarting(w)
 		return
 	}
+	if r.URL.RawPath == "" && (r.URL.Path == "/v1/session/callback" || s.redirectMode() && r.URL.Path == "/v1/session/poll") {
+		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "not found"})
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeJSON(w, http.StatusMethodNotAllowed, flow.Error{Code: flow.CodeInvalid, Message: "session routes require POST"})
@@ -317,7 +326,11 @@ func (s *Service) sessionRoute(w http.ResponseWriter, r *http.Request, eng *flow
 	if r.URL.RawPath == "" {
 		switch r.URL.Path {
 		case "/v1/session/start":
-			s.startSession(w, r)
+			if s.redirectMode() {
+				s.startRedirect(w, r)
+			} else {
+				s.startSession(w, r)
+			}
 			return
 		case "/v1/session/poll":
 			s.pollSession(w, r, eng)
@@ -576,10 +589,22 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is not an operator or workstream owner"})
 		return
 	}
+	id := s.installBoardSession(r, nil, session)
+	s.boardCookie(w, false, id)
+	writeJSON(w, http.StatusOK, Identity{Identity: session.Identity, Authenticated: true, Session: true, SessionExpires: &session.Expires})
+}
+
+// installBoardSession replaces the sessions in replace and those named by the request's session cookies,
+// evicts the soonest-expiring session at the limit, and installs session under a new ID.
+func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession) string {
 	id := newBoardID()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.sessions == nil {
 		s.sessions = make(map[[sha256.Size]byte]boardSession)
+	}
+	for _, key := range replace {
+		delete(s.sessions, key)
 	}
 	for _, cookie := range r.Cookies() {
 		if cookie.Name == s.boardCookieName(false) {
@@ -597,7 +622,5 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		delete(s.sessions, oldestKey)
 	}
 	s.sessions[boardID(id)] = session
-	s.mu.Unlock()
-	s.boardCookie(w, false, id)
-	writeJSON(w, http.StatusOK, Identity{Identity: session.Identity, Authenticated: true, Session: true, SessionExpires: &session.Expires})
+	return id
 }

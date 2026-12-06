@@ -153,13 +153,39 @@ func TestAuthRouteTable(t *testing.T) {
 					}
 				}
 			}
-			for _, target := range []string{sessionStart, sessionPoll, sessionSignOut} {
+			for _, target := range []string{sessionStart, sessionPoll, sessionSignOut, sessionCallback} {
 				for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect} {
 					check(method, target, "", 404)
 				}
 			}
 			svc.Bootstrap(eng, storage)
 			check(http.MethodGet, "/readyz", "", 503)
+		})
+	}
+}
+
+func TestAuthConfigBoardSignIn(t *testing.T) {
+	eng, storage := boardEngine(t)
+	for _, test := range []struct {
+		name    string
+		options api.AuthOptions
+		want    string
+	}{
+		{"board off", api.AuthOptions{BoardClientID: "board-web", BoardAutoSignIn: true}, `"browser_sessions":false}`},
+		{"device", api.AuthOptions{BoardOrigin: "https://board.example.com", BoardAutoSignIn: true}, `"browser_sessions":true,"board_sign_in":"device"}`},
+		{"redirect", api.AuthOptions{BoardOrigin: "https://board.example.com", BoardClientID: "board-web"}, `"browser_sessions":true,"board_sign_in":"redirect"}`},
+		{"redirect with auto sign-in", api.AuthOptions{BoardOrigin: "https://board.example.com", BoardClientID: "board-web", BoardAutoSignIn: true}, `"browser_sessions":true,"board_sign_in":"redirect","board_auto_sign_in":true}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.options.Authenticator = oidc.Issuers{}
+			test.options.Config = api.AuthConfig{Issuer: "https://issuer.example.com", Audience: "metronome", CLIToken: "access_token"}
+			svc := api.NewService(test.options)
+			svc.Ready(eng, storage)
+			rec := httptest.NewRecorder()
+			svc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/auth/config", nil))
+			if rec.Code != 200 || !strings.HasSuffix(strings.TrimSpace(rec.Body.String()), test.want) || strings.Contains(rec.Body.String(), "board-web") {
+				t.Fatalf("auth config %d: %s, want suffix %s", rec.Code, rec.Body, test.want)
+			}
 		})
 	}
 }
