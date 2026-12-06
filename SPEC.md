@@ -654,9 +654,10 @@ Humans are a flag and an inbox, not a stage.
   Fenced `pr_ready_for_review` records `after_hold: true`, whose event time is `InReviewAt` for the inclusive
   cutoff. Missing markers on replay, unfenced operator entry, synthetic merge catch-up, unheld `rework-fixed`
   and direct pushes already in review do not qualify. Same-head approval, rework and red-then-green reruns
-  preserve admission; notices still require live open non-draft and matching green head evidence.
-  Live `RequiredChecks` reads are cached per snapshot, renewed on confirmation and fall back to the full
-  rollup on failure or unavailability. New heads repeat only after passing the hold (runner rework or
+  preserve admission, including admission immediately followed by review rework in the same poll;
+  notices still require live open non-draft and matching green head evidence.
+  Live `RequiredChecks` reads are cached per snapshot and shared across path-routed teams, renewed on
+  confirmation and fall back to the full rollup on failure or unavailability. New heads repeat only after passing the hold (runner rework or
   approval withdrawal). Closed current PRs remain watched for eligible reopen notices. No AI reviewers
   are required for `in_review`; the default activity policy adds no notifier board or activity reads.
   Receipts for the new stage are forward-only in `pr_stage_notices_recorded`.
@@ -693,7 +694,7 @@ Humans are a flag and an inbox, not a stage.
   need a live observation of their routed revision plus a told,
   passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
   time or first registration, not observation time. A current closed PR is watched when a marked
-  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  team can still resume a stage above its told floor, repeat `checks_green`, `in_review` or `review_ready` under `per_head`, or
   receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
   Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
   counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries

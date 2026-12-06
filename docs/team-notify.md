@@ -60,9 +60,11 @@ and posted pending replies. The built-in poller submits `review_hold_gen` after 
 generation fence is a caller contract, not authentication or an independent activity check. A fenced
 `pr_ready_for_review` records optional `after_hold: true`. Unfenced operator `ready-for-review`, synthetic
 merge catch-up, unheld `rework-fixed` and direct pushes already in review do not qualify.
-Admission persists through same-head approval, review rework and red-then-green reruns. The notifier
+Admission persists through same-head approval, review rework and red-then-green reruns. This includes
+admission followed immediately by review rework in the same poll, before the notifier runs. The notifier
 still requires an open non-draft PR, matching head and live green checks, using a cached `RequiredChecks`
-read per snapshot (fresh on confirmation), falling back to the full rollup on unavailable or failed reads.
+read per snapshot (shared across path-routed teams and fresh on confirmation), falling back to the full
+rollup on unavailable or failed reads. Passing required checks permit optional failures.
 `review_ready` still requires a green full rollup. With default `review.ready_requires: checks`, admission
 does not require notifier activity or board reads.
 
@@ -247,7 +249,7 @@ An ended PR needs a live read until its end revision has been routed and each ma
 matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
 falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
 satisfy `merged`. After `closed` is settled, the loop watches a current PR only if a team in the
-marker can still receive a later stage on reopen, repeat `checks_green` or `review_ready` on a new head with
+marker can still receive a later stage on reopen, repeat `checks_green`, `in_review` or `review_ready` on a new head with
 `per_head`, or receive `merged`. An unrelated team's configuration does not keep the PR in the
 scan. A same-revision reopen with no stage owed needs only the normal PR read. A final settled
 merge leaves the scan, including after restart.
