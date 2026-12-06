@@ -132,6 +132,7 @@ func runItemWrite(t *testing.T, env *env, version string, test itemWriteTest) *m
 }
 
 func TestMCPItemWriteAuthorization(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct{ tool, actor, route, body string }{
 		{"finish_release", "outsider", "release-done", `{"expected_wait":{"kind":"unclaimed"}}`},
 		{"finish_release", "approver", "release-done", `{"expected_wait":{"kind":"verify","flag_id":"F1"}}`},
@@ -139,6 +140,7 @@ func TestMCPItemWriteAuthorization(t *testing.T) {
 		{"unassign_runner", "outsider", "unassign", `{}`},
 	} {
 		t.Run(scenario.tool+"/"+scenario.actor, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
 			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -176,8 +178,10 @@ func TestMCPItemWriteAuthorization(t *testing.T) {
 }
 
 func TestMCPItemOwnerConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"success", "pending proposal", "former owner", "same owner", "decline", "cancel"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
 			env.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"}, []flow.SliceSpec{{Title: "API", Repo: "acme/app"}})
@@ -262,6 +266,7 @@ func TestMCPItemOwnerConfirmation(t *testing.T) {
 }
 
 func TestMCPItemOwnerConfirmationKeepsHandAmendAsk(t *testing.T) {
+	t.Parallel()
 	env := mcpDecisionPlan(t)
 	env.ok("pat", "plan", "approve", "I1")
 	env.ok("pat", "owner", "I1", "sam")
@@ -293,8 +298,10 @@ func assertItemEventsAbsent(t *testing.T, engine *flow.Engine, after int64, type
 }
 
 func TestMCPFinishReleaseConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"run", "verify", "unclaimed", "claimed during form", "verify replaced", "not releasing", "decline", "cancel"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
 			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -376,9 +383,11 @@ func TestMCPFinishReleaseConfirmation(t *testing.T) {
 }
 
 func TestMCPAssignmentConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"assign_runner", "unassign_runner"} {
 		for _, variant := range []string{"success", "noop", "stale", "decline", "cancel"} {
 			t.Run(tool+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				env, engine := newWriteEnv(t)
 				ctx := t.Context()
 				check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
@@ -437,8 +446,10 @@ func TestMCPAssignmentConfirmation(t *testing.T) {
 }
 
 func TestMCPAskQuestionConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"decide", "answer", "approve", "verify", "decline", "cancel", "planning run", "running slice", "missing subject", "both subjects", "unknown item", "unknown slice", "invalid type"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			env, engine := newWriteEnv(t)
 			ctx := t.Context()
 			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }

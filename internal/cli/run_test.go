@@ -39,6 +39,19 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(code)
 	}
+	options := os.Getenv("GORACE")
+	hasExitSleep := false
+	for _, field := range strings.Fields(options) {
+		if key, _, ok := strings.Cut(field, "="); ok && key == "atexit_sleep_ms" {
+			hasExitSleep = true
+		}
+	}
+	if !hasExitSleep {
+		if err := os.Setenv("GORACE", strings.TrimSpace(options+" atexit_sleep_ms=0")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	os.Exit(m.Run())
 }
 
@@ -341,7 +354,6 @@ func TestReleaseWrappersRefuseOpenPR(t *testing.T) {
 func helper(t *testing.T, args ...string) []string {
 	t.Helper()
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	return append([]string{os.Args[0]}, args...)
 }
 

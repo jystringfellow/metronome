@@ -10,6 +10,7 @@ import (
 )
 
 func TestMCPRuleToolsRejectInvalidIDsBeforeRequests(t *testing.T) {
+	t.Parallel()
 	peer := startMCPWithoutTrackerRequests(t)
 	for _, tool := range []string{"remove_rule", "share_rule", "unshare_rule", "copy_rule"} {
 		for _, id := range []string{"", " \t", ".", ".."} {
@@ -19,6 +20,7 @@ func TestMCPRuleToolsRejectInvalidIDsBeforeRequests(t *testing.T) {
 }
 
 func TestMCPPersonalRuleLifecycle(t *testing.T) {
+	t.Parallel()
 	fixture := newVerifiedMCP(t)
 	engine := fixture.engine
 	pat := fixture.peer("pat", mcpClientOptions{version: "2025-11-25", elicit: func(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
@@ -95,12 +97,14 @@ func TestMCPPersonalRuleLifecycle(t *testing.T) {
 }
 
 func TestMCPRuleConfirmationFreshReads(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ name, version, actor, tool string }{
 		{"removed target", "2025-11-25", "pat", "share_rule"},
 		{"already shared", "", "pat", "share_rule"},
 		{"unshared copy source", "", "bot", "copy_rule"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newVerifiedMCP(t)
 			engine, ctx := fixture.engine, fixture.actor("pat")
 			check := func(result flow.Result, err error) { mustWrite(t, result, err) }
@@ -136,8 +140,10 @@ func TestMCPRuleConfirmationFreshReads(t *testing.T) {
 }
 
 func TestMCPProposalAndRuleFormDeclineAndCancel(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"decline", "cancel"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			fixture := newVerifiedMCP(t)
 			fixture.seedProposals()
 			version, outcome := "", "declined"

@@ -669,6 +669,7 @@ func TestMCPTerminalToolsStopRenewal(t *testing.T) {
 			map[string]any{"run_id": "R1", "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app"}}}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
 			e := tc.setup(t)
 			deps := e.deps()
 			counter := countHeartbeats(e.http.Transport)
@@ -961,27 +962,59 @@ func TestMCPConcurrentDuplicateClaimsKeepNewestToken(t *testing.T) {
 			t.Setenv("METRONOME_TOKEN", cs.userToken)
 			// The first claim's brief read is slow, so without serialization the replay would hold its token first.
 			claimed := make(chan struct{})
+			contended := make(chan struct{})
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(cli.SetClaimContendedHook(func(id string) {
+				if id == "claim-1" {
+					close(contended)
+				}
+			}))
 			var slowed atomic.Bool
+			var claims atomic.Int32
 			before := func(r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/claims" && claims.Add(1) > 1 {
+					select {
+					case <-gate:
+					default:
+						t.Error("second claim reached tracker before first brief completed")
+						release()
+					}
+				}
 				if r.Method == http.MethodGet && r.URL.Path == "/v1/runs/R1/history" && slowed.CompareAndSwap(false, true) {
 					close(claimed)
-					time.Sleep(500 * time.Millisecond)
+					<-gate
 				}
 			}
 			cs.before.Store(&before)
 			p := startMCP(t, cli.Deps{ConfigDir: t.TempDir()}, "--server", cs.url, "mcp", "--runner", "example")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			t.Cleanup(cancel)
+			t.Cleanup(release)
 			type outcome struct {
 				res *mcp.CallToolResult
 				err error
 			}
 			results := make(chan outcome, 2)
 			claim := func() {
-				res, err := p.session.CallTool(context.Background(), &mcp.CallToolParams{Name: "next_work", Arguments: map[string]any{"request_id": "claim-1"}})
+				res, err := p.session.CallTool(ctx, &mcp.CallToolParams{Name: "next_work", Arguments: map[string]any{"request_id": "claim-1"}})
 				results <- outcome{res, err}
 			}
 			go claim()
-			<-claimed
+			select {
+			case <-claimed:
+			case <-ctx.Done():
+				t.Fatal("first claim did not reach history gate")
+			}
 			go claim()
+			select {
+			case <-contended:
+				release()
+			case <-gate:
+				t.Fatal("claim serialization failed")
+			case <-ctx.Done():
+				t.Fatal("second claim did not contend for the lock")
+			}
 			for range 2 {
 				o := <-results
 				if o.err != nil {

@@ -41,7 +41,6 @@ func TestSourceAdoptCLIWithGitHubAndAzurePublishers(t *testing.T) {
 	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
 	t.Setenv("EXAMPLE_FIXTURES", dir)
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	for command, provider := range map[string]string{"gh": "fake-gh", "az": "fake-az"} {
 		if err := os.WriteFile(filepath.Join(dir, command), []byte("#!/bin/sh\nexec \"$EXAMPLE_TEST_BIN\" "+provider+" \"$@\"\n"), 0700); err != nil {
 			t.Fatal(err)
@@ -128,7 +127,6 @@ func TestSourceAdoptCLIWithNotionPendingRoundTrip(t *testing.T) {
 	const other = "00000000-0000-0000-0000-000000000009"
 	dir := t.TempDir()
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv(notionBearerEnv, notionToken)
 	var lock sync.Mutex
 	var queries int

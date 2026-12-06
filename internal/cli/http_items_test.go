@@ -112,7 +112,6 @@ func TestServeHTTPIntakeSecretFile(t *testing.T) {
 	const bearer = "example-file-bearer"
 	serveSecretFile(t, name, bearer)
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	received := make(chan bool, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		select {
@@ -192,7 +191,6 @@ func TestServeHTTPIntakeOnly(t *testing.T) {
 	defer server.Close()
 	t.Setenv("EXAMPLE_BEARER", bearer)
 	t.Setenv("METRONOME_TEST_HELPER", "1")
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
 	profiles := []instance.Connector{{Name: "http-feed", Kind: "http", AllowedPrefixes: []string{server.URL + "/feed/"}, TokenEnvs: []string{"EXAMPLE_BEARER", "EXAMPLE_MISSING"}}}

@@ -753,12 +753,13 @@ func TestServeGitHubPollAdoptsConfiguredForks(t *testing.T) {
 		pr.HeadRepo = "example/app"
 	}
 	linked.Number, linked.HeadRef, linked.Labels = 13, "linked", nil
+	prs := adoptionPRs{12: labelled, 13: linked}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	var log runOutputBuffer
 	started := make(chan string, 1)
 	done := make(chan int, 1)
 	go func() {
-		done <- cli.RunWithDeps(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db"), "--config", config}, serveOutput{&log, started}, &log, cli.Deps{PullRequests: adoptionPRs{12: labelled, 13: linked}})
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db"), "--config", config}, serveOutput{&log, started}, &log, cli.Deps{PullRequests: prs, GitHub: prs})
 	}()
 	defer func() {
 		cancel()

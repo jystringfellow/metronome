@@ -92,6 +92,16 @@ func TestGitHubPollAdoptsConfiguredForks(t *testing.T) {
 
 type adoptionPRs map[int]*github.PullRequest
 
+func (prs adoptionPRs) PRForBranch(_ context.Context, repo, branch string) (*github.Snapshot, error) {
+	for _, pr := range prs {
+		if pr.Repo == repo && pr.HeadRef == branch {
+			snapshot := pr.Snapshot
+			return &snapshot, nil
+		}
+	}
+	return nil, nil
+}
+
 func (prs adoptionPRs) Activity(_ context.Context, _ string, number int) (*github.Activity, error) {
 	pr := prs[number]
 	if pr == nil {
@@ -137,7 +147,7 @@ func adoptablePR() *github.PullRequest {
 func (e *env) adoptionCommand(prs adoptionPRs, args ...string) (string, int) {
 	e.t.Helper()
 	var out, errOut bytes.Buffer
-	code := cli.RunWithDeps(e.t.Context(), append([]string{"--server", "http://metronome.test", "--as", "github", "github"}, args...), &out, &errOut, cli.Deps{HTTP: e.http, PullRequests: prs})
+	code := cli.RunWithDeps(e.t.Context(), append([]string{"--server", "http://metronome.test", "--as", "github", "github"}, args...), &out, &errOut, cli.Deps{HTTP: e.http, PullRequests: prs, GitHub: prs})
 	return out.String() + errOut.String(), code
 }
 

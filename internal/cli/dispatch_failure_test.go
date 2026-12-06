@@ -141,7 +141,7 @@ func TestDispatchChildDiagnosticRealExit(t *testing.T) {
 	}{
 		{name: "nonzero exit", script: `echo boom >&2; exit 3`},
 		{name: "signal", script: `echo boom >&2; kill -TERM $$`},
-		{name: "cancelled", script: `trap 'exit 3' TERM; echo boom >&2; : > "$1"; while :; do sleep 1; done`, stop: true},
+		{name: "cancelled", script: `sleep 60 & child=$!; trap 'kill "$child" 2>/dev/null; wait "$child"; exit 3' TERM; echo boom >&2; : > "$1"; wait "$child"`, stop: true},
 		{name: "missing branch", script: `echo boom >&2`},
 		{name: "refused branch", script: `echo boom >&2; printf '%s\n' example-secret > "$METRONOME_BRANCH_FILE"`},
 		{name: "start failure"},
@@ -274,7 +274,6 @@ func TestDispatchChildDiagnosticRemoteClosure(t *testing.T) {
 				ready = "ready"
 			}
 			t.Setenv("METRONOME_TEST_HELPER", "1")
-			t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 			argv := remoteDiagnosticCommand(t, "T1", []string{os.Args[0], "remote-status", dir})
 			options := runOptions{stage: "plan", runner: "example", every: test.every, poll: 10 * time.Millisecond, remote: true, args: argv}
 			done := make(chan struct{})
