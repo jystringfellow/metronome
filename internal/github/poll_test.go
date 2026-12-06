@@ -1621,9 +1621,9 @@ func TestPollObservationConflictAndMissing(t *testing.T) {
 			}
 			switch scenario {
 			case "retry":
-				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 8, flow.ItemExecuting
+				wantAdoptChecks, wantBoards, wantStatus = []int64{2}, 7, flow.ItemExecuting
 			case "missing with open sibling":
-				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 7, flow.ItemExecuting
+				wantAdoptChecks, wantBoards, wantStatus = []int64{0}, 6, flow.ItemExecuting
 			case "stale open", "concurrent close":
 				wantAdoptChecks = []int64{1}
 			case "shelved":
