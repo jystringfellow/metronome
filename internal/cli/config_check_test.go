@@ -409,8 +409,12 @@ func TestConfigCheckRuntimeLoopParameterNotionVeto(t *testing.T) {
 					t.Fatal(err)
 				}
 				prepared, err := a.validateBeforeDB(a.startup, &validation.Issues{All: mode.all})
-				if err != nil {
-					t.Fatalf("pre-DB validation: %v", err)
+				var wantErr error
+				if mode.all && len(test.token) < minSecretLength {
+					wantErr = errShortNotionBearer
+				}
+				if err != wantErr {
+					t.Fatalf("pre-DB validation: got %v, want %v", err, wantErr)
 				}
 				validate := func(value string) error {
 					return prepared.registry.ValidateLoop("default", "feed", "intake", "backlog", map[string]string{"project": value})
@@ -669,5 +673,25 @@ func TestConfigCheckSliceTypesAndPublisherDBEnv(t *testing.T) {
 				t.Fatalf("%s: %d %s %s", variant, code, out, diagnostic)
 			}
 		}
+	}
+}
+
+func TestConfigCheckShortConnectorBearerDiagnostic(t *testing.T) {
+	clearCheckApp(t)
+	for _, bearer := range []string{"xyz", "contain", "token", "con"} {
+		t.Run(bearer, func(t *testing.T) {
+			t.Setenv("EXAMPLE_NOTION", bearer)
+			path := writeCheckFile(t, checkFixture(checkNeutralNotion))
+			code, stdout, diagnostic := checkRun(t, path)
+			const want = "connectors.0.token_env: Notion token environment variable must contain at least 8 bytes\n"
+			// This is fixed diagnostic prose, never an interpolation of the bearer.
+			// Even bearers overlapping its words must leave the problem readable.
+			if code != 3 || stdout != "" || diagnostic != want {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, diagnostic)
+			}
+			if bearer == "xyz" && strings.Contains(diagnostic, bearer) {
+				t.Fatal("diagnostic exposed the bearer")
+			}
+		})
 	}
 }

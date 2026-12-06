@@ -14,6 +14,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -684,5 +685,58 @@ func TestTeamNotifyPathsOutcomeRequiresConfirmedBaseRef(t *testing.T) {
 	status := health.Snapshot().Loops[0]
 	if len(status.Gaps) != 0 || status.Unroutable != nil || len(f.markers()) != 2 {
 		t.Fatalf("invalid report mutated outcomes or cursor: %+v", status)
+	}
+}
+
+// The live head is internal context, not a dependency on adapter payload fields.
+func TestTeamDeliveryGapHeadIndependentOfWireMetadata(t *testing.T) {
+	now := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	candidate := flow.TeamCandidate{PR: "acme/app#1", Repo: "acme/app", Number: 1}
+	pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: candidate.Repo, Number: candidate.Number, State: github.PROpen, HeadSHA: testTeamHead}}
+	for _, version := range []int{1, 2} {
+		for _, kind := range []string{"gap", "retry"} {
+			for _, expiry := range []string{"head", "ttl"} {
+				t.Run(fmt.Sprintf("v%d/%s/%s", version, kind, expiry), func(t *testing.T) {
+					notice := teamNoticeMetadata(candidate, pr, instance.Team{Name: "example"}, now)
+					notice.ID = flow.TeamNoticeID(candidate.PR)
+					notice.HeadSHA = "" // Legacy gap tracking must work with no wire head.
+					batch := teamNoticeBatch{Notices: []teamNoticeInput{notice}}
+					data, err := json.Marshal(batch)
+					if err != nil || strings.Contains(string(data), testTeamHead) {
+						t.Fatal("internal head leaked into the command payload")
+					}
+					report, ok := parseTeamDeliveryReport([]byte(`{"delivered":[`+routeOutcome("id", notice.ID, kind, "later")+`]}`), map[string]bool{notice.ID: true}, version)
+					if !ok {
+						t.Fatal("invalid fixture report")
+					}
+					state := newTeamOutcomes()
+					attempts := 1
+					if kind == "retry" {
+						attempts += maxTeamCarryRounds
+					}
+					for range attempts {
+						state.delivery(report, batch, now)
+					}
+					key := teamGapKey{teamDeliveryGap, notice.ID}
+					if state.gaps[key].Head != testTeamHead {
+						t.Fatal("gap lost its live head")
+					}
+					state.prune(now.Add(teamGapTTL - time.Nanosecond))
+					if !state.blocked(teamDeliveryGap, notice.ID) {
+						t.Fatal("gap expired early")
+					}
+					if expiry == "head" {
+						next := *pr
+						next.HeadSHA = testTeamNextHead
+						state.live(candidate, &next)
+					} else {
+						state.prune(now.Add(teamGapTTL))
+					}
+					if state.blocked(teamDeliveryGap, notice.ID) {
+						t.Fatal("notice remained suppressed")
+					}
+				})
+			}
+		}
 	}
 }

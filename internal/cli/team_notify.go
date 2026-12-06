@@ -41,6 +41,8 @@ var (
 )
 
 type teamNoticeInput struct {
+	// Gap lifecycle uses the validated live read independently of wire metadata.
+	liveHead    string
 	ID          string    `json:"id"`
 	PR          string    `json:"pr"`
 	Repo        string    `json:"repo"`
@@ -81,7 +83,7 @@ func teamNoticeMetadata(candidate flow.TeamCandidate, pr *github.PullRequest, te
 		Team: team.Name, Channel: team.Channel, Mention: team.Mention, ObservedAt: observedAt,
 		Workstream: candidate.Workstream, ItemID: candidate.ItemID, Ref: candidate.Ref, ItemTitle: candidate.ItemTitle,
 		ItemOwner: candidate.ItemOwner, SourceOwner: candidate.SourceOwner,
-		SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, HeadSHA: pr.HeadSHA,
+		SliceID: candidate.SliceID, SliceTitle: candidate.SliceTitle, HeadSHA: pr.HeadSHA, liveHead: pr.HeadSHA,
 	}
 }
 

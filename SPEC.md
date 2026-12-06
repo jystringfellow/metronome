@@ -378,7 +378,8 @@ pills and slices and asks as inset bordered list cards.
   just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
   from unrelated intake commands hosted by `serve`. In both `serve` and `config check`, loop policy refuses
   values containing a configured nonblank Notion bearer of any length. At runtime, Notion loops require a
-  nonblank bearer of at least eight bytes.
+  nonblank bearer of at least eight bytes. `config check` rejects shorter configured bearers with a
+  fixed readable diagnostic, independent of short-bearer masking in runtime health.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
   restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
@@ -1325,8 +1326,8 @@ policy and actor fallback (`--as`, `METRONOME_ACTOR`, `$USER` when `actor` is om
 nonblank placeholders for presence-only checks. It changes no environment, opens no DB, starts no
 loops and makes no network calls. It validates file members without checking stored or runtime
 member clashes. It cannot check replay or locks, post-replay `applyInstance` limits,
-release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, the
-Notion under-eight-byte token runtime disable or live-provider checks such as `metronome slack check`.
+release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, or
+live-provider checks such as `metronome slack check`.
 See [checking an instance](docs/configuration.md#check-an-instance-before-startup).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,

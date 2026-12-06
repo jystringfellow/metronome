@@ -110,8 +110,7 @@ GitHub App still needs a valid local key and files-only mode still requires allo
 A pass says nothing about DB connection, replay or locks. It checks file member identities for
 invalid, repeated or credential-bearing values, but not clashes with stored or runtime identities.
 It cannot check `applyInstance` against stored state (limits, release settings, `adopt_label`
-collisions), owner seeding, stored-loop clashes or target drift, Notion's under-eight-byte runtime
-disable, or live provider checks such as
+collisions), owner seeding, stored-loop clashes or target drift, or live provider checks such as
 `metronome slack check`. See [Operations](operations.md#pre-checking-a-deployment).
 
 ## Serve credentials
@@ -608,6 +607,8 @@ connector actor counts as a configured intake actor for applying source owner ch
   its value from runtime diagnostics. Both `serve` and `config check` reject loop policy values containing a
   configured nonblank Notion bearer, even if it is shorter than eight bytes. A token that is unset, blank, or
   shorter than eight bytes still disables the loop at runtime before any child starts or any Notion request is made.
+  `config check` also rejects a configured bearer shorter than eight bytes; its fixed length diagnostic
+  stays readable without interpolating the bearer.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions

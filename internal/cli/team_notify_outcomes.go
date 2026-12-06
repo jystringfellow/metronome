@@ -127,9 +127,9 @@ func (s *teamOutcomes) delivery(report teamDeliveryReport, batch teamNoticeBatch
 		key := teamGapKey{teamDeliveryGap, notice.ID}
 		switch {
 		case report.gaps[notice.ID] != "":
-			s.gap(now, teamDeliveryGap, notice.ID, notice.PR, notice.HeadSHA, report.gaps[notice.ID])
+			s.gap(now, teamDeliveryGap, notice.ID, notice.PR, notice.liveHead, report.gaps[notice.ID])
 		case report.retries[notice.ID] != "":
-			s.retry(now, teamDeliveryGap, notice.ID, notice.PR, notice.HeadSHA, report.retries[notice.ID])
+			s.retry(now, teamDeliveryGap, notice.ID, notice.PR, notice.liveHead, report.retries[notice.ID])
 			if !s.blocked(teamDeliveryGap, notice.ID) {
 				carry = append(carry, notice.PR)
 			}

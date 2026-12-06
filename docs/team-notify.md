@@ -450,8 +450,8 @@ eligible team or stage on the same PR/head eligible. PR and delivery gaps expire
 or earlier when a valid live PR read proves a different nonempty valid head SHA. Failed or invalid
 reads, an empty head and a base-only change cannot clear a gap. The loop continues minimal live
 reads for head expiry. Legacy notice payloads keep their existing `head_sha` pass-through contract;
-head validation for gap lifecycle is separate. Expiry makes routing or delivery eligible again,
-including on an unchanged head after the TTL.
+gap lifecycle tracks the live head internally, independently of serialized notice metadata. Expiry
+makes routing or delivery eligible again, including on an unchanged head after the TTL.
 
 Explicit retries get three retry opportunities after their initial outcome. Only issuing the
 entry spends an opportunity. A still-retryable entry is then promoted to an active gap of the
