@@ -564,7 +564,7 @@ case "$2" in
   test "$GH_TOKEN" = fixture-acme-full
   test "$4" = 'body=/metronome claim team'
   printf '%s' 'claimed' > "$EXAMPLE_COMMENT_CLAIM"
-  printf '%s' '{}'
+  printf '%s' '{"user":{"login":"example-app[bot]"}}'
   ;;
  *) exit 9;;
 esac

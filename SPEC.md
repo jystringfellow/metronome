@@ -347,17 +347,27 @@ pills and slices and asks as inset bordered list cards.
   author and instance wins. Only that author can release the claim. Own means the same instance
   and login (`--claim-login`, then `--assignee`, then signed-in login); foreign claims report the
   instance, or `INSTANCE@AUTHOR` for another author's same-instance claim, merged with label claims.
+  Comment-derived summaries are sorted and de-duplicated, display at most five names plus `,+N more`,
+  and fit within 512 bytes using UTF-8-safe name truncation; all claims still decide foreign ownership.
+  Label-only output is unchanged.
   Comment-only ownership never hides a human assignee. Reads paginate and fail closed on incomplete
   snapshots. Anyone able to comment can advertise a claim; this grants no permission and can suppress
-  intake abusively. Original authors unclaim, or maintainers remove offending held commands and re-intake.
+  intake abusively. Original authors unclaim, or maintainers delete offending held commands and re-intake.
+  Hiding/minimizing a comment does not release it: the API still returns hidden comments.
 - `github publish --claim=comment` permits no project and writes only claim/unclaim and PR-link
   comments, never labels, assignments, Status or issue closure. Live comments govern repeat safety
   across invocations, including resumed claims. Failed reads or writes do not acknowledge the failed
   transition; retries consult live history, including comments posted before a later failure.
   Direct refs resolve in the configured repository; paired sources also resolve unique legacy body
-  refs across open and closed repository issues.
-  Missing, ambiguous or cross-repository actionable refs fail the round. A supplied project is read-only
-  ref context, without Status option validation. Standalone legacy refs need project or repository context.
+  refs across open and closed repository issues carrying the intake label (`--label`, default `metronome`,
+  forwarded by stored comment pairs). Legacy lookup snapshots are lazy and local to each invocation.
+  Missing or ambiguous legacy refs are noted, skipped and acknowledged; unresolved releases may need
+  manual external-claim cleanup. Actual read/write failures, malformed lookup data and cross-repository
+  direct refs fail the round. A supplied project is read-only ref context, without Status option validation.
+  Standalone legacy refs need project or repository context. Explicit `--map` and `--status-field` are refused.
+  Claim/unclaim POST responses must identify the resolved expected author in `user.login`, ignoring case;
+  a missing, malformed or mismatched author fails without acknowledging the transition. The remote write
+  may already have happened: correct credentials/identity and wrongly authored held claims before retry.
   Directly adopted PR refs without a backing issue are skipped with a note and advance the cursor.
 - GitHub connector `comment_claims=read|write` enables reading; `write` pairs a comment publisher
   even without a project and requires operator-bound `publish: true`. App profiles capable of publishing

@@ -1791,7 +1791,7 @@ func TestGitHubCommentClaimConnector(t *testing.T) {
 					intake = append(intake, "--claim-comments")
 				}
 				if mode == "write" {
-					publish = []string{"github", "publish", "--claim=comment", "--instance=team"}
+					publish = []string{"github", "publish", "--claim=comment", "--instance=team", "--label=metronome"}
 					if project != "" {
 						publish = append(publish, "--project=acme/3")
 					}
@@ -1924,6 +1924,23 @@ func TestConnectorProviderFieldBoundaries(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestCommentPublisherCustomIntakeLabel(t *testing.T) {
+	policy, err := (Config{Connectors: []Connector{{Name: "issues", Kind: "github", Instance: "a", Publish: true, Repos: []string{"acme/app"}, Projects: []string{"acme/3"}}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"", "acme/3"} {
+		params := map[string]string{"repo": "acme/app", "comment_claims": "write", "label": "work: ready & next"}
+		if project != "" {
+			params["project"] = project
+		}
+		resolved, err := policy.ResolveSource("default", "incoming", "issues", params)
+		if err != nil || !slices.Contains(resolved.Intake.Command, "--label=work: ready & next") || !slices.Contains(resolved.Publish, "--label=work: ready & next") {
+			t.Fatal(resolved, err)
 		}
 	}
 }

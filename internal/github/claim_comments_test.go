@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestClaimCommand(t *testing.T) {
@@ -130,5 +131,44 @@ func TestCommentClaimsPaginatedRequest(t *testing.T) {
 				t.Fatal(claims, err)
 			}
 		})
+	}
+}
+
+func TestCommentClaimSummaryBounds(t *testing.T) {
+	for _, count := range []int{0, 1, 5, 6, 1000} {
+		for _, author := range []string{"pat", strings.Repeat("界", 1000)} {
+			issue := Issue{Number: 1, Title: "Example"}
+			for i := 0; i < count; i++ {
+				issue.CommentClaims = append(issue.CommentClaims, CommentClaim{Instance: "a", Author: fmt.Sprintf("%04d%s", i, author)})
+			}
+			// Duplicates and our own author do not contribute to the omitted count.
+			if count > 0 {
+				issue.CommentClaims = append(issue.CommentClaims, issue.CommentClaims[0])
+			}
+			issue.CommentClaims = append(issue.CommentClaims, CommentClaim{Instance: "a", Author: "own"})
+			items, _, err := IssueBacklogWithNotes("acme/app", "owner", []Issue{issue}, nil, IssueOptions{Instance: "a", ClaimLogin: "own"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := items[0].ClaimedBy
+			if len(got) > 512 || !utf8.ValidString(got) || (got != "") != (count > 0) {
+				t.Fatal(count, len(got), got)
+			}
+			if count > 5 && !strings.HasSuffix(got, fmt.Sprintf(",+%d more", count-5)) {
+				t.Fatal(got)
+			}
+			if author == "pat" && count == 5 && got != "a@0000pat,a@0001pat,a@0002pat,a@0003pat,a@0004pat" {
+				t.Fatal(got)
+			}
+		}
+	}
+	// Label-only output keeps the existing full format even beyond the comment budget.
+	issue := Issue{Number: 1, Title: "Example"}
+	for i := 0; i < 100; i++ {
+		issue.Labels = append(issue.Labels, fmt.Sprintf("metronome:claimed:instance-%03d", i))
+	}
+	items, _, err := IssueBacklogWithNotes("acme/app", "owner", []Issue{issue}, nil, IssueOptions{})
+	if err != nil || len(items[0].ClaimedBy) <= 512 || strings.Contains(items[0].ClaimedBy, " more") {
+		t.Fatal(items, err)
 	}
 }

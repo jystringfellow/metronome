@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -128,6 +129,12 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if len(issue.CommentClaims) > 0 {
 			claims = slices.Compact(claims)
 		}
+		var claimedBy string
+		if len(issue.CommentClaims) > 0 {
+			claimedBy = commentClaimSummary(claims)
+		} else {
+			claimedBy = strings.Join(claims, ",")
+		}
 		prs, err := bodyPRs(body)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
@@ -137,7 +144,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		item := flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs}
+		item := flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: claimedBy, PRs: prs}
 		criteria := bodyCriteria(body)
 		if options.Plan {
 			if len(criteria) > 50 {
@@ -217,4 +224,30 @@ func TierLabel(labels []string) (*int, error) {
 		tier = &number
 	}
 	return tier, nil
+}
+
+// commentClaimSummary bounds presentation only; callers evaluate every held claim first.
+func commentClaimSummary(claims []string) string {
+	const budget = 512
+	count := min(len(claims), 5)
+	names := make([]string, count)
+	suffix := ""
+	if len(claims) > count {
+		suffix = fmt.Sprintf(",+%d more", len(claims)-count)
+	}
+	if count == 0 {
+		return ""
+	}
+	perName := (budget - len(suffix) - (count - 1)) / count
+	for i, name := range claims[:count] {
+		if len(name) > perName {
+			end := perName - len("…")
+			for end > 0 && !utf8.RuneStart(name[end]) {
+				end--
+			}
+			name = name[:end] + "…"
+		}
+		names[i] = name
+	}
+	return strings.Join(names, ",") + suffix
 }

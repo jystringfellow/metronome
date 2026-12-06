@@ -12,6 +12,7 @@ import (
 
 func (a *app) githubPublish(ctx context.Context, args []string) error {
 	fs := newFlags("github publish")
+	label := fs.String("label", "metronome", "")
 	claim := fs.String("claim", "label", "")
 	claimLogin := fs.String("claim-login", "", "")
 	project := fs.String("project", "", "")
@@ -35,12 +36,22 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	}
 	var invalid string
 	var projectSet bool
+	var ineffective string
 	fs.Visit(func(f *flag.Flag) {
+		if *claim == "comment" && (f.Name == "map" || f.Name == "status-field") {
+			ineffective = f.Name
+		}
 		projectSet = projectSet || f.Name == "project"
 		if (f.Name == "claim-login" || *claim == "comment" && f.Name == "assignee") && (strings.TrimSpace(f.Value.String()) == "" || strings.ContainsFunc(f.Value.String(), unicode.IsControl)) {
 			invalid = f.Name
 		}
 	})
+	if ineffective != "" {
+		return usagef("--%s is not supported with --claim=comment", ineffective)
+	}
+	if strings.TrimSpace(*label) == "" || strings.Contains(*label, ",") {
+		return usagef("--label must be one nonempty label")
+	}
 	if invalid != "" {
 		return usagef("--%s must be nonempty and contain no control characters", invalid)
 	}
@@ -58,5 +69,5 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*field) == "" {
 		return usagef("--status-field cannot be empty")
 	}
-	return a.projects.Publish(ctx, github.PublishOptions{Claim: *claim, ClaimLogin: strings.TrimSpace(*claimLogin), Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
+	return a.projects.Publish(ctx, github.PublishOptions{Label: *label, Claim: *claim, ClaimLogin: strings.TrimSpace(*claimLogin), Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
 }

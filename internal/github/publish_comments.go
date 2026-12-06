@@ -6,13 +6,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// Resolve legacy body refs against all issues, including closed issues needed for release.
+// commentIssueResolver holds one complete legacy-ref snapshot per publisher invocation.
+type commentIssueResolver struct {
+	loaded bool
+	issues []*projectIssue
+}
+
+// Resolve legacy body refs against labelled issues, including closed issues needed for release.
 func (g GH) resolveCommentIssue(ctx context.Context, options PublishOptions, ref string) (*projectIssue, error) {
+	return g.resolveCommentIssueCached(ctx, options, ref, &commentIssueResolver{})
+}
+
+func (g GH) resolveCommentIssueCached(ctx context.Context, options PublishOptions, ref string, cache *commentIssueResolver) (*projectIssue, error) {
 	if match := issueReference.FindStringSubmatch(ref); match != nil {
 		issue, err := g.resolveIssue(ctx, &projectBoard{}, ref, options.Repo)
 		if err != nil {
@@ -23,43 +34,53 @@ func (g GH) resolveCommentIssue(ctx context.Context, options PublishOptions, ref
 		}
 		return issue, nil
 	}
-	var issues []*projectIssue
-	if options.Repo != "" {
-		data, err := g.call(ctx, options.Repo, "api", "--paginate", "repos/"+options.Repo+"/issues?state=all&per_page=100")
-		if err != nil {
-			return nil, err
+	if !cache.loaded {
+		var issues []*projectIssue
+		if options.Repo != "" {
+			label := options.Label
+			if label == "" {
+				label = "metronome"
+			}
+			data, err := g.call(ctx, options.Repo, "api", "--paginate", "repos/"+options.Repo+"/issues?state=all&per_page=100&labels="+url.QueryEscape(label))
+			if err != nil {
+				return nil, err
+			}
+			entries, err := ParseIssues(data)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range entries {
+				if !includesFold(entry.Labels, label) {
+					continue
+				}
+				if entry.Number <= 0 {
+					return nil, fmt.Errorf("invalid source issue number")
+				}
+				issues = append(issues, &projectIssue{Repo: options.Repo, Number: entry.Number, Body: entry.Body})
+			}
+		} else if options.Project.Owner != "" {
+			var err error
+			issues, err = g.commentProjectIssues(ctx, options.Project)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, fmt.Errorf("%s: legacy ref requires a project or a repository-scoped stored pair", ref)
 		}
-		entries, err := ParseIssues(data)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			issues = append(issues, &projectIssue{Repo: options.Repo, Number: entry.Number, Body: entry.Body})
-		}
-	} else if options.Project.Owner != "" {
-		var err error
-		issues, err = g.commentProjectIssues(ctx, options.Project)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, fmt.Errorf("%s: legacy ref requires a project or a repository-scoped stored pair", ref)
+		cache.issues, cache.loaded = issues, true
 	}
 	var found *projectIssue
-	for _, issue := range issues {
+	for _, issue := range cache.issues {
 		if bodyRef(issue.Body) != ref {
 			continue
 		}
 		if found != nil {
-			return nil, fmt.Errorf("%s: ambiguous source issue", ref)
+			return nil, nil
 		}
 		if issue.Number <= 0 {
 			return nil, fmt.Errorf("%s: invalid source issue number", ref)
 		}
 		found = issue
-	}
-	if found == nil {
-		return nil, fmt.Errorf("%s: no unique source issue", ref)
 	}
 	return found, nil
 }
@@ -184,8 +205,16 @@ func (g GH) publishClaimComment(ctx context.Context, options PublishOptions, iss
 		return nil
 	}
 	body := "/metronome " + command + " " + options.Instance
-	if _, err := g.call(ctx, issue.Repo, "api", issue.endpoint()+"/comments", "-f", "body="+body); err != nil {
+	data, err := g.call(ctx, issue.Repo, "api", issue.endpoint()+"/comments", "-f", "body="+body)
+	if err != nil {
 		return err
+	}
+	var posted struct{ User struct{ Login string } }
+	if err := json.Unmarshal(data, &posted); err != nil || strings.TrimSpace(posted.User.Login) == "" {
+		return fmt.Errorf("claim comment author could not be verified (expected %q); publishing credentials must match --claim-login/--assignee; correct credentials and any wrongly authored held claim before retry", login)
+	}
+	if !strings.EqualFold(posted.User.Login, login) {
+		return fmt.Errorf("claim comment author %q differs from expected %q; publishing credentials must match --claim-login/--assignee; correct credentials and any wrongly authored held claim before retry", posted.User.Login, login)
 	}
 	updated := make([]CommentClaim, 0, len(claims)+1)
 	for _, claim := range claims {

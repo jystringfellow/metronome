@@ -541,7 +541,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 				resolved.PublishTarget = resolved.Target
 			}
 			resolved.PublishTarget += " claims=comment"
-			resolved.Publish = []string{"github", "publish", "--claim=comment", "--instance=" + c.Instance}
+			resolved.Publish = []string{"github", "publish", "--claim=comment", "--instance=" + c.Instance, "--label=" + label}
 			resolved.Publish = optionalFlag(resolved.Publish, "project", project)
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
 			resolved.Publish = optionalFlag(resolved.Publish, "claim-login", c.ClaimLogin)

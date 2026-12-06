@@ -70,9 +70,22 @@ func TestPairedCommentClaimsAcrossRounds(t *testing.T) {
 							commands = append(commands, body)
 						}
 						comments = append(comments, map[string]any{"id": len(comments) + 1, "body": body, "user": map[string]string{"login": author}})
-						return []byte(`{}`), nil
+						return json.Marshal(map[string]any{"user": map[string]string{"login": author}})
 					case args[1] == "--paginate" && strings.HasPrefix(args[2], "repos/acme/app/issues?"):
-						return json.Marshal([]map[string]any{{"number": 1, "title": "Example", "body": "Metronome: MET-1", "comments": len(comments)}})
+						issues := []map[string]any{{"number": 1, "title": "Example", "body": "Metronome: MET-1", "labels": []map[string]string{{"name": "metronome"}}, "comments": len(comments)}}
+						if strings.Contains(args[2], "state=all") {
+							if !strings.HasSuffix(args[2], "&labels=metronome") {
+								t.Fatal(args)
+							}
+							// Outside-label duplicates never interfere. Exercise both a missing ref and a labelled ambiguity.
+							issues = append(issues, map[string]any{"number": 2, "body": "Metronome: MET-1", "state": "closed"})
+							if project {
+								for _, number := range []int{3, 4} {
+									issues = append(issues, map[string]any{"number": number, "body": "Metronome: UNRESOLVED", "labels": []map[string]string{{"name": "metronome"}}})
+								}
+							}
+						}
+						return json.Marshal(issues)
 					case args[1] == "graphql" && strings.Contains(strings.Join(args, " "), "closedByPullRequestsReferences"):
 						return []byte(noLinkedIssues), nil
 					case args[1] == "graphql" && strings.Contains(strings.Join(args, " "), "ProjectV2ItemFieldNumberValue"):
@@ -94,11 +107,16 @@ func TestPairedCommentClaimsAcrossRounds(t *testing.T) {
 					}
 					return req.Items
 				}
-				ok(engine.IntakeSource(t.Context(), "operator", "", "default", "incoming", read(resolved.Intake.Command)))
+				items := append(read(resolved.Intake.Command), flow.BacklogItem{Ref: "UNRESOLVED", Title: "Other work", Owner: "pat"})
+				ok(engine.IntakeSource(t.Context(), "operator", "", "default", "incoming", items))
+				ok(engine.StartPlan(t.Context(), "pat", "", "default", "I2"))
+				ok(engine.ProposePlan(t.Context(), "planner", "", "I2", []flow.SliceSpec{{Title: "Other work", Repo: "acme/app"}}, ""))
+				ok(engine.ApprovePlan(t.Context(), "pat", "", "I2", intp(1)))
 				ok(engine.StartPlan(t.Context(), "pat", "", "default", "I1"))
 				specs := []flow.SliceSpec{{Title: "First", Repo: "acme/app"}, {Title: "Second", Repo: "acme/app"}}
 				ok(engine.ProposePlan(t.Context(), "planner", "", "I1", specs, ""))
 				ok(engine.ApprovePlan(t.Context(), "pat", "", "I1", intp(1)))
+				skippedUnresolved := false
 				round := func() []flow.Transition {
 					t.Helper()
 					batch, err := engine.SourcePublisherBatch(t.Context(), "default", "incoming", 100)
@@ -128,6 +146,9 @@ func TestPairedCommentClaimsAcrossRounds(t *testing.T) {
 					if code := cli.RunWithDeps(t.Context(), resolved.Publish, io.Discard, &notes, cli.Deps{Projects: gh, Stdin: &input}); code != 0 {
 						t.Fatal(code, notes.String())
 					}
+					if strings.Contains(notes.String(), "UNRESOLVED: no unique source issue; skipped") {
+						skippedUnresolved = true
+					}
 					state, err = os.ReadFile(statePath)
 					if err != nil {
 						t.Fatal(err)
@@ -147,9 +168,12 @@ func TestPairedCommentClaimsAcrossRounds(t *testing.T) {
 					}
 					return c
 				}
+				unresolved := claim("I2.1")
+				// End the unresolved run before claiming the valid work; its release must also be acknowledged.
+				e.ok("runner", "drop", unresolved.RunID)
 				first, second := claim("I1.1"), claim("I1.2")
 				round()
-				if !slices.Equal(commands, []string{"/metronome claim a"}) {
+				if !skippedUnresolved || !slices.Equal(commands, []string{"/metronome claim a"}) {
 					t.Fatal(commands)
 				}
 				if own := read(resolved.Intake.Command); len(own) != 1 || own[0].ClaimedBy != "" {
@@ -200,6 +224,37 @@ func TestPairedCommentClaimsAcrossRounds(t *testing.T) {
 				round()
 				if !slices.Equal(commands, []string{"/metronome claim a", "/metronome unclaim a", "/metronome claim a", "/metronome unclaim a"}) {
 					t.Fatal(commands)
+				}
+
+				// Foreign comment volume stays bounded through intake, shelving evidence and state.
+				for i := 0; i < 100; i++ {
+					comments = append(comments, map[string]any{"id": len(comments) + 1, "body": fmt.Sprintf("/metronome claim foreign-%03d", i), "user": map[string]string{"login": "other"}})
+				}
+				foreign := read(otherArgs)
+				want := "foreign-000,foreign-001,foreign-002,foreign-003,foreign-004,+95 more"
+				if len(foreign) != 1 || foreign[0].ClaimedBy != want {
+					t.Fatal(foreign)
+				}
+				client := api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: other.http}
+				var result flow.Result
+				if err := client.Post(t.Context(), "/v1/backlog/intake", "", api.IntakeRequest{Workstream: "default", Items: &foreign}, &result); err != nil {
+					t.Fatal(err)
+				}
+				shelved := false
+				for _, event := range result.Events {
+					if event.Type == flow.EvItemShelved {
+						var payload struct {
+							ClaimedBy string `json:"claimed_by"`
+						}
+						if err := json.Unmarshal(event.Data, &payload); err != nil || payload.ClaimedBy != want {
+							t.Fatal(payload, err)
+						}
+						shelved = true
+					}
+				}
+				board := other.board()
+				if !shelved || len(board.Items) != 1 || board.Items[0].Status != flow.ItemShelved || board.Items[0].ClaimedBy != want {
+					t.Fatal(result, board)
 				}
 			})
 		}

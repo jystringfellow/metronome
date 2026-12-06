@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -37,7 +38,7 @@ func TestPublishCommentLifecycle(t *testing.T) {
 					body := strings.TrimPrefix(args[3], "body=")
 					posted = append(posted, body)
 					comments = append(comments, map[string]any{"id": len(comments) + 1, "body": body, "user": map[string]string{"login": "pat"}})
-					return []byte(`{}`), nil
+					return []byte(`{"user":{"login":"pat"}}`), nil
 				default:
 					t.Fatalf("unexpected gh call (comment mode must not mutate issue/project): %q", args)
 					return nil, nil
@@ -81,25 +82,25 @@ func TestPublishCommentLifecycle(t *testing.T) {
 func TestCommentPublisherLegacyRefs(t *testing.T) {
 	for _, tc := range []struct {
 		data, ref, repo string
-		want            bool
+		want, wantErr   bool
 	}{
-		{`[{"number":1,"body":"Metronome: MET-1"}]`, "MET-1", "acme/app", true},
-		{`[{"number":1,"body":"Metronome: MET-1"}][{"number":2,"body":"Metronome: MET-1"}]`, "MET-1", "acme/app", false},
-		{`[{"number":1,"body":"Metronome: MET-2"}]`, "MET-1", "acme/app", false},
-		{`[{"number":1,"body":"Metronome: MET-1","pull_request":{}}]`, "MET-1", "acme/app", false},
-		{`null`, "MET-1", "acme/app", false},
-		{`[]`, "MET-1", "", false},
-		{`[]`, "other/app#1", "acme/app", false},
+		{`[{"number":1,"body":"Metronome: MET-1","labels":[{"name":"metronome"}]}]`, "MET-1", "acme/app", true, false},
+		{`[{"number":1,"body":"Metronome: MET-1","labels":[{"name":"metronome"}]}][{"number":2,"body":"Metronome: MET-1","labels":[{"name":"metronome"}]}]`, "MET-1", "acme/app", false, false},
+		{`[{"number":1,"body":"Metronome: MET-2"}]`, "MET-1", "acme/app", false, false},
+		{`[{"number":1,"body":"Metronome: MET-1","pull_request":{}}]`, "MET-1", "acme/app", false, false},
+		{`null`, "MET-1", "acme/app", false, true},
+		{`[]`, "MET-1", "", false, true},
+		{`[]`, "other/app#1", "acme/app", false, true},
 	} {
 		t.Run(tc.data+tc.ref+tc.repo, func(t *testing.T) {
 			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
-				if !slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues?state=all&per_page=100"}) {
+				if !slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues?state=all&per_page=100&labels=metronome"}) {
 					t.Fatal(args)
 				}
 				return []byte(tc.data), nil
 			}}
 			issue, err := gh.resolveCommentIssue(t.Context(), PublishOptions{Repo: tc.repo}, tc.ref)
-			if (err == nil) != tc.want || tc.want && (issue == nil || issue.Number != 1) {
+			if (err != nil) != tc.wantErr || (issue != nil) != tc.want || tc.want && issue.Number != 1 {
 				t.Fatal(issue, err)
 			}
 		})
@@ -140,7 +141,7 @@ func TestCommentPublisherLoginAndBatchSnapshot(t *testing.T) {
 			return []byte(`[]`), nil
 		case args[1] == "repos/acme/app/issues/1/comments":
 			writes++
-			return nil, nil
+			return []byte(`{"user":{"login":"pat"}}`), nil
 		default:
 			t.Fatal(args)
 			return nil, nil
@@ -169,7 +170,7 @@ func TestCommentPublisherSkipsDirectPRAndContinues(t *testing.T) {
 		{args: []string{"api", "repos/acme/app/issues/12"}, response: `{"number":12,"state":"open","pull_request":{}}`},
 		{args: []string{"api", "repos/acme/app/issues/7"}, response: `{"number":7,"state":"open"}`},
 		{args: []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}, response: `[]`},
-		apiCall("repos/acme/app/issues/7/comments", "-f", "body=/metronome claim laptop-a"),
+		claimCommentCall("/metronome claim laptop-a"),
 	})
 	var notes bytes.Buffer
 	if err := gh.Publish(t.Context(), options, strings.NewReader(direct+issue), io.Discard, &notes); err != nil {
@@ -213,7 +214,7 @@ func TestCommentPublisherPersistedRetry(t *testing.T) {
 			const record = `{"seq":11,"item_id":"I1","slice_id":"I1.1","ref":"acme/app#7","transition":"claimed","pr":{"repo":"acme/app","number":12}}`
 			issueRead := ghExchange{args: []string{"api", "repos/acme/app/issues/7"}, response: `{"number":7,"state":"open"}`}
 			claimRead := ghExchange{args: []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}, response: `[]`}
-			claimWrite := apiCall("repos/acme/app/issues/7/comments", "-f", "body=/metronome claim laptop-a")
+			claimWrite := claimCommentCall("/metronome claim laptop-a")
 			linkRead := ghExchange{args: []string{"api", "--paginate", "repos/acme/app/issues/7/comments"}, response: `[]`}
 			calls := []ghExchange{issueRead, claimRead}
 			switch failure {
@@ -269,7 +270,7 @@ func TestCommentPublisherRetryAfterStateSaveFailure(t *testing.T) {
 	options.Claim = "comment"
 	issueRead := ghExchange{args: []string{"api", "repos/acme/app/issues/7"}, response: `{"number":7,"state":"open"}`}
 	claimRead := ghExchange{args: []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}, response: `[]`}
-	gh, check := exchanges(t, []ghExchange{issueRead, claimRead, apiCall("repos/acme/app/issues/7/comments", "-f", "body=/metronome claim laptop-a")})
+	gh, check := exchanges(t, []ghExchange{issueRead, claimRead, claimCommentCall("/metronome claim laptop-a")})
 	run := gh.Run
 	gh.Run = func(ctx context.Context, args ...string) ([]byte, error) {
 		data, err := run(ctx, args...)
@@ -321,10 +322,198 @@ func TestCommentPublisherLaterPageRelease(t *testing.T) {
 	gh, check := exchanges(t, []ghExchange{
 		{args: []string{"api", "repos/acme/app/issues/7"}, response: `{"number":7,"state":"open"}`},
 		{args: []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}, response: string(first) + `[{"id":101,"body":"/metronome unclaim laptop-a","user":{"login":"PAT"}}]`},
-		apiCall("repos/acme/app/issues/7/comments", "-f", "body=/metronome claim laptop-a"),
+		claimCommentCall("/metronome claim laptop-a"),
 	})
 	if err := gh.Publish(t.Context(), options, strings.NewReader(claimedRecord), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	check()
+}
+
+func claimCommentCall(body string) ghExchange {
+	return ghExchange{args: []string{"api", "repos/acme/app/issues/7/comments", "-f", "body=" + body}, response: `{"user":{"login":"pat"}}`}
+}
+
+func TestCommentPublisherLabelledSnapshotAndSkips(t *testing.T) {
+	for _, label := range []string{"metronome", "work: ready & next"} {
+		t.Run(label, func(t *testing.T) {
+			options := publisherOptions(t)
+			options.Claim, options.Repo, options.Label = "comment", "acme/app", label
+			// The real closed issue still permits release. Unlabelled closed duplicates and PRs
+			// cannot poison it, while two labelled duplicates remain unresolved.
+			page := func(number int, ref string, labelled, pr bool) string {
+				entry := map[string]any{"number": number, "body": "Metronome: " + ref, "state": "closed"}
+				if labelled {
+					entry["labels"] = []map[string]string{{"name": label}}
+				}
+				if pr {
+					entry["pull_request"] = map[string]any{}
+				}
+				data, _ := json.Marshal([]any{entry})
+				return string(data)
+			}
+			data := page(7, "MET-1", true, false) + page(8, "MET-1", false, false) + page(9, "MET-1", true, true) + page(10, "DUP", true, false) + page(11, "DUP", true, false)
+			scans, writes := 0, 0
+			held := false
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch {
+				case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues?state=all&per_page=100&labels=" + url.QueryEscape(label)}):
+					scans++
+					return []byte(data), nil
+				case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}):
+					if held {
+						return []byte(`[{"id":1,"body":"/metronome claim laptop-a","user":{"login":"pat"}}]`), nil
+					}
+					return []byte(`[]`), nil
+				case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues/7/comments"}):
+					return []byte(`[]`), nil
+				case len(args) == 4 && args[1] == "repos/acme/app/issues/7/comments":
+					writes++
+					if strings.HasPrefix(args[3], "body=/metronome claim ") {
+						held = true
+					}
+					if strings.HasPrefix(args[3], "body=/metronome unclaim ") {
+						held = false
+					}
+					return []byte(`{"user":{"login":"pat"}}`), nil
+				default:
+					t.Fatalf("unexpected call: %q", args)
+					return nil, nil
+				}
+			}}
+			const input = `{"seq":1,"item_id":"I1","ref":"MISSING","transition":"claimed"}
+{"seq":2,"item_id":"I2","ref":"DUP","transition":"claim_released"}
+{"seq":3,"item_id":"I3","ref":"MET-1","transition":"claimed","pr":{"repo":"acme/app","number":12}}
+{"seq":4,"item_id":"I4","ref":"MISSING","transition":"ready"}
+{"seq":5,"item_id":"I5","ref":"MISSING","transition":"pr_open","pr":{"repo":"acme/app","number":13}}
+`
+			var notes bytes.Buffer
+			if err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, &notes); err != nil {
+				t.Fatal(err)
+			}
+			if scans != 1 || writes != 2 || strings.Count(notes.String(), "no unique source issue; skipped") != 3 {
+				t.Fatal(scans, writes, notes.String())
+			}
+			state, err := loadPublishState(options.StateFile)
+			if err != nil || state.Seq != 5 || !slices.Equal(state.Completed, []string{"I5//pr_open"}) {
+				t.Fatal(state, err)
+			}
+			if err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if scans != 1 || writes != 2 {
+				t.Fatal("replayed acknowledged records", scans, writes)
+			}
+			if err := gh.Publish(t.Context(), options, strings.NewReader(`{"seq":6,"item_id":"I3","ref":"MET-1","transition":"claim_released"}`), io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if scans != 2 || writes != 3 || held {
+				t.Fatal("fresh release snapshot", scans, writes, held)
+			}
+		})
+	}
+}
+
+func TestCommentPublisherEmptySnapshotAndReadFailures(t *testing.T) {
+	for _, tc := range []struct {
+		data    string
+		failure bool
+	}{
+		{`[]`, false}, {`null`, true}, {`[`, true}, {`[] [`, true},
+		{`[{"number":0,"labels":[{"name":"metronome"}]}]`, true},
+	} {
+		t.Run(tc.data, func(t *testing.T) {
+			options := publisherOptions(t)
+			options.Claim, options.Repo = "comment", "acme/app"
+			calls := 0
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) { calls++; return []byte(tc.data), nil }}
+			input := `{"seq":1,"item_id":"I1","ref":"missing","transition":"claimed"}` + "\n" + `{"seq":2,"item_id":"I2","ref":"also-missing","transition":"done"}`
+			err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, io.Discard)
+			if (err != nil) != tc.failure || calls != 1 {
+				t.Fatal(err, calls)
+			}
+			state, err := loadPublishState(options.StateFile)
+			if err != nil || tc.failure && state.Seq != 0 || !tc.failure && state.Seq != 2 {
+				t.Fatal(state, err)
+			}
+		})
+	}
+}
+
+func TestCommentPublisherVerifiesPostedAuthor(t *testing.T) {
+	for _, response := range []string{`{"user":{"login":"pat"}}`, `{"user":{"login":"PAT"}}`, `{"user":{"login":"example-app[bot]"}}`, `{"user":{}}`, `{}`, `null`, `invalid`} {
+		t.Run(response, func(t *testing.T) {
+			for _, release := range []bool{false, true} {
+				options := publisherOptions(t)
+				options.Claim = "comment"
+				record := claimedRecord
+				history := `[]`
+				body := "/metronome claim laptop-a"
+				if release {
+					record = `{"seq":1,"item_id":"I1","ref":"acme/app#7","transition":"done"}`
+					body = "/metronome unclaim laptop-a"
+					history = `[{"id":1,"body":"/metronome claim laptop-a","user":{"login":"pat"}}]`
+				}
+				issueRead := ghExchange{args: []string{"api", "repos/acme/app/issues/7"}, response: `{"number":7,"state":"open"}`}
+				claimRead := ghExchange{args: []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}, response: history}
+				write := claimCommentCall(body)
+				write.response = response
+				gh, check := exchanges(t, []ghExchange{issueRead, claimRead, write})
+				var out bytes.Buffer
+				err := gh.Publish(t.Context(), options, strings.NewReader(record), &out, io.Discard)
+				check()
+				valid := response == `{"user":{"login":"pat"}}` || response == `{"user":{"login":"PAT"}}`
+				state, stateErr := loadPublishState(options.StateFile)
+				if stateErr != nil || valid && (err != nil || state.Seq != 1) || !valid && (err == nil || state.Seq != 0 || out.Len() != 0) {
+					t.Fatal(err, state, stateErr, out.String())
+				}
+				if !valid {
+					if !strings.Contains(err.Error(), "publishing credentials must match --claim-login/--assignee") {
+						t.Fatal(err)
+					}
+					// After fixing credentials/identity and cleaning up the wrong author's command,
+					// the pending record can be retried and acknowledged.
+					gh, check = exchanges(t, []ghExchange{issueRead, claimRead, claimCommentCall(body)})
+					if err := gh.Publish(t.Context(), options, strings.NewReader(record), io.Discard, io.Discard); err != nil {
+						t.Fatal(err)
+					}
+					check()
+					state, err = loadPublishState(options.StateFile)
+					if err != nil || state.Seq != 1 {
+						t.Fatal(state, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCommentPublisherLegacyReadFailure(t *testing.T) {
+	options := publisherOptions(t)
+	options.Claim, options.Repo = "comment", "acme/app"
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		return []byte(`[]`), errors.New("later issue page failed")
+	}}
+	err := gh.Publish(t.Context(), options, strings.NewReader(`{"seq":1,"item_id":"I1","ref":"MET-1","transition":"claimed"}`), io.Discard, io.Discard)
+	state, stateErr := loadPublishState(options.StateFile)
+	if err == nil || !strings.Contains(err.Error(), "later issue page failed") || stateErr != nil || state.Seq != 0 {
+		t.Fatal(err, state, stateErr)
+	}
+}
+
+func TestCommentPublisherCachesProjectLegacyLookup(t *testing.T) {
+	calls := 0
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls++
+		if args[1] != "graphql" {
+			t.Fatal(args)
+		}
+		return []byte(`{"data":{"repositoryOwner":{"projectV2":{"items":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`), nil
+	}}
+	options := publisherOptions(t)
+	options.Claim = "comment"
+	input := `{"seq":1,"item_id":"I1","ref":"missing","transition":"claimed"}` + "\n" + `{"seq":2,"item_id":"I2","ref":"other","transition":"done"}`
+	if err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, io.Discard); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
 }

@@ -21,7 +21,7 @@ import (
 type PublishOptions struct {
 	commentClaims                        map[string][]CommentClaim
 	claimLogins                          map[string]string
-	Claim, ClaimLogin                    string
+	Claim, ClaimLogin, Label             string
 	Project                              Project
 	Repo                                 string
 	Field, Instance, Assignee, StateFile string
@@ -152,6 +152,14 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 	if options.Claim == "label" && (options.Project.Owner == "" || options.Project.Number <= 0) {
 		return fmt.Errorf("label claims require a project")
 	}
+	if options.Claim == "comment" {
+		if options.Label == "" {
+			options.Label = "metronome"
+		}
+		if strings.TrimSpace(options.Label) == "" || strings.Contains(options.Label, ",") {
+			return fmt.Errorf("label must be one nonempty label")
+		}
+	}
 	options.commentClaims = map[string][]CommentClaim{}
 	options.claimLogins = map[string]string{}
 	state, err := loadPublishState(options.StateFile)
@@ -183,6 +191,7 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 			options.Assignee = login
 		}
 	}
+	resolver := &commentIssueResolver{}
 	created := map[string]bool{}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -202,12 +211,13 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		if record.Seq > 0 && (record.Seq < state.Seq || record.Seq == state.Seq && slices.Contains(state.Completed, key)) {
 			continue
 		}
+		actionable := true
 		var issue *projectIssue
 		var err error
 		if options.Claim == "comment" {
-			actionable := record.Transition == "claimed" || record.Transition == "adopted" || record.Transition == "done" || record.Transition == "dropped" || record.Transition == flow.TransitionClaimReleased || record.PR != nil && record.PR.Number > 0
+			actionable = record.Transition == "claimed" || record.Transition == "adopted" || record.Transition == "done" || record.Transition == "dropped" || record.Transition == flow.TransitionClaimReleased || record.PR != nil && record.PR.Number > 0
 			if actionable {
-				issue, err = g.resolveCommentIssue(ctx, options, record.Ref)
+				issue, err = g.resolveCommentIssueCached(ctx, options, record.Ref, resolver)
 			}
 		} else {
 			issue, err = g.resolveIssue(ctx, &board, record.Ref, options.Repo)
@@ -218,6 +228,8 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		if issue == nil {
 			if options.Claim != "comment" {
 				fmt.Fprintf(notes, "%s: no unique project issue; skipped\n", record.Ref)
+			} else if actionable {
+				fmt.Fprintf(notes, "%s: no unique source issue; skipped\n", record.Ref)
 			}
 		} else if issue.IsPullRequest {
 			fmt.Fprintf(notes, "%s: pull request, not a source issue; skipped\n", record.Ref)

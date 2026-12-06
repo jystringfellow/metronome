@@ -246,24 +246,38 @@ assignee. Set the operator-bound GitHub profile `claim_login` to that exact bot 
 For standalone commands using App credentials, give the same bot login with `--claim-login` on both
 commands. Keep the App profile's required `assignee` for legacy label/assignment behavior.
 A foreign instance is reported as `claimed_by: a`; another author's same-instance claim is
-`a@AUTHOR`. These merge with label claims into a sorted, de-duplicated list. Comment claims do not
-assign issues, and an existing human assignee remains the owner.
+`a@AUTHOR`. These merge with label claims into a sorted, de-duplicated list. When comment claims
+participate, `claimed_by` shows at most five names followed by `,+N more` for omitted distinct names,
+within 512 bytes (long displayed names are truncated at a UTF-8 boundary with `…`). Every held claim
+still participates in deciding whether the issue is foreign. Label-only output is unchanged.
+Comment claims do not assign issues, and an existing human assignee remains the owner.
 
 Any GitHub account able to comment can advertise a claim. This cooperative convention grants no
 permission or approval and can be abused to suppress intake. To clear a held claim, the original author
-posts `/metronome unclaim INSTANCE`. A maintainer can remove an offending held claim comment;
-re-run intake to observe the resulting history. Removing only an unclaim can expose an older claim.
+posts `/metronome unclaim INSTANCE`. A maintainer can delete an offending held claim comment;
+hiding or minimizing it is not enough because the API still returns hidden comments. Re-run intake
+to observe the resulting history. Removing only an unclaim can expose an older claim.
 A person's unclaim cannot release an App's claim: run the publisher with that App's credentials and bot
 claim login, or have a maintainer remove the held command.
 
 Comment publishing reads live comments on every invocation, posts no duplicate held claim, and
 releases only its own author's claim on `done`, `dropped` or paired `claim_released`. It makes no
 label, assignment, project Status or close calls, and preserves distinct PR-link comments. Failed
-reads or writes leave the transition pending. If a comment was posted before a later failure, the
-retry reads live history and does not post that held claim again. Direct `OWNER/NAME#N` refs work
-without a project. Stored pairs also resolve legacy `Metronome: REF` lines across all repository
-issues, including closed issues for release. Missing or ambiguous refs
-fail the round; standalone opaque refs require a project or a repository-scoped stored pair.
+reads or writes leave the transition pending. A claim/unclaim POST must return a nonempty `user.login`
+matching the resolved claim identity, ignoring case. An unexpected or unreadable author fails the
+transition before success is recorded. The comment may already exist: correct publishing credentials
+or `--claim-login`/`--assignee` and clear any wrongly authored held claim before retrying.
+If a comment was posted before a later failure, the retry reads live history and does not post that
+held claim again. Direct `OWNER/NAME#N` refs work
+without a project. Stored pairs also resolve legacy `Metronome: REF` lines only among issues carrying
+the intake label (`--label`, default `metronome`), including closed labelled issues for release. A stored
+comment pair forwards its configured label to the publisher. The paginated issue list is read once per
+invocation and reused for that round. Missing or ambiguous legacy refs are skipped with a note and
+acknowledged so later records continue; an unresolved release leaves its external claim held and may
+need manual cleanup by the author or a maintainer. Real lookup/read/write failures, malformed data and
+cross-repository direct refs still fail the round. Standalone opaque refs require a project or a
+repository-scoped stored pair; project-only lookup uses project issues, without requiring Status.
+Explicit `--map` and `--status-field` flags are refused in comment mode because it never writes Status.
 Directly adopted PR refs without a backing issue are skipped with a note and do not block the cursor.
 
 An explicit `metronome drop RUN` produces `claim_released` only for the stored pair and only when
