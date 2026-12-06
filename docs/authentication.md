@@ -143,12 +143,10 @@ Roll out to staging first. To roll back, remove `auth.board_origin`, `auth.board
 `auth.trusted_proxies`, restart, and verify `/v1/session/*` returns `404` and the board and CLI still
 use the configured read mode, with no browser sign-in or actions.
 
-### Redirect sign-in (backend only)
+### Redirect sign-in
 
 `auth.board_client_id` and `auth.board_auto_sign_in` add a same-tab browser sign-in: an authorization code
-flow with PKCE (S256) for a public client. They are backend only until the board UI uses them, so
-setting them today switches the sign-in API without a board button that drives it. Both are
-instance-file only, with no serve flags.
+flow with PKCE (S256) for a public client. Both are instance-file only, with no serve flags.
 
 Register a separate public client at the issuer for the board, with PKCE S256, no client secret, the
 redirect URI `<board_origin>/v1/session/callback` exactly, and the `openid` scope. Set its ID as
@@ -185,6 +183,25 @@ API access tokens do not include the board client in `aud` before enabling it.
 Pending flows and sessions live in one replica's memory: run one replica, or route `/v1/session/start`
 and `/v1/session/callback` for a browser to the same replica. Forward `Cookie` unchanged on the
 callback and keep its query string intact.
+
+On the board, Sign in then takes the browser to the issuer in the same tab and brings it back to the page
+and query it started from, signed in. The button stays disabled as "Signing in…" while the browser leaves,
+and no device code is shown. Until the board has read `/v1/auth/config` it does not know the sign-in mode:
+Sign in waits for that read, retries it if it failed, and shows a retryable error rather than guessing.
+
+With `board_auto_sign_in: true`, opening the board signed out tries a silent sign-in once. If the issuer
+session is live and the person is an operator or workstream owner, the board signs in without a click;
+otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
+with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
+signed out or that its session expired or was revoked, so that tab does not try again, even after a
+reload. A new tab starts fresh. If the browser refuses `sessionStorage`, the tab never tries.
+
+With `cli_token: id_token`, a board session ends when the ID token expires, so an issuer with short-lived
+ID tokens gives short board sessions.
+
+> **Warning:** board Sign out ends the Metronome session only. The issuer session stays alive, so with
+> `board_auto_sign_in` a new tab signs the same person in again without asking. Do not enable
+> `board_auto_sign_in` where people share a device or browser profile.
 
 To roll back to device sign-in, remove `auth.board_auto_sign_in` and `auth.board_client_id`, keep or add
 `auth.client_id`, restart, and check that `/v1/auth/config` reports `"board_sign_in": "device"` and that

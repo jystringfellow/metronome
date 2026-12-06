@@ -41,13 +41,44 @@ type browserPost struct {
 	browserRequest
 	Key, Marker, Origin, Body, Pending string
 	Authorization, Actor               bool
+	// Session is the metronome-session cookie the POST carried, and Redirect the names of its
+	// metronome-redirect-* cookies.
+	Session  string
+	Redirect []string
+}
+
+// browserCallback is one GET of the redirect sign-in callback, with the cookies it carried.
+type browserCallback struct {
+	Status            int
+	Location, Session string
+	Redirect          []string
 }
 
 type boardRequests struct {
-	mu       sync.Mutex
-	entries  []browserRequest
-	identity *api.Identity
-	posts    []browserPost
+	mu        sync.Mutex
+	entries   []browserRequest
+	identity  *api.Identity
+	posts     []browserPost
+	callbacks []browserCallback
+}
+
+func (requests *boardRequests) apiCallbacks() []browserCallback {
+	requests.mu.Lock()
+	defer requests.mu.Unlock()
+	return append([]browserCallback(nil), requests.callbacks...)
+}
+
+// boardCookies returns the session cookie value and the redirect cookie names a request carried.
+func boardCookies(r *http.Request) (session string, redirect []string) {
+	for _, cookie := range r.Cookies() {
+		switch {
+		case strings.HasSuffix(cookie.Name, "metronome-session"):
+			session = cookie.Value
+		case strings.Contains(cookie.Name, "metronome-redirect-"):
+			redirect = append(redirect, cookie.Name)
+		}
+	}
+	return session, redirect
 }
 
 func (requests *boardRequests) apiReads() []browserRequest {
@@ -77,6 +108,8 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 			(path == "/v1/whoami" || path == "/v1/board" || path == "/v1/auth/config") && r.URL.RawQuery == "" ||
 			len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" && boardProposalPath.MatchString(path) ||
 			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
+		callback := len(sessionRequests) > 0 && sessionRequests[0] && path == sessionCallback && r.Method == http.MethodGet
+		allowed = allowed || callback
 		post := r.Method == http.MethodPost && len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" &&
 			(path == sessionStart || path == sessionPoll || path == sessionSignOut || boardActionPath.MatchString(path))
 		if !(allowed && r.Method == http.MethodGet) && !post {
@@ -101,7 +134,11 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 		handler.ServeHTTP(response, r)
 		requests.mu.Lock()
 		entry := browserRequest{path, response.Code}
-		if post {
+		session, redirect := boardCookies(r)
+		if callback {
+			requests.callbacks = append(requests.callbacks, browserCallback{Status: response.Code,
+				Location: response.Header().Get("Location"), Session: session, Redirect: redirect})
+		} else if post {
 			var pending string
 			for _, cookie := range r.Cookies() {
 				if strings.HasSuffix(cookie.Name, "metronome-pending") {
@@ -110,7 +147,7 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 			}
 			requests.posts = append(requests.posts, browserPost{browserRequest: entry, Key: r.Header.Get(api.HeaderRequestID),
 				Marker: r.Header.Get("X-Metronome-Board"), Origin: r.Header.Get("Origin"), Authorization: len(r.Header.Values("Authorization")) > 0,
-				Actor: len(r.Header.Values(api.HeaderActor)) > 0, Body: string(body), Pending: pending})
+				Actor: len(r.Header.Values(api.HeaderActor)) > 0, Body: string(body), Pending: pending, Session: session, Redirect: redirect})
 		} else {
 			requests.entries = append(requests.entries, entry)
 		}

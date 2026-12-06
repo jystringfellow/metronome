@@ -217,7 +217,7 @@ bearer command. Rehearse rollback by removing `config.auth.board_origin`, `confi
 and `config.auth.trusted_proxies` and redeploying: `/v1/session/*` must return `404` and the board and
 CLI must load as before. Enable production only after staging and review gates pass.
 
-For [redirect sign-in](authentication.md#redirect-sign-in-backend-only), also set
+For [redirect sign-in](authentication.md#redirect-sign-in), also set
 `config.auth.board_client_id` (and optionally `config.auth.board_auto_sign_in`), and register
 `<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
 with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected
