@@ -688,7 +688,9 @@ and the text brief never show page-two text.
 When `history.review_pages_live` is true, start at `review_page=3` using the same endpoint or MCP tool.
 Each live page reads the run's PR from GitHub, returns up to 100 entries with at most 8 KiB of text each,
 and reports `history.review_pages` from that read. Entries already on the stored pages do not repeat.
-Live feedback uses the claim's review settings and rework-time cutoff. An unresolved thread's first
+Live feedback uses the review settings in force at claim, persisted on the claim event, and the rework-time cutoff.
+Legacy claims without recorded settings retain the previous replay behavior: inherited fields may resolve from
+current startup defaults. An unresolved thread's first
 counted comment must be at or before the rework event; it can predate the time the PR was first seen.
 Conversation comments and review bodies must also be after the PR was first seen. Comments added after
 rework do not affect live entries' text or ranking. Commands recorded between rework and claim can
@@ -728,8 +730,10 @@ Unreported page-one entries receive a note that the run did not report on them; 
 entries get no reply. If the submitted head is unchanged, the poller posts pending replies as unaddressed with the
 reason that the run pushed no new commit, and resolves no threads.
 Deleted threads are recorded as unavailable without blocking replies to remaining comments.
-Missing, duplicate, or out-of-brief comment IDs leave the claim open and record no replies. Correct the
-IDs and retry `metronome submit RUN --branch BRANCH --replies FILE` before the lease expires.
+Missing, duplicate, or out-of-brief comment IDs leave the claim open and record no replies.
+Unknown-ID errors list the first 20 unknown IDs in submission order, with each rendered quoted token capped
+at 100 bytes including escaping and quotes, followed by the remaining count if any.
+Correct the IDs and retry `metronome submit RUN --branch BRANCH --replies FILE` before the lease expires.
 For `metronome submit` and `metronome run`, malformed JSON or an invalid note or reason still submits the
 branch without replies and exits 1. MCP `submit_work` fails and leaves the run open on an invalid note or reason.
 The remote status script can write the same file before returning success.

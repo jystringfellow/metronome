@@ -15,6 +15,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type liveReviewSource struct {
@@ -214,7 +215,11 @@ func TestLiveReviewEligibilityAndMovement(t *testing.T) {
 
 func seedLiveReplyRun(t *testing.T, omitted int) (*commandPoll, flow.Claim, *liveReviewSource) {
 	t.Helper()
-	test := newCommandPoll(t, true)
+	return seedLiveReplyRunWithTest(t, omitted, newCommandPoll(t, true))
+}
+
+func seedLiveReplyRunWithTest(t *testing.T, omitted int, test *commandPoll) (*commandPoll, flow.Claim, *liveReviewSource) {
+	t.Helper()
 	test.clock = test.clock.Add(time.Minute)
 	comment := liveReviewEntry("live-comment", test.clock)
 	test.reviews.activity.Threads = []github.Thread{{ID: "live-thread", Path: "app.go", Line: 17, Comments: []github.Comment{comment}}}
@@ -223,6 +228,90 @@ func seedLiveReplyRun(t *testing.T, omitted int) (*commandPoll, flow.Claim, *liv
 		[]flow.ReviewComment{{Kind: "conversation", ID: "page-one", URL: "https://example.com/page-one"}},
 		flow.ReviewOverflow{Entries: []flow.ReviewComment{{Kind: "conversation", ID: "page-two", URL: "https://example.com/page-two"}}, Omitted: omitted}))
 	return test, test.claim(), &liveReviewSource{fakeReviews: test.reviews, permissions: map[string]int{}}
+}
+
+func TestLiveReviewSettingsRestart(t *testing.T) {
+	storage := store.NewMemory()
+	bots := []string{"example-bot"}
+	test, run, source := seedLiveReplyRunWithTest(t, 1, newCommandPollWithStore(t, true, flow.PartialReviewSettings{TrustedBots: &bots}, storage))
+	bot := liveReviewEntry("bot-entry", test.clock)
+	bot.Author = github.Author{Login: "example-bot[bot]", Bot: true}
+	source.activity.Conversation = append(source.activity.Conversation, bot)
+	reader := github.LiveReviews{Source: source}
+	check := func(engine *flow.Engine, inherited bool) {
+		t.Helper()
+		var scope flow.ReviewScope
+		var settings flow.ReviewSettings
+		engine.View(func(state *flow.State) {
+			scope, _ = state.Runs[run.RunID].History.ReviewScope()
+			settings = state.Workstreams["default"].ReviewSettings()
+		})
+		if slices.Contains(settings.TrustedBots, bots[0]) != inherited {
+			t.Fatal("unexpected inherited settings")
+		}
+		entries, err := reader.LiveReviewEntries(t.Context(), scope)
+		if err != nil || !slices.Contains(liveReviewIDs(entries), bot.ID) {
+			t.Fatalf("frozen bot entry missing: %v %v", entries, err)
+		}
+		scope.Settings = settings
+		entries, err = reader.LiveReviewEntries(t.Context(), scope)
+		if err != nil || slices.Contains(liveReviewIDs(entries), bot.ID) != inherited {
+			t.Fatalf("control read: %v %v", entries, err)
+		}
+	}
+	check(test.engine, true)
+	events, err := storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Type != flow.EvSliceClaimed {
+			continue
+		}
+		var payload struct {
+			RunID          string               `json:"run_id"`
+			ReviewSettings *flow.ReviewSettings `json:"review_settings"`
+		}
+		if err := json.Unmarshal(event.Data, &payload); err != nil || (payload.ReviewSettings != nil) != (payload.RunID == run.RunID) {
+			t.Fatalf("unexpected claim snapshot: %s (%v)", event.Data, err)
+		}
+	}
+	engine, err := flow.NewEngine(t.Context(), operatedConfig(), storage, func() time.Time { return test.clock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(engine, false)
+}
+
+func TestLiveSubmitUnknownIDBound(t *testing.T) {
+	test, run, source := seedLiveReplyRun(t, 1)
+	request := api.SubmitRequest{Branch: "metronome/I1.1"}
+	var tokens []string
+	for index := 0; index < 500; index++ {
+		prefix := fmt.Sprintf("%03d-", index)
+		tail, retained := strings.Repeat("界", 100), strings.Repeat("界", 31)
+		if index%2 == 0 {
+			tail, retained = strings.Repeat("\"\\", 100), strings.Repeat("\"\\", 23)+"\""
+		}
+		request.Replies = append(request.Replies, flow.ReviewReply{Comment: prefix + tail, Note: "Added tests"})
+		if index < 20 {
+			tokens = append(tokens, fmt.Sprintf("%q", prefix+retained))
+		}
+	}
+	seq, reads := test.engine.LastSeq(), source.activityCalls
+	client := liveReviewClient(test, github.LiveReviews{Source: source})
+	var result flow.Result
+	err := client.Post(t.Context(), "/v1/runs/"+run.RunID+"/submit", "submit-many", request, &result)
+	want := "reply does not name a brief comment: " + strings.Join(tokens, ", ") + " and 480 more"
+	requireLiveStatus(t, err, http.StatusBadRequest, want)
+	if flow.CodeOf(err) != flow.CodeInvalid || err.Error() != "invalid: "+want || test.engine.LastSeq() != seq || source.activityCalls != reads+1 || source.repo != test.snap.Repo || source.number != test.snap.Number {
+		t.Fatalf("unexpected submit result: %v", err)
+	}
+	test.engine.View(func(state *flow.State) {
+		if state.Runs[run.RunID].Closed || len(state.Slices["I1.1"].PendingReplies) != 0 || state.Slices["I1.1"].Status != flow.SliceRunning {
+			t.Fatal("rejected submit changed run state")
+		}
+	})
 }
 
 func TestLiveReviewReadFailuresAndGate(t *testing.T) {

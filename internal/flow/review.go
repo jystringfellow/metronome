@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -107,13 +108,29 @@ func ValidateReplyIDs(replies []ReviewReply, pages ...[]ReviewComment) error {
 		}
 	}
 	var unknown []string
+	count := 0
 	for _, reply := range replies {
 		if !known[reply.Comment] {
-			unknown = append(unknown, reply.Comment)
+			count++
+			if len(unknown) < 20 {
+				end := 0
+				for end < len(reply.Comment) {
+					_, size := utf8.DecodeRuneInString(reply.Comment[end:])
+					if len(strconv.Quote(reply.Comment[:end+size])) > 100 {
+						break
+					}
+					end += size
+				}
+				unknown = append(unknown, strconv.Quote(reply.Comment[:end]))
+			}
 		}
 	}
-	if len(unknown) != 0 {
-		return fail(CodeInvalid, "reply does not name a brief comment: %q", unknown)
+	if count != 0 {
+		message := strings.Join(unknown, ", ")
+		if count > len(unknown) {
+			message += " and " + strconv.Itoa(count-len(unknown)) + " more"
+		}
+		return fail(CodeInvalid, "reply does not name a brief comment: %s", message)
 	}
 	return nil
 }
