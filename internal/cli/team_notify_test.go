@@ -85,6 +85,11 @@ func TestTeamRouteHelperProcess(t *testing.T) {
 	encoded, err := json.Marshal(attempt)
 	check(err)
 	check(os.WriteFile(filepath.Join(dir, "route-attempt"), encoded, 0600))
+	log, err := os.OpenFile(filepath.Join(dir, "route-attempts"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	check(err)
+	_, err = log.Write(append(encoded, '\n'))
+	check(err)
+	check(log.Close())
 	mode, err := os.ReadFile(filepath.Join(dir, "route-mode"))
 	check(err)
 	fmt.Fprintln(os.Stderr, testRouteChannel, testRouteMention)
@@ -213,6 +218,34 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 		ids = append(ids, notice.ID)
 	}
 	switch string(mode) {
+	case "outcomes-v1", "outcomes-v2":
+		data, err := os.ReadFile(filepath.Join(dir, "delivery-outcomes"))
+		check(err)
+		var outcomes map[string]map[string]any
+		check(json.Unmarshal(data, &outcomes))
+		entries := make([]any, 0, len(ids))
+		for _, notice := range attempt.Notices {
+			outcome := outcomes[notice.PR+"|"+notice.Team+"|"+notice.Stage]
+			if outcome == nil {
+				outcome = outcomes[notice.PR]
+			}
+			if outcome != nil {
+				outcome["id"] = notice.ID
+				entries = append(entries, outcome)
+			} else if string(mode) == "outcomes-v2" {
+				entries = append(entries, map[string]string{"id": notice.ID, "thread": "example-thread"})
+			} else {
+				entries = append(entries, notice.ID)
+			}
+		}
+		check(json.NewEncoder(os.Stdout).Encode(map[string]any{"delivered": entries}))
+		os.Exit(0)
+	case "report":
+		body, err := os.ReadFile(filepath.Join(dir, "delivery-output"))
+		check(err)
+		_, err = os.Stdout.Write(body)
+		check(err)
+		os.Exit(0)
 	case "deduplicate":
 		ledger := filepath.Join(dir, "delivered")
 		var delivered []string

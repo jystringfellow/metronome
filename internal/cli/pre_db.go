@@ -226,8 +226,13 @@ func checkConnectorSecrets(cfg instance.Config, getenv func(string) string, issu
 				issues.Add(validation.Path(path, "token_envs", tokenIndex), fmt.Errorf("referenced environment variable is unset or blank"))
 			}
 		}
-		if profile.TokenEnv != "" && strings.TrimSpace(getenv(profile.TokenEnv)) == "" {
-			issues.Add(path+".token_env", fmt.Errorf("referenced environment variable is unset or blank"))
+		if profile.TokenEnv != "" {
+			value := getenv(profile.TokenEnv)
+			if strings.TrimSpace(value) == "" {
+				issues.Add(path+".token_env", fmt.Errorf("referenced environment variable is unset or blank"))
+			} else if profile.Kind == "notion" && len(value) < minSecretLength {
+				issues.Add(path+".token_env", errShortNotionBearer)
+			}
 		}
 	}
 }

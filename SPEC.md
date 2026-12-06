@@ -378,7 +378,8 @@ pills and slices and asks as inset bordered list cards.
   just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
   from unrelated intake commands hosted by `serve`. In both `serve` and `config check`, loop policy refuses
   values containing a configured nonblank Notion bearer of any length. At runtime, Notion loops require a
-  nonblank bearer of at least eight bytes.
+  nonblank bearer of at least eight bytes. `config check` rejects shorter configured bearers with a
+  fixed readable diagnostic, independent of short-bearer masking in runtime health.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
   restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
@@ -739,8 +740,9 @@ Humans are a flag and an inbox, not a stage.
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
   with one to ten distinct teams, each with its own identity cutoff and configured stages, or an
-  explicit unroutable reason (1–256 UTF-8 bytes without surrounding whitespace, control characters,
-  Unicode line separators or run tokens). `routes` remains required even when empty. An explicit
+  explicit unroutable reason, or a temporary gap/retry outcome described below. Durable unroutable
+  reasons must be 1–256 UTF-8 bytes without surrounding whitespace, control characters,
+  Unicode line separators or run tokens. `routes` remains required even when empty. An explicit
   unroutable outcome records zero teams. A report that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
   marker or cursor state. The durable `pr_routed` fact stores the PR, revision pair and eligible
   team names or an optional unroutable reason; a matching marker without an owed reached stage avoids the files read and lookup.
@@ -770,6 +772,34 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
   when an undurable receipt causes the same ID to be reissued after restart.
+  Revision to #203's fail-closed rule: team route and delivery reports may explicitly mark individual
+  entries as `gap: {reason}` or `retry: {reason}` after the entire report validates. Other entries
+  continue; malformed or incomplete unmarked reports still fail closed atomically. Route omissions
+  request fallback; delivery reports must cover every issued ID exactly once. Outcomes cannot mix
+  with destination or thread fields, or with durable `unroutable`. Different PR entries may mix
+  teams, durable unroutable, temporary gap and retry outcomes in one report; only durable outcomes
+  write routing markers. The durable unroutable preview remains independent of gap expiry.
+  Reasons are strict safe-to-display, trimmed UTF-8 strings of
+  1–256 bytes without controls. Adapters must not include secrets, paths, destinations or raw output.
+  Repo gaps suppress fallback for 24 hours (TTL only). PR route and notice-scoped delivery gaps
+  expire after 24 hours or a valid live read proving a different nonempty valid head. A notice gap
+  does not suppress another eligible stage/team. In path mode explicit PR entries precede fresh
+  repo entries, stored repo gaps, then file fallback; a later omission does not erase a repo gap.
+  Explicit retries receive three further opportunities before promotion to a gap with the last
+  reason. Resolved repo retries drain independently of fresh paging; delivery retries retain their
+  counters through temporary route loss, retiring on eligibility loss or the 24-hour retention cap.
+  Retained carry is validated in bounded requests and filtered by routing before candidate caps.
+  Ordinary failure carry retains per-PR attempts across other repos' drains; unvisited keys spend
+  no retry. Intentional route omissions resolve retry state, and transient read skips retain
+  explicit PR-route retries.
+  Only delivered receipts are recorded, and pending recovery retains exact delivered receipts
+  separately from retries. An all-gap/retry page advances fresh progress without failing the round.
+  Gaps and retry state are in memory, cleared on restart, without new flow events. Structured
+  `LoopStatus.Gaps` on `GET /v1/board` is authoritative across loop states, with live-clock snapshot
+  expiry even when stopped. Healthy summaries add only a bounded sanitized preview; the structured
+  list is sorted and capped at 100 without discarding suppression state. Both gap reasons and
+  summaries mask captured configured connector secrets, including short and file-supplied bearers.
+  Full secrets and token patterns are masked before short bearers, preserving existing redaction markers.
   Both legacy and staged notices include `title`, `author`, `author_is_bot`, `item_owner`, `source_owner`,
   and `head_sha`, empty or false when unknown. The title and author describe the PR; real `gh` bot logins
   such as `app/example-bot` are preserved, the bot flag also recognizes `[bot]` suffixes, and the missing-author
@@ -783,7 +813,9 @@ Humans are a flag and an inbox, not a stage.
   atomic regular-file replacement is supported, and truncation clears state. Reads stay bound to the
   original input directory if its pathname is replaced: valid unchanged original state succeeds, and
   missing or invalid original state is refused regardless of replacement-directory contents. Changed state
-  commits with receipts only after a successful round. Refusal preserves old state and valid receipts, reports failing
+  commits with successful delivered receipts only after a successful round; valid gap/retry entries
+  do not produce receipts, and zero delivered entries commit neither receipts nor state. Invalid reports
+  retain prior state and apply no explicit delivery outcomes. Refusal preserves old state and valid receipts, reports failing
   health without contents, and does not charge delivery retries. Known pre-commit failures discard new
   state; pending staged receipts retry without state and are not durable until committed. Lost commit
   acknowledgments may replay both receipts and state. Adapters must deduplicate by ID despite stale state.
@@ -1294,8 +1326,8 @@ policy and actor fallback (`--as`, `METRONOME_ACTOR`, `$USER` when `actor` is om
 nonblank placeholders for presence-only checks. It changes no environment, opens no DB, starts no
 loops and makes no network calls. It validates file members without checking stored or runtime
 member clashes. It cannot check replay or locks, post-replay `applyInstance` limits,
-release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, the
-Notion under-eight-byte token runtime disable or live-provider checks such as `metronome slack check`.
+release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, or
+live-provider checks such as `metronome slack check`.
 See [checking an instance](docs/configuration.md#check-an-instance-before-startup).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,

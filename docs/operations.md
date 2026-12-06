@@ -99,8 +99,10 @@ presence is checked; App keys must still be valid and files-only delivery must o
 Continue with normal deployment validation. The offline check validates file members but cannot
 detect clashes involving stored or runtime identities. It doesn't open a DB, replay events or
 acquire a lock, or check post-replay `applyInstance` limits or release settings, stored
-`adopt_label` collisions, owner seeding, stored-loop clashes or target drift, the under-eight-byte
-Notion token runtime disable, or live provider access (`metronome slack check`, for example).
+`adopt_label` collisions, owner seeding, stored-loop clashes or target drift, or live provider access
+(`metronome slack check`, for example).
+The check rejects configured Notion bearers shorter than eight bytes, with a fixed diagnostic
+that stays readable even when the bearer overlaps its words.
 See [instance configuration](configuration.md#check-an-instance-before-startup) for examples.
 
 ## Startup secret handling
