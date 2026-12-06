@@ -692,6 +692,12 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
   when an undurable receipt causes the same ID to be reissued after restart.
+  Both legacy and staged notices include `title`, `author`, `author_is_bot`, `item_owner`, `source_owner`,
+  and `head_sha`, empty or false when unknown. The title and author describe the PR; real `gh` bot logins
+  such as `app/example-bot` are preserved, the bot flag also recognizes `[bot]` suffixes, and the missing-author
+  sentinel `app/` maps to empty/false. Owners are the current tracker owner and last source-reported owner,
+  carried within the existing candidate budget (oversized candidates are skipped). Legacy heads pass through;
+  staged heads are validated. `stage` and `thread` remain staged-only.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.

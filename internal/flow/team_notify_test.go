@@ -525,6 +525,33 @@ func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, nil, 1, TeamStagesPolicy{}), []string{carried}, 0, false)
 }
 
+func TestTeamCandidateOwnersAndBudget(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	owners := strings.Repeat("<", NotifyRecordBudget/12-1000)
+	state.Items["I1"] = &Item{Owner: owners, SourceOwner: owners + "team"}
+	state.Items["I2"] = &Item{Owner: owners, SourceOwner: owners + strings.Repeat("<", 3000)}
+	state.Items["I3"] = &Item{Owner: "pat"}
+	for number := 1; number <= 4; number++ {
+		state.prRegistry[prKey("acme/app", number)] = RegisteredPR{Repo: "acme/app", Number: number, FirstSeenAt: now, ItemID: fmt.Sprintf("I%d", number)}
+	}
+	routes := map[string]TeamRoute{"acme/app": {Since: now}}
+	first := state.teamNotifyCandidates(routes, nil, nil, nil, 1, TeamStagesPolicy{})
+	if len(first.Candidates) != 1 || first.Candidates[0].ItemOwner != owners || first.Candidates[0].SourceOwner != owners+"team" || first.Next == nil || first.Next.Number != 2 {
+		t.Fatalf("unexpected first page: count=%d next=%+v", len(first.Candidates), first.Next)
+	}
+	second := state.teamNotifyCandidates(routes, first.Next, nil, nil, 10, TeamStagesPolicy{})
+	if len(second.Candidates) != 2 || second.Candidates[0].Number != 3 || second.Candidates[0].ItemOwner != "pat" || second.Candidates[0].SourceOwner != "" || second.Candidates[1].ItemOwner != "" || second.Candidates[1].SourceOwner != "" || !second.Exhausted {
+		t.Fatal("incorrect remaining candidates")
+	}
+	for _, page := range []TeamCandidates{first, second} {
+		body, err := json.Marshal(page)
+		if err != nil || len(body) > NotifyRecordBudget {
+			t.Fatalf("page size=%d err=%v", len(body), err)
+		}
+	}
+}
+
 func TestTeamNotifyWorkstreamScope(t *testing.T) {
 	state := NewState()
 	engine := &Engine{state: state}

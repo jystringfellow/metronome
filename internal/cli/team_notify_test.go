@@ -142,7 +142,13 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 	check(err)
 	fmt.Fprintln(os.Stderr, testTeamChannel, testTeamMention)
 	ids := make([]string, 0, len(attempt.Notices))
-	for _, notice := range attempt.Notices {
+	var legacy struct {
+		Notices []struct {
+			ID string `json:"id"`
+		} `json:"notices"`
+	}
+	check(json.Unmarshal(data, &legacy))
+	for _, notice := range legacy.Notices {
 		ids = append(ids, notice.ID)
 	}
 	switch string(mode) {
@@ -889,7 +895,7 @@ func (fixture *teamNotifyFixture) requireEnd(state github.PRState, at, reach tim
 func (fixture *teamNotifyFixture) endTestOpen(stage string) {
 	fixture.t.Helper()
 	notice := fixture.stage(fixture.loop(), teamEndTestPR, stage)
-	if stage == "" && (notice.HeadSHA != "" || notice.Thread != "") {
+	if stage == "" && (notice.HeadSHA != fixture.source.prs[teamEndTestPR].HeadSHA || notice.Thread != "") {
 		fixture.t.Fatalf("legacy notice includes staged fields: %+v", notice)
 	}
 	if end := fixture.registered(teamEndTestPR); end.EndState != "" || !end.EndedAt.IsZero() {
@@ -1115,7 +1121,7 @@ func TestTeamNotifyLegacyWire(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &attempt) != nil {
 		t.Fatalf("legacy notice attempt: %v", err)
 	}
-	const input = `{"notices":[{"id":"t-75d9d023c5cd82fce97dec0fc2d8af7c51318d23c99eb23becb589f93dabf30c","pr":"acme/app#1","repo":"acme/app","number":1,"url":"https://example.com/pull/acme/app#1","team":"example","channel":"#example-private-channel","mention":"@example-private-mention","observed_at":"2026-12-03T08:00:00Z","workstream":"default","item_id":"I1","ref":"acme/app#1","item_title":"Example PR","slice_id":"I1.1","slice_title":"Example PR"}]}`
+	const input = `{"notices":[{"id":"t-75d9d023c5cd82fce97dec0fc2d8af7c51318d23c99eb23becb589f93dabf30c","pr":"acme/app#1","repo":"acme/app","number":1,"url":"https://example.com/pull/acme/app#1","title":"","author":"","author_is_bot":false,"team":"example","channel":"#example-private-channel","mention":"@example-private-mention","observed_at":"2026-12-03T08:00:00Z","workstream":"default","item_id":"I1","ref":"acme/app#1","item_title":"Example PR","item_owner":"pat","source_owner":"pat","slice_id":"I1.1","slice_title":"Example PR","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}`
 	if string(attempt.Payload) != input {
 		t.Fatalf("legacy notice input = %s, want %s", attempt.Payload, input)
 	}
@@ -1124,6 +1130,69 @@ func TestTeamNotifyLegacyWire(t *testing.T) {
 	fixture.round(fixture.loop(), nil)
 	if len(fixture.source.reads) != 2 {
 		t.Fatal("legacy closed PR was revisited")
+	}
+}
+
+func TestTeamNotifyMetadata(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		for _, test := range []struct {
+			field, author string
+			bot           bool
+		}{
+			{`,"author":{"login":"pat","is_bot":false}`, "pat", false},
+			{`,"author":{"login":"app/example-bot","is_bot":true}`, "app/example-bot", true},
+			{`,"author":{"login":"example-bot[bot]"}`, "example-bot[bot]", true},
+			{`,"author":{"login":"app/","is_bot":true}`, "", false},
+			{`,"author":null`, "", false},
+			{"", "", false},
+		} {
+			fixture := newTeamNotifyFixture(t, 5)
+			if staged {
+				fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			}
+			pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+			parsed, err := github.ParsePR("acme/app", []byte(`{"title":"Example change"`+test.field+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pr.Title, pr.Author, pr.AuthorIsBot = parsed.Title, parsed.Author, parsed.AuthorIsBot
+			if _, err := fixture.engine.SetOwner(t.Context(), "pat", "", fixture.registered("acme/app#1").ItemID, "team"); err != nil {
+				t.Fatal(err)
+			}
+			if !staged {
+				pr.HeadSHA = "short"
+			}
+			notices := fixture.round(fixture.loop(), nil, "acme/app#1")
+			assertTeamMetadataKeys(t, fixture.dir)
+			if len(notices) != 1 || notices[0].Title != "Example change" || notices[0].Author != test.author || notices[0].AuthorIsBot != test.bot || notices[0].ItemOwner != "team" || notices[0].SourceOwner != "pat" || notices[0].HeadSHA != pr.HeadSHA || len(fixture.source.reads) != 1 || fixture.boardReads != 0 {
+				t.Fatalf("staged=%v author=%s notices=%+v reads=%v", staged, test.field, notices, fixture.source.reads)
+			}
+		}
+	}
+}
+
+func assertTeamMetadataKeys(t *testing.T, dir string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "attempt"))
+	var attempt teamNotifyAttempt
+	if err != nil || json.Unmarshal(data, &attempt) != nil {
+		t.Fatalf("attempt: %v", err)
+	}
+	var raw struct {
+		Notices []map[string]any `json:"notices"`
+	}
+	if err := json.Unmarshal(attempt.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, notice := range raw.Notices {
+		for _, key := range []string{"title", "author", "item_owner", "source_owner", "head_sha"} {
+			if _, ok := notice[key].(string); !ok {
+				t.Fatalf("missing string field %s", key)
+			}
+		}
+		if _, ok := notice["author_is_bot"].(bool); !ok {
+			t.Fatal("missing boolean author_is_bot")
+		}
 	}
 }
 
