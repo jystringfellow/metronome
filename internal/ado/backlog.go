@@ -15,6 +15,7 @@ import (
 )
 
 type Result struct {
+	Ignored      []string
 	Items        []flow.BacklogItem
 	Notes        []string
 	Predecessors map[string][]string
@@ -97,6 +98,17 @@ const maxLabels = 20
 
 const claimPrefix = "metronome:claimed:"
 
+func sliceMarked(tags []string) bool {
+	for _, tag := range tags {
+		for _, prefix := range []string{"metronome:slice:", "metronome:slice-retired:"} {
+			if suffix, ok := strings.CutPrefix(strings.ToLower(tag), prefix); ok && suffix != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func takeoverText(value string) string {
 	clean := strings.Map(func(char rune) rune {
 		if unicode.IsControl(char) {
@@ -132,6 +144,16 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 		return cmp.Compare(left.ID, right.ID)
 	})
 	result := Result{Items: make([]flow.BacklogItem, 0, len(items)), Predecessors: map[string][]string{}}
+	unmarked := items[:0]
+	for _, work := range items {
+		if sliceMarked(work.Tags) {
+			result.Ignored = append(result.Ignored, ref(work.ID))
+			result.Notes = append(result.Notes, fmt.Sprintf("%s carries a slice marker; ignored", ref(work.ID)))
+		} else {
+			unmarked = append(unmarked, work)
+		}
+	}
+	items = unmarked
 	states := map[int]string{}
 	for _, work := range items {
 		states[work.ID] = work.State

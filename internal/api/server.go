@@ -66,6 +66,7 @@ type BacklogRequest struct {
 }
 
 type IntakeRequest struct {
+	Ignored    []string            `json:"ignored,omitempty"`
 	Source     string              `json:"source,omitempty"`
 	Workstream string              `json:"workstream"`
 	Items      *[]flow.BacklogItem `json:"items"`
@@ -328,7 +329,7 @@ func Handler(eng *flow.Engine) http.Handler {
 	return handler(eng, nil, nil, nil, newReviewReadStore(), nil)
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader) http.Handler {
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader, services ...*Service) http.Handler {
 	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources}
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
@@ -401,10 +402,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			}
 			var batch flow.PublishBatch
 			var err error
+			lifecycle := r.URL.Query().Get("slice_lifecycle")
+			if lifecycle != "" && lifecycle != "1" {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid slice_lifecycle"})
+				return
+			}
+			options := flow.BatchOptions{SliceLifecycle: lifecycle == "1"}
 			if paired {
-				batch, err = eng.SourcePublisherBatch(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit)
+				batch, err = eng.SourcePublisherBatchWithOptions(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit, options)
 			} else {
-				batch, err = eng.PublisherBatch(r.PathValue("name"), r.PathValue("publisher"), limit)
+				batch, err = eng.PublisherBatchWithOptions(r.PathValue("name"), r.PathValue("publisher"), limit, options)
 			}
 			if err != nil {
 				writeError(w, err)
@@ -428,7 +435,14 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		}
 		advanceSource(w, r)
 	})
-	registerNotify(mux, eng)
+	var service *Service
+	if len(services) > 0 {
+		service = services[0]
+	} else {
+		service = NewService()
+		service.Health(health)
+	}
+	registerNotify(mux, eng, service)
 	mux.HandleFunc("POST /v1/workstreams", command(func(r *http.Request, c call, req WorkstreamCreateRequest) (flow.Result, error) {
 		return eng.CreateWorkstream(r.Context(), c.actor, c.requestID, req.Name, req.PartialLimits)
 	}))
@@ -478,7 +492,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		if req.Items == nil {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "intake needs an items array"}
 		}
-		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
+		return eng.IntakeSourceWithIgnored(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items, req.Ignored)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
 		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.PlanPreconditions, req.ExpectedAuthored)

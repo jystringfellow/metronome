@@ -258,9 +258,14 @@ func assertCallbackPage(t *testing.T, response boardResponse, status int, link s
 		t.Fatalf("status %d, want %d: %s", response.status, status, response.data)
 	}
 	h := response.header
+	csp := h.Get("Content-Security-Policy")
 	if h.Get("Content-Type") != "text/html; charset=utf-8" || h.Get("X-Content-Type-Options") != "nosniff" ||
-		!strings.HasPrefix(h.Get("Content-Security-Policy"), "default-src 'none'") || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		csp != "default-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" {
 		t.Fatalf("callback page headers: %v", h)
+	}
+	// The page names the board's public favicon, which its CSP allows, so browsers ask for no /favicon.ico.
+	if !strings.Contains(string(response.data), `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`) {
+		t.Fatalf("callback page lacks the board favicon: %s", response.data)
 	}
 	assertCallbackHeaders(t, response)
 	if !strings.Contains(string(response.data), `href="`+html.EscapeString(link)+`"`) {
@@ -468,7 +473,7 @@ func TestBoardRedirectCallbackGuards(t *testing.T) {
 				request.method = method
 				response := f.request(request)
 				if method == http.MethodHead {
-					response.data = []byte(`href="/"`)
+					response.data = []byte(`<link rel="icon" href="/favicon.svg" type="image/svg+xml"> href="/"`)
 				}
 				assertCallbackPage(t, response, 405, "/")
 				if response.header.Get("Allow") != http.MethodGet {

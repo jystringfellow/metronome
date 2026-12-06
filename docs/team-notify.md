@@ -184,11 +184,24 @@ match a path beyond the supplied prefix.
     "number": 42,
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base_ref": "main",
+    "workstream": "default",
+    "item": "I42",
+    "ref": "acme/app#12",
+    "owner": "team",
+    "source_owner": "pat",
     "paths": ["services/catalog.go", "ui/catalog.ts"],
     "paths_truncated": false
   }]
 }
 ```
+
+`base_ref` names the base branch; it must be nonempty and unchanged on confirmation.
+The keys `workstream`, `item`, `ref`, `owner`, and `source_owner` carry the registered workstream,
+linked item ID, ref, effective owner and last source-reported owner. All six metadata keys are always
+present, including `base_ref`. A defaulted owner has an empty `source_owner`; unlinked PRs have
+empty `ref`, `owner`, and `source_owner` (and no linked `item`). Manual reassignment changes
+`owner` independently of `source_owner`.
 
 The private `METRONOME_REPOS` file includes only successfully read PRs that need routing, sorted
 by repo and PR number. The repo list also permits repo defaults for the requested repos. The
@@ -208,7 +221,12 @@ router returns one complete report, for example:
 ```
 
 `routes` remains required. `pr_routes` may be omitted or empty, but not null. Each canonical PR in
-the input's `prs` list can appear once, with 1–10 unique team names. A route for a PR whose read
+the input's `prs` list can appear once, with either 1–10 unique team names or an explicit
+`"unroutable": {"reason": "No owner"}` entry instead of `teams`. An explicit unroutable entry
+suppresses both repo and file fallback. Reasons must be 1–256 UTF-8 bytes without surrounding
+whitespace, control characters, Unicode line separators or run tokens. The reason is stored verbatim
+in `pr_routed`, readable through `/v1/events` without board redaction; never include secrets,
+filenames or private destinations. A route for a PR whose read
 failed confirmation invalidates the whole report, even if the PR's repo is in `repos`.
 Each team entry uses the repo route's destination,
 name and optional cutoff rules, without a `repo` field. Neither stages nor workstreams belong in
@@ -230,8 +248,30 @@ GitHub's `changedFiles` on either read skips that PR without carry or fallback. 
 read must agree on both head and base, including when the list is empty or capped; its state and
 checks drive the notice. Metronome does not log or persist paths, route stdout or destinations.
 
-The loop stores a `pr_routed` marker with just `{pr,head,base,teams:[names]}` after a valid lookup.
-An empty `teams` list means evaluated with no eligible destination. The marker is not a receipt;
+The loop stores a `pr_routed` marker with `{pr,head,base,teams:[names]}` after a valid lookup,
+adding `unroutable:{reason:...}` only for explicit unroutable outcomes with zero teams.
+The board shows active unroutable PRs and the head/base SHAs of their last successful routing.
+If a newer revision fails routing, the loop fails and the previous marker and its provenance stay
+visible until successful replacement or observed close/merge. Retargeting to another branch at
+the same base SHA may not trigger routing because markers are keyed on the SHA pair.
+The bounded health preview shows up to 20 reasons; use web **Show more**,
+`metronome board --all-unroutable`, or `GET /v1/team-notify/unroutable` (`limit` and `after` cursor)
+to page through all active reasons, including after restart. The endpoint accepts signed-in bearer
+identities and board sessions, rejects run tokens, and permits anonymous reads only when enabled.
+Reasons are visible on board and health surfaces, including to those anonymous readers.
+
+A CODEOWNERS router can select the rules from the PR's `base_ref` at `base_sha`, match changed
+paths against those rules, and return distinct owning teams. If `paths_truncated` is true,
+do not conclude no owner from the prefix alone. For a complete list without an owner, return
+the following complete report rather than including filenames:
+
+```json
+{"routes":[],"pr_routes":[{"pr":"acme/app#42","unroutable":{"reason":"No owning team"}}]}
+```
+
+The router must keep `routes` even when only reporting unroutable PRs. An empty `teams` list is
+valid in the durable marker, meaning evaluated with no eligible destination; it is invalid in an
+explicit router entry. The marker is not a receipt;
 it records all eligible teams, including teams whose notices have not fit in the batch. A visit
 with unchanged head and base and no reached stage owed for any marked team skips files and the
 router for that PR. Routing adds up to three file pages and one confirmation PR read to the normal
@@ -358,6 +398,27 @@ the command sends a message. The PR can become a draft or close after that read,
 still tell the team about a just-closed PR.
 
 ## Rotation and replay
+
+The notice command (not the route command) receives `METRONOME_NOTICE_STATE`, a private 0600
+file in its 0700 input directory. It starts empty and holds the exact UTF-8 text from the last
+committed state update, shared across all team notice modes. State may contain tabs and newlines,
+but not NUL bytes, and is capped at 256 KiB. Replace the file atomically with a regular file in
+the same directory, or truncate it to clear the durable state. Missing files, symlinks, non-regular
+files and invalid or oversized text are refused. The runner reads the original directory even if
+its pathname has been replaced. A pathname swap alone is not a refusal: valid unchanged state in
+that original directory is accepted without a state update. Missing or invalid state there is refused,
+even if the replacement directory contains valid state; replacement-directory contents are never read.
+
+State commits alongside receipts only after a successful command and valid report, with no known
+round or record failure. Unchanged state produces no state event. Refused state preserves the previous
+value, records valid receipts and marks loop health failing without exposing the state. A transient
+record failure leaves staged receipts pending in process memory; retry records receipts without state.
+Restart loses uncommitted pending receipts. State can therefore lag actual deliveries: deduplicate by
+notice ID even when state is stale. If a commit succeeded but its acknowledgment was lost, replay
+restores both committed receipts and state; an uncertain acknowledgment is not a known pre-commit failure.
+Never put credentials in state. HTTP event and record responses redact state updates, but the local-only
+state endpoint returns the value and raw events, backups and migrations retain it. The
+`team_notice_state_updated` event is forward-only, and is written only when changed state commits.
 
 The loop pages fresh eligible PRs by repo and PR number. Its cursor advances past fresh reads even
 when they fail or the PR is a draft. A count- or byte-truncated page resumes at the next entry; the

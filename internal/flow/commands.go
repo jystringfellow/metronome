@@ -123,7 +123,7 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 		if err != nil {
 			return err
 		}
-		items, err = d.prepareDependencies(workstream, "", items, false)
+		items, err = d.prepareDependencies(workstream, "", items, false, nil)
 		if err != nil {
 			return err
 		}
@@ -286,6 +286,11 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 }
 
 func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem) (Result, error) {
+	return e.IntakeSourceWithIgnored(ctx, actor, requestID, workstream, source, items, nil)
+}
+
+// IntakeSourceWithIgnored reconciles a source while retaining deliberately excluded refs.
+func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem, ignoredRefs []string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
@@ -317,7 +322,14 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		if err != nil {
 			return err
 		}
-		items, err = d.prepareDependencies(workstream, source, items, true)
+		if err := ValidateIgnoredRefs(items, ignoredRefs); err != nil {
+			return err
+		}
+		ignored := map[string]bool{}
+		for _, ref := range ignoredRefs {
+			ignored[ref] = true
+		}
+		items, err = d.prepareDependencies(workstream, source, items, true, ignored)
 		if err != nil {
 			return err
 		}
@@ -334,6 +346,9 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		ready := d.s.StageUsage(workstream).Ready
 		for _, it := range existing {
 			rank := positions[it.Ref]
+			if rank == 0 && ignored[it.Ref] {
+				continue
+			}
 			var bi BacklogItem
 			if rank != 0 {
 				bi = items[rank-1]
@@ -1177,6 +1192,11 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
 		d.closePlanGateNotice(d.s.Items[chosen.ItemID], "a slice was claimed; the plan can no longer be sent back")
+		var reviewSettings *ReviewSettings
+		if chosen.liveReviewEligible() {
+			settings := d.s.liveReviewSettings(chosen)
+			reviewSettings = &settings
+		}
 		pushRepo := chosen.PushRepo
 		if pushRepo == "" {
 			pushRepo = d.cfg.Forks[strings.ToLower(chosen.Repo)]
@@ -1185,14 +1205,15 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			pushRepo = chosen.Repo
 		}
 		d.emit(EvSliceClaimed, sliceClaimed{
-			PushRepo:   pushRepo,
-			Dispatcher: DispatcherFrom(ctx),
-			TokenHash:  d.issueRunToken(runID),
-			RunAs:      runAs,
-			AssignedTo: assignedTo,
-			AssignedBy: assignedBy,
-			Workstream: chosen.Workstream,
-			RunID:      runID, SliceID: chosen.ID, RunnerID: runnerID,
+			ReviewSettings: reviewSettings,
+			PushRepo:       pushRepo,
+			Dispatcher:     DispatcherFrom(ctx),
+			TokenHash:      d.issueRunToken(runID),
+			RunAs:          runAs,
+			AssignedTo:     assignedTo,
+			AssignedBy:     assignedBy,
+			Workstream:     chosen.Workstream,
+			RunID:          runID, SliceID: chosen.ID, RunnerID: runnerID,
 			LeaseUntil: d.now.Add(d.cfg.Lease), TakesExecute: !chosen.HoldsExecute, TakesReview: !chosen.HoldsReview,
 		})
 		return nil

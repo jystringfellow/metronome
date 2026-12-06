@@ -595,7 +595,7 @@ func TestTeamNotifyInReviewPerHeadRenewedHold(t *testing.T) {
 					id := f.registered("acme/app#1").SliceID
 					first := f.stage(f.loop(), "acme/app#1", "in_review")
 					if higher != "" {
-						if _, err := f.engine.RecordStageNotices(t.Context(), "instance", []flow.TeamStageNotice{{TeamNotice: flow.TeamNotice{PR: "acme/app#1", Team: "example"}, TeamStageAck: flow.TeamStageAck{Stage: higher, Head: pr.HeadSHA}}}); err != nil {
+						if _, err := f.engine.RecordStageNotices(t.Context(), "instance", []flow.TeamStageNotice{{TeamNotice: flow.TeamNotice{PR: "acme/app#1", Team: "example"}, TeamStageAck: flow.TeamStageAck{Stage: higher, Head: pr.HeadSHA}}}, nil); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -851,4 +851,64 @@ func TestTeamNotifyInReviewPathsClosedReopen(t *testing.T) {
 			f.round(loop, nil)
 		})
 	}
+}
+
+func TestTeamNotifyInReviewDurableAdapterState(t *testing.T) {
+	for _, pathMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paths=%v", pathMode), func(t *testing.T) {
+			var f *teamNotifyFixture
+			var paths *pathFixture
+			var pr *github.PullRequest
+			if pathMode {
+				paths = newPathFixture(t, 5)
+				f = paths.teamNotifyFixture
+				pr = paths.add("acme/app", 1, github.ChecksSuccess)
+				paths.report("", pathEntry("acme/app#1", pathTeam("example")))
+			} else {
+				f = newTeamNotifyFixture(t, 5)
+				pr = f.add("acme/app", 1, false, github.ChecksSuccess)
+			}
+			f.cfg.TeamNotify.Stages = []string{"in_review"}
+			f.admitInReview(pr)
+			const state = "adapter cursor\n界"
+			if err := os.WriteFile(filepath.Join(f.dir, "state-output"), []byte(state), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if paths != nil {
+				paths.round(paths.loop(), nil, "acme/app#1|example|in_review")
+				paths.restart()
+				paths.round(paths.loop(), nil)
+			} else {
+				f.stage(f.loop(), "acme/app#1", "in_review")
+				f.restart()
+				f.round(f.loop(), nil)
+			}
+			if f.engine.TeamNoticeState() != state {
+				t.Fatal("adapter state lost on replay")
+			}
+			f.assertInReviewReceipts(flow.TeamStageAck{Stage: "in_review", Head: pr.HeadSHA})
+		})
+	}
+}
+
+func TestTeamNotifyInReviewPathsExplicitUnroutable(t *testing.T) {
+	f := newPathFixture(t, 5)
+	f.cfg.TeamNotify.Stages = []string{"in_review"}
+	pr := f.add("acme/app", 1, github.ChecksSuccess)
+	f.admitInReview(pr)
+	f.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`,
+		`{"pr":"acme/app#1","unroutable":{"reason":"No owning team"}}`)
+	loop := f.loop()
+	f.round(loop, nil)
+	f.assertInReviewReceipts()
+	if f.recordCalls != 0 {
+		t.Fatal("explicit unroutable result delivered through repo fallback")
+	}
+	f.restart()
+	// A recorded unroutable decision is cached for the head/base pair. A base
+	// change reroutes without replacing the head that passed the review hold.
+	pr.BaseSHA = strings.Repeat("d", 40)
+	f.report("", pathEntry("acme/app#1", pathTeam("example")))
+	f.round(f.loop(), nil, "acme/app#1|example|in_review")
+	f.assertInReviewReceipts(flow.TeamStageAck{Stage: "in_review", Head: pr.HeadSHA})
 }
